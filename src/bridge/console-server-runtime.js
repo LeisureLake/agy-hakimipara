@@ -1644,7 +1644,8 @@ export function startConsoleServerRuntime(deps) {
             boundKey: ident.key,
             requestedKey: qKey || ident.key,
             toolName: url.pathname,
-            scopedReadOnlyMcp: cfg.socialV2?.fastPath?.scopedReadOnlyMcp === true,
+            scopedReadOnlyMcp: cfg.socialV2?.fastPath?.scopedReadOnlyMcp ?? 'auto',
+            denyWritesWithoutLease: cfg.socialV2?.fastPath?.denyWritesWithoutLease !== false,
             turnPolicy: validLease,
             canonicalizeKey: canonicalV2Key,
           });

@@ -554,7 +554,7 @@ export function createSendChainAndPromptQueue(deps) {
   }
 
   function appendMemoryV2(st, category, content, extra = {}) {
-    if (!st) return;
+    if (!st || cfg?.socialV2?.memoryV2?.enabled === false) return;
     const textVal = redactKnownTokensOnly(String(content ?? '')).trim();
     const cat = String(category || '').trim();
     if (Array.isArray(st.pendingThoughts)) {

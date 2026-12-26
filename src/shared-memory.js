@@ -258,6 +258,9 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
     canWriteOwner = false,
   } = {}) {
     const cfg = normalizeSharedMemoryConfig(getConfig());
+    if (cfg.enabled === false) {
+      return { ok: false, skipped: true, reason: 'shared_memory_disabled' };
+    }
     const cleaned = cleanText(content, 360, { untrusted: !canWriteOwner });
     if (!cleaned) {
       throw new Error('记忆内容不能为空');

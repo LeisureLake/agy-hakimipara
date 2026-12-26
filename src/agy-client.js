@@ -25,6 +25,7 @@ import {
 } from './client-ls-runner.js';
 import { archiveAndPruneRotatedSession, isProtectedSessionConversation, normalizeRotatedArchiveIds, scheduleSessionRotatedArchivePrune } from './client-ls-maintenance.js';
 import { buildAgyLiveStatusSnapshot } from './agy/live-status-helper.js';
+import { executeAgyCliCompact, normalizePrivateCompactConfig } from './agy/private-compact.js';
 import {
   ExternalConversationStore,
   executeExternalChatTurn,
@@ -196,6 +197,7 @@ export class AgyApiClient {
     maxConcurrentTurns = 2,
     warmPoolEnabled = undefined,
     maxWarmProcesses = 4,
+    warmPool = null,
     warmIdleTtlMs = 2 * 60 * 60 * 1000,
     rateLimitCooldownMs = 45 * 1000,
     fatalAuthCooldownMs = 180 * 1000,
@@ -260,6 +262,8 @@ export class AgyApiClient {
     this._hasCustomExecFile = execFileImpl !== nodeExecFile;
     this.warmPoolEnabled = warmPoolEnabled !== undefined ? Boolean(warmPoolEnabled) : !this._hasCustomSpawn;
     this.maxWarmProcesses = Math.max(1, Math.min(12, Math.round(Number(maxWarmProcesses) || 4)));
+    this.warmPoolFollowConcurrency = warmPool?.followConcurrency !== false;
+    this.disableStandbyAtOrBelow = Number.isFinite(Number(warmPool?.disableStandbyAtOrBelow)) ? Number(warmPool.disableStandbyAtOrBelow) : 1;
     this.warmIdleTtlMs = Math.max(10_000, Number(warmIdleTtlMs) || 2 * 60 * 60_000);
     this.maxConcurrentTurns = normalizeMaxConcurrentTurns(maxConcurrentTurns, 2);
     this.rateLimitCooldownMs = Math.max(1000, Number(rateLimitCooldownMs) || 45_000);
@@ -308,6 +312,30 @@ export class AgyApiClient {
       ensureStateExitHook();
       LIVE_STATE_WRITERS.set(this.stateFile, this._asyncStateWriter);
     }
+  }
+
+  _effectiveMaxWarmProcesses() {
+    if (this.warmPoolFollowConcurrency && this.maxConcurrentTurns > 0) {
+      return Math.max(1, Math.min(this.maxWarmProcesses, this.maxConcurrentTurns));
+    }
+    return this.maxWarmProcesses;
+  }
+
+  async releaseIdleWarmForPrintTurn(timeoutMs = 2500) {
+    const cap = this._effectiveMaxWarmProcesses();
+    if (this._warmPool.size < cap) return 0;
+    const oldestFree = [...this._warmPool.entries()].find(([, v]) => !v.busy);
+    if (!oldestFree) return 0;
+    const [sid, entry] = oldestFree;
+    const child = entry?.child;
+    this._closeWarmProcess(sid);
+    if (child && child.exitCode === null && child.signalCode === null) {
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, Math.max(200, Number(timeoutMs) || 2500));
+        child.once('exit', () => { clearTimeout(t); resolve(); });
+      });
+    }
+    return 1;
   }
 
   _nextRpcId() {
@@ -379,7 +407,8 @@ export class AgyApiClient {
       let restoredPromptTokens = isEphemeralExtConv
         ? 0
         : (Number.isFinite(Number(rec.lastPromptTokens)) ? Number(rec.lastPromptTokens) : 0);
-      if (convId && restoredPromptTokens <= 0 && !this._hasCustomSpawn) {
+      const compactedZero = Number(rec.lastPrivateCompactAt) > 0 && Number(rec.lastPromptTokens) === 0;
+      if (convId && restoredPromptTokens <= 0 && !compactedZero && !this._hasCustomSpawn) {
         restoredPromptTokens = probeTranscriptLastPromptTokens(convId, this._homeDir);
       }
       this._sessions.set(sessionId, {
@@ -592,7 +621,8 @@ export class AgyApiClient {
       };
     }
     let promptTokens = Number(s.lastPromptTokens) || 0;
-    if (s.conversationId && !String(s.conversationId).startsWith('ext-') && promptTokens <= 0 && !this._hasCustomSpawn) {
+    const compactedZero = Number(s.lastPrivateCompactAt) > 0 && promptTokens === 0;
+    if (s.conversationId && !String(s.conversationId).startsWith('ext-') && promptTokens <= 0 && !compactedZero && !this._hasCustomSpawn) {
       promptTokens = probeTranscriptLastPromptTokens(s.conversationId, this._homeDir);
       if (promptTokens > 0) s.lastPromptTokens = promptTokens;
     }
@@ -654,7 +684,7 @@ export class AgyApiClient {
         && !standby.conversationId
       ) {
         this._standbyWarmPool.delete(sid);
-        while (this._warmPool.size >= this.maxWarmProcesses) {
+        while (this._warmPool.size >= this._effectiveMaxWarmProcesses()) {
           const oldestFree = [...this._warmPool.entries()].find(([, v]) => !v.busy);
           if (!oldestFree) break;
           this._closeWarmProcess(oldestFree[0]);
@@ -719,7 +749,8 @@ export class AgyApiClient {
     if (!s || s.running || !s.conversationId) return { willRotate: false, reason: '' };
 
     let promptTokens = Number(s.lastPromptTokens) || 0;
-    if (promptTokens <= 0 && !String(s.conversationId).startsWith('ext-') && !this._hasCustomSpawn) {
+    const compactedZero = Number(s.lastPrivateCompactAt) > 0 && promptTokens === 0;
+    if (promptTokens <= 0 && !compactedZero && !String(s.conversationId).startsWith('ext-') && !this._hasCustomSpawn) {
       promptTokens = probeTranscriptLastPromptTokens(s.conversationId, this._homeDir);
       if (promptTokens > 0) s.lastPromptTokens = promptTokens;
     }
@@ -762,6 +793,49 @@ export class AgyApiClient {
     const verdict = this.willRotateOnNextTurn(sessionId, nowMs);
     if (!verdict.willRotate) return { rotated: false };
     return this.rotateSessionConversation(sessionId, verdict.reason);
+  }
+
+  async compactSessionInPlace(sessionId, { compactCfg = {}, spawnImpl } = {}) {
+    const sid = String(sessionId || '');
+    const s = this._sessions.get(sid);
+    if (!s || !s.conversationId) return { ok: false, reason: 'no_conversation' };
+    if (s.running || (Array.isArray(s.queue) && s.queue.length > 0)) return { ok: false, reason: 'session_busy' };
+    const cfg = normalizePrivateCompactConfig(compactCfg);
+    const warm = this._warmPool.get(sid);
+    if (warm?.child) {
+      const child = warm.child;
+      this._closeWarmProcess(sid);
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = await new Promise((resolve) => {
+          const t = setTimeout(() => resolve(false), 5000);
+          child.once('exit', () => { clearTimeout(t); resolve(true); });
+        });
+        if (!exited) return { ok: false, reason: 'warm_exit_timeout' };
+      }
+    }
+    const res = await executeAgyCliCompact({
+      binaryPath: this.binaryPath,
+      dataDir: this.dataDir,
+      workspaceDir: s.cwd || this.workspaceDir,
+      botAgyHome: this.botAgyHome,
+      model: String(s.model || this.defaultModel).trim(),
+      effort: String(s.effort || this.defaultEffort).trim(),
+      conversationId: s.conversationId,
+      timeoutSec: cfg.compactTimeoutSec,
+      ...(spawnImpl ? { spawnImpl } : {}),
+    });
+    if (res.ok) {
+      s.privateCompactCount = (Number(s.privateCompactCount) || 0) + 1;
+      s.lastPrivateCompactAt = Date.now();
+      s.privateCompactFailedAt = 0;
+      s.lastPromptTokens = 0;
+      s.updatedAt = Date.now();
+      this._saveState({ sync: true });
+      return { ok: true, count: s.privateCompactCount, conversationId: s.conversationId };
+    }
+    s.privateCompactFailedAt = Date.now();
+    this._saveState();
+    return { ok: false, error: res.error || 'compact_failed' };
   }
 
   async respond(_message, _signal) {
@@ -1770,6 +1844,9 @@ export class AgyApiClient {
     const autoLs = this.backendMode === 'auto' && !this._hasCustomSpawn && this._clientLsStatus?.connected;
     if (autoLs && this._standbyWarmPool.has(sid)) this._closeStandbyWarmProcess(sid);
     if (this.warmPoolEnabled && this.backendMode !== 'client-ls' && !autoLs) {
+      if (this._effectiveMaxWarmProcesses() <= this.disableStandbyAtOrBelow) {
+        return { prepared: false, reason: 'small_concurrency_pool' };
+      }
       const turnModel = String(s.model || this.defaultModel).trim();
       const turnEffort = normalizeEffortValue(s.effort || this.defaultEffort, this.defaultEffort);
       const { boundKey, boundToken, mcpProfile, configSig } = this._buildWarmConfigSig(sid, { turnModel, turnEffort });
@@ -1926,7 +2003,7 @@ export class AgyApiClient {
         && !standby.conversationId
       ) {
         this._standbyWarmPool.delete(sessionId);
-        while (this._warmPool.size >= this.maxWarmProcesses) {
+        while (this._warmPool.size >= this._effectiveMaxWarmProcesses()) {
           const oldestFree = [...this._warmPool.entries()].find(([, v]) => !v.busy);
           if (!oldestFree) break;
           this._closeWarmProcess(oldestFree[0]);
@@ -1941,7 +2018,7 @@ export class AgyApiClient {
     }
 
     // Evict oldest idle warm process if pool is full
-    while (this._warmPool.size >= this.maxWarmProcesses) {
+    while (this._warmPool.size >= this._effectiveMaxWarmProcesses()) {
       const oldestFree = [...this._warmPool.entries()].find(([, v]) => !v.busy);
       if (!oldestFree) break;
       this._closeWarmProcess(oldestFree[0]);

@@ -98,7 +98,8 @@ export async function executeCliTurnWithSlot(session, job, isRetryWithoutConvers
     const usedConversationId = session.conversationId || null;
     if (job.clock) job.clock.fresh = !usedConversationId;
 
-    const MAX_CLI_PROMPT_CHARS = 24000;
+    const isPrivateKey = /(?:^|:)private:/i.test(String(session.sessionKey || this.resolveKey?.(sessionId) || ''));
+    const MAX_CLI_PROMPT_CHARS = isPrivateKey ? 36000 : 24000;
     const promptForCli = job.promptText.length > MAX_CLI_PROMPT_CHARS
       ? `${job.promptText.slice(0, MAX_CLI_PROMPT_CHARS)}\n\n[提示：上下文过长已截断，未读消息请调用 qq_get_unread_messages 读取]`
       : job.promptText;

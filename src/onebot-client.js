@@ -1,4 +1,10 @@
 import { ONEBOT_MODES, ONEBOT_PRESETS, createOneBotDiscoveryTools } from './onebot/presets-and-local-discovery.js';
+import {
+  classifyGroupSendError,
+  createConfirmedGroupMessageRegistry,
+  normalizeGroupSendRecoveryConfig,
+  probeGroupSendRecovery,
+} from './onebot/group-send-recovery.js';
 /**
  * 通用 OneBot v11 协议适配器（零第三方私有依赖，基于 Node.js 原生模块实现 RFC 6455）
  *
@@ -1631,12 +1637,44 @@ export class OneBotClient extends EventEmitter {
   }
 
   async call(action, params = {}, options = {}) {
-    const response = await this.request(action, params, options);
-    const ok = response?.status === 'ok' || response?.status === 'async' || response?.retcode === 0 || response?.retcode === 1;
-    if (!ok || (typeof response?.retcode === 'number' && response.retcode !== 0 && response.retcode !== 1)) {
-      throw new OneBotApiError(response, action);
+    const startedAtMs = Date.now();
+    try {
+      const response = await this.request(action, params, options);
+      const ok = response?.status === 'ok' || response?.status === 'async' || response?.retcode === 0 || response?.retcode === 1;
+      if (!ok || (typeof response?.retcode === 'number' && response.retcode !== 0 && response.retcode !== 1)) {
+        throw new OneBotApiError(response, action);
+      }
+      const data = normalizeIncomingOneBotPayload(response.data);
+      if (action === 'send_group_msg' && data?.message_id != null && params?.group_id != null && this.selfId) {
+        this._groupSendRegistry ??= createConfirmedGroupMessageRegistry();
+        this._groupSendRegistry.mark(this.selfId, params.group_id, data.message_id);
+      }
+      return data;
+    } catch (err) {
+      if (action === 'send_group_msg' && params?.group_id != null && options?.skipRecovery !== true) {
+        const kind = classifyGroupSendError(err);
+        if (kind === 'ambiguous') {
+          this._groupSendRegistry ??= createConfirmedGroupMessageRegistry();
+          const recoveryCfg = normalizeGroupSendRecoveryConfig(options?.groupSendRecovery ?? this.groupSendRecovery);
+          const recovered = await probeGroupSendRecovery({
+            groupId: params.group_id,
+            sentMessage: params.message,
+            startedAtMs,
+            config: recoveryCfg,
+            registry: this._groupSendRegistry,
+            getSelfId: async () => {
+              if (this.selfId) return String(this.selfId);
+              const info = await this.call('get_login_info', {}, { timeoutMs: 2000, skipRecovery: true }).catch(() => null);
+              if (info?.user_id) this.selfId = String(info.user_id);
+              return this.selfId || '';
+            },
+            fetchHistory: ({ group_id, count, timeoutMs }) => this.call('get_group_msg_history', { group_id, count }, { timeoutMs, skipRecovery: true }),
+          });
+          if (recovered) return recovered;
+        }
+      }
+      throw err;
     }
-    return normalizeIncomingOneBotPayload(response.data);
   }
 
   raw(action, params = {}, options = {}) {

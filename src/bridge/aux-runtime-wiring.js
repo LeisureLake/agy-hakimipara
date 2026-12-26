@@ -163,7 +163,9 @@ export function createSemanticAndRolloverRuntime({
         const targetModel = model || cfg.agy?.model || DEFAULT_AGY_MODEL;
         const backendMode = String(cfg.agy?.backendMode || 'auto').toLowerCase();
         const cliBin = resolveAgyBinary(cfg.agy?.binaryPath || '', { dataDir: ROOT });
-        const runCliFallback = binaryPath => executeAgyCliPrintTurn({
+        const runCliFallback = async (binaryPath) => {
+          try { await api?.releaseIdleWarmForPrintTurn?.(); } catch {}
+          return executeAgyCliPrintTurn({
           binaryPath,
           dataDir: ROOT,
           workspaceDir: SEMANTIC_AUX_WS_DIR,
@@ -173,6 +175,7 @@ export function createSemanticAndRolloverRuntime({
           promptText: prompt,
           timeoutMs: timeoutMs || 45_000,
         });
+        };
         const runClientLs = async () => {
           let convId = '';
           let settledCleanly = false;

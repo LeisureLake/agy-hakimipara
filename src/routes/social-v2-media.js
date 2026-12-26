@@ -416,7 +416,10 @@ export function createSocialV2MediaRoutes(ctx) {
         }
         const studioCfg = ctx.refImageStore?.getStudioConfig?.({ maskSecret: false });
         const appliedRefImages = [];
-        if (refBuffers.length < 3 && body.disableAutoRef !== true && ctx.refImageStore) {
+        const explicitTagIdsTop = Array.isArray(body.referenceTagIds)
+          ? body.referenceTagIds.map((x) => String(x ?? '').trim()).filter(Boolean)
+          : [];
+        if (refBuffers.length < 3 && ctx.refImageStore && (body.disableAutoRef !== true || explicitTagIdsTop.length > 0)) {
           const stForRef = typeof ctx.getSocialV2State === 'function' ? ctx.getSocialV2State(canonicalKey) : null;
           const recentUserTexts = Array.isArray(stForRef?.recentMessages)
             ? stForRef.recentMessages
@@ -430,14 +433,12 @@ export function createSocialV2MediaRoutes(ctx) {
           const selfDisp = typeof ctx.getSelfDisplayName === 'function' ? String(ctx.getSelfDisplayName() || '').trim() : '';
           const selfNames = [roleName, selfDisp].filter((s) => s.length >= 2);
           const lowerBase = baseText.toLowerCase();
-          const wantSelfRef = selfNames.some((n) => lowerBase.includes(n.toLowerCase()))
-            || /画(?:一?[张幅个下点]*(?:你自己|自己|你|本人|自画像|头像)|你|自己|本人|自画像)|(?:把|给)(?:你自己|自己|你|本人)画|你(?:自己|本人|的)?(?:自拍|照片|写真|穿搭|衣服|样子|形象|立绘|头像)|自拍|自设|本人|自画像|看看你|(?:拍|发|来|整)一?[张幅个](?:照|照片|自拍|写真)|穿搭|衣服|此刻|现在|在哪|日常|照片|cat|猫猫|哈基米|基米/i.test(baseText);
+          const wantSelfRef = body.disableAutoRef !== true && (selfNames.some((n) => lowerBase.includes(n.toLowerCase()))
+            || /画(?:一?[张幅个下点]*(?:你自己|自己|你|本人|自画像|头像)|你|自己|本人|自画像)|(?:把|给)(?:你自己|自己|你|本人)画|你(?:自己|本人|的)?(?:自拍|照片|写真|穿搭|衣服|样子|形象|立绘|头像)|自拍|自设|本人|自画像|看看你|(?:拍|发|来|整)一?[张幅个](?:照|照片|自拍|写真)|穿搭|衣服|此刻|现在|在哪|日常|照片|cat|猫猫|哈基米|基米/i.test(baseText));
           const needScheduleLink = ctx.agyDailySchedule && wantSelfRef;
           const linkText = needScheduleLink ? String(ctx.agyDailySchedule.getActiveStudioLinkText() || '') : '';
-          const matchText = [baseText, linkText].filter(Boolean).join('\n');
-          const explicitTagIds = Array.isArray(body.referenceTagIds)
-            ? body.referenceTagIds.map((x) => String(x ?? '').trim()).filter(Boolean)
-            : [];
+          const matchText = body.disableAutoRef === true ? '' : [baseText, linkText].filter(Boolean).join('\n');
+          const explicitTagIds = explicitTagIdsTop;
           let pinnedSelfId = '';
           if (wantSelfRef && studioCfg?.autoSelfRefInImages !== false && refBuffers.length < 3) {
             const selfEntry = typeof ctx.refImageStore.getSelfEntry === 'function' ? ctx.refImageStore.getSelfEntry() : null;

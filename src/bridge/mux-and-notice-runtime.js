@@ -1,4 +1,6 @@
 import { recordReplySuccess } from '../reply-completion.js';
+import { alignStreamedTailBubbles } from './reply-delivery.js';
+import { classifyGroupSendError } from '../onebot/group-send-recovery.js';
 import { applyFastAffection } from '../affection-mood.js';
 import { sessionSendConfig } from '../send-limits.js';
 import { buildAssistantStickerRecord, evaluateContinuationRateLimit, hasRecentCrossChannelEcho, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs } from './outbound-reply-pipeline.js';
@@ -370,6 +372,7 @@ export function createMuxAndNoticeRuntime({
                   sentSentencePrefix: '',
                   poisoned: false,
                   abortedByPerm: false,
+                  abortedBySendErr: false,
                   permEvaluated: false,
                   sleepTagNoted: false,
                   kaomojiEvaluated: false,
@@ -391,7 +394,7 @@ export function createMuxAndNoticeRuntime({
                 stStream.stepText = fullText !== null ? fullText : (stStream.stepText + deltaText);
               }
               const isIdiomWakeStream = String(getSocialV2State(key)?.lastWakeReason || '').split(':')[0] === 'idiom_analyze';
-              if (stStream.stepIndex === stepNo && !stStream.poisoned && !stStream.abortedByPerm && !isIdiomWakeStream) {
+              if (stStream.stepIndex === stepNo && !stStream.poisoned && !stStream.abortedByPerm && !stStream.abortedBySendErr && !isIdiomWakeStream) {
                 const allowSentenceSplit = cfg.socialV2?.fastPath?.streamSentenceSplit !== false;
                 const liveTurn = wakeTimings.get(frame.sessionId);
                 const isExternalXmlStream = ['openai-compat', 'gemini-api'].includes(String(frame.event.data?.backend || ''));
@@ -428,6 +431,7 @@ export function createMuxAndNoticeRuntime({
                       if (
                         stStream.poisoned
                         || stStream.abortedByPerm
+                        || stStream.abortedBySendErr
                         || sendToolSucceededSessions.has(frame.sessionId)
                         || (pendingSendToolCalls.get(frame.sessionId)?.size > 0)
                         || socialV2.paused
@@ -570,8 +574,16 @@ export function createMuxAndNoticeRuntime({
                         if (liveTurn?.clock) liveTurn.clock.sendFailed = true;
                         const sIdx = stFastLive.sendTimes.indexOf(stampLive);
                         if (sIdx >= 0) stFastLive.sendTimes.splice(sIdx, 1);
-                        stStream.abortedByPerm = true;
-                        log(`[reserved2] 流式首气泡抢发异常 ${key}: ${streamSendErr?.message ?? streamSendErr}`);
+                        const errKind = classifyGroupSendError(streamSendErr);
+                        if (errKind === 'permanent' || cfg.socialV2?.fastPath?.resumeAfterSendError === false) {
+                          stStream.abortedByPerm = true;
+                        } else {
+                          stStream.abortedBySendErr = true;
+                        }
+                        if (stStream.sentCount === 0) {
+                          try { api?._emitLive?.({ type: 'fast_reply_failed', sessionId: frame.sessionId, key, turnId: stStream.turnId || activeTurnIds.get(frame.sessionId) || '', error: String(streamSendErr?.message ?? streamSendErr).slice(0, 120), at: Date.now() }); } catch {}
+                        }
+                        log(`[reserved2] 流式首气泡抢发异常 ${key} (${errKind}): ${streamSendErr?.message ?? streamSendErr}`);
                       }
                     });
                   }
@@ -666,14 +678,14 @@ export function createMuxAndNoticeRuntime({
                       acknowledgeMessagesV2(stFast, readThroughSeqV2(stFast));
                       markReadCalledKeys.add(key);
                       saveSocialV2State({ key });
-                    } else if (streamSt?.abortedByPerm && alreadyStreamedCnt === 0) {
-                      // 流式首气泡阶段已被权限或限频策略拦截
+                    } else if (streamSt?.abortedByPerm) {
+                      // 流式阶段遇到权限/禁言(120)/退群(110)永久阻断，停止尾段续发
                     } else {
                       const parsedTarget = parsePlatformKey(key);
                       const isGrp = parsedTarget?.kind === 'group';
                       const grpId = isGrp ? String(parsedTarget.id) : '';
                       const permCheck = streamSt?.permEvaluated
-                        ? { allowed: !streamSt.abortedByPerm || alreadyStreamedCnt > 0 }
+                        ? { allowed: !streamSt.abortedByPerm }
                         : (isGrp
                           ? botPermissions.evaluate({ action: 'sendText', actorRole: 'autonomous', groupId: grpId, sessionKey: key, commit: true })
                           : { allowed: true });
@@ -765,7 +777,9 @@ export function createMuxAndNoticeRuntime({
                           markReadCalledKeys.add(key);
                           saveSocialV2State({ key });
                         } else {
-                          const rawRemaining = streamedRawCnt > 0 ? cappedRaw.slice(streamedRawCnt) : cappedRaw;
+                          const rawRemaining = cfg.socialV2?.fastPath?.alignStreamedText !== false
+                            ? alignStreamedTailBubbles(cappedRaw, streamSt?.sentTexts, streamedRawCnt, (m) => truncateText(stripHiddenProactiveTags(m), maxChars).trim())
+                            : (streamedRawCnt > 0 ? cappedRaw.slice(streamedRawCnt) : cappedRaw);
                           let bubbles = rawRemaining.map((m) => truncateText(stripHiddenProactiveTags(m), maxChars)).filter(Boolean);
                           const kaomojiCfg = normalizeKaomojiConfig(cfg.socialV2?.kaomoji ?? DEFAULT_KAOMOJI_CONFIG);
                           const hasPh = bubbles.some((m) => /\{\{\s*k\s*[:：]/i.test(m));
