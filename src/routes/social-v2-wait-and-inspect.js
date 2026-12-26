@@ -712,42 +712,57 @@ export function createWaitAndInspectRoutes(ctx) {
           for (const fid of m.nestedForwardIds || []) remember(fid);
         }
         registerForwardedAvNodes(id, formatted.messages || []);
-        // 抓取嵌套转发的前几条作为预览，让 AI 不需要二次调用也能先看到内容。
+        // 递归展开多层嵌套（套娃）合并转发：最多展开 3 层、总计最多 10 个子包，visited 严格防循环
+        const MAX_NESTED_DEPTH = 3;
+        const MAX_NESTED_FETCH = 10;
         const nestedPreviews = [];
-        const nestedIds = [];
-        const seenNested = new Set();
+        const visitedNested = new Set([id]);
+        let frontier = [];
         for (const m of formatted.messages || []) {
           for (const fid of m.nestedForwardIds || []) {
-            if (!seenNested.has(fid) && nestedIds.length < 5) {
-              seenNested.add(fid);
-              nestedIds.push(fid);
+            if (!visitedNested.has(fid) && frontier.length < MAX_NESTED_FETCH) {
+              visitedNested.add(fid);
+              frontier.push({ fid, parentId: id, depth: 1 });
             }
           }
         }
-        const fetchedNested = await Promise.all(
-          nestedIds.map(async (fid) => {
-            try {
-              const ndata = await fwdBot.raw('get_forward_msg', { id: fid });
-              const nfmt = formatForwardResponse(ndata, { maxMessages: 30, maxCharsPerMessage: 120 });
-              return { ok: true, fid, nfmt };
-            } catch (error) {
-              return { ok: false, fid, error };
+        let fetchedCount = 0;
+        while (frontier.length > 0 && fetchedCount < MAX_NESTED_FETCH) {
+          const batch = frontier.slice(0, MAX_NESTED_FETCH - fetchedCount);
+          fetchedCount += batch.length;
+          const fetchedNested = await Promise.all(
+            batch.map(async ({ fid, parentId, depth }) => {
+              try {
+                const ndata = await fwdBot.raw('get_forward_msg', { id: fid });
+                const nfmt = formatForwardResponse(ndata, { maxMessages: 30, maxCharsPerMessage: 120 });
+                return { ok: true, fid, parentId, depth, nfmt };
+              } catch (error) {
+                return { ok: false, fid, parentId, depth, error };
+              }
+            }),
+          );
+          const nextFrontier = [];
+          for (const item of fetchedNested) {
+            if (item.ok) {
+              const { fid, parentId, depth, nfmt } = item;
+              for (const nm of nfmt.messages || []) {
+                for (const nfid of nm.nestedForwardIds || []) {
+                  remember(nfid);
+                  if (depth < MAX_NESTED_DEPTH && !visitedNested.has(nfid) && (fetchedCount + nextFrontier.length) < MAX_NESTED_FETCH) {
+                    visitedNested.add(nfid);
+                    nextFrontier.push({ fid: nfid, parentId: fid, depth: depth + 1 });
+                  }
+                }
+              }
+              registerForwardedAvNodes(fid, nfmt.messages || []);
+              rememberForwardMediaAcrossScopes(nfmt.messages || []);
+              nestedPreviews.push({ id: fid, parentId, depth, ...nfmt });
+            } else {
+              ctx.log(`嵌套转发预览失败 ${key} ${item.fid}:`, item.error?.message ?? item.error);
+              nestedPreviews.push({ id: item.fid, parentId: item.parentId, depth: item.depth, error: '嵌套转发读取失败' });
             }
-          }),
-        );
-        for (const item of fetchedNested) {
-          if (item.ok) {
-            const { fid, nfmt } = item;
-            for (const nm of nfmt.messages || []) {
-              for (const nfid of nm.nestedForwardIds || []) remember(nfid);
-            }
-            registerForwardedAvNodes(fid, nfmt.messages || []);
-            rememberForwardMediaAcrossScopes(nfmt.messages || []);
-            nestedPreviews.push({ id: fid, ...nfmt });
-          } else {
-            ctx.log(`嵌套转发预览失败 ${key} ${item.fid}:`, item.error?.message ?? item.error);
-            nestedPreviews.push({ id: item.fid, error: '嵌套转发读取失败' });
           }
+          frontier = nextFrontier;
         }
         // 把本层出现的媒体登记为「本会话确实见过」，供 forward-media 取图/取视频。
         rememberForwardMediaAcrossScopes(formatted.messages || []);
