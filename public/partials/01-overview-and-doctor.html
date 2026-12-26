@@ -231,7 +231,19 @@
                 <span class="ov-stat-chip">事件循环 P95 <strong id="ovStabLoop">—</strong></span>
                 <span class="ov-stat-chip">SQLite 健康 / WAL <strong id="ovStabSqlite">未自检</strong></span>
                 <span class="ov-stat-chip">沉默判官拦截 <strong id="ovStabSilence">—</strong></span>
+                <span class="ov-stat-chip">插件诊断 / 限流 <strong id="ovStabPlugins">—</strong></span>
                 <span class="ov-stat-chip">运行时长 <strong id="ovStabUptime">—</strong></span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <label class="meta u-m-0" style="display:inline-flex;align-items:center;gap:4px">
+                  <span>OpenAI 轻量模型</span>
+                  <input type="text" id="ovQuickModelOpenai" placeholder="如 gpt-4.1-mini（留空关）" style="width:165px;padding:3px 7px;font-size:12px" />
+                </label>
+                <label class="meta u-m-0" style="display:inline-flex;align-items:center;gap:4px">
+                  <span>Gemini 轻量模型</span>
+                  <input type="text" id="ovQuickModelGemini" placeholder="如 gemini-2.5-flash-lite" style="width:165px;padding:3px 7px;font-size:12px" />
+                </label>
+                <button type="button" class="small" id="btnOvSaveQuickModels">保存轻量模型</button>
               </div>
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                 <button type="button" class="small" id="btnOvStabRefresh">刷新健康采样</button>

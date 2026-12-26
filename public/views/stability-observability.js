@@ -25,6 +25,7 @@
     const loopEl = document.getElementById('ovStabLoop');
     const sqlEl = document.getElementById('ovStabSqlite');
     const silEl = document.getElementById('ovStabSilence');
+    const plugEl = document.getElementById('ovStabPlugins');
     const upEl = document.getElementById('ovStabUptime');
     const hintEl = document.getElementById('ovStabHint');
 
@@ -58,6 +59,16 @@
         silEl.textContent = '—';
       }
     }
+    if (plugEl) {
+      const ps = diag.pluginStats;
+      if (ps && typeof ps === 'object') {
+        const activeCnt = Number(ps.activePlugins ?? ps.loadedCount ?? ps.active ?? 0);
+        const throttled = Number(ps.throttledCount ?? ps.quotaRejected ?? ps.busyCount ?? 0);
+        plugEl.textContent = `${activeCnt} 个活跃 · 限流 ${throttled}`;
+      } else {
+        plugEl.textContent = '正常';
+      }
+    }
     if (upEl) upEl.textContent = fmtUptime(diag.uptimeSec);
     if (hintEl && warns.length > 0) {
       hintEl.textContent = `⚠️ 检测到运行预警：${warns.join('，')}。可点击「复制脱敏诊断 JSON」用于排查。`;
@@ -83,12 +94,44 @@
     }
   }
 
+  async function loadQuickModels() {
+    try {
+      const fn = typeof window.api === 'function'
+        ? (u) => window.api(u)
+        : async (u) => (await fetch(u, { credentials: 'same-origin' })).json();
+      const res = await fn('/api/socialV2/config');
+      const fp = res?.config?.fastPath || {};
+      const oai = document.getElementById('ovQuickModelOpenai');
+      const gem = document.getElementById('ovQuickModelGemini');
+      if (oai && !oai.value) oai.value = String(fp.openaiQuickModel || '');
+      if (gem && !gem.value) gem.value = String(fp.geminiQuickModel || '');
+    } catch {}
+  }
+
   function bindStabilityUi() {
     const drawer = document.getElementById('ovStabilityDiagDrawer');
     if (!drawer || drawer.dataset.bound === '1') return;
     drawer.dataset.bound = '1';
     drawer.addEventListener('toggle', () => {
-      if (drawer.open && !lastDiagnostics) void fetchStabilityDiagnostics(false);
+      if (drawer.open && !lastDiagnostics) {
+        void fetchStabilityDiagnostics(false);
+        void loadQuickModels();
+      }
+    });
+    document.getElementById('btnOvSaveQuickModels')?.addEventListener('click', async () => {
+      const hintEl = document.getElementById('ovStabHint');
+      const oaiVal = String(document.getElementById('ovQuickModelOpenai')?.value || '').trim();
+      const gemVal = String(document.getElementById('ovQuickModelGemini')?.value || '').trim();
+      try {
+        const res = typeof window.api === 'function'
+          ? await window.api('/api/socialV2/config', { method: 'POST', body: JSON.stringify({ fastPath: { openaiQuickModel: oaiVal, geminiQuickModel: gemVal } }) })
+          : await (await fetch('/api/socialV2/config', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fastPath: { openaiQuickModel: oaiVal, geminiQuickModel: gemVal } }) })).json();
+        if (res?.ok && hintEl) {
+          hintEl.textContent = `✅ 已保存按轮轻量模型配置（OpenAI: ${oaiVal || '关闭'} / Gemini: ${gemVal || '关闭'}）。`;
+        }
+      } catch (err) {
+        if (hintEl) hintEl.textContent = `保存轻量模型失败：${err?.message || err}`;
+      }
     });
     document.getElementById('btnOvStabRefresh')?.addEventListener('click', () => {
       void fetchStabilityDiagnostics(false);

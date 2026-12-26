@@ -497,6 +497,13 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
           if (merged.fastPath[bk] !== undefined) merged.fastPath[bk] = merged.fastPath[bk] !== false;
         }
         merged.fastPath.simpleQuestionCompact = merged.fastPath.simpleQuestionCompact === true;
+        const quickModelRe = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/;
+        for (const qk of ['openaiQuickModel', 'geminiQuickModel']) {
+          if (merged.fastPath[qk] !== undefined) {
+            const val = String(merged.fastPath[qk] ?? '').trim();
+            merged.fastPath[qk] = (val && quickModelRe.test(val)) ? val : '';
+          }
+        }
       }
       if (body.forceSyncSessions === 'all') {
         merged.wake = { ...(isPlainObj(current.wake) ? current.wake : {}), ...(isPlainObj(merged.wake) ? merged.wake : {}) };

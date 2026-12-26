@@ -301,9 +301,13 @@ export class WhaleWeChatIdStore {
       ? cleanKey
       : `${prefix}${cleanKey}`;
     const bareWxid = cleanKey.replace(/^[gp]:/, '');
-    const cleanName = String(displayName || '').trim();
+    const cleanNameRaw = String(displayName || '').trim();
     const cleanRemark = String(remark || '').trim();
     const cleanPublicName = String(publicContactName || '').trim();
+    // #284: 通讯录同步缺少公开昵称时不得将私人备注写入公开 name 字段，防止群聊撤回/展示泄露私人备注
+    const cleanName = (cleanRemark && cleanNameRaw === cleanRemark && cleanPublicName !== cleanNameRaw)
+      ? cleanPublicName
+      : cleanNameRaw;
     const cleanCustomWxId = String(wechatId || '').trim();
     const cleanAcc = String(accountId || '').trim();
 
