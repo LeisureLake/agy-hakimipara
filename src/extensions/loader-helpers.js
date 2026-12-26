@@ -1020,7 +1020,9 @@ export async function dispatchExtensionHook({
       return formatHookReturn();
     }
     if (hookName === 'onBeforeWake' && (!selected || selected.has('quota-sense'))) {
-      await maybeSyncQuotaSense({ force: false, maxAgeMs: 90_000 });
+      // Only the optional snapshot refresh can spill over. Always execute the actual hooks.
+      await withTimeout(maybeSyncQuotaSense({ force: false, maxAgeMs: 90_000 }),
+        Math.min(120, hookTimeoutMs ?? 3000), 'quota-sense refresh').catch(() => null);
     }
     const menuCatalog = hasMatchingMenuConsumer('hooks', hookName, selected) ? getMenuCatalog() : null;
 

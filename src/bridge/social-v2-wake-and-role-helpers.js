@@ -501,6 +501,7 @@ export function createWakeAndRoleHelpers({
       const pickedTopics = selectHybridMemories(topics, {
         queryText: queryStr,
         limit: 8,
+        getDocumentKey: t => t,
         getText: (t) => `${t.text} ${t.pendingQuestion || ''}`,
         isPinned: () => false,
         getTime: (t) => Number(t.lastMentionAt) || 0,
@@ -519,6 +520,7 @@ export function createWakeAndRoleHelpers({
       const pickedThoughts = selectHybridMemories(thoughts, {
         queryText: queryStr,
         limit: 8,
+        getDocumentKey: t => t,
         getText: (t) => `${t.text} ${t.motivation || ''}`,
         isPinned: () => false,
         getTime: (t) => Number(t.createdAt || 0),
@@ -550,6 +552,7 @@ export function createWakeAndRoleHelpers({
       const pickedImps = selectHybridMemories(impItems, {
         queryText: queryStr,
         limit: 10,
+        getDocumentKey: it => it.im,
         getText: (it) => `${it.name} ${it.traits.join(' ')}`,
         isPinned: (it) => it.activeNow,
         getTime: (it) => it.updatedAt,
