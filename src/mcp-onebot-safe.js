@@ -725,6 +725,7 @@ const BOOT_COMPOSER_ACTIVE = detectDefaultComposerActive();
 const BOOT_WHALE_WECHAT_ACTIVE = Boolean(cfg?.wechat?.whaleWebhook?.enabled === true);
 
 export function resolveMcpToolRegistrationPolicy(name, {
+  qqFaceEnabled = cfg?.socialV2?.qqFace?.enabled === true && cfg?.qq?.allowNativeFace !== false,
   selfKey = SELF_KEY,
   mcpProfile = RAW_MCP_PROFILE_ENV,
   mcpHost = RAW_MCP_HOST_ENV,
@@ -781,7 +782,7 @@ export function resolveMcpToolRegistrationPolicy(name, {
     return { allowed: false, reason: 'composerPhysicalOff', profile: effectiveProfile };
   }
   if (name === 'qq_list_faces') {
-    if (cfg?.socialV2?.qqFace?.enabled !== true || cfg?.qq?.allowNativeFace === false) {
+    if (!qqFaceEnabled) {
       return { allowed: false, reason: 'qqFaceOff', profile: effectiveProfile };
     }
     if (normSelf && normSelf.startsWith('wechat:')) {
