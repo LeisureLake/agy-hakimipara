@@ -427,6 +427,11 @@ export function createWikiDlqAndRelationMethods({
         const sc = row.scope || payload.scope || '';
         const fw = filterEventsWithAntiFeedbackFirewall(payload.events || []);
         const out = await llmConsolidate({ scope: sc, events: fw.events });
+        // A profile deletion may remove the task or redact its source events
+        // while the model is running. Do not commit a stale model response.
+        const currentJob = db.prepareCached(`SELECT payload_json, status FROM memory_dlq WHERE id = ?`).get(Number(id));
+        if (!currentJob || currentJob.status === 'discarded') return { ok: true, id: Number(id), discarded: true, factsAdded: 0 };
+        if (currentJob.payload_json !== row.payload_json) return { ok: false, id: Number(id), error: 'dlq_source_changed_retry' };
         const privM = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(sc);
         const isPriv = Boolean(privM);
         const ownerUid = privM ? privM[1] : '';

@@ -1,3 +1,4 @@
+import { memoryTextDigest } from './memory/erasure-guards.js';
 import { createPersonalityGrowth } from './memory/personality-growth.js';
 import { createRecallExplainerMethod } from './memory/recall-explainer.js';
 import { blocksHabitCandidate, createSleepConsolidationMethods, HABIT_CORRECTION_CUE, shortHabitEnding } from './memory/sleep-consolidation.js';
@@ -1183,6 +1184,13 @@ export function createSqliteMemoryEngine({
         };
       }
     }
+    if (['member_llm', 'member_rule', 'sleep_llm'].includes(source) || cleanKind === 'llm_sleep') {
+      const holders = compatScopes.map(() => '?').join(',');
+      const digest = memoryTextDigest(clean);
+      const erased = db.prepareCached(`SELECT 1 FROM memory_fact_erasure WHERE scope IN (${holders}) AND owner_uid=? AND visibility=? AND digest=? LIMIT 1`).get(...compatScopes, cleanOwner, vis, digest);
+      const archived = db.prepareCached(`SELECT content FROM memory_facts WHERE scope IN (${holders}) AND owner_uid=? AND visibility=? AND archived=1 AND superseded_by=0`).all(...compatScopes, cleanOwner, vis);
+      if (erased || archived.some(r => memoryTextDigest(r.content) === digest)) return { ok: false, reason: 'explicitly_removed_fact' };
+    }
     const res = stmtInsertFact.run(
       sc, cleanKind, cleanCat, cleanKey, cleanDate, cleanOwner, vis, noInj, firstEraFlag,
       clean, cleanHooks, cleanQuote, imp, cleanIntrinsic, cleanValence, nowMs, nowMs,
@@ -1472,12 +1480,22 @@ export function createSqliteMemoryEngine({
     if (closed) return false;
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return false;
-    const cur = db.prepareCached(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
-    const res = stmtDeleteFact.run(numId);
-    try { db.prepareCached(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(numId); } catch {}
-    try { db.prepareCached(`DELETE FROM memory_conflicts WHERE left_fact_id = ? OR right_fact_id = ?`).run(numId, numId); } catch {}
-    if (res.changes > 0 && cur) writeAudit('delete', 'fact', cur.scope, String(numId), cur.content.slice(0, 80));
-    return res.changes > 0;
+    const cur = db.prepareCached(`SELECT scope, owner_uid, visibility, content FROM memory_facts WHERE id=?`).get(numId);
+    if (!cur) return false;
+    db.exec('SAVEPOINT erase_fact');
+    try {
+      const digest = memoryTextDigest(cur.content);
+      if (digest) db.prepareCached(`INSERT OR IGNORE INTO memory_fact_erasure(scope,owner_uid,visibility,digest) VALUES(?,?,?,?)`).run(cur.scope, cur.owner_uid, cur.visibility, digest);
+      const res = stmtDeleteFact.run(numId);
+      db.prepareCached(`DELETE FROM memory_embeddings WHERE fact_id=?`).run(numId);
+      db.prepareCached(`DELETE FROM memory_conflicts WHERE left_fact_id=? OR right_fact_id=?`).run(numId,numId);
+      if (res.changes > 0) writeAudit('delete', 'fact', cur.scope, String(numId), '已永久删除事实');
+      db.exec('RELEASE erase_fact');
+      return res.changes > 0;
+    } catch (err) {
+      db.exec('ROLLBACK TO erase_fact; RELEASE erase_fact');
+      throw err;
+    }
   }
   function upsertFactEmbedding({ factId, model = '', vector = [], expectedContent = undefined, nowMs = Date.now() } = {}) {
     if (closed) return false;

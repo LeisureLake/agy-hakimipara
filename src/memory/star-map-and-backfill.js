@@ -408,6 +408,11 @@ export function runBackfillFromSocialV2(ctx, conversations) {
       (db.prepareCached ? db.prepareCached.bind(db) : db.prepare.bind(db))(`UPDATE raw_events SET group_id = 'private' WHERE group_id = '' AND scope LIKE 'private:%'`).run();
     } catch {}
 
+    // Deletion barriers are persisted separately from raw/profile counts. In
+    // particular, a database made empty by deletion is not a fresh install.
+    const barriers = db.prepareCached(`SELECT group_id, user_id, deleted_at FROM profile_deletion_barriers`).all();
+    const deletedAt = new Map(barriers.map(r => [`${r.group_id}:${r.user_id}`, Number(r.deleted_at) || 0]));
+    const wasDeleted = (gid, uid) => deletedAt.has(`${gid}:${uid}`);
     const entries = conversations instanceof Map
       ? [...conversations.entries()]
       : Object.entries(conversations || {});
@@ -424,6 +429,7 @@ export function runBackfillFromSocialV2(ctx, conversations) {
         const uid = privM[1];
         if (!uid) continue;
         const privGid = /^wechat:/i.test(scope) ? 'wechat:private' : 'private';
+        if (wasDeleted(privGid, uid)) continue;
         const exists = (db.prepareCached ? db.prepareCached.bind(db) : db.prepare.bind(db))(`SELECT 1 FROM member_profiles WHERE group_id = ? AND user_id = ? LIMIT 1`).get(privGid, uid);
         if (exists) continue;
         const hasRaw = Boolean((db.prepareCached ? db.prepareCached.bind(db) : db.prepare.bind(db))(`SELECT 1 FROM raw_events WHERE scope = ? LIMIT 1`).get(scope));
@@ -490,6 +496,7 @@ export function runBackfillFromSocialV2(ctx, conversations) {
         const gm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(scope);
         const pm = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(scope);
         const groupId = gm ? (isWcScope ? `wechat:${gm[1]}` : gm[1]) : (pm ? (isWcScope ? 'wechat:private' : 'private') : '');
+        if (pm && wasDeleted(groupId, pm[1])) continue;
         const nameToUid = new Map();
 
         const msgs = Array.isArray(st.recentMessages) ? st.recentMessages : [];
@@ -499,6 +506,7 @@ export function runBackfillFromSocialV2(ctx, conversations) {
           const rawUid = m.userId != null ? String(m.userId) : (m.senderId != null ? String(m.senderId) : '');
           const digitsUid = rawUid.replace(/\D/g, '');
           if (sender && digitsUid) nameToUid.set(sender, digitsUid);
+          if (groupId && wasDeleted(groupId, digitsUid || `name:${sender}`)) continue;
           const txt = String(m.plain || m.text || '').trim();
           if (!txt) continue;
           recordEvent({
@@ -519,6 +527,8 @@ export function runBackfillFromSocialV2(ctx, conversations) {
             const targetName = String(targetKey || '').trim();
             if (!targetName || !imp || typeof imp !== 'object') continue;
             const resolvedUid = nameToUid.get(targetName) || targetName;
+            const numericUid = String(resolvedUid).replace(/\D/g, '');
+            if (wasDeleted(groupId, numericUid || `name:${targetName}`)) continue;
             const summary = Array.isArray(imp.traits)
               ? imp.traits.filter(Boolean).join('；')
               : String(imp.summary || imp.note || '').trim();

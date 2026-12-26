@@ -932,3 +932,138 @@ test('Issues #296, #294, #284, #289: Wiki 跨群隔离、级联删档、手账�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Issue #296: 级联删除仅清理目标成员，保留同群其他成员/平台及死信，拒绝过期回放', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { createSqliteMemoryEngine } = await import('../src/memory-sqlite.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-296-cascade-'));
+  const store = createSqliteMemoryEngine({ stateDir: dir, log() {} });
+  const db = new DatabaseSync(path.join(dir, 'memory-v2.sqlite'));
+  try {
+    const now = Date.now();
+    for (const [gid, sc, uid] of [['1001', 'group:1001', '5001'], ['1001', 'group:1001', '5002'], ['wechat:1001', 'wechat:group:1001', '5001']]) {
+      store.recordEvent({ scope: sc, groupId: gid, userId: uid, nickname: `成员${uid}`, text: `成员${uid}正在学习编程`, ts: now });
+    }
+    const a = store.addFact({ scope: 'group:1001', ownerUid: '5001', content: '喜欢种植紫色鸢尾花', importance: 4 }).id;
+    const b = store.addFact({ scope: 'group:1001', ownerUid: '5002', content: '经常在咖啡馆练习书法', importance: 4 }).id;
+    assert.ok(a && b);
+    store.upsertFactEmbedding({ factId: a, model: 'test', vector: [1, 0] });
+    store.upsertFactEmbedding({ factId: b, model: 'test', vector: [0, 1] });
+    db.prepare('INSERT INTO memory_conflicts(scope, owner_uid, left_fact_id, right_fact_id, created_at) VALUES (?, ?, ?, ?, ?)').run('group:1001', '5001', a, b, now);
+    db.prepare('INSERT INTO member_relations(scope, owner_uid, target_uid) VALUES (?, ?, ?)').run('group:1001', '5001', '5002');
+    db.prepare('INSERT INTO member_relations(scope, owner_uid, target_uid) VALUES (?, ?, ?)').run('group:1001', '5002', '5003');
+    const targetDlq = store.enqueueDlq({ taskType: 'member_consolidate_llm', scope: 'group:1001', groupId: '1001', userId: '5001' }).id;
+    const otherDlq = store.enqueueDlq({ taskType: 'member_consolidate_llm', scope: 'group:1001', groupId: '1001', userId: '5002' }).id;
+    const groupDlq = store.enqueueDlq({ scope: 'group:1001', payload: { scope: 'group:1001', events: [{ userId: '5001', text: '喜欢种植紫色鸢尾花' }, { userId: '5002', text: '经常在咖啡馆练习书法' }] } }).id;
+    let resolveModel;
+    let started = false;
+    const replay = store.replayDlqItem(groupDlq, { llmConsolidate: () => { started = true; return new Promise(resolve => { resolveModel = resolve; }); } });
+    assert.equal(started, true);
+    assert.equal(store.deleteProfile({ groupId: '1001', userId: '5001', cascade: true }), true);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memory_embeddings WHERE fact_id = ?').get(a).n, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memory_embeddings WHERE fact_id = ?').get(b).n, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memory_conflicts').get().n, 0);
+    assert.deepEqual(db.prepare('SELECT owner_uid FROM member_relations').all().map(r => r.owner_uid), ['5002']);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM raw_events WHERE scope=? AND user_id=?').get('group:1001', '5001').n, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM raw_events WHERE scope=? AND user_id=?').get('wechat:group:1001', '5001').n, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM raw_events WHERE scope=? AND user_id=?').get('group:1001', '5002').n, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memory_dlq WHERE id=?').get(targetDlq).n, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memory_dlq WHERE id=?').get(otherDlq).n, 1);
+    const remaining = JSON.parse(db.prepare('SELECT payload_json FROM memory_dlq WHERE id=?').get(groupDlq).payload_json);
+    assert.deepEqual(remaining.events.map(e => e.userId), ['5002']);
+    resolveModel({ facts: [{ ownerUid: '5001', content: '喜欢种植紫色鸢尾花' }] });
+    assert.equal((await replay).error, 'dlq_source_changed_retry');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memory_facts WHERE scope=? AND owner_uid=?').get('group:1001', '5001').n, 0);
+  } finally { db.close(); store.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Issue #296: 清空的私聊重启后不会被旧 social-v2 回填复活，新消息仍允许建档', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { createSqliteMemoryEngine } = await import('../src/memory-sqlite.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-296-erase-'));
+  const open = () => createSqliteMemoryEngine({ stateDir: dir, log() {} });
+  let store = open();
+  let db;
+  try {
+    const old = Date.now() - 1000;
+    store.recordEvent({ scope: 'private:12345', userId: '12345', nickname: '旧昵称', text: '旧的私聊消息', ts: old });
+    assert.equal(store.deleteProfile({ groupId: 'private', userId: '12345', cascade: true }), true);
+    store.close();
+    store = open();
+    db = new DatabaseSync(path.join(dir, 'memory-v2.sqlite'));
+    const conversations = new Map([['private:12345', { recentMessages: [{ userId: '12345', sender: '旧昵称', text: '旧的私聊消息', time: old }], activeTopics: ['旧的话题'] }]]);
+    store.backfillFromSocialV2(conversations);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM raw_events WHERE scope=?').get('private:12345').n, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM member_profiles WHERE group_id=? AND user_id=?').get('private', '12345').n, 0);
+    store.recordEvent({ scope: 'private:12345', userId: '12345', nickname: '新昵称', text: '新收到的真实消息', ts: Date.now() });
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM raw_events WHERE scope=?').get('private:12345').n, 1);
+    assert.equal(db.prepare('SELECT nickname FROM member_profiles WHERE group_id=? AND user_id=?').get('private', '12345').nickname, '新昵称');
+  } finally { db?.close(); store.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Issue #296: 高频私聊增量分页、失败不推进、重启继续、微信隔离及同平台摘要同步', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { createSqliteMemoryEngine } = await import('../src/memory-sqlite.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-296-pages-'));
+  const open = () => createSqliteMemoryEngine({ stateDir: dir, log() {} });
+  let store = open(), db;
+  try {
+    const now = Date.now() - 10000;
+    store.upsertProfile({ groupId: '1001', userId: '55501', nickname: 'QQ好友' });
+    store.upsertProfile({ groupId: 'wechat:1001', userId: '55501', nickname: '微信同号' });
+    store.recordEvent({ scope: 'wechat:private:55501', userId: '55501', text: '微信同号的独立内容', ts: now });
+    const seen = [];
+    for (let i = 0; i < 65; i++) {
+      store.recordEvent({ scope: i % 2 ? 'private:55501' : 'qq:private:55501', userId: '55501', nickname: 'QQ好友', text: `历史私聊第${i}条独立消息`, ts: now + i });
+      store.recordEvent({ scope: 'qq:private:55501', userId: '99999', isSelf: true, text: '知道啦，期待下次聊聊', ts: now + i });
+    }
+    const consolidate = fn => store.consolidateMemberAsync({ groupId: 'private', userId: '55501', llmConsolidate: fn, requireLlmEvents: true });
+    const capture = async args => {
+      assert.ok(args.dialogueEvents.length <= 50);
+      assert.ok(!args.dialogueEvents.some(e => e.scope?.startsWith('wechat:')));
+      seen.push(args.messages.map(m => m.text));
+      return { summary: `逐批摘要 ${seen.length}`, relation: '常聊天好友', facts: [], tags: [], aliases: [], jokes: [], relations: [] };
+    };
+    const first = await consolidate(capture);
+    assert.equal(first.mode, 'llm'); assert.equal(first.processedPrivateEvents, 25); assert.equal(first.pendingPrivateEvents, 40);
+    assert.ok(seen[0][0].includes('第0条'));
+    assert.ok(store.listStaleProfilesForConsolidation().some(p => p.groupId === 'private' && p.userId === '55501'));
+    const failed = await consolidate(async args => { assert.ok(args.messages[0].text.includes('第25条')); throw new Error('offline'); });
+    assert.equal(failed.pendingPrivateEvents, 40);
+    store.close(); store = open();
+    assert.equal((await consolidate(capture)).pendingPrivateEvents, 15);
+    assert.ok(seen[1][0].includes('第25条'));
+    assert.equal((await consolidate(capture)).pendingPrivateEvents, 0);
+    assert.ok(seen[2][0].includes('第50条'));
+    assert.equal(new Set(seen.flat()).size, 65);
+    assert.equal((await consolidate(() => { throw Error('无新事件不得调用模型'); })).insufficientEvents, true);
+    db = new DatabaseSync(path.join(dir, 'memory-v2.sqlite'));
+    assert.equal(db.prepare('SELECT dm_summary FROM member_profiles WHERE group_id=? AND user_id=?').get('1001', '55501').dm_summary, '逐批摘要 3');
+    assert.notEqual(db.prepare('SELECT dm_summary FROM member_profiles WHERE group_id=? AND user_id=?').get('wechat:1001', '55501').dm_summary, '逐批摘要 3');
+  } finally { db?.close(); store.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Issue #296: 归档/删除事实、彻底删除共同梗与标签不能被相同自动整理恢复；手动恢复仍允许', async () => {
+  const { createSqliteMemoryEngine } = await import('../src/memory-sqlite.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-296-forget-'));
+  const open = () => createSqliteMemoryEngine({ stateDir: dir, log() {} });
+  let store = open();
+  try {
+    store.upsertProfile({ groupId: 'private', userId: '55502', nickname: '测试好友', tags: ['羽毛球'], jokes: ['绝世羽毛球选手'], archivedJokes: ['天台打球梗'] });
+    store.upsertProfile({ groupId: 'private', userId: '55502', tags: [], jokes: [], archivedJokes: [] });
+    const a = store.addFact({ scope: 'private:55502', content: '最近喜欢在公园打羽毛球', ownerUid: '55502' }).id;
+    const b = store.addFact({ scope: 'private:55502', content: '每天晚上练习弹奏钢琴', ownerUid: '55502' }).id;
+    assert.equal(store.archiveFact(a), true); assert.equal(store.deleteFact(b), true);
+    store.close(); store = open();
+    assert.equal(store.addFact({ scope: 'qq:private:55502', content: '最近喜欢在公园打羽毛球。', ownerUid: '55502', source: 'member_llm' }).reason, 'explicitly_removed_fact');
+    assert.equal(store.addFact({ scope: 'qq:private:55502', content: '每天晚上练习弹奏钢琴。', ownerUid: '55502', source: 'sleep_llm' }).reason, 'explicitly_removed_fact');
+    assert.equal(store.addFact({ scope: 'private:55502', content: '每天晚上练习弹奏钢琴', ownerUid: '55502' }).ok, true, '手工新增仍然允许');
+    assert.equal(store.addFact({ scope: 'wechat:private:55502', content: '每天晚上练习弹奏钢琴', ownerUid: '55502', source: 'sleep_llm' }).ok, true, '隔离的微信同号不受QQ删除记录影响');
+    store.recordEvent({ scope: 'private:55502', userId: '55502', text: '最近在公园打羽毛球，绝世羽毛球选手，开玩笑说天台打球梗' });
+    const r = await store.consolidateMemberAsync({ groupId: 'private', userId: '55502', llmConsolidate: async () => ({ summary: '朋友喜欢体育运动', tags: ['羽毛球'], jokes: ['绝世羽毛球选手。', '天台打球梗'], facts: [] }) });
+    assert.ok(!r.tags.includes('羽毛球')); assert.deepEqual(r.jokes, []);
+    store.upsertProfile({ groupId: 'private', userId: '55502', tags: ['羽毛球'], jokes: ['绝世羽毛球选手'] });
+    const p = store.listProfiles({ groupId: 'private' }).find(p => p.userId === '55502');
+    assert.ok(p.tags.includes('羽毛球')); assert.ok(p.jokes.includes('绝世羽毛球选手'));
+  } finally { store.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

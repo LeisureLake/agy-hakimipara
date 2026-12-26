@@ -89,6 +89,25 @@ export function initSqliteMemorySchema(db, log = () => {}) {
     );
     CREATE INDEX IF NOT EXISTS idx_profiles_group_aff ON member_profiles(group_id, affinity DESC, last_seen_at DESC);
     CREATE INDEX IF NOT EXISTS idx_profiles_user_group ON member_profiles(user_id, group_id);
+    CREATE TABLE IF NOT EXISTS memory_fact_erasure (
+      scope TEXT NOT NULL, owner_uid TEXT NOT NULL, visibility TEXT NOT NULL, digest TEXT NOT NULL,
+      PRIMARY KEY(scope, owner_uid, visibility, digest)
+    );
+    CREATE TABLE IF NOT EXISTS profile_text_erasure (
+      group_id TEXT NOT NULL, user_id TEXT NOT NULL, kind TEXT NOT NULL, digest TEXT NOT NULL,
+      PRIMARY KEY(group_id, user_id, kind, digest)
+    );
+    CREATE TABLE IF NOT EXISTS member_consolidation_watermarks (
+      group_id TEXT NOT NULL, user_id TEXT NOT NULL, profile_gen TEXT NOT NULL,
+      last_event_id INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(group_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS profile_deletion_barriers (
+      group_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      deleted_at INTEGER NOT NULL,
+      PRIMARY KEY(group_id, user_id)
+    );
 
     CREATE TABLE IF NOT EXISTS sleep_runs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

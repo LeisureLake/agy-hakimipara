@@ -1,3 +1,4 @@
+import { noteProfileTextEdit } from './erasure-guards.js';
 /**
  * 猫的记忆 — 群友立体画像与多维好感度关系引擎子模块 (src/memory/affection-and-profiles.js)
  *
@@ -255,6 +256,13 @@ export function createAffectionAndProfileMethods({
         `).run(...syncParams, nowMs, uid, privGid);
       }
     }
+    if (tags !== null) noteProfileTextEdit(db, gid, uid, 'tag', safeParseJsonArray(cur?.tags_json, 8), JSON.parse(tagsJson));
+    if (jokes !== null || archivedJokes !== null) {
+      const oldLive = safeParseJsonArray(cur?.jokes_json, 12), oldArchived = safeParseJsonArray(cur?.archived_jokes_json, 30);
+      noteProfileTextEdit(db, gid, uid, 'joke', [...oldLive, ...oldArchived], [
+        ...(jokes !== null ? JSON.parse(jokesJson) : oldLive), ...(archivedJokes !== null ? JSON.parse(archivedJokesJson) : oldArchived),
+      ]);
+    }
     writeAudit('update', 'profile', formatProfileScope(gid, uid), uid, `更新画像 ${cleanName || uid}`, nowMs);
     return true;
   }
@@ -278,26 +286,47 @@ export function createAffectionAndProfileMethods({
     try {
       const res = db.prepareCached(`DELETE FROM member_profiles WHERE group_id = ? AND user_id = ?`).run(gid, uid);
       deleted = Number(res.changes) > 0;
+      db.prepareCached(`DELETE FROM member_consolidation_watermarks WHERE group_id = ? AND user_id = ?`).run(gid, uid);
       db.prepareCached(`DELETE FROM memory_wiki WHERE wiki_key = ?`).run(`member:${gid}:${uid}`);
       if (cascade) {
-        const factIds = db.prepareCached(`
-          SELECT id FROM memory_facts
-          WHERE owner_uid = ? AND scope IN (${scopeHolders})
-        `).all(uid, ...compatScopes).map((r) => r.id);
-        if (factIds.length) {
-          const fHolders = factIds.map(() => '?').join(', ');
-          try { db.prepareCached(`DELETE FROM memory_embeddings WHERE fact_id IN (${fHolders})`).run(...factIds); } catch {}
-          try { db.prepareCached(`DELETE FROM memory_conflicts WHERE existing_fact_id IN (${fHolders}) OR candidate_fact_id IN (${fHolders})`).run(...factIds, ...factIds); } catch {}
-          db.prepareCached(`DELETE FROM memory_facts WHERE id IN (${fHolders})`).run(...factIds);
+        // Use the same target predicate for every dependent row. Never remove
+        // other members' work from a shared group scope, or silently ignore SQL errors.
+        const privateScope = isPrivateProfileGroupId(gid);
+        const factWhere = privateScope ? `scope IN (${scopeHolders})` : `owner_uid = ? AND scope IN (${scopeHolders})`;
+        const factArgs = privateScope ? compatScopes : [uid, ...compatScopes];
+        const targetFacts = `SELECT id FROM memory_facts WHERE ${factWhere}`;
+        db.prepareCached(`DELETE FROM memory_embeddings WHERE fact_id IN (${targetFacts})`).run(...factArgs);
+        db.prepareCached(`DELETE FROM memory_conflicts WHERE left_fact_id IN (${targetFacts}) OR right_fact_id IN (${targetFacts})`)
+          .run(...factArgs, ...factArgs);
+        db.prepareCached(`DELETE FROM memory_facts WHERE ${factWhere}`).run(...factArgs);
+        db.prepareCached(`DELETE FROM member_relations WHERE scope IN (${scopeHolders}) AND (owner_uid = ? OR target_uid = ?)`).run(...compatScopes, uid, uid);
+        db.prepareCached(`DELETE FROM member_affection_logs WHERE group_id = ? AND user_id = ?`).run(gid, uid);
+        db.prepareCached(`DELETE FROM cat_promises WHERE owner_uid = ? AND scope IN (${scopeHolders})`).run(uid, ...compatScopes);
+        db.prepareCached(`DELETE FROM cat_special_days WHERE owner_uid = ? AND scope IN (${scopeHolders})`).run(uid, ...compatScopes);
+        if (privateScope) {
+          db.prepareCached(`DELETE FROM memory_wiki WHERE scope IN (${scopeHolders})`).run(...compatScopes);
+          db.prepareCached(`DELETE FROM memory_dlq WHERE scope IN (${scopeHolders})`).run(...compatScopes);
+          db.prepareCached(`DELETE FROM raw_events WHERE scope IN (${scopeHolders})`).run(...compatScopes);
+        } else {
+          db.prepareCached(`DELETE FROM memory_dlq WHERE scope IN (${scopeHolders}) AND user_id = ?`).run(...compatScopes, uid);
+          db.prepareCached(`DELETE FROM raw_events WHERE scope IN (${scopeHolders}) AND user_id = ? AND is_self = 0`).run(...compatScopes, uid);
+          // Group-wide sleep jobs retain other participants' evidence. Strip
+          // this member's messages from the stored replay payload instead.
+          const groupJobs = db.prepareCached(`SELECT id, payload_json FROM memory_dlq WHERE scope IN (${scopeHolders}) AND task_type = 'sleep_scope_llm'`).all(...compatScopes);
+          for (const job of groupJobs) {
+            const payload = JSON.parse(job.payload_json || '{}');
+            if (!Array.isArray(payload.events)) continue;
+            const cleaned = payload.events.filter(e => String(e?.userId ?? e?.user_id ?? '') !== uid);
+            if (cleaned.length !== payload.events.length) {
+              payload.events = cleaned;
+              db.prepareCached(`UPDATE memory_dlq SET payload_json = ?, updated_at = ? WHERE id = ?`).run(JSON.stringify(payload), nowMs, job.id);
+            }
+          }
         }
-        try { db.prepareCached(`DELETE FROM member_relations WHERE group_id = ? AND (from_uid = ? OR to_uid = ?)`).run(gid, uid, uid); } catch {}
-        try { db.prepareCached(`DELETE FROM member_affection_logs WHERE group_id = ? AND user_id = ?`).run(gid, uid); } catch {}
-        try { db.prepareCached(`DELETE FROM cat_promises WHERE owner_uid = ? AND scope IN (${scopeHolders})`).run(uid, ...compatScopes); } catch {}
-        try { db.prepareCached(`DELETE FROM cat_special_days WHERE owner_uid = ? AND scope IN (${scopeHolders})`).run(uid, ...compatScopes); } catch {}
-        try { db.prepareCached(`DELETE FROM memory_dlq WHERE scope IN (${scopeHolders})`).run(...compatScopes); } catch {}
-        if (isPrivateProfileGroupId(gid)) {
-          try { db.prepareCached(`DELETE FROM raw_events WHERE scope IN (${scopeHolders})`).run(...compatScopes); } catch {}
-        }
+        // Prevent old imported social-v2 snapshots from recreating erased rows.
+        // The barrier does not block new, genuinely received messages.
+        db.prepareCached(`INSERT INTO profile_deletion_barriers(group_id, user_id, deleted_at) VALUES (?, ?, ?)
+          ON CONFLICT(group_id, user_id) DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at)`).run(gid, uid, nowMs);
       }
       writeAudit('delete', 'profile', scopeKey, uid, `${cascade ? '级联清除' : '删除'}画像 ${uid}`, nowMs);
       db.exec('COMMIT');
