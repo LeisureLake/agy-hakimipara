@@ -858,6 +858,12 @@ export function createSqliteMemoryEngine({
           applyRoleBondTagsForSession(sc, cleanText, { userId: peerUidForSelf, nowMs: now });
         }
         recordSelfFactsFromReply(cleanText, { scope: 'global', nowMs: now });
+        if (hasPromiseCompletionCue(cleanText)) {
+          const botOpenList = listPromises({ scope: sc, ownerUid: peerUidForSelf, status: 'open', limit: 15 });
+          for (const pid of matchCompletedPromises(cleanText, botOpenList, { includeBot: true })) {
+            completePromise(pid, { nowMs: now });
+          }
+        }
         const botPromises = extractPromisesFromText(cleanText, { isSelf: true, nowMs: now });
         for (const bp of botPromises) {
           addPromise({ scope: sc, ownerUid: peerUidForSelf, actor: 'bot', content: bp.content, sourceQuote: bp.sourceQuote, dueAt: bp.dueAt, nowMs: now });

@@ -912,10 +912,10 @@ test('Issues #296, #294, #284, #289: Wiki 跨群隔离、级联删档、手账�
     const remFacts = (store.getOverview({ scope: 'group:1001' }).facts || []).filter((f) => String(f.ownerUid || '') === '5001');
     assert.equal(remFacts.length, 0, '级联删档必须同时清理该作用域记忆事实');
 
-    // 3) matchCompletedPromises 允许核销 actor=bot 的承诺
+    // 3) matchCompletedPromises 在 isSelf(includeBot: true) 时允许核销 actor=bot 的承诺，普通人类发言默认不误核销 bot 承诺
     const matched = matchCompletedPromises('昨天答应你的脚本已经写完了', [
       { id: 77, actor: 'bot', content: '帮你写脚本' },
-    ]);
+    ], { includeBot: true });
     assert.deepEqual(matched, [77]);
 
     // 4) 源码静态校验：#294 ncm-together 移除多余 403 拦截、#284 parity-helpers 不把 remark 写入 displayName、#289 冬装失败保持可重试、#296 极速通道提取手账

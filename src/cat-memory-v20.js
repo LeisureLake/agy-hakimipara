@@ -304,14 +304,14 @@ export function hasPromiseCompletionCue(text = '') {
  */
 const PROMISE_GENERIC_TOKEN_RE = /^(?:明天|明早|明晚|今晚|后天|周末|这周末|本周末|下周|提醒|答应|保证|打算|准备|记得|一定|准时|小时|分钟|晚上|早上|上午|中午|下午|夜里|点半|跟你说|跟你|你说|告诉你|告诉|给你看|给你|找你|结果|一声|一下|已经)$/;
 
-export function matchCompletedPromises(text = '', openPromises = []) {
+export function matchCompletedPromises(text = '', openPromises = [], { includeBot = false } = {}) {
   const s = String(text ?? '').trim();
   if (!s || !Array.isArray(openPromises) || !openPromises.length) return [];
   if (!hasPromiseCompletionCue(s) || /[?？]|(?:还没|没有|没能|没做|未能|尚未|没搞|没完成|如果|假如|等我|了吗|了没|了么)/.test(s)) return [];
   const msgTokens = new Set(tokenizeMultilingual(s).filter((t) => t.length >= 2 && !PROMISE_GENERIC_TOKEN_RE.test(t)));
   const matchedIds = [];
   for (const p of openPromises) {
-    if (!p || !p.id || !p.content) continue;
+    if (!p || !p.id || !p.content || (!includeBot && p.actor === 'bot')) continue;
     const pTokens = tokenizeMultilingual(p.content).filter((t) => t.length >= 2 && !PROMISE_GENERIC_TOKEN_RE.test(t));
     if (!pTokens.length) continue;
     let hits = 0;
