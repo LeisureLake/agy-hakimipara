@@ -1,6 +1,7 @@
 import {
   loadStore,
   sanitizeCustomItem,
+  sanitizeProxyMonitorConfig,
   sanitizeWatchdogConfig,
   shouldTriggerBootAutoStart,
   updateStore,
@@ -8,6 +9,7 @@ import {
 import { probeEnvironment, probeWechatBridgeStatus, runLaunchItems } from './launcher.mjs';
 import { renderLauncherPanelHtml } from './panel.mjs';
 import { createWatchdog } from './watchdog.mjs';
+import { createProxyMonitor } from './proxy-monitor.mjs';
 
 const watchdog = createWatchdog({
   logFn: (msg) => {
@@ -15,12 +17,21 @@ const watchdog = createWatchdog({
   },
 });
 
-// ── 随 AGY 哈基米控制台启动自动并行拉起 & 启动掉线自愈看门狗 ──
+const proxyMonitor = createProxyMonitor({
+  logFn: (msg) => {
+    try { console.error(msg); } catch {}
+  },
+});
+
+// ── 随 AGY 哈基米控制台启动自动并行拉起 & 启动掉线自愈看门狗 / 梯子断连监控 ──
 // 仅在真实控制台插件沙箱 (QQ_CAT_PLUGIN_SANDBOX=1) 内触发，避免静态审计或单测误启动本机程序
 if (process.env.QQ_CAT_PLUGIN_SANDBOX === '1') {
   try {
     globalThis.__hakimiAutostartWatchdogStop?.();
-    globalThis.__hakimiAutostartWatchdogStop = () => watchdog.stop();
+    globalThis.__hakimiAutostartWatchdogStop = () => {
+      watchdog.stop();
+      proxyMonitor.stop();
+    };
   } catch {}
   try {
     const bootStore = loadStore();
@@ -35,13 +46,16 @@ if (process.env.QQ_CAT_PLUGIN_SANDBOX === '1') {
   try {
     watchdog.start();
   } catch {}
+  try {
+    proxyMonitor.start();
+  } catch {}
 }
 
 export default {
   id: 'hakimi-autostart-launcher',
   name: '伴随自启 · 全家桶极速启动器',
-  version: '1.1.1',
-  description: '随 AGY 哈基米控制台启动自动并行拉起 SnowLuma、QQ（支持自动登录）、新版微信（Weixin 4.x）及任意自定义程序/脚本/网页，内置掉线自愈看门狗、可视化管理面板与毫秒级状态探针。',
+  version: '1.2.1',
+  description: '随 AGY 哈基米控制台启动自动并行拉起 SnowLuma、QQ（支持自动登录）、新版微信（Weixin 4.x）及任意自定义程序/脚本/网页，内置掉线自愈看门狗、梯子（代理）断连直连 OneBot 报警监控、可视化管理面板与毫秒级状态探针。',
   module: 'ops',
   capsuleId: 'hakimi-autostart-launcher',
   capsuleLabel: '全家桶自启',
@@ -73,7 +87,7 @@ export default {
       label: '允许主人通过聊天指令触发',
       type: 'boolean',
       default: true,
-      description: '允许主人在聊天中发送 /自启状态、/一键启动 或 /巡检自愈 快捷操控。',
+      description: '允许主人在聊天中发送 /自启状态、/一键启动、/巡检自愈、/梯子状态、/测梯子 快捷操控。',
     },
     {
       key: 'watchdogEnabled',
@@ -90,6 +104,22 @@ export default {
       min: 15,
       max: 600,
       description: '健康状态下仅做纯 Node 端口探测（0 PowerShell 开销），默认每 45 秒一次。',
+    },
+    {
+      key: 'proxyMonitorEnabled',
+      label: '启用梯子（代理）断连监控',
+      type: 'boolean',
+      default: false,
+      description: '定期检测 Google generate_204（跟随系统代理/TUN），连续失败后绕过代理直连本地 OneBot 用小号通知大号，断开 Google 仍可独立报警。',
+    },
+    {
+      key: 'proxyMonitorIntervalSec',
+      label: '梯子检测间隔 (秒)',
+      type: 'number',
+      default: 60,
+      min: 15,
+      max: 600,
+      description: '默认每 60 秒检测一次，连续失败 3 次判定为断开。',
     },
   ],
 
@@ -109,9 +139,16 @@ export default {
         if (Object.keys(wdPatch).length > 0) {
           st.watchdog = sanitizeWatchdogConfig({ ...st.watchdog, ...wdPatch });
         }
+        const pmPatch = {};
+        if (typeof config.proxyMonitorEnabled === 'boolean') pmPatch.enabled = config.proxyMonitorEnabled;
+        if (Number.isFinite(Number(config.proxyMonitorIntervalSec))) pmPatch.intervalSec = Number(config.proxyMonitorIntervalSec);
+        if (Object.keys(pmPatch).length > 0) {
+          st.proxyMonitor = sanitizeProxyMonitorConfig({ ...st.proxyMonitor, ...pmPatch });
+        }
         return st;
       });
       watchdog.refreshSchedule();
+      proxyMonitor.refreshSchedule();
     },
   },
 
@@ -126,12 +163,14 @@ export default {
         probeWechatBridgeStatus(),
       ]);
       const wd = watchdog.getStatus();
+      const pm = proxyMonitor.getStatus();
       const lines = [
         `🚀 全家桶自启状态（随控制台自启: ${st.autoStartOnBoot ? '开' : '关'}）`,
         `- SnowLuma: ${pr.builtins.snowluma.webuiListening ? `在线 (${st.builtins.snowluma.webuiPort || 5099})` : '离线'}`,
         `- QQ: ${pr.builtins.qq.state}`,
         `- 微信: ${pr.builtins.wechat.state} | Whale桥接: ${wcBridge.consoleReachable ? (wcBridge.online ? '在线' : '离线') : '不可达'}`,
         `- 看门狗: ${wd.enabled ? (wd.circuitOpen ? '已熔断' : `守护中(${wd.config.intervalSec}s)`) : '已关闭'} | 互通知: ${wd.config.crossNotifyEnabled ? '开' : '关'}`,
+        `- 梯子监控: ${pm.enabled ? (pm.isDown ? '已断开' : `监控中(${pm.config.intervalSec}s)`) : '已关闭'} | ${pm.lastSummary}`,
         `- 摘要: ${wd.lastSummary}`,
         `- 自定义项: ${(st.customItems || []).filter((x) => x.enabled).length} 个已启用`,
       ];
@@ -150,6 +189,28 @@ export default {
       }
       const res = await watchdog.tick({ manual: true, immediate: true });
       return { handled: true, reply: `🛡️ ${res.status?.lastSummary || (res.healthy ? '全链路正常' : '巡检完成')}` };
+    },
+    '/梯子状态': async ({ isOwner, config }) => {
+      if (config?.allowChatCommand === false || !isOwner) {
+        return { handled: false };
+      }
+      const pm = proxyMonitor.getStatus();
+      const lastCk = pm.lastCheckAt ? new Date(pm.lastCheckAt).toTimeString().slice(0, 8) : '尚未检测';
+      return {
+        handled: true,
+        reply: [
+          `🌐 梯子监控: ${pm.enabled ? (pm.isDown ? '已断开' : '监控中') : '已关闭'}（每 ${pm.config.intervalSec}s，连续 ${pm.config.failThreshold} 次报警）`,
+          `- 最近检测: ${lastCk} | 连续失败: ${pm.consecutiveFailures} | 已报警: ${pm.alertSent ? '是' : '否'}`,
+          `- 摘要: ${pm.lastSummary}`,
+        ].join('\n'),
+      };
+    },
+    '/测梯子': async ({ isOwner, config }) => {
+      if (config?.allowChatCommand === false || !isOwner) {
+        return { handled: false };
+      }
+      const res = await proxyMonitor.checkNow({ manual: true });
+      return { handled: true, reply: `🌐 ${res.status?.lastSummary || '检测完成'}` };
     },
   },
 
@@ -200,6 +261,19 @@ export default {
             return wd.enabled ? `${wd.config.intervalSec}s 巡检 · ${wd.lastSummary}` : '已关闭';
           })(),
         },
+        {
+          id: 'proxyMonitor',
+          label: '梯子（代理）断连监控',
+          status: (() => {
+            const pm = proxyMonitor.getStatus();
+            if (!pm.enabled) return 'warn';
+            return pm.isDown ? 'missing' : 'ok';
+          })(),
+          detail: (() => {
+            const pm = proxyMonitor.getStatus();
+            return pm.enabled ? `${pm.config.intervalSec}s 检测 · ${pm.lastSummary}` : '已关闭';
+          })(),
+        },
       ],
     };
   },
@@ -221,7 +295,52 @@ export default {
       run: async () => {
         const store = loadStore();
         const probe = await probeEnvironment(store);
-        return { ok: true, store, probe, watchdog: watchdog.getStatus() };
+        return { ok: true, store, probe, watchdog: watchdog.getStatus(), proxyMonitor: proxyMonitor.getStatus() };
+      },
+    },
+
+    updateProxyMonitorConfig: {
+      label: '更新梯子（代理）断连监控配置',
+      hidden: true,
+      run: async ({ payload }) => {
+        const store = updateStore((st) => {
+          st.proxyMonitor = sanitizeProxyMonitorConfig({ ...st.proxyMonitor, ...(payload || {}) });
+          return st;
+        });
+        proxyMonitor.refreshSchedule();
+        return { ok: true, store, proxyMonitor: proxyMonitor.getStatus() };
+      },
+    },
+
+    checkProxyNow: {
+      label: '🌐 立即检测梯子（Google）连通性',
+      description: '跟随当前系统代理/TUN 检测一次 Google generate_204',
+      timeoutMs: 35_000,
+      run: async () => {
+        const res = await proxyMonitor.checkNow({ manual: true });
+        const store = loadStore();
+        return { ...res, store, proxyMonitor: res.status };
+      },
+    },
+
+    testProxyAlert: {
+      label: '🔔 测试梯子断开报警（直连 OneBot）',
+      description: '绕过系统代理直接调用本地 OneBot HTTP 接口用小号向大号发测试消息',
+      timeoutMs: 15_000,
+      run: async () => {
+        const res = await proxyMonitor.sendTestAlert();
+        const store = loadStore();
+        return { ...res, store, proxyMonitor: res.status };
+      },
+    },
+
+    resetProxyState: {
+      label: '重置梯子监控状态与计数',
+      hidden: true,
+      run: async () => {
+        const status = proxyMonitor.resetState();
+        const store = loadStore();
+        return { ok: true, store, proxyMonitor: status };
       },
     },
 

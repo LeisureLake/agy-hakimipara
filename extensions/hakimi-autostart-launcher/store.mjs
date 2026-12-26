@@ -105,6 +105,47 @@ export function sanitizeWatchdogConfig(raw = {}) {
   };
 }
 
+export function createDefaultProxyMonitorConfig() {
+  return {
+    enabled: false,
+    intervalSec: 60,
+    failThreshold: 3,
+    timeoutSec: 5,
+    checkUrl: 'https://www.google.com/generate_204',
+    targetQQ: '',
+    notifyDesktop: true,
+    downMessage: '⚠️ 梯子已断开，无法连接 Google 服务，请及时处理',
+    upMessage: '✅ 梯子已恢复',
+  };
+}
+
+export function sanitizeProxyMonitorConfig(raw = {}) {
+  const def = createDefaultProxyMonitorConfig();
+  const src = isPlainObject(raw) ? raw : {};
+  const clampInt = (v, min, max, fallback) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  };
+  const qqRaw = src.targetQQ !== undefined ? String(src.targetQQ ?? '').trim() : def.targetQQ;
+  const targetQQ = /^[1-9]\d{4,12}$/.test(qqRaw) ? qqRaw : '';
+  const urlRaw = src.checkUrl !== undefined ? String(src.checkUrl ?? '').trim() : def.checkUrl;
+  const checkUrl = /^https?:\/\/[^\s]+$/i.test(urlRaw) ? urlRaw.slice(0, 300) : def.checkUrl;
+  const downRaw = src.downMessage !== undefined ? String(src.downMessage ?? '').trim() : def.downMessage;
+  const upRaw = src.upMessage !== undefined ? String(src.upMessage ?? '').trim() : def.upMessage;
+  return {
+    enabled: src.enabled !== undefined ? Boolean(src.enabled) : def.enabled,
+    intervalSec: clampInt(src.intervalSec, 15, 600, def.intervalSec),
+    failThreshold: clampInt(src.failThreshold, 1, 10, def.failThreshold),
+    timeoutSec: clampInt(src.timeoutSec, 2, 30, def.timeoutSec),
+    checkUrl,
+    targetQQ,
+    notifyDesktop: src.notifyDesktop !== undefined ? Boolean(src.notifyDesktop) : def.notifyDesktop,
+    downMessage: (downRaw || def.downMessage).slice(0, 300),
+    upMessage: (upRaw || def.upMessage).slice(0, 300),
+  };
+}
+
 export function createDefaultStoreData() {
   const detected = detectDefaultPaths();
   return {
@@ -113,6 +154,7 @@ export function createDefaultStoreData() {
     bootDelayMs: 1200,
     bootCooldownSec: 60,
     watchdog: createDefaultWatchdogConfig(),
+    proxyMonitor: createDefaultProxyMonitorConfig(),
     builtins: {
       snowluma: {
         enabled: true,
@@ -203,6 +245,7 @@ export function loadStore() {
     const parsed = JSON.parse(raw);
     const merged = mergeDeep(defaults, parsed);
     merged.watchdog = sanitizeWatchdogConfig(parsed?.watchdog);
+    merged.proxyMonitor = sanitizeProxyMonitorConfig(parsed?.proxyMonitor);
     merged.customItems = Array.isArray(parsed?.customItems)
       ? parsed.customItems.slice(0, 50).map((item, idx) => sanitizeCustomItem(item, `custom-${idx + 1}`))
       : [];
