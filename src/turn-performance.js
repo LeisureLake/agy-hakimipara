@@ -34,6 +34,7 @@ const intervals = {
   backendSelectMs: ['selectAt', 'selectedAt'],
   dispatchPrepMs: ['selectedAt', 'sentAt'],
   submitAckMs: ['sentAt', 'confirmedAt'],
+  inboundToTextMs: ['receivedAt', 'textAt'],
   requestToTextMs: ['sentAt', 'textAt'],
   confirmedToTextMs: ['confirmedAt', 'textAt'],
   textToReadyMs: ['textAt', 'readyAt'],
@@ -67,7 +68,9 @@ function categories(t) {
   };
 }
 
-const intervalEntries = Object.entries(intervals);
+// Flatten once; iterating nested pairs on every clock refresh creates
+// short-lived iterators under sustained traffic.
+const intervalEntries = Object.entries(intervals).map(([name,[start,end]]) => ({name,start,end}));
 const directDurations = ['recallMs', 'imageMs', 'retryWaitMs', 'observedLeadMs', 'archiveMs'];
 
 // Only compare disjoint parts of the path to the first receipt. Neither
@@ -193,7 +196,8 @@ export function createPerformanceWindow(limit, percentileOfSorted) {
       row.qqFirstReply = qqFirstReplySample(t, status);
       row.durations.length = 0;
       row.counts.length = 0;
-      for (const [name, [start, end]] of intervalEntries) {
+      for (let i = 0; i < intervalEntries.length; i++) {
+        const { name, start, end } = intervalEntries[i];
         if (name === 'sessionQueueMs' && t.continuationAt) continue;
         if (Number.isFinite(t[start]) && Number.isFinite(t[end]) && t[start] > 0 && t[end] >= t[start]) {
           row.durations.push([name, t[end] - t[start]]);

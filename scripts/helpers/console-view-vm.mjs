@@ -20,7 +20,7 @@ const VIEW_BUNDLES = Object.freeze({
   onboarding: ['onboarding.js', 'onboarding-presets-and-doctor.js', 'onboarding-wechat.js'],
   router: ['overview-dashboard.js', 'navigation-motion.js', 'router.js', 'console-search.js'],
   'liquid-glass': ['liquid-glass-optics.js', 'liquid-glass.js', 'liquid-glass-enhancers.js'],
-  market: ['market.js', 'market-publish.js'],
+  market: ['market-diagnostics.js', 'market-install.js', 'market.js', 'market-publish.js'],
 });
 
 export function readConsoleViewSource(viewName, { includeCompanions = true } = {}) {

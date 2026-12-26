@@ -225,7 +225,13 @@ export function createLexicalRecall({
         minEvidenceC: effMinC,
       }).filter((x) => archivedSupPool.has(x.item.id));
       if (supRanked.length > 0) {
-        const stmtById = db.prepareCached('SELECT * FROM memory_facts WHERE id = ?');
+        // Every hop is a new read. Corrupt or stale links must not cross the
+        // same scope/visibility boundary used to select the original fact.
+        const stmtById = prepareRecallStmt(`
+          SELECT f.* FROM memory_facts f WHERE f.id = ?
+          AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
+          AND ${visClause} AND ${noInjectClauseF}
+        `);
         const isRowDmCheck = (r) => (r.visibility || 'public') === 'dm'
           || /^desktop:pet$/i.test(String(r.scope || ''))
           || /^private:/i.test(String(r.scope || ''))
@@ -239,10 +245,10 @@ export function createLexicalRecall({
             const nextId = Number(cur.superseded_by);
             if (visited.has(nextId)) break;
             visited.add(nextId);
-            cur = stmtById.get(nextId);
+            cur = stmtById.get(nextId, ...scopes, ...crossOwnerArgs);
             hops += 1;
           }
-          if (!cur || Number(cur.archived) !== 0) continue;
+          if (!cur || Number(cur.archived) !== 0 || Number(cur.superseded_by) > 0) continue;
           if (!allowDm && isRowDmCheck(cur)) continue;
           if (cur.kind === 'habit' && cur.category === '候选习惯') continue;
           if (!includeNoInject && Number(cur.no_inject) === 1) continue;

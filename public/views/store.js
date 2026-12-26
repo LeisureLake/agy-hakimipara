@@ -37,7 +37,10 @@
       listeners.set(key, subs);
     }
     subs.add(fn);
-    return () => { subs.delete(fn); };
+    return () => {
+      subs.delete(fn);
+      if (!subs.size && listeners.get(key) === subs) listeners.delete(key);
+    };
   }
 
   function markDirty(scope, dirty = true) {

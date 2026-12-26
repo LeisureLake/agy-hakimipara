@@ -729,12 +729,17 @@ export function createSendChainAndPromptQueue(deps) {
       || Boolean(api?.isExternalBackendActive?.());
   }
 
-  function prewarmWakeInputs(key, reason, st, ticket) {
-    const liveReady = typeof getDshReady === 'function' ? getDshReady() : true;
-    if (!liveReady || cfg.socialV2?.fastPath?.enabled === false || cfg.socialV2?.fastPath?.debouncePrewarm === false) return;
+  function prewarmWakeTransport() {
+    if (typeof getDshReady === 'function' && !getDshReady()) return;
     if (isActiveExternalBackend()) {
       try { api?.prewarmExternalConnection?.(); } catch {}
     }
+  }
+
+  function prewarmWakeInputs(key, reason, st, ticket) {
+    const liveReady = typeof getDshReady === 'function' ? getDshReady() : true;
+    if (!liveReady || cfg.socialV2?.fastPath?.enabled === false || cfg.socialV2?.fastPath?.debouncePrewarm === false) return;
+    prewarmWakeTransport();
     const defaultBudget = typeof MAX_CLIENT_LS_PROMPT_CHARS === 'number' ? MAX_CLIENT_LS_PROMPT_CHARS : 28000;
     const limit = Math.min(defaultBudget, Math.max(8000, Number(cfg.agy?.maxPromptChars) || defaultBudget));
     const snapshotLimit = (isAgyBackend || isActiveExternalBackend()) ? limit - 2400 : Infinity;
@@ -1601,7 +1606,7 @@ export function createSendChainAndPromptQueue(deps) {
     appendMemoryV2,
     getSelfNickCandidates,
     deliverPromptNow,
-    prewarmWakeInputs,
+    prewarmWakeTransport, prewarmWakeInputs,
     deliverPrompt,
     processPromptQueue,
     scheduleSocialReply,

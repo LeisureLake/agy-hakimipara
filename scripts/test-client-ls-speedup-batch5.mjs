@@ -278,6 +278,7 @@ function buildEndToEndPromptPipeline({ key = 'qq:group:952700', hooks = null, pr
     armPendingWakeLease: () => {},
     disarmPendingWakeLease: () => {},
     clearAllPendingWakeLeases: () => {},
+    prewarmWakeTransport: () => queueRuntime.prewarmWakeTransport(),
     prewarmWakeInputs: (...args) => queueRuntime.prewarmWakeInputs(...args),
     deliverPrompt: (...args) => queueRuntime.deliverPromptNow(...args),
     ensureWakeableV2: () => {},
@@ -1772,4 +1773,26 @@ test('owner delivery passes through the real wake scheduler and prompt queue wit
   turn.ack(0, '来了', '42');
   turn.seal({ kind: 'reply', throughSeq: 5, messages: ['来了'] }, null, 1, frame);
   assert.deepEqual(seen, [['来了']]);
+});
+
+test('拦截钩子存在时合并期只预热连接和额度，不提前读取记忆或发出提示', async () => {
+  let connections = 0, quota = 0;
+  const env = buildEndToEndPromptPipeline({ hooks: {
+    hasHook: name => name === 'onBeforeWake',
+    prewarmWakeQuota: () => { quota++; },
+    runHook: async () => ({skip:true}),
+  }});
+  env.queueRuntime.prewarmWakeTransport = () => { connections++; };
+  env.cfg.socialV2.fastPath.debouncePrewarm = true;
+  env.pushIncoming(1, '群友', '还记得我吗？');
+  try {
+    env.scheduler.armPendingWakeTimerV2(env.key, env.st, 500, 'atMention');
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(connections, 1);
+    assert.equal(quota, 1);
+    assert.equal(env.budgets.recall.length, 0);
+    assert.equal(env.budgets.images.length, 0);
+  } finally {
+    clearTimeout(env.st.pendingWakeTimer);
+  }
 });

@@ -1254,6 +1254,7 @@ export function createExtensionManager({
     runCommand,
     observeIncomingMessage,
     runHook,
+    prewarmWakeQuota: () => maybeSyncQuotaSense({ force: false, maxAgeMs: 90_000 }),
     canRunTick(id) {
       const rec = registry.get(id);
       return !!(rec && !rec.loadFailed && !disabledIds.has(id) && rec.hooks?.onTick);

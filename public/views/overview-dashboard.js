@@ -188,6 +188,17 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
     setChip('ovReplyTrend', trend
       ? '首条确认 · 前 20 条 → 最近 20 条 · P50 ' + compare('p50') + ' · P95 ' + compare('p95')
       : '累计 40 条有完整时间记录的成功回复后显示耗时趋势。');
+    const segments = [];
+    for (const [axis, key, label] of [
+      ['chat','private','私聊'], ['chat','group','群聊'], ['content','text','文字'],
+      ['content','image','图片'], ['conversation','first','新会话'], ['conversation','continued','续聊'],
+    ]) {
+      const sample = perf?.groups?.[axis]?.[key]?.stages?.inboundToTextMs;
+      if (sample?.n) segments.push(label + ' ' + sample.p50 + ' / ' + sample.p95 + '（' + sample.n + ' 条）');
+    }
+    setChip('ovFirstText', segments.length
+      ? '收到消息至模型首段文字 P50 / P95（ms） · ' + segments.join(' · ')
+      : '等待记录模型首段文字时间。');
     setChip('ovChainCounts', [
       ['回合', perf?.n], ['失败', c.failed], ['缺回执', c.missingReceipt], ['静默', c.silent],
       ['预热复用', c.prewarmReused], ['查询向量命中', c.embedCacheHit], ['合并请求', c.embedJoined],
@@ -195,7 +206,7 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
       ['跳过向量', c.embedSkipped], ['召回超时', c.recallDeadline], ['图片超时', c.imageDeadline],
     ].map(([label, n]) => label + ' ' + (n || 0)).join(' · '));
     const labels = {
-      endToEndMs: '收消息至首泡确认', intakeMs: '收消息至调度', wakeWaitMs: '调度至唤醒（含重试）',
+      inboundToTextMs: '收消息至模型首段文字', endToEndMs: '收消息至首泡确认', intakeMs: '收消息至调度', wakeWaitMs: '调度至唤醒（含重试）',
       retryWaitMs: '重试等待', prepareMs: '唤醒至入队', sessionInitMs: '会话初始化',
       recallMs: '记忆召回（含预热）', imageMs: '图片准备（含预热）', inputWaitMs: '现场等待输入',
       promptBuildMs: '组装提示', enqueueMs: '提示完成至入队', sessionQueueMs: '会话排队',

@@ -583,7 +583,7 @@ export function createWakeSchedulerRuntime({
   isIdleAgyGroup,
   prewarmSessionForWake,
   ownerContext = null,
-  prewarmWakeInputs,
+  prewarmWakeTransport, prewarmWakeInputs,
   scheduleOwnerProactiveV2,
   clearOwnerAlarmTimers,
   wakeRateLimitV2,
@@ -833,13 +833,20 @@ export function createWakeSchedulerRuntime({
   }
 
   async function prepareDuringMerge(key, st, reason, timer, ticket) {
-    if (extensionManager && (!extensionManager.hasHook || await extensionManager.hasHook('onBeforeWake'))) return;
+    const gated = extensionManager && (!extensionManager.hasHook || await extensionManager.hasHook('onBeforeWake'));
     if (timer !== st.pendingWakeTimer || st !== getSocialV2State(key)
       || cfg.socialV2?.enabled === false || socialV2.paused || getCurrentMode() !== 'reserved2'
       || !isSessionAllowedInCurrentMode(key) || isGroupMutedNow(key) || isConversationBusyV2(key, st, true)
       || !st.unread?.length || wakeRateLimitV2(key, reason, st, Date.now()).waitMs) return;
     const last = latestIncomingV2(st);
     if (!last) return;
+    // No transcript, generation or recall before an interception hook. Only
+    // establish the connection and refresh the local quota snapshot.
+    if (gated) {
+      prewarmWakeTransport?.();
+      void extensionManager.prewarmWakeQuota?.();
+      return;
+    }
     if (typeof prewarmWakeInputs === 'function') prewarmWakeInputs(key, reason, st, ticket);
     try { prebuildWakePromptBundleV2(key, reason, st); } catch {}
     maybeNotifyPrivateTypingV2(key, st);

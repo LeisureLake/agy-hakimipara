@@ -843,7 +843,7 @@ async function main() {
     resetSendChain, redactKnownTokensOnly, trySendGroupForward, sendToQQ, lastSendSucceeded,
     shouldAuditKey, captureSendGuard, shouldBlockSilentReply, reportTurnFailure,
     resolveSessionPromptHintsV2, formatParticipationV2, suggestQuietMsV2, appendMemoryV2,
-    getSelfNickCandidates, prewarmWakeInputs, deliverPrompt, scheduleSocialReply, drainPromptQueue,
+    getSelfNickCandidates, prewarmWakeTransport, prewarmWakeInputs, deliverPrompt, scheduleSocialReply, drainPromptQueue,
     drainAllPromptQueues, roleForWake, currentRoleHintV2,
   } = createSendChainAndPromptQueue({
     SEND_TIMEOUT_MS, QUEUE_MAX, KNOWN_AGENT_TOKENS, EXTRA_PROTECTED_TOKENS, cfg, api,
@@ -1303,7 +1303,7 @@ async function main() {
     isIdleAgyGroup: key => isAgyBackend && dshReady && !queued.has(key) && !pending.has(key)
       && !sendChains.has(sendChainKey(key)) && !pendingSendToolCalls.get(state.sessions[key])?.size
       && api.isIdleFixedBackendSession(state.sessions[key]),
-    prewarmWakeInputs,
+    prewarmWakeTransport, prewarmWakeInputs,
     ownerContext,
     prewarmSessionForWake: (targetKey) => {
       if (!isAgyBackend || !dshReady || cfg.socialV2?.fastPath?.debouncePrewarm === false) return;

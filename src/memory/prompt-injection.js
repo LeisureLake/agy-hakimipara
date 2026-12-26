@@ -6,7 +6,7 @@
  * - recheckFacts：预热到正式发送之间的二次可见性与归档状态核验；
  * - enqueueTrace / flushTraces / listRecentRecalls：异步微批落盘最近 300 条召回追踪记录。
  */
-import { formatFactByClarity, tokenizeMultilingual } from '../bm25-search.js';
+import { computeMemoryDecayFactor, isShortTermStateFact, formatFactByClarity, tokenizeMultilingual } from '../bm25-search.js';
 import {
   formatMultiDimAffectionPrompt,
   roundAffectionScore,
@@ -106,7 +106,7 @@ export function createPromptInjectionMethods({
     return '';
   }
 
-  function recheckFacts(candidates, scope, isPrivate, owner, isWechat, interop) {
+  function recheckFacts(candidates, scope, isPrivate, owner, isWechat, interop, nowMs) {
     if (!candidates.length) return [];
     const plan = buildOwnerInteropPlan(scope, isPrivate, owner, isWechat, interop);
     const ids = candidates.filter((f) => f && !f.no_inject && !f.noInject).map((f) => f.id);
@@ -115,8 +115,12 @@ export function createPromptInjectionMethods({
       AND f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%' AND LOWER(f.scope) <> 'desktop:pet'`;
     return prepareRecallStmt(`SELECT f.* FROM json_each(?) ids JOIN memory_facts f ON f.id=ids.value
       WHERE f.archived=0 AND COALESCE(f.no_inject,0)=0 AND ${visibility}
+      AND NOT (f.kind='habit' AND f.category='候选习惯') AND COALESCE(f.superseded_by,0)=0
       AND (f.scope IN (${placeholders})${plan.crossScopeOwnerFts}) ORDER BY ids.key`)
-      .all(JSON.stringify(ids), ...plan.scopes, ...plan.crossOwnerArgs);
+      .all(JSON.stringify(ids), ...plan.scopes, ...plan.crossOwnerArgs)
+      .filter(row => computeMemoryDecayFactor(row.updated_at || row.created_at, nowMs, {
+        isTransient: isShortTermStateFact(row.content), importance: row.importance,
+      }) > 0);
   }
 
   const traces = [];
@@ -206,7 +210,7 @@ export function createPromptInjectionMethods({
     }
     // 同一轮预热和发送之间可能发生归档、改写或关闭注入。
     const rawFacts = Array.isArray(precomputedFacts)
-      ? recheckFacts(precomputedFacts, sc, isPrivate, resolvedOwnerUid, isWechatScope, ownerInterop)
+      ? recheckFacts(precomputedFacts, sc, isPrivate, resolvedOwnerUid, isWechatScope, ownerInterop, nowMs)
       : recall({
         scope: sc,
         query,

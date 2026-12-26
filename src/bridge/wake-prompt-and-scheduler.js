@@ -56,7 +56,7 @@ export function createWakePromptAndScheduler(deps) {
     ensureOwnerProactiveState, wakeReasonSeq, findV2MessageBySeq, rollbackFactCheckAutoCooldown, clearPendingFactCheckCooldown,
     isSessionAllowedInCurrentMode, armPendingWakeLease, disarmPendingWakeLease, clearAllPendingWakeLeases, deliverPrompt,
     ensureWakeableV2, resolveSelfAvatarPath = null, isIdleAgyGroup = null, prewarmSessionForWake = null,
-    prewarmWakeInputs = null, scheduleOwnerProactiveV2, clearOwnerAlarmTimers, observeIncomingSlangReactionV2 = null,
+    prewarmWakeTransport, prewarmWakeInputs = null, scheduleOwnerProactiveV2, clearOwnerAlarmTimers, observeIncomingSlangReactionV2 = null,
     lorebookManager: providedLorebookManager = null, ownerContext = null, log,
   } = deps;
 
@@ -1356,7 +1356,7 @@ export function createWakePromptAndScheduler(deps) {
     isIdleAgyGroup,
     prewarmSessionForWake,
     ownerContext,
-    prewarmWakeInputs,
+    prewarmWakeTransport, prewarmWakeInputs,
     scheduleOwnerProactiveV2,
     clearOwnerAlarmTimers,
     wakeRateLimitV2,

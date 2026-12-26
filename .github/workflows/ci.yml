@@ -39,5 +39,8 @@ jobs:
       - name: Check reply latency budgets
         run: npm run perf:gate
 
+      - name: Check steady-state memory and queue cleanup
+        run: npm run perf:soak -- 20
+
       - name: Run repository & git history privacy scan
         run: npm run privacy-scan:history

@@ -1318,6 +1318,7 @@ export function createSqliteMemoryEngine({
       db.prepareCached(`DELETE FROM memory_conflicts WHERE left_fact_id=? OR right_fact_id=?`).run(numId,numId);
       if (res.changes > 0) writeAudit('delete', 'fact', cur.scope, String(numId), '已永久删除事实');
       db.exec('RELEASE erase_fact');
+      if (res.changes > 0) vectorRecall.invalidate(numId);
       return res.changes > 0;
     } catch (err) {
       db.exec('ROLLBACK TO erase_fact; RELEASE erase_fact');

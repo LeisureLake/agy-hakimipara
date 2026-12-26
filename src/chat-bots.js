@@ -1,4 +1,4 @@
-import { channelMessage } from './channel-message.js';
+import { botConversation, channelMessage } from './channel-message.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { proxyAwareFetch } from './system-proxy.js';
 import { botDownload, botImage, telegramImage } from './bot-images.js';
@@ -275,8 +275,7 @@ export function createChatBots({ reply, predict, archive, stickers, transcribe, 
         if (!config.groups.includes(String(m.chat))) return;
         if (config.guilds.length && !config.guilds.includes(m.guild)) return;
       } else if (!config.dm || !config.users.includes(String(m.user))) return;
-      const channelId = [key, m.bot, m.group ? 'group' : 'dm', m.chat].join(':');
-      const sessionKey = 'ext:bot~' + channelId + (m.thread ? ':' + m.thread : '');
+      const { channelId, sessionKey } = botConversation(key, m);
       const bound = !m.group && config.ownerUser && config.ownerUser === String(m.user);
       const owner = bound && config.ownerQQ === String(currentOwner()) ? config.ownerQQ : '';
       if (bound && !owner) { state.error = '主人配置已变化，请重新确认绑定'; return; }
