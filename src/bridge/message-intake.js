@@ -83,3 +83,29 @@ export function watchWakeMessages(rows) {
 export function cancelRecalledMessage(row) {
   recallControllers.get(row)?.abort();
 }
+
+const EXPLICIT_CORRECTION_CANCEL_RE = /^(?:不对|等等|等一下|慢着|先别回|别回|撤回|当我没说|算了不用了|我说错了|刚才(?:那个|那句|说的)(?:不算|发错了|搞错了|说错了|作废))[，,！!。.\s]*/;
+
+export function isExplicitCorrectionCancelText(rawText = '') {
+  const s = String(rawText ?? '').trim();
+  if (!s || s.length > 48) return false;
+  return EXPLICIT_CORRECTION_CANCEL_RE.test(s);
+}
+
+/**
+ * 同发言人紧跟发来明确纠正/撤回口令时，取消该发言人仍在排队/生成中的未发旧消息回合。
+ */
+export function cancelPendingRowsByCorrection(rows = [], senderId = '', incomingText = '') {
+  const uid = String(senderId ?? '').trim();
+  if (!uid || !isExplicitCorrectionCancelText(incomingText)) return 0;
+  let cancelled = 0;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || row.isSelf || row.recalled) continue;
+    if (String(row.userId ?? '').trim() !== uid) continue;
+    if (recallControllers.has(row)) {
+      recallControllers.get(row)?.abort();
+      cancelled += 1;
+    }
+  }
+  return cancelled;
+}

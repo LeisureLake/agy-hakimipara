@@ -538,7 +538,7 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
     const baseModel = session.model || this.defaultModel;
     const boundModel = resolveExternalTurnModel(effProvider, this.externalApi, baseModel, { isQuotaFallback });
     // A one-turn override must not rotate or rebind the user's conversation.
-    const quick = effProvider === 'openai-compat' && !isQuotaFallback && !reuseTurn
+    const quick = (effProvider === 'openai-compat' || effProvider === 'gemini-api') && !isQuotaFallback && !reuseTurn
       && job.guidedWake && job.quickModel && isPrivateSessionKey(sessionKey);
     const requestedModel = quick ? job.quickModel : baseModel;
     const turnModel = quick ? resolveExternalTurnModel(effProvider, this.externalApi, requestedModel) : boundModel;

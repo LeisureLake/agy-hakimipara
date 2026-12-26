@@ -1205,7 +1205,8 @@ export function createSendChainAndPromptQueue(deps) {
         throw new Error('消息快照超过投递预算，保留未读');
       }
       dietMeta.guidedWake = guidedWake;
-      const quick = fast?.openaiQuickModel;
+      const activeBackendMode = String(cfg.agy?.backendMode || '').toLowerCase();
+      const quick = activeBackendMode === 'gemini-api' ? (fast?.geminiQuickModel || fast?.openaiQuickModel) : fast?.openaiQuickModel;
       if (guidedWake && typeof quick === 'string' && quick.trim() && !opts.silent && !episode?.explicit
         && !preCachedImages.length && ['simple_question', 'greeting'].includes(privateBudget?.tier)) {
         dietMeta.quickModel = quick.trim();
