@@ -391,7 +391,8 @@ test('5. Incremental Sleep memory_watermarks advance per slice, hold cursor on D
   const tmpDir = makeTempDir('hakimi-watermarks-');
   const mem = createSqliteMemoryEngine({ stateDir: tmpDir });
   try {
-    const baseTs = Date.now() - 3600_000;
+    // 固定北京中午时间戳，避免午夜 00:00~01:00 跑 CI 时 baseTs 跨越北京时间零点拆成两天日记
+    const baseTs = Date.parse('2026-12-20T12:00:00+08:00');
     for (let i = 1; i <= 30; i += 1) {
       mem.recordEvent({
         scope: 'group:60001',
