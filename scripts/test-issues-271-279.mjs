@@ -1000,3 +1000,45 @@ test('Issue #296: 清空的私聊重启后不会被旧 social-v2 回填复活，
     assert.equal(db.prepare('SELECT nickname FROM member_profiles WHERE group_id=? AND user_id=?').get('private', '12345').nickname, '新昵称');
   } finally { db?.close(); store.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('Issue #296: 高频私聊增量分页、失败不推进、重启继续、微信隔离及同平台摘要同步', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { createSqliteMemoryEngine } = await import('../src/memory-sqlite.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-296-pages-'));
+  const open = () => createSqliteMemoryEngine({ stateDir: dir, log() {} });
+  let store = open(), db;
+  try {
+    const now = Date.now() - 10000;
+    store.upsertProfile({ groupId: '1001', userId: '55501', nickname: 'QQ好友' });
+    store.upsertProfile({ groupId: 'wechat:1001', userId: '55501', nickname: '微信同号' });
+    store.recordEvent({ scope: 'wechat:private:55501', userId: '55501', text: '微信同号的独立内容', ts: now });
+    const seen = [];
+    for (let i = 0; i < 65; i++) {
+      store.recordEvent({ scope: i % 2 ? 'private:55501' : 'qq:private:55501', userId: '55501', nickname: 'QQ好友', text: `历史私聊第${i}条独立消息`, ts: now + i });
+      store.recordEvent({ scope: 'qq:private:55501', userId: '99999', isSelf: true, text: '知道啦，期待下次聊聊', ts: now + i });
+    }
+    const consolidate = fn => store.consolidateMemberAsync({ groupId: 'private', userId: '55501', llmConsolidate: fn, requireLlmEvents: true });
+    const capture = async args => {
+      assert.ok(args.dialogueEvents.length <= 50);
+      assert.ok(!args.dialogueEvents.some(e => e.scope?.startsWith('wechat:')));
+      seen.push(args.messages.map(m => m.text));
+      return { summary: `逐批摘要 ${seen.length}`, relation: '常聊天好友', facts: [], tags: [], aliases: [], jokes: [], relations: [] };
+    };
+    const first = await consolidate(capture);
+    assert.equal(first.mode, 'llm'); assert.equal(first.processedPrivateEvents, 25); assert.equal(first.pendingPrivateEvents, 40);
+    assert.ok(seen[0][0].includes('第0条'));
+    assert.ok(store.listStaleProfilesForConsolidation().some(p => p.groupId === 'private' && p.userId === '55501'));
+    const failed = await consolidate(async args => { assert.ok(args.messages[0].text.includes('第25条')); throw new Error('offline'); });
+    assert.equal(failed.pendingPrivateEvents, 40);
+    store.close(); store = open();
+    assert.equal((await consolidate(capture)).pendingPrivateEvents, 15);
+    assert.ok(seen[1][0].includes('第25条'));
+    assert.equal((await consolidate(capture)).pendingPrivateEvents, 0);
+    assert.ok(seen[2][0].includes('第50条'));
+    assert.equal(new Set(seen.flat()).size, 65);
+    assert.equal((await consolidate(() => { throw Error('无新事件不得调用模型'); })).insufficientEvents, true);
+    db = new DatabaseSync(path.join(dir, 'memory-v2.sqlite'));
+    assert.equal(db.prepare('SELECT dm_summary FROM member_profiles WHERE group_id=? AND user_id=?').get('1001', '55501').dm_summary, '逐批摘要 3');
+    assert.notEqual(db.prepare('SELECT dm_summary FROM member_profiles WHERE group_id=? AND user_id=?').get('wechat:1001', '55501').dm_summary, '逐批摘要 3');
+  } finally { db?.close(); store.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

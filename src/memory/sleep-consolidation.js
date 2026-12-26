@@ -1122,12 +1122,36 @@ export function createSleepConsolidationMethods({
     return selectProfileForConsolidation(gid, uid) || null;
   }
 
+  // Chronological pages stay within the model's 50-own / 75-dialogue limits.
+  function privateCursor(gid, uid, generation) {
+    return Number(db.prepareCached(`SELECT last_event_id FROM member_consolidation_watermarks
+      WHERE group_id=? AND user_id=? AND profile_gen=?`).get(gid, uid, generation)?.last_event_id) || 0;
+  }
+  function privatePendingCount(gid, uid, cursor) {
+    const scopes = expandQqCompatibleScopes(formatProfileScope(gid, uid));
+    return Number(db.prepareCached(`SELECT COUNT(*) AS c FROM raw_events
+      WHERE scope IN (${scopes.map(() => '?').join(',')}) AND user_id=? AND is_self=0 AND id>?`).get(...scopes, uid, cursor)?.c) || 0;
+  }
+  function collectPrivatePage(gid, uid, generation) {
+    const cursor = privateCursor(gid, uid, generation);
+    const scopes = expandQqCompatibleScopes(formatProfileScope(gid, uid));
+    const holders = scopes.map(() => '?').join(',');
+    const first = db.prepareCached(`SELECT id FROM raw_events WHERE scope IN (${holders})
+      AND user_id=? AND is_self=0 AND id>? ORDER BY id LIMIT 1`).get(...scopes, uid, cursor);
+    if (!first) return null;
+    const dialogueEvents = db.prepareCached(`SELECT id, scope, group_id AS groupId, user_id AS userId, nickname, text,
+      is_self AS isSelf, created_at AS createdAt FROM raw_events WHERE scope IN (${holders}) AND id>=?
+      ORDER BY id LIMIT 50`).all(...scopes, first.id).map(r => ({ ...r, isSelf: Boolean(r.isSelf) }));
+    return { cursor, end: dialogueEvents.at(-1).id, bundle: { ownEvents: dialogueEvents.filter(e => !e.isSelf && e.userId === uid),
+      mentionEvents: dialogueEvents.filter(e => e.userId !== uid), dialogueEvents, peerDirectory: [] } };
+  }
+
   function listStaleProfilesForConsolidation({ minMsgCount = 5 } = {}) {
     if (isClosed()) return [];
     const minMsgs = Math.max(0, Number(minMsgCount) || 0);
     const rows = db.prepareCached(`
       SELECT group_id, user_id, summary, summary_source, dm_summary, dm_summary_source,
-             msg_count, last_seen_at, consolidated_at
+             msg_count, last_seen_at, consolidated_at, profile_gen
       FROM member_profiles
       WHERE msg_count >= ?
         AND (
@@ -1146,7 +1170,8 @@ export function createSleepConsolidationMethods({
       const lastSeenAt = Number(r.last_seen_at) || 0;
       const consolidatedAt = Number(r.consolidated_at) || 0;
       const isPriority = !sum || autoSummaryRe.test(sum);
-      if (isPriority || src !== 'llm' || (lastSeenAt > 0 && lastSeenAt > consolidatedAt)) {
+      const pending = isPriv && privatePendingCount(r.group_id, r.user_id, privateCursor(r.group_id, r.user_id, r.profile_gen || ''));
+      if (pending || isPriority || src !== 'llm' || (lastSeenAt > 0 && lastSeenAt > consolidatedAt)) {
         out.push({
           groupId: r.group_id,
           userId: r.user_id,
@@ -1172,6 +1197,7 @@ export function createSleepConsolidationMethods({
     allowBootstrapPrivate = false,
     requireAbsentBeforeBootstrap = false,
     expectedProfileGen = '',
+    pageBundle = null,
   } = {}) {
     if (isClosed()) return { ok: false, tagsAdded: 0 };
     const gid = normalizeProfileGroupId(groupId);
@@ -1212,7 +1238,7 @@ export function createSleepConsolidationMethods({
       };
     }
 
-    const ctxBundle = collectMemberContextBundle({
+    const ctxBundle = pageBundle || collectMemberContextBundle({
       groupId: gid,
       userId: uid,
       nickname: cur.nickname || '',
@@ -1511,6 +1537,11 @@ export function createSleepConsolidationMethods({
       };
     }
 
+    if (isPrivate) {
+      const platformFilter = isWechatGroupId(gid) ? "LOWER(group_id) LIKE 'wechat:%'" : "LOWER(group_id) NOT LIKE 'wechat:%'";
+      db.prepareCached(`UPDATE member_profiles SET dm_relation=?, dm_relation_source=?, dm_summary=?, dm_summary_source=?
+        WHERE user_id=? AND group_id<>? AND (${platformFilter})`).run(finalRelation, nextRelationSource, finalSummary, nextSummarySource, uid, gid);
+    }
     const mode = isLlmMode ? 'llm' : 'rule';
     writeAudit(
       'consolidate',
@@ -1595,8 +1626,11 @@ export function createSleepConsolidationMethods({
     let llmFallbackReason = '';
     let dlqId = 0;
     let insufficientEvents = false;
+    let page = null;
     if (typeof llmConsolidate === 'function') {
-      const ctxBundle = collectMemberContextBundle({
+      page = isPrivate ? collectPrivatePage(gid, uid, commitProfileGen) : null;
+      if (isPrivate && !page && requireLlmEvents) return { ok: true, mode: 'skipped', noEvents: true, insufficientEvents: true, tagsAdded: 0, factsAdded: 0, addedFacts: [] };
+      const ctxBundle = page?.bundle || collectMemberContextBundle({
         groupId: gid,
         userId: uid,
         nickname: cur.nickname || '',
@@ -1724,6 +1758,7 @@ export function createSleepConsolidationMethods({
       };
     }
     // 已有行在提交阶段严禁再次补建且校验 profile_gen；缺行请求在提交前亦要求仍为缺行，防止并发新建被旧上下文覆盖
+    if (page && !isSyntheticBootstrap && privateCursor(gid, uid, commitProfileGen) !== page.cursor) return { ok: false, reason: 'page_already_processed', error: '本批私聊历史已由其他整理请求处理，请重试', factsAdded: 0, tagsAdded: 0 };
     const res = consolidateMember({
       groupId: gid,
       userId: uid,
@@ -1733,7 +1768,19 @@ export function createSleepConsolidationMethods({
       allowBootstrapPrivate: isSyntheticBootstrap && allowBootstrapPrivate,
       requireAbsentBeforeBootstrap: isSyntheticBootstrap,
       expectedProfileGen: commitProfileGen,
+      pageBundle: page?.bundle || null,
     });
+    // Failed, filtered, hollow and stale results never consume history.
+    if (page && res?.ok && res.mode === 'llm' && !llmFallbackReason && !insufficientEvents) {
+      const curAfter = selectProfileForConsolidation(gid, uid);
+      if (curAfter) {
+        db.prepareCached(`INSERT INTO member_consolidation_watermarks(group_id,user_id,profile_gen,last_event_id) VALUES(?,?,?,?)
+          ON CONFLICT(group_id,user_id) DO UPDATE SET profile_gen=excluded.profile_gen,last_event_id=excluded.last_event_id`)
+          .run(gid, uid, String(curAfter.profile_gen || ''), page.end);
+        res.processedPrivateEvents = page.bundle.ownEvents.length;
+        res.pendingPrivateEvents = privatePendingCount(gid, uid, page.end);
+      }
+    } else if (page && res?.ok) res.pendingPrivateEvents = privatePendingCount(gid, uid, page.cursor);
     if (insufficientEvents && res && typeof res === 'object') {
       res.insufficientEvents = true;
     }

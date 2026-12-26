@@ -278,6 +278,7 @@ export function createAffectionAndProfileMethods({
     try {
       const res = db.prepareCached(`DELETE FROM member_profiles WHERE group_id = ? AND user_id = ?`).run(gid, uid);
       deleted = Number(res.changes) > 0;
+      db.prepareCached(`DELETE FROM member_consolidation_watermarks WHERE group_id = ? AND user_id = ?`).run(gid, uid);
       db.prepareCached(`DELETE FROM memory_wiki WHERE wiki_key = ?`).run(`member:${gid}:${uid}`);
       if (cascade) {
         // Use the same target predicate for every dependent row. Never remove

@@ -1305,7 +1305,9 @@ export function createMemoryV2Routes(ctx) {
         embedRecentMemberFacts(targetGroupId, targetUserId, res.addedFacts);
       }
       const warning = res?.ok && restorePrivateFriend(normalizeProfileGroupId(targetGroupId), targetUserId);
-      sendJson(warning ? { ...res, warning } : res, res.ok ? 200 : 400);
+      const backlogHint = res?.ok && res.pendingPrivateEvents > 0
+        ? `本批整理${res.mode === 'llm' ? '完成' : '未完成'}，仍有 ${res.pendingPrivateEvents} 条私聊待 AI 整理，可再次点击整理继续。` : '';
+      sendJson(warning || backlogHint ? { ...res, warning: [warning, backlogHint].filter(Boolean).join('；') } : res, res.ok ? 200 : 400);
       return true;
     }
 
