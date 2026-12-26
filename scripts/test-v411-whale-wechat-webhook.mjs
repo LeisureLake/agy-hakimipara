@@ -789,3 +789,39 @@ test('5. 控制台 /api/wechat/whale/* 管理路由、配置保活脱敏、parse
     rmTempDir(tmpDir);
   }
 });
+
+test('Issue #284: recall webhook never promotes legacy private nicknames or history into group notices', async () => {
+  const dir = makeTempDir();
+  try {
+    const token = generateWhaleInboundToken();
+    const cfg = { wechat: { whaleWebhook: normalizeWhaleWebhookConfig({ enabled: true, inboundToken: token }) } };
+    const states = new Map();
+    const adapter = createWhaleWeChatAdapter({ stateDir: dir, getCfg: () => cfg, getSocialV2State: key => states.get(key) });
+    const group = adapter.idStore.upsert({ wxKey: '123@chatroom', isGroup: true }).record;
+    adapter.idStore.upsert({ wxKey: 'wxid_hidden_284', displayName: '旧私人备注', remark: '后来修改备注' });
+    const state = { recentMessages: [{ seq: 1, messageId: 'legacy1', sender: '旧私人备注', text: '旧消息' }], lastUnreadSeq: 1 };
+    states.set(group.sessionKey, state);
+    const recall = (id, extra = {}) => invokeAdapter(adapter, {
+      method: 'POST', urlPath: '/webhook/wechat', headers: { 'x-bot-token': token },
+      body: { chat_id: '123@chatroom', chat_type: 'group', sender_id: 'wxid_hidden_284', event_type: 'recall', recalled_msg_id: id, ...extra },
+    });
+    assert.equal((await recall('legacy1')).statusCode, 200);
+    assert.match(state.recentMessages.at(-1).text, /微信用户 撤回/);
+    assert.doesNotMatch(state.recentMessages.at(-1).text, /旧私人备注|后来修改备注/);
+    state.recentMessages.push({ messageId: 'safe1', senderNamePublic: true, sender: '群内昵称', text: '新消息' });
+    await recall('safe1');
+    assert.match(state.recentMessages.at(-1).text, /群内昵称 撤回/);
+    await recall('none', { senderName: '本群新昵称' });
+    assert.match(state.recentMessages.at(-1).text, /本群新昵称 撤回/);
+    await recall('another');
+    assert.match(state.recentMessages.at(-1).text, /本群新昵称 撤回/);
+    const group2 = adapter.idStore.upsert({ wxKey: '456@chatroom', isGroup: true }).record;
+    const state2 = { recentMessages: [], lastUnreadSeq: 0 };
+    states.set(group2.sessionKey, state2);
+    await recall('othergroup', { chat_id: '456@chatroom' });
+    assert.match(state2.recentMessages.at(-1).text, /微信用户 撤回/);
+    adapter.idStore.upsert({ wxKey: 'wxid_hidden_284', publicContactName: '公开同步昵称' });
+    await recall('othergroup2', { chat_id: '456@chatroom' });
+    assert.match(state2.recentMessages.at(-1).text, /公开同步昵称 撤回/);
+  } finally { rmTempDir(dir); }
+});

@@ -64,6 +64,7 @@ import {
   extractAndStageWhaleInboundRichMedia,
   extractWhaleInboundArticle,
   handleWhaleInboundRecallNotice,
+  isRawWxidLike,
   ingestWhaleInboundForward,
   mergeWhaleSyncedContactsIntoHost,
   resolveWhaleMentionsToWxids,
@@ -310,6 +311,7 @@ export function createWhaleWeChatAdapter({
         ...(Array.isArray(media) && media.length ? { media, hasMedia: true } : {}),
         ...(Array.isArray(forwardIds) && forwardIds.length ? { forwardIds, hasForward: true } : {}),
         sender: isSelf ? (cfg.wechat?.selfName || '我') : senderName,
+        ...(isGroup && !isSelf && !isRawWxidLike(senderName, idStore.getByNumericId(senderNumId)?.key) ? { senderNamePublic: true } : {}),
         userId: String(senderNumId || ''),
         text: truncateText(rawFull, 240),
         plain: truncateText(rawFull, 240),
@@ -512,9 +514,7 @@ export function createWhaleWeChatAdapter({
     ).trim() || (isGroup ? 'wx_member' : rawChatId);
 
     const rawInboundSenderName = sanitizeDisplayName(body.senderName ?? body.nickname ?? '', 48);
-    const hasReadableInboundName = Boolean(rawInboundSenderName)
-      && !/^wxid_[a-z0-9_-]{3,}$/i.test(rawInboundSenderName)
-      && !(rawInboundSenderName.toLowerCase() === rawSenderId.toLowerCase() && /^(?:wxid_|gh_|wx_member)/i.test(rawSenderId));
+    const hasReadableInboundName = !isRawWxidLike(rawInboundSenderName, rawSenderId);
     let senderName = hasReadableInboundName ? rawInboundSenderName : (sanitizeDisplayName(rawSenderId, 48) || '微信用户');
     const chatTitle = isGroup
       ? (sanitizeDisplayName(body.chat_title ?? body.chatTitle ?? rawChatId, 60) || rawChatId)
@@ -562,17 +562,16 @@ export function createWhaleWeChatAdapter({
       deferSave: true,
     });
     if (!hasReadableInboundName) {
-      // 隐私边界（#284）：微信群聊严禁读取私人通讯录备注 remark，且拦截历史旧缓存中 name === remark 的污染值；私聊才允许回退 remark
-      const recName = String(senderUpsert?.record?.name || '').trim();
-      const recRemark = String(senderUpsert?.record?.remark || '').trim();
-      const safeGroupCachedName = (recName && (!recRemark || recName !== recRemark)) ? recName : '';
-      const fallbackRaw = isGroup
-        ? safeGroupCachedName
-        : (recRemark || recName || '');
-      const cachedNick = sanitizeDisplayName(fallbackRaw, 48);
-      if (cachedNick && !/^wxid_[a-z0-9_-]{3,}$/i.test(cachedNick)) {
-        senderName = cachedNick;
-      }
+      const rec = senderUpsert.record;
+      // Legacy name and saved history may have originated in a private remark. Only use
+      // a public contact-sync nickname or this specific group's freshly observed name.
+      const observed = isGroup ? groupMembersByGroupId.get(groupUpsert.record.id)?.get(String(rec.id)) : null;
+      const candidates = isGroup
+        ? [observed?.card, observed?.nickname, rec.publicContactName]
+        : [rec.remark, rec.name];
+      const cachedNick = candidates.map(n => sanitizeDisplayName(n || '', 48))
+        .find(n => !isRawWxidLike(n, rawSenderId));
+      if (cachedNick) senderName = cachedNick;
     }
     if (groupUpsert?.dirty || senderUpsert.dirty) {
       scheduleContactsFlush();
@@ -585,7 +584,7 @@ export function createWhaleWeChatAdapter({
     const sessionKey = isGroup ? `wechat:group:${groupNumId}` : `wechat:private:${senderNumId}`;
     const inboundQuotesMsgId = String(body.quote_msg_id ?? body.quoteMsgId ?? '').trim().slice(0, 180);
 
-    if (isGroup && !/^wxid_[a-z0-9_-]{3,}$/i.test(senderName)) {
+    if (isGroup && !isRawWxidLike(senderName, rawSenderId)) {
       noteObservedGroupMember(groupNumId, senderNumId, senderName, String(body.sender_card ?? body.senderCard ?? '').trim(), rawSenderId);
     }
     if (isRecallEvent) {
