@@ -920,7 +920,7 @@ test('Issues #296, #294, #284, #289: Wiki 跨群隔离、级联删档、手账�
 
     // 4) 源码静态校验：#294 ncm-together 移除多余 403 拦截、#284 parity-helpers 不把 remark 写入 displayName、#289 冬装失败保持可重试、#296 极速通道提取手账
     const ncmRoute = fs.readFileSync(new URL('../src/routes/ncm-together.js', import.meta.url), 'utf8');
-    assert.equal(ncmRoute.includes("req.headers['x-agent-token'] !== undefined && !key"), false);
+    assert.ok(ncmRoute.includes('resolveAgentTokenIdentity'));
     const paritySrc = fs.readFileSync(new URL('../src/whale/parity-helpers.js', import.meta.url), 'utf8');
     assert.equal(paritySrc.includes('displayName: name || remark || wxid'), false);
     const petUpdSrc = fs.readFileSync(new URL('../sidecars/pet/lib/updater.mjs', import.meta.url), 'utf8');
