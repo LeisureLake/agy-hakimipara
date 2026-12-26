@@ -196,6 +196,30 @@ test('Bug 2: 发言模式场景预设双向耦合 — 拖动参数离开档位�
     });
     assert.equal(rSnapCustom.status, 200);
     assert.equal(rSnapCustom.payload?.config?.activePreset, 'custom:night_quiet', '参数与已保存自定义预设一致时应回落 custom:<id>');
+
+    // 4) 活跃群聊（wake=5%, smartChime=20%）下仅调整表情包频率并保存 wake，不得把 smartChime 联动覆盖回 5%
+    const rLively = await h.postV2Config({
+      activePreset: 'lively',
+      wake: { ...ecoCfg.socialV2.wake, recommendedProbability: 0.05 },
+      smartChime: { chimeProbability: 0.2 },
+    });
+    assert.equal(rLively.status, 200);
+    const rStickerOnly = await h.postV2Config({
+      activePreset: '',
+      wake: { ...ecoCfg.socialV2.wake, recommendedProbability: 0.05 },
+      sticker: { enabled: true, includeInPrompt: true, sendProbability: 0.75 },
+    });
+    assert.equal(rStickerOnly.status, 200);
+    assert.equal(rStickerOnly.payload?.config?.wake?.recommendedProbability, 0.05);
+    assert.equal(rStickerOnly.payload?.config?.smartChime?.chimeProbability, 0.2, '单独保存 wake 不得联动覆盖 smartChime.chimeProbability');
+
+    const rChimeOnly = await h.postV2Config({
+      activePreset: '',
+      smartChime: { chimeProbability: 0.35 },
+    });
+    assert.equal(rChimeOnly.status, 200);
+    assert.equal(rChimeOnly.payload?.config?.smartChime?.chimeProbability, 0.35);
+    assert.equal(rChimeOnly.payload?.config?.wake?.recommendedProbability, 0.05, '单独保存 smartChime 不得联动覆盖 wake.recommendedProbability');
   } finally {
     h.cleanup();
   }

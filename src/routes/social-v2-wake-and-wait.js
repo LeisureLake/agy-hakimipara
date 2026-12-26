@@ -444,11 +444,6 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       }
       if (isPlainObj(body.smartChime)) {
         merged.smartChime = normalizeSmartChimeConfig(body.smartChime, current.smartChime);
-        if (body.smartChime.chimeProbability !== undefined && !(isPlainObj(body.wake) && body.wake.recommendedProbability !== undefined)) {
-          merged.wake = { ...(isPlainObj(merged.wake) ? merged.wake : {}), recommendedProbability: merged.smartChime.chimeProbability };
-        }
-      } else if (isPlainObj(body.wake) && body.wake.recommendedProbability !== undefined) {
-        merged.smartChime = normalizeSmartChimeConfig({ chimeProbability: body.wake.recommendedProbability }, current.smartChime);
       }
       if (merged.enabled !== undefined) merged.enabled = merged.enabled === true;
       if (merged.provideRecommendations !== undefined) merged.provideRecommendations = merged.provideRecommendations === true;
