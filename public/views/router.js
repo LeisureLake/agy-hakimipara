@@ -1883,7 +1883,10 @@ window.setConsolePage = setConsolePage;
   }
 
   function sync({ immediate = false, fromDrag = false } = {}) {
-    const btn = getActiveBtn();
+    const rawBtn = getActiveBtn();
+    const collapsedGroup = rawBtn?.closest?.('.nav-module-group.is-collapsed');
+    const collapsedLabel = collapsedGroup && collapsedGroup.querySelector?.(':scope > .nav-label');
+    const btn = collapsedLabel || rawBtn;
     if (!btn) {
       if (st.ready && thumb.style.opacity !== '0') thumb.style.opacity = '0';
       return;
@@ -1891,11 +1894,25 @@ window.setConsolePage = setConsolePage;
     if (btn.offsetWidth <= 0 || btn.offsetHeight <= 0) return;
     if (thumb.style.opacity === '0') thumb.style.opacity = '';
     const pos = getNavOffset(btn);
-    st.tx = pos.x;
-    st.ty = pos.y;
-    st.tw = btn.offsetWidth;
-    st.th = btn.offsetHeight;
-    st.ty2 = pos.y + btn.offsetHeight;
+    if (collapsedLabel) {
+      // 吸附到折叠后的分组标题栏时，保持与标准 .nav-item 一致的舒展尺寸并垂直居中包裹，避免滑块变扁切字
+      const refItem = nav.querySelector?.('.nav-item:not([hidden])');
+      const targetH = Math.max(36, refItem?.offsetHeight || 38);
+      const targetW = Math.max(btn.offsetWidth + 16, refItem?.offsetWidth || (nav.clientWidth - 4));
+      const padX = refItem ? getNavOffset(refItem).x : Math.max(0, pos.x - 8);
+      const padY = Math.round((targetH - btn.offsetHeight) / 2);
+      st.tx = padX;
+      st.ty = pos.y - padY;
+      st.tw = targetW;
+      st.th = targetH;
+      st.ty2 = st.ty + targetH;
+    } else {
+      st.tx = pos.x;
+      st.ty = pos.y;
+      st.tw = btn.offsetWidth;
+      st.th = btn.offsetHeight;
+      st.ty2 = pos.y + btn.offsetHeight;
+    }
     const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion'));
     if (!st.ready || immediate || reduced) {
       st.x = st.tx; st.y = st.ty; st.y2 = st.ty2; st.w = st.tw; st.h = st.th;

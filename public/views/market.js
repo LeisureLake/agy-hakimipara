@@ -2,6 +2,7 @@
 var marketState;
 var marketTab;
 var marketFilterMod;
+var marketSort;
 var marketQuery;
 var marketSearchComposing;
 var marketLoadError;
@@ -23,6 +24,7 @@ function ensureMarketVarsInit() {
   if (marketState === undefined) marketState = null;
   if (!marketTab) marketTab = 'browse';
   if (marketFilterMod === undefined) marketFilterMod = '';
+  if (!marketSort) marketSort = 'default';
   if (marketQuery === undefined) marketQuery = '';
   if (marketSearchComposing === undefined) marketSearchComposing = false;
   if (marketLoadError === undefined) marketLoadError = '';
@@ -1012,83 +1014,192 @@ function updateSidebarMarketBadge() {
   }
 }
 
-function renderMarketCard(item, { showPublish = false } = {}) {
-  const id = esc(item.id);
-  const caps = Array.isArray(item.capabilityDetails) ? item.capabilityDetails : [];
-  const capHtml = caps.length > 0
-    ? caps.map((c) => `<span class="market-cap-chip is-${esc(c.risk || 'medium')}" title="${esc(c.description || '')}">${esc(c.label || c.id)}</span>`).join('')
-    : `<span class="market-cap-chip is-safe">${MKT_ICO.shield}无敏感权限</span>`;
-  const tagsHtml = (Array.isArray(item.tags) ? item.tags : []).slice(0, 4)
-    .map((t) => `<span class="pill">${esc(t)}</span>`).join('');
-  const capsuleLabel = String(item.capsuleLabel || item.name || '').trim();
-  const capsulePill = capsuleLabel
-    ? `<span class="pill market-capsule-pill" title="安装启用后将在对应模块侧边栏挂载该胶囊">${esc(capsuleLabel)}</span>`
-    : '';
+function formatMarketDownloads(n) {
+  const num = Math.max(0, Number(n) || 0);
+  if (num >= 10000) return `${(num / 1000).toFixed(1)}k`;
+  if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
+  return String(Math.round(num));
+}
 
-  let statusPill = '';
+function getMarketItemDownloads(it) {
+  return Math.max(0, Number(it?.downloads ?? it?.stats?.downloads) || 0);
+}
+
+function sortMarketItems(items, sortMode) {
+  const arr = [...items];
+  if (sortMode === 'downloads') {
+    return arr.sort((a, b) => (getMarketItemDownloads(b) - getMarketItemDownloads(a))
+      || ((Number(b?.likes ?? b?.stats?.likes) || 0) - (Number(a?.likes ?? a?.stats?.likes) || 0))
+      || String(a?.name || a?.id || '').localeCompare(String(b?.name || b?.id || ''), 'zh-CN'));
+  }
+  if (sortMode === 'updated') {
+    const tsOf = (x) => Date.parse(x?.updatedAt || x?.publishedAt || '') || 0;
+    return arr.sort((a, b) => (tsOf(b) - tsOf(a)) || String(a?.name || a?.id || '').localeCompare(String(b?.name || b?.id || ''), 'zh-CN'));
+  }
+  if (sortMode === 'name') {
+    return arr.sort((a, b) => String(a?.name || a?.id || '').localeCompare(String(b?.name || b?.id || ''), 'zh-CN'));
+  }
+  return arr;
+}
+
+function resolveMarketIconTone(id = '') {
+  const s = String(id || '');
+  let h = 0;
+  for (let i = 0; i < s.length; i += 1) h = ((h * 31) + s.charCodeAt(i)) >>> 0;
+  return String(h % 6);
+}
+
+function renderMarketIconInner(item, iconObj) {
+  const rawIcon = String(item?.icon || '').trim();
+  if (/^https?:\/\/|^data:image\//i.test(rawIcon)) {
+    return `<img class="market-custom-icon-img" src="${esc(rawIcon)}" alt="" loading="lazy">`;
+  }
+  return iconObj?.svg || '';
+}
+
+function renderMarketSkeletonGrid(count = 6) {
+  return `<div class="market-skeleton-grid" aria-hidden="true">${Array.from({ length: count }, () => '<div class="market-skeleton-card"><div class="market-sk-head"><div class="market-sk-ico"></div><div class="market-sk-lines"><div class="skeleton-line is-mid"></div><div class="skeleton-line is-short"></div></div></div><div class="skeleton-line is-full"></div><div class="skeleton-line is-short"></div></div>').join('')}</div>`;
+}
+
+function resolveMarketMicroTag(item) {
+  const hay = `${item?.name || ''} ${item?.description || ''} ${(item?.tags || []).join(' ')}`.toLowerCase();
+  if (/0-token|零\s*token|零消耗|纯本地/.test(hay)) return '0-Token';
+  if (item?.installed && item?.update) return `v${item.version || ''}`;
+  const dl = getMarketItemDownloads(item);
+  if (dl > 0) return `↓ ${formatMarketDownloads(dl)}`;
+  if (item?.capsuleLabel) return '含面板';
+  return '免费扩展';
+}
+
+function renderMarketEditorialCard(item, eyebrow) {
+  const id = esc(item.id);
+  const icon = resolveMarketPluginVisualIcon(item, 'puzzle');
+  const tone = resolveMarketIconTone(item.id);
+  const isHi = Boolean(marketHighlightPluginId && marketHighlightPluginId === item.id);
+  const btn = item.blocked ? `<span class="meta err">${esc(item.blocked)}</span>`
+    : (!item.installed ? `<button type="button" class="small primary market-get-pill" data-mkt-install="${id}"${marketBusy ? ' disabled' : ''}>获取</button>`
+      : (item.update ? `<button type="button" class="small primary market-get-pill" data-mkt-install="${id}"${marketBusy ? ' disabled' : ''}>更新</button>`
+        : `<button type="button" class="small primary market-get-pill" data-mkt-open-capsule="ext:${id}">打开</button>`));
+  const bannerUrl = typeof item?.banner === 'string' && /^(https?:\/\/|data:image\/)/i.test(item.banner.trim()) ? item.banner.trim() : '';
+  const stageVisual = bannerUrl
+    ? `<img class="market-editorial-banner-img" src="${esc(bannerUrl)}" alt="" loading="lazy">`
+    : `<div class="market-stage-ring" aria-hidden="true"></div><div class="market-stage-plinth" aria-hidden="true"></div><div class="market-stage-icon" data-mkt-icon="${esc(icon.key)}" data-mkt-tone="${tone}" aria-hidden="true">${renderMarketIconInner(item, icon)}</div>`;
+  const subText = String(item.description || '一键安装即自动挂载至侧边栏胶囊').replace(/\s+/g, ' ').trim();
+  const metaText = `${esc(item.moduleLabel || '精选扩展')}${item.author ? ` · ${esc(item.author)}` : ''}`;
+  return `<article class="market-editorial-card${isHi ? ' is-highlighted' : ''}" data-mkt-card-id="${id}" data-mkt-detail-id="${id}" tabindex="0" role="group" aria-label="${esc(item.name)}">
+    <div class="market-editorial-head">
+      <span class="market-editorial-eyebrow">${esc(eyebrow)}</span>
+      <h3 class="market-editorial-title">${esc(item.name)}</h3>
+      <p class="market-editorial-sub">${esc(subText)}</p>
+    </div>
+    <div class="market-editorial-stage" data-mkt-tone="${tone}">
+      <div class="market-stage-canvas">${stageVisual}</div>
+      <div class="market-editorial-dock">
+        <div class="market-hero-mini-icon" data-mkt-icon="${esc(icon.key)}" data-mkt-tone="${tone}" aria-hidden="true">${renderMarketIconInner(item, icon)}</div>
+        <div class="market-hero-mini-info"><strong>${esc(item.name)}</strong><span>${metaText}</span></div>
+        <div class="market-card-foot market-chart-cta">${btn}<span class="market-cta-micro">${esc(resolveMarketMicroTag(item))}</span></div>
+      </div>
+    </div>
+  </article>`;
+}
+
+function renderMarketChartRow(item, rank) {
+  const id = esc(item.id);
+  const icon = resolveMarketPluginVisualIcon(item, 'puzzle');
+  const tone = resolveMarketIconTone(item.id);
+  const sub = String(item.description || item.moduleLabel || '管理与运维').replace(/\s+/g, ' ').trim();
+  const btn = item.blocked ? `<span class="meta err">${esc(item.blocked)}</span>`
+    : (!item.installed ? `<button type="button" class="small primary market-get-pill" data-mkt-install="${id}"${marketBusy ? ' disabled' : ''}>获取</button>`
+      : (item.update ? `<button type="button" class="small primary market-get-pill" data-mkt-install="${id}"${marketBusy ? ' disabled' : ''}>更新</button>`
+        : `<button type="button" class="small primary market-get-pill" data-mkt-open-capsule="ext:${id}">打开</button>`));
+  return `<div class="market-chart-row" data-mkt-card-id="${id}" data-mkt-detail-id="${id}"><div class="market-chart-icon" data-mkt-icon="${esc(icon.key)}" data-mkt-tone="${tone}" aria-hidden="true">${renderMarketIconInner(item, icon)}</div><span class="market-chart-rank${rank <= 3 ? ` is-top-${rank}` : ''}">${rank}</span><div class="market-chart-info"><strong class="market-chart-name">${esc(item.name)}</strong><span class="market-chart-sub">${esc(sub)}</span></div><div class="market-card-foot market-chart-cta">${btn}<span class="market-cta-micro">${esc(resolveMarketMicroTag(item))}</span></div></div>`;
+}
+
+function summarizeMarketCapabilities(item) {
+  const caps = Array.isArray(item?.capabilityDetails) ? item.capabilityDetails : [];
+  if (!caps.length) {
+    return {
+      risk: 'safe',
+      count: 0,
+      html: `<span class="market-cap-chip is-safe">${MKT_ICO.shield}无敏感权限</span>`,
+      list: [],
+    };
+  }
+  const rank = { high: 3, medium: 2, low: 1 };
+  let topRisk = 'low';
+  for (const c of caps) {
+    const r = String(c?.risk || 'medium');
+    if ((rank[r] || 0) > (rank[topRisk] || 0)) topRisk = r;
+  }
+  const tip = caps.map((c) => `${c.label || c.id}${c.description ? `：${c.description}` : ''}`).join('\n');
+  const label = caps.length === 1
+    ? esc(caps[0].label || caps[0].id)
+    : `需 ${caps.length} 项权限`;
+  return {
+    risk: topRisk,
+    count: caps.length,
+    html: `<span class="market-cap-chip is-${esc(topRisk)}" title="${esc(tip)}">${label}</span>`,
+    list: caps,
+  };
+}
+
+function renderMarketCard(item, { showPublish = false, rank = 0 } = {}) {
+  const id = esc(item.id);
+  const capSummary = summarizeMarketCapabilities(item);
+  const rankBadge = rank > 0 ? `<span class="market-rank-badge${rank <= 3 ? ` is-top-${rank}` : ''}" aria-label="第 ${rank} 名">${rank}</span>` : '';
+
+  // 仅异常/撤回/本地同名显示状态小标，常规状态直接由右下角唯一主按钮表达，消除色彩噪声
+  let alertPill = '';
   if (item.revokedReason) {
-    statusPill = `<span class="pill r" title="${esc(item.revokedReason)}">已撤回</span>`;
+    alertPill = `<span class="pill r" title="${esc(item.revokedReason)}">已撤回</span>`;
   } else if (item.foreign) {
-    statusPill = '<span class="pill y">本地同名</span>';
-  } else if (item.installed) {
-    statusPill = item.installedLoadFailed
-      ? '<span class="pill r">加载异常</span>'
-      : (item.installedEnabled ? `<span class="pill g">已启用 v${esc(item.installed)}</span>` : `<span class="pill y">已停用 v${esc(item.installed)}</span>`);
+    alertPill = '<span class="pill y">本地同名</span>';
+  } else if (item.installed && item.installedLoadFailed) {
+    alertPill = '<span class="pill r">加载异常</span>';
+  } else if (item.installed && !item.installedEnabled) {
+    alertPill = '<span class="pill y">已停用</span>';
   }
 
-  // Tahoe HIG 单主动作层级：每张卡片底栏最多 1 个 .primary 按钮并固定压轴居右
+  // Tahoe HIG 单主动作层级：卡片底栏最多 1 个 .primary 按钮并固定压轴居右，次要操作收进详情抽屉
   const actions = [];
   if (item.foreign) {
-    actions.push('<span class="meta">本地已安装同名扩展，不会被远端覆盖</span>');
-    if (isPublishablePluginItem(item)) {
-      actions.push(`<button type="button" class="small" data-mkt-publish="${id}">${MKT_ICO.send}提交 MOD</button>`);
-    }
-    actions.push(`<button type="button" class="small primary" data-mkt-open-capsule="ext:${id}">打开</button>`);
+    actions.push(`<button type="button" class="small primary market-get-pill" data-mkt-open-capsule="ext:${id}">打开</button>`);
   } else if (item.blocked) {
     actions.push(`<span class="meta err">${esc(item.blocked)}</span>`);
   } else if (!item.installed) {
-    actions.push(`<button type="button" class="small primary" data-mkt-install="${id}"${marketBusy ? ' disabled' : ''}>${MKT_ICO.download}获取</button>`);
+    actions.push(`<button type="button" class="small primary market-get-pill" data-mkt-install="${id}"${marketBusy ? ' disabled' : ''}>获取</button>`);
   } else if (item.update) {
-    if (showPublish && isPublishablePluginItem(item)) {
-      actions.push(`<button type="button" class="small" data-mkt-publish="${id}">${MKT_ICO.send}提交 MOD</button>`);
-    }
-    actions.push(`<button type="button" class="small" data-mkt-open-capsule="ext:${id}">打开</button>`);
-    actions.push(`<button type="button" class="small primary" data-mkt-install="${id}"${marketBusy ? ' disabled' : ''}>${MKT_ICO.upgrade}升级 v${esc(item.version)}</button>`);
+    actions.push(`<button type="button" class="small primary market-get-pill" data-mkt-install="${id}"${marketBusy ? ' disabled' : ''}>更新</button>`);
+  } else if (!item.installedEnabled) {
+    actions.push(`<button type="button" class="small" data-mkt-toggle="${id}" data-next="1"${marketBusy ? ' disabled' : ''}>启用</button>`);
+    actions.push(`<button type="button" class="small primary market-get-pill" data-mkt-open-capsule="ext:${id}">打开</button>`);
   } else {
     if (showPublish && isPublishablePluginItem(item)) {
       actions.push(`<button type="button" class="small" data-mkt-publish="${id}">${MKT_ICO.send}提交 MOD</button>`);
     }
-    if (!item.installedEnabled) {
-      actions.push(`<button type="button" class="small" data-mkt-toggle="${id}" data-next="1"${marketBusy ? ' disabled' : ''}>启用</button>`);
-    }
-    actions.push(`<button type="button" class="small primary" data-mkt-open-capsule="ext:${id}">打开</button>`);
+    actions.push(`<button type="button" class="small primary market-get-pill" data-mkt-open-capsule="ext:${id}">打开</button>`);
   }
 
+  const subText = String(item.description || [item.moduleLabel || '管理与运维', item.author || ''].filter(Boolean).join(' · ')).replace(/\s+/g, ' ').trim();
   const isHighlighted = Boolean(marketHighlightPluginId && marketHighlightPluginId === item.id);
   const cardIcon = resolveMarketPluginVisualIcon(item, 'puzzle');
-  return `<article class="market-card${item.installed ? ' is-installed' : ''}${isHighlighted ? ' is-highlighted' : ''}" data-mkt-card-id="${id}">
-    <div class="market-card-head">
-      <div class="market-card-icon" data-mkt-icon="${esc(cardIcon.key)}" aria-hidden="true">${cardIcon.svg}</div>
-      <div class="market-card-info">
-        <div class="market-card-title-row">
-          <strong class="market-card-title">${esc(item.name)}</strong>
-          <span class="meta">v${esc(item.version)}</span>
-          ${statusPill}
-        </div>
-        <div class="market-card-sub-row">
-          <span class="pill b">${esc(item.moduleLabel || '管理与运维')}</span>
-          ${capsulePill}
-          <code class="market-card-id">${id}</code>
-        </div>
+  const tone = resolveMarketIconTone(item.id);
+  const microTag = resolveMarketMicroTag(item);
+  return `<article class="market-card is-store-row${item.installed ? ' is-installed' : ''}${isHighlighted ? ' is-highlighted' : ''}" data-mkt-card-id="${id}" data-mkt-detail-id="${id}" tabindex="0" role="group" aria-label="${esc(item.name)}">
+    <div class="market-card-icon" data-mkt-icon="${esc(cardIcon.key)}" data-mkt-tone="${tone}" aria-hidden="true">${renderMarketIconInner(item, cardIcon)}</div>
+    <div class="market-card-info">
+      <div class="market-card-title-row">
+        ${rankBadge}<strong class="market-card-title">${esc(item.name)}</strong>
+        ${alertPill}
+      </div>
+      <div class="market-card-sub-row">
+        <span class="market-card-subline">${esc(subText)}</span>
       </div>
     </div>
-    <div class="market-card-desc">${esc(item.description || '')}</div>
-    <div class="market-card-meta">
-      ${capHtml}
-      ${tagsHtml}
-      ${item.author ? `<span class="meta">作者：${esc(item.author)}</span>` : ''}
+    <div class="market-card-foot">
+      <span class="market-foot-actions">${actions.join('')}</span>
+      <span class="market-cta-micro">${esc(microTag)}</span>
     </div>
-    <div class="market-card-foot">${actions.join('')}</div>
   </article>`;
 }
 
@@ -1097,7 +1208,7 @@ function renderLocalExtCard(ext) {
   const localIcon = resolveMarketPluginVisualIcon({ ...ext, source: 'local' }, 'terminal');
   const stateBadge = ext.loadFailed
     ? '<span class="pill r">加载失败</span>'
-    : (ext.enabled ? '<span class="pill g">已启用</span>' : '<span class="pill y">已停用</span>');
+    : (ext.enabled ? '' : '<span class="pill y">已停用</span>');
   const enableBtn = !ext.enabled
     ? `<button type="button" class="small" data-mkt-toggle="${id}" data-next="1"${marketBusy ? ' disabled' : ''}>启用</button>`
     : '';
@@ -1105,30 +1216,77 @@ function renderLocalExtCard(ext) {
     ? `<button type="button" class="small" data-mkt-publish="${id}"${marketBusy ? ' disabled' : ''}>${MKT_ICO.send}提交 MOD</button>`
     : '';
   const isHighlighted = Boolean(marketHighlightPluginId && marketHighlightPluginId === ext.id);
-  return `<article class="market-card is-installed${isHighlighted ? ' is-highlighted' : ''}" data-mkt-card-id="${id}">
+  return `<article class="market-card is-installed${isHighlighted ? ' is-highlighted' : ''}" data-mkt-card-id="${id}" data-mkt-detail-id="${id}" data-mkt-detail-local="1">
     <div class="market-card-head">
       <div class="market-card-icon" data-mkt-icon="${esc(localIcon.key)}" aria-hidden="true">${localIcon.svg}</div>
       <div class="market-card-info">
         <div class="market-card-title-row">
           <strong class="market-card-title">${esc(ext.name)}</strong>
-          <span class="meta">v${esc(ext.version || '1.0.0')}</span>
-          <span class="pill">本地安装</span>
           ${stateBadge}
         </div>
         <div class="market-card-sub-row">
-          <span class="pill b">${esc(ext.moduleLabel || '管理与运维')}</span>
-          <code class="market-card-id">${id}</code>
+          <span class="market-card-subline">${esc(ext.moduleLabel || '管理与运维')} · 本地安装</span>
         </div>
       </div>
     </div>
-    <div class="market-card-desc">${esc(ext.description || ext.fileName || '')}</div>
+    <div class="market-card-desc">${esc(ext.description || ext.fileName || '本地自有扩展')}</div>
     <div class="market-card-foot">
-      <button type="button" class="small is-subtle-danger" data-mkt-remove-local="${id}"${marketBusy ? ' disabled' : ''}>卸载</button>
-      ${publishBtn}
-      ${enableBtn}
-      <button type="button" class="small primary" data-mkt-open-capsule="ext:${id}">打开</button>
+      <span class="market-foot-meta">
+        <span class="market-foot-ver">v${esc(ext.version || '1.0.0')}</span>
+      </span>
+      <span class="market-foot-actions">
+        <button type="button" class="small is-subtle-danger" data-mkt-remove-local="${id}"${marketBusy ? ' disabled' : ''}>卸载</button>
+        ${publishBtn}
+        ${enableBtn}
+        <button type="button" class="small primary" data-mkt-open-capsule="ext:${id}">打开</button>
+      </span>
     </div>
   </article>`;
+}
+
+function renderInstalledCompactRow(entry, { isLocal = false } = {}) {
+  const id = esc(entry.id);
+  const enabled = isLocal ? Boolean(entry.enabled) : Boolean(entry.installedEnabled);
+  const failed = isLocal ? Boolean(entry.loadFailed) : Boolean(entry.installedLoadFailed);
+  const ver = isLocal ? (entry.version || '1.0.0') : (entry.installed || entry.version || '1.0.0');
+  const icon = resolveMarketPluginVisualIcon(isLocal ? { ...entry, source: 'local' } : entry, isLocal ? 'terminal' : 'puzzle');
+  const sourceLabel = isLocal ? '本地' : '商店';
+  const statusTag = failed ? '<span class="pill r">加载异常</span>' : (entry.update ? `<span class="pill b">可升级 v${esc(entry.version)}</span>` : '');
+  const primaryBtn = (!isLocal && entry.update)
+    ? `<button type="button" class="small primary" data-mkt-install="${id}"${marketBusy ? ' disabled' : ''}>${MKT_ICO.upgrade}更新</button>`
+    : `<button type="button" class="small primary" data-mkt-open-capsule="ext:${id}">打开</button>`;
+  const extraBtns = [];
+  if (isLocal) {
+    extraBtns.push(`<button type="button" class="small is-subtle-danger" data-mkt-remove-local="${id}"${marketBusy ? ' disabled' : ''}>卸载</button>`);
+  }
+  if (isPublishablePluginItem(entry)) {
+    extraBtns.push(`<button type="button" class="small" data-mkt-publish="${id}"${marketBusy ? ' disabled' : ''}>提交 MOD</button>`);
+  }
+  return `<div class="market-installed-row" data-mkt-card-id="${id}" data-mkt-detail-id="${id}"${isLocal ? ' data-mkt-detail-local="1"' : ''}>
+    <div class="market-row-icon" data-mkt-icon="${esc(icon.key)}" data-mkt-tone="${resolveMarketIconTone(entry.id)}" aria-hidden="true">${renderMarketIconInner(entry, icon)}</div>
+    <div class="market-row-main">
+      <div class="market-row-title-line">
+        <strong class="market-row-name">${esc(entry.name || entry.id)}</strong>
+        <span class="meta">v${esc(ver)} · ${sourceLabel} · ${esc(entry.moduleLabel || '管理与运维')}</span>
+        ${statusTag}
+      </div>
+      <div class="market-row-desc">${esc(entry.description || entry.fileName || '')}</div>
+    </div>
+    <div class="market-card-foot">
+      <label class="v2-switch market-row-switch" title="${enabled ? '停用插件' : '启用插件'}">
+        <input type="checkbox" role="switch" data-mkt-switch="${id}"${enabled ? ' checked' : ''}${marketBusy ? ' disabled' : ''} aria-label="切换 ${esc(entry.name || entry.id)} 启用状态">
+        <span></span>
+      </label>
+      ${extraBtns.join('')}
+      ${primaryBtn}
+    </div>
+  </div>`;
+}
+
+function openMarketDetailDrawer(pluginId, opts = {}) {
+  if (typeof window.__catOpenMarketDetailDrawer === 'function') {
+    window.__catOpenMarketDetailDrawer(pluginId, opts);
+  }
 }
 
 function ensureMarketBodyScaffold(body) {
@@ -1158,11 +1316,26 @@ function ensureMarketBodyScaffold(body) {
   searchInput.setAttribute('placeholder', '搜索插件名称、胶囊名、ID 或标签…');
   searchInput.setAttribute('aria-label', '搜索插件');
 
+  const sortSelect = document.createElement('select');
+  sortSelect.id = 'mktSortSelect';
+  sortSelect.className = 'market-sort-select';
+  sortSelect.setAttribute('aria-label', '插件排序方式');
+  sortSelect.innerHTML = '<option value="default">排序：默认分区</option><option value="downloads">排序：按下载量排名</option><option value="updated">排序：最近更新</option><option value="name">排序：名称 A-Z</option>';
+  sortSelect.value = marketSort || 'default';
+  sortSelect.addEventListener('change', () => {
+    marketSort = sortSelect.value || 'default';
+    if (body.__mktScaffold) renderMarketBrowseGrid(body.__mktScaffold);
+  });
+
   const browseGridWrap = document.createElement('div');
   browseGridWrap.id = 'mktBrowseGridWrap';
   browseGridWrap.className = 'market-browse-wrap';
 
-  toolbar.append(chipsEl, searchInput);
+  const controlsEl = document.createElement('div');
+  controlsEl.className = 'market-toolbar-controls';
+  controlsEl.append(sortSelect, searchInput);
+
+  toolbar.append(chipsEl, controlsEl);
   panelBrowse.append(toolbar, browseGridWrap);
 
   const panelInstalled = document.createElement('div');
@@ -1201,6 +1374,15 @@ function ensureMarketBodyScaffold(body) {
     body.addEventListener('click', async (ev) => {
       const target = ev?.target;
       if (!target) return;
+
+      const sortBtn = closestDatasetEl(target, body, 'mktSetSort');
+      if (sortBtn) {
+        marketSort = sortBtn.dataset.mktSetSort || 'default';
+        const sel = document.getElementById('mktSortSelect');
+        if (sel) sel.value = marketSort;
+        if (body.__mktScaffold) renderMarketBrowseGrid(body.__mktScaffold);
+        return;
+      }
 
       const modBtn = closestDatasetEl(target, body, 'mktMod');
       if (modBtn) {
@@ -1326,6 +1508,46 @@ function ensureMarketBodyScaffold(body) {
         await refreshAfterMarketChange(r, [r.id]);
         showConsoleToast(`已创建并加载扩展 ${r.id}`);
         setMarketTab('installed', { animate: true });
+        return;
+      }
+
+      const navEl = closestDatasetEl(target, body, 'mktCarouselDir');
+      if (navEl?.dataset?.mktCarouselDir) {
+        const wrap = navEl.closest?.('.market-editorial-wrap');
+        const track = wrap?.querySelector?.('.market-editorial-track');
+        if (track) {
+          const dir = Number(navEl.dataset.mktCarouselDir) || 1;
+          const cardW = track.querySelector('.market-editorial-card')?.offsetWidth || 420;
+          track.scrollBy({ left: dir * (cardW + 18) * 2, behavior: 'smooth' });
+        }
+        return;
+      }
+
+      // 点击卡片或已安装行空白处打开右侧详情抽屉（排除按钮/开关/链接点击）
+      if (!target.closest?.('button, input, label, select, a')) {
+        const detailHost = closestDatasetEl(target, body, 'mktDetailId');
+        if (detailHost?.dataset?.mktDetailId) {
+          openMarketDetailDrawer(detailHost.dataset.mktDetailId, { isLocal: detailHost.dataset.mktDetailLocal === '1' });
+        }
+      }
+    });
+    body.addEventListener('change', async (ev) => {
+      const sw = ev?.target?.closest?.('input[data-mkt-switch]');
+      if (!sw || sw.disabled) return;
+      const id = sw.dataset.mktSwitch;
+      const enabled = Boolean(sw.checked);
+      sw.disabled = true;
+      try {
+        const r = await api('/api/extensions/toggle', 'POST', { id, enabled });
+        if (r?.ok) {
+          await refreshAfterMarketChange(r, [id]);
+          showConsoleToast(`扩展 ${id} 已${enabled ? '启用' : '停用'}`);
+        } else {
+          sw.checked = !enabled;
+          await uiAlert(r?.error || '操作失败');
+        }
+      } finally {
+        sw.disabled = false;
       }
     });
   }
@@ -1377,13 +1599,29 @@ function ensureMarketModuleChipsMounted(chipsEl) {
   return chipsEl;
 }
 
+function isMarketZeroTokenItem(it) {
+  const hay = `${it?.name || ''} ${it?.description || ''} ${(it?.tags || []).join(' ')}`.toLowerCase();
+  return /0-token|零\s*token|零消耗|纯本地/.test(hay);
+}
+
+function syncMarketSectionHeading() {
+  const h2 = document.getElementById('marketSectionTitle');
+  if (!h2) return;
+  if (marketTab === 'installed') h2.textContent = '更新与已安装';
+  else if (marketTab === 'source') h2.textContent = '源与开发';
+  else if (marketFilterMod === '__zero_token__') h2.textContent = '0-Token 省流';
+  else h2.textContent = '探索';
+}
+
 function renderMarketBrowseChips(sc, { animate = false } = {}) {
   const chipsEl = sc?.chipsEl;
   if (!chipsEl) return;
   const allItems = Array.isArray(marketState?.list) ? marketState.list : [];
+  const zeroCount = allItems.filter(isMarketZeroTokenItem).length;
   const mods = getMarketModulesMeta();
   const specs = [
     { id: '', label: `全部 (${allItems.length})` },
+    ...(zeroCount > 0 ? [{ id: '__zero_token__', label: `0-Token (${zeroCount})` }] : []),
     ...mods.map((m) => ({
       id: String(m.id || ''),
       label: `${m.label} (${marketState?.byModuleCounts?.[m.id]?.total || 0})`,
@@ -1431,21 +1669,89 @@ function renderMarketBrowseGrid(sc) {
   if (!marketState) {
     const emptyHtml = marketLoadError
       ? renderMarketEmptyState({ icon: 'shield', title: '读取插件商店失败', hint: marketLoadError, compact: true })
-      : renderMarketEmptyState({ icon: 'clock', title: '正在同步插件商店索引…', hint: '正在读取精选扩展目录与本地安装状态', compact: true });
+      : renderMarketSkeletonGrid(6);
     patchMarketHtml(sc.browseGridWrap, emptyHtml);
     return;
   }
   const allItems = Array.isArray(marketState.list) ? marketState.list : [];
   const q = marketQuery.trim().toLowerCase();
+  syncMarketSectionHeading();
   const filtered = allItems.filter((it) => {
-    if (marketFilterMod && it.module !== marketFilterMod) return false;
+    if (marketFilterMod === '__zero_token__') {
+      if (!isMarketZeroTokenItem(it)) return false;
+    } else if (marketFilterMod && it.module !== marketFilterMod) {
+      return false;
+    }
     if (!q) return true;
     const hay = `${it.id} ${it.name} ${it.description} ${(it.tags || []).join(' ')} ${it.moduleLabel} ${it.capsuleLabel || ''}`.toLowerCase();
     return hay.includes(q);
   });
-  const html = filtered.length
-    ? `<div class="market-grid">${filtered.map((it) => renderMarketCard(it)).join('')}</div>`
-    : renderMarketEmptyState({ icon: 'sparkle', title: '没有匹配的插件', hint: '尝试切换模块筛选或清空搜索关键词', compact: true });
+  let html = '';
+  if (!filtered.length) {
+    html = renderMarketEmptyState({ icon: 'sparkle', title: '没有匹配的插件', hint: '尝试切换模块筛选或清空搜索关键词', compact: true });
+  } else if (!marketFilterMod && !q && (!marketSort || marketSort === 'default')) {
+    // 精选浏览模式：Mac App Store 双卡巨幅舞台海报轮播 + 纵向 1-2-3 排行 + 有可用更新 + 无边框三列分区
+    const sections = [];
+    const pinnedIds = ['hakimi-autostart-launcher', 'anti-prompt-injector', 'hakimi-qq-call', 'media-parser'];
+    const featuredList = filtered.filter((it) => it.featured === true && !it.blocked);
+    const heroPool = featuredList.length >= 3 ? featuredList : (filtered.filter((it) => !it.blocked).length ? filtered.filter((it) => !it.blocked) : filtered);
+    if (heroPool.length) {
+      const editorialItems = [];
+      const picked = new Set();
+      for (const pid of pinnedIds) {
+        const hit = filtered.find((it) => it.id === pid && !it.blocked);
+        if (hit && !picked.has(hit.id)) {
+          picked.add(hit.id);
+          editorialItems.push(hit);
+        }
+      }
+      const startIdx = Math.floor(Date.now() / 3600000) % heroPool.length;
+      for (let i = 0; i < heroPool.length && editorialItems.length < 4; i++) {
+        const cand = heroPool[(startIdx + i) % heroPool.length];
+        if (!picked.has(cand.id)) {
+          picked.add(cand.id);
+          editorialItems.push(cand);
+        }
+      }
+      const eyebrows = ['编辑精选', '安全必装', '重磅推荐', '0-Token 热门'];
+      sections.push(`<div class="market-editorial-wrap"><button type="button" class="market-edge-arrow is-prev" data-mkt-carousel-dir="-1" aria-label="向左滑动精选海报"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button><div class="market-editorial-track" role="region" aria-label="精选推荐海报">${editorialItems.map((it, idx) => renderMarketEditorialCard(it, eyebrows[idx] || '精选扩展')).join('')}</div><button type="button" class="market-edge-arrow is-next" data-mkt-carousel-dir="1" aria-label="向右滑动精选海报"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></button></div>`);
+    }
+    const topRanked = sortMarketItems(filtered, 'downloads').slice(0, 9);
+    if (topRanked.length) {
+      sections.push(`<div class="market-section"><div class="market-section-head"><h3>热门下载排行</h3><button type="button" class="text-button" data-mkt-set-sort="downloads">查看全部 →</button></div><div class="market-chart-grid is-top9">${topRanked.map((it, idx) => renderMarketChartRow(it, idx + 1)).join('')}</div></div>`);
+    }
+    const updatable = filtered.filter((it) => Boolean(it.installed && it.update));
+    if (updatable.length) {
+      sections.push(`<div class="market-section">
+        <div class="market-section-head"><h3>有可用更新</h3><span class="meta">${updatable.length} 个</span></div>
+        <div class="market-grid">${updatable.map((it) => renderMarketCard(it)).join('')}</div>
+      </div>`);
+    }
+    const mods = getMarketModulesMeta();
+    const seenIds = new Set(updatable.map((it) => it.id));
+    for (const m of mods) {
+      const groupItems = filtered.filter((it) => !seenIds.has(it.id) && it.module === m.id);
+      if (!groupItems.length) continue;
+      groupItems.forEach((it) => seenIds.add(it.id));
+      sections.push(`<div class="market-section">
+        <div class="market-section-head"><h3>${esc(m.label)}</h3><span class="meta">${groupItems.length} 个</span></div>
+        <div class="market-grid">${groupItems.map((it) => renderMarketCard(it)).join('')}</div>
+      </div>`);
+    }
+    const rest = filtered.filter((it) => !seenIds.has(it.id));
+    if (rest.length) {
+      sections.push(`<div class="market-section">
+        <div class="market-section-head"><h3>更多扩展</h3><span class="meta">${rest.length} 个</span></div>
+        <div class="market-grid">${rest.map((it) => renderMarketCard(it)).join('')}</div>
+      </div>`);
+    }
+    html = sections.join('');
+  } else {
+    const ordered = sortMarketItems(filtered, marketSort || 'default');
+    html = marketSort === 'downloads'
+      ? `<div class="market-section"><div class="market-section-head"><h3>完整下载排行榜</h3><span class="meta">共 ${ordered.length} 个插件</span></div><div class="market-chart-grid">${ordered.map((it, idx) => renderMarketChartRow(it, idx + 1)).join('')}</div></div>`
+      : `<div class="market-grid">${ordered.map((it) => renderMarketCard(it)).join('')}</div>`;
+  }
   patchMarketHtml(sc.browseGridWrap, html);
 }
 
@@ -1503,24 +1809,30 @@ function renderMarketInstalledPanel(sc) {
   }
   const allItems = Array.isArray(marketState.list) ? marketState.list : [];
   const mktInstalled = allItems.filter((it) => Boolean(it.installed));
+  const updatable = mktInstalled.filter((it) => Boolean(it.update));
+  const upToDate = mktInstalled.filter((it) => !it.update);
   const localExts = Array.isArray(marketState.localExtensions) ? marketState.localExtensions : [];
+  syncMarketSectionHeading();
   const htmlParts = [
     renderPluginDiagnostics(marketState.stats),
     renderExtensionSchedulerCard(),
     `<div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-      <div class="meta">商店已装：<b>${mktInstalled.length}</b> 个 · 本地自有扩展：<b>${localExts.length}</b> 个</div>
+      <div class="meta">商店已装：<b>${mktInstalled.length}</b> 个${updatable.length ? `（<b>${updatable.length}</b> 个待更新）` : ''} · 本地自有扩展：<b>${localExts.length}</b> 个</div>
       <div class="row" style="gap:8px;flex-wrap:wrap">
         <button type="button" class="small" data-mkt-open-local-modal="1">${MKT_ICO.upload}本地安装自有插件</button>
         <button type="button" class="small" data-mkt-open-publish-hub="1">${MKT_ICO.send}打包提交到 GitHub MOD 仓库</button>
       </div>
     </div>`,
   ];
-  if (mktInstalled.length || localExts.length) {
-    htmlParts.push(`<div class="market-grid">
-      ${localExts.map((ext) => renderLocalExtCard(ext)).join('')}
-      ${mktInstalled.map((it) => renderMarketCard(it, { showPublish: true })).join('')}
-    </div>`);
-  } else {
+  if (updatable.length) {
+    htmlParts.push(`<div class="market-section"><div class="market-section-head"><h3>待更新 (${updatable.length})</h3><button type="button" class="text-button" data-mkt-update-all-inline="1">全部更新 →</button></div><div class="market-installed-list">${updatable.map((it) => renderInstalledCompactRow(it, { isLocal: false })).join('')}</div></div>`);
+  }
+  if (upToDate.length || localExts.length) {
+    htmlParts.push(`<div class="market-section"><div class="market-section-head"><h3>已安装 (${upToDate.length + localExts.length})</h3><span class="meta">直接拨动开关启停扩展</span></div><div class="market-installed-list">
+      ${localExts.map((ext) => renderInstalledCompactRow(ext, { isLocal: true })).join('')}
+      ${upToDate.map((it) => renderInstalledCompactRow(it, { isLocal: false })).join('')}
+    </div></div>`);
+  } else if (!updatable.length) {
     htmlParts.push(renderMarketEmptyState({
       icon: 'tray',
       title: '尚未安装任何扩展插件',
@@ -1529,6 +1841,9 @@ function renderMarketInstalledPanel(sc) {
     }));
   }
   patchMarketHtml(sc.panelInstalled, htmlParts.join(''));
+  sc.panelInstalled.querySelector?.('[data-mkt-update-all-inline]')?.addEventListener('click', () => {
+    void updateAllMarketExtensions();
+  });
   const mb=sc.panelInstalled.querySelector?.('[data-ext-sched-master]');
   if(mb)mb.onclick=()=>{const en=mb.dataset.schedNext==='1';return saveExtSched(mb,{enabled:en},()=>renderMarketInstalledPanel(sc),`调度已${en?'开启':'关闭'}`);};
   for(const c of sc.panelInstalled.querySelectorAll?.('[data-ext-sched-item]')||[]){
@@ -1556,6 +1871,7 @@ function renderMarketInstalledPanel(sc) {
 
 function renderMarketSourcePanel(sc) {
   if (!sc?.panelSource) return;
+  syncMarketSectionHeading();
   const cfg = marketState?.sourceInfo || {};
   const mods = getMarketModulesMeta();
   const sig = JSON.stringify([
@@ -1861,24 +2177,37 @@ async function runMarketOperation(operation) {
   }
 }
 
+function setMarketInstallSpinning(id, spinning) {
+  if (!id || typeof document === 'undefined') return;
+  for (const btn of document.querySelectorAll(`[data-mkt-install="${CSS.escape ? CSS.escape(id) : id}"]`)) {
+    btn.classList.toggle('is-installing', Boolean(spinning));
+    btn.setAttribute('aria-busy', spinning ? 'true' : 'false');
+  }
+}
+
 async function installMarketExtension(id) {
   if (!id) return;
-  await runMarketOperation(async () => {
-    const install = (confirmCapabilities, approvalId) => postMarketWithProgress('/api/extensions/market/install', { id, confirmCapabilities, approvalId });
-    let r = await install(false);
-    if (r?.needConfirm) {
-      const caps = (r.capabilityDetails || []).map((c) => `• ${c.label}：${c.description}`).join('\n');
-      const ok = await uiConfirm(`插件「${r.name || id}」v${r.version} 声明了以下运行权限：\n\n${caps}\n\n确认信任并安装该插件吗？`);
-      if (!ok) return;
-      r = await install(true, r.approvalId);
-    }
-    if (!r?.ok) {
-      await uiAlert(r?.error || r?.message || '安装失败');
-      return;
-    }
-    await refreshAfterMarketChange(r, [id]);
-    showConsoleToast(r.message || `已安装 ${id}`);
-  });
+  setMarketInstallSpinning(id, true);
+  try {
+    await runMarketOperation(async () => {
+      const install = (confirmCapabilities, approvalId) => postMarketWithProgress('/api/extensions/market/install', { id, confirmCapabilities, approvalId });
+      let r = await install(false);
+      if (r?.needConfirm) {
+        const caps = (r.capabilityDetails || []).map((c) => `• ${c.label}：${c.description}`).join('\n');
+        const ok = await uiConfirm(`插件「${r.name || id}」v${r.version} 声明了以下运行权限：\n\n${caps}\n\n确认信任并安装该插件吗？`);
+        if (!ok) return;
+        r = await install(true, r.approvalId);
+      }
+      if (!r?.ok) {
+        await uiAlert(r?.error || r?.message || '安装失败');
+        return;
+      }
+      await refreshAfterMarketChange(r, [id]);
+      showConsoleToast(r.message || `已安装 ${id}`);
+    });
+  } finally {
+    setMarketInstallSpinning(id, false);
+  }
 }
 
 async function uninstallMarketExtension(id, { purge = false, allowLocal = false } = {}) {

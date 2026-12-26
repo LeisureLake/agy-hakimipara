@@ -616,6 +616,12 @@
               <option value="">跟随全局默认</option>
             </select>
           </div>
+          <div class="lg-inset-row">
+            <label class="u-minw-110" for="sdModelSelect">专属模型覆写</label>
+            <select class="u-flex-1-min180" id="sdModelSelect">
+              <option value="">跟随全局默认</option>
+            </select>
+          </div>
           <div class="lg-inset-row" id="sdWakePresetWrap">
             <label class="u-minw-110" for="sdWakePresetSelect">群活跃度档位</label>
             <select class="u-flex-1-min180" id="sdWakePresetSelect" aria-label="本群活跃度设置">
@@ -658,6 +664,24 @@
           <button type="button" class="small is-subtle-danger" id="sdInitPromptClear">清空</button>
           <span class="meta" id="sdInitPromptMsg" role="status"></span>
         </div>
+      </div>
+
+      <div class="sess-drawer-card">
+        <div class="row" style="justify-content:space-between;align-items:center;margin:0 0 6px">
+          <h4 class="u-m-0">画风、记忆与功能速览</h4>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="small" id="sdJumpStyleBtn">群画风</button>
+            <button type="button" class="small" id="sdJumpMemoryBtn">长期记忆</button>
+          </div>
+        </div>
+        <div class="meta u-mb-6" id="sdFeatureFlagsSummary">读取中…</div>
+        <div class="meta u-mb-6" id="sdGroupStyleSummary">暂无分群专属画风规则</div>
+        <div id="sdMemoryFacts" class="ops-mini-list"><span class="meta">读取记忆摘要中…</span></div>
+      </div>
+
+      <div class="sess-drawer-card">
+        <h4>最近拦截 / 决策轨迹</h4>
+        <div id="sdDecisionList" class="ops-mini-list"><span class="meta">近期无拦截或降级记录</span></div>
       </div>
 
       <div class="sess-drawer-card">
@@ -1008,5 +1032,6 @@
 <script src="/views/liquid-glass-optics.js" defer></script>
   <script src="/views/liquid-glass.js" defer></script>
   <script src="/views/liquid-glass-enhancers.js" defer></script>
+  <script src="/views/ops-hub.js" defer></script>
 </body>
 </html>

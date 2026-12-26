@@ -542,6 +542,11 @@ export class ExternalConversationStore {
       entry.messages.length > MAX_EXTERNAL_MESSAGES_PER_CONV
       || (entry.messages.length > 2 && entry.totalChars > MAX_EXTERNAL_CONV_CHARS)
     ) {
+      // 优先执行真·原地压缩：保留最近 6 轮（12 条）真实 user/assistant 原话，折叠更早轮次为头部摘要，不换会话、不丢语气惯性
+      if (entry.messages.length >= 16) {
+        const compacted = this._compactEntryInPlace(entry, { keepRecentMessages: 12 });
+        if (compacted) continue;
+      }
       const removed = entry.messages.shift();
       entry.totalChars = Math.max(0, entry.totalChars - (removed?.text?.length || 0));
       entry.totalReasoningChars = Math.max(0, entry.totalReasoningChars - (removed?.reasoning?.length || 0));
@@ -556,6 +561,72 @@ export class ExternalConversationStore {
       if (!oldestKey) break;
       this._map.delete(oldestKey);
     }
+  }
+
+  _compactEntryInPlace(entry, { keepRecentMessages = 12, summaryText = '' } = {}) {
+    if (!entry || !Array.isArray(entry.messages) || entry.messages.length <= keepRecentMessages + 1) {
+      return false;
+    }
+    const keep = Math.max(4, Math.min(24, Number(keepRecentMessages) || 12));
+    let cutIdx = Math.max(1, entry.messages.length - keep);
+    // 尽量对齐到 user 消息起始，保持 OpenAI / Gemini 角色交替合法
+    while (cutIdx < entry.messages.length - 2 && entry.messages[cutIdx]?.role !== 'user') {
+      cutIdx += 1;
+    }
+    if (cutIdx <= 0 || cutIdx >= entry.messages.length) return false;
+    const older = entry.messages.slice(0, cutIdx);
+    const recent = entry.messages.slice(cutIdx);
+    if (!older.length || !recent.length) return false;
+
+    let digest = String(summaryText || '').trim();
+    if (!digest) {
+      const bullets = [];
+      for (const m of older) {
+        const raw = String(m?.text || '').replace(/\s+/g, ' ').trim();
+        if (!raw) continue;
+        if (raw.startsWith('【早期对话原地压缩摘要')) {
+          bullets.push(raw.replace(/^【早期对话原地压缩摘要[^】]*】\s*/, '').slice(0, 360));
+        } else {
+          bullets.push(`${m.role === 'assistant' ? '你' : '对方'}：${raw.slice(0, 90)}`);
+        }
+      }
+      digest = bullets.slice(-10).join('\n').slice(0, 1100);
+    }
+    if (!digest) return false;
+
+    const summaryMsg = {
+      role: 'user',
+      text: `【早期对话原地压缩摘要（同一会话持续中，下方仍完整保留最近 ${recent.length} 条真实对话原文，请直接延续完全一致的熟络语气继续聊）】\n${digest}`,
+    };
+    const nextMessages = [summaryMsg, ...recent];
+    let nextChars = 0;
+    let nextReasoningChars = 0;
+    for (const m of nextMessages) {
+      nextChars += m?.text?.length || 0;
+      nextReasoningChars += m?.reasoning?.length || 0;
+    }
+    entry.messages = nextMessages;
+    entry.totalChars = nextChars;
+    entry.totalReasoningChars = nextReasoningChars;
+    entry.compactCount = (Number(entry.compactCount) || 0) + 1;
+    entry.updatedAt = Date.now();
+    return true;
+  }
+
+  compactInPlace(conversationId, { keepRecentMessages = 12, summaryText = '' } = {}) {
+    const id = String(conversationId || '').trim();
+    if (!id) return { compacted: false, conversationId: '' };
+    const entry = this._map.get(id);
+    if (!entry) return { compacted: false, conversationId: id };
+    const beforeCount = entry.messages.length;
+    const ok = this._compactEntryInPlace(entry, { keepRecentMessages, summaryText });
+    return {
+      compacted: ok,
+      conversationId: id,
+      beforeCount,
+      afterCount: entry.messages.length,
+      compactCount: Number(entry.compactCount) || 0,
+    };
   }
 
   delete(conversationId) {

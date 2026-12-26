@@ -398,6 +398,8 @@ export function createExtensionMarket({
       sizeBytes: Number(rawEntry.sizeBytes) || 0,
       publishedAt: String(rawEntry.publishedAt || ''),
       updatedAt: String(rawEntry.updatedAt || ''),
+      downloads: Math.max(0, Number(rawEntry.downloads ?? rawEntry.stats?.downloads) || 0),
+      likes: Math.max(0, Number(rawEntry.likes ?? rawEntry.stats?.likes) || 0),
       installed: installedVer,
       installedEnabled: Boolean(loadedRec?.enabled),
       installedLoadFailed: Boolean(loadedRec?.loadFailed),

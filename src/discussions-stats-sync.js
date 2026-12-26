@@ -153,6 +153,9 @@ export function extractCatalogItems(catalogObj = {}, mode = 'auto') {
   if (mode === 'cards' || (mode === 'auto' && Array.isArray(catalogObj?.cards))) {
     return { resolvedMode: 'cards', listKey: 'cards', items: Array.isArray(catalogObj?.cards) ? catalogObj.cards : [] };
   }
+  if (Array.isArray(catalogObj?.modules)) {
+    return { resolvedMode: 'mods', listKey: 'modules', items: catalogObj.modules };
+  }
   if (Array.isArray(catalogObj?.plugins)) {
     return { resolvedMode: 'mods', listKey: 'plugins', items: catalogObj.plugins };
   }
@@ -180,28 +183,79 @@ export function planMissingDiscussions(catalogObj = {}, discussions = [], { mode
   return { mode: resolvedMode, existing, missing };
 }
 
+/**
+ * 解析 jsDelivr 公开文件统计 API 响应，将 /packages/<id>-v<ver>.zip 累加为按插件 ID 归属的真实下载量 Map。
+ */
+export function parseJsDelivrDownloadCounts(payload) {
+  const counts = new Map();
+  const list = Array.isArray(payload) ? payload : (Array.isArray(payload?.files) ? payload.files : []);
+  for (const row of list) {
+    const rawName = String(row?.name || row?.file || '').trim();
+    const hits = Math.max(0, Number(row?.hits?.total ?? row?.hits ?? 0) || 0);
+    if (!rawName || hits <= 0) continue;
+    const m = rawName.match(/(?:^|\/)packages\/([a-z][a-z0-9-]{1,47})-v[0-9][^/]*\.zip$/i);
+    if (!m?.[1]) continue;
+    const id = m[1].toLowerCase();
+    counts.set(id, (counts.get(id) || 0) + hits);
+  }
+  return counts;
+}
+
+/**
+ * 零服务器拉取 jsDelivr 公开文件命中统计（无需 Token，失败静默返回空 Map）。
+ */
+export async function fetchJsDelivrDownloadStats({
+  owner,
+  repo,
+  branch = 'mods-registry',
+  period = 'year',
+  fetchImpl = fetch,
+} = {}) {
+  if (!owner || !repo || typeof fetchImpl !== 'function') return new Map();
+  const safePeriod = ['day', 'week', 'month', 'quarter', 'year'].includes(period) ? period : 'year';
+  const url = `https://data.jsdelivr.com/v1/stats/packages/gh/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}@${encodeURIComponent(branch)}/files?period=${safePeriod}`;
+  try {
+    const res = await fetchImpl(url, {
+      headers: { Accept: 'application/json', 'User-Agent': 'agy-hakimipara-stats-sync' },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) return new Map();
+    const data = await res.json();
+    return parseJsDelivrDownloadCounts(data);
+  } catch {
+    return new Map();
+  }
+}
+
 export function mergeStatsIntoCatalog(catalogObj = {}, discussionsOrMap = [], {
   mode = 'auto',
   repo = '',
   generatedAt = new Date().toISOString(),
+  downloadsMap = null,
 } = {}) {
   const statsMap = discussionsOrMap instanceof Map
     ? discussionsOrMap
     : buildStatsMapFromDiscussions(discussionsOrMap);
+  const dlMap = downloadsMap instanceof Map ? downloadsMap : new Map();
   const { resolvedMode, listKey, items } = extractCatalogItems(catalogObj, mode);
 
   const itemsStatsRecord = {};
   let totalLikes = 0;
   let totalComments = 0;
+  let totalDownloads = 0;
 
   const nextItems = items.map((item) => {
     const id = String(item?.id || '').trim().toLowerCase();
     const hit = id ? statsMap.get(id) : null;
     const prevStats = (item?.stats && typeof item.stats === 'object') ? item.stats : {};
+    const prevDl = Math.max(0, Number(item?.downloads ?? prevStats.downloads) || 0);
+    const liveDl = id ? Math.max(0, Number(dlMap.get(id)) || 0) : 0;
+    const downloads = Math.max(prevDl, liveDl);
     const mergedStats = hit
       ? {
           likes: hit.likes,
           comments: hit.comments,
+          downloads,
           ...(hit.discussionNumber ? { discussionNumber: hit.discussionNumber } : {}),
           ...(hit.discussionUrl ? { discussionUrl: hit.discussionUrl } : {}),
           ...(Object.keys(hit.reactions || {}).length ? { reactions: hit.reactions } : {}),
@@ -209,15 +263,18 @@ export function mergeStatsIntoCatalog(catalogObj = {}, discussionsOrMap = [], {
       : {
           likes: Math.max(0, Number(prevStats.likes) || 0),
           comments: Math.max(0, Number(prevStats.comments) || 0),
+          downloads,
           ...(prevStats.discussionUrl ? { discussionUrl: sanitizeDiscussionUrl(prevStats.discussionUrl) } : {}),
         };
     if (id) {
       itemsStatsRecord[id] = mergedStats;
       totalLikes += mergedStats.likes;
       totalComments += mergedStats.comments;
+      totalDownloads += downloads;
     }
     return {
       ...item,
+      downloads,
       stats: mergedStats,
     };
   });
@@ -238,6 +295,7 @@ export function mergeStatsIntoCatalog(catalogObj = {}, discussionsOrMap = [], {
       linkedDiscussions: statsMap.size,
       likes: totalLikes,
       comments: totalComments,
+      downloads: totalDownloads,
     },
     items: itemsStatsRecord,
   };

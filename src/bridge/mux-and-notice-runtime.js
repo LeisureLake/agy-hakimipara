@@ -913,6 +913,7 @@ export function createMuxAndNoticeRuntime({
                                         avGuard?.markTextFallback?.();
                                         const stFb = getSocialV2State(key);
                                         if (stFb) stFb.lastDeliveryFeedback = { mode: 'voice_fallback_text', at: Date.now() };
+                                        globalThis.__hakimiDecisionTrace?.record?.({ key, category: 'voice', outcome: 'degraded', stage: 'tts_timeout_fallback', reason: `自动转语音降级为纯文本：${vErr?.message ?? vErr}`, detail: String(bubbles[0] || '').slice(0, 80), actionHint: { label: '调整语音超时与引擎', view: 'persona', targetId: 'section-voice-tts' } });
                                         log(`[tts] ${key} 极速标签回复自动转语音降级为文字发送（${vErr?.message ?? vErr}）`);
                                       }
                                     }

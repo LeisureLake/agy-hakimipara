@@ -967,6 +967,26 @@
         </div>
       </div>
     </section>
+    <section id="section-config-migration" data-page="operations" class="card span-all">
+      <div class="card-head-unified">
+        <div>
+          <h2>配置快照与换机迁移</h2>
+          <div class="meta">每次保存 config.json 前自动留存最近 5 份去重快照；迁移包默认剥离全部密钥与本机绝对路径，导入时自动保留当前机器凭据。</div>
+        </div>
+        <div class="card-head-actions">
+          <button type="button" class="small" id="opsSnapshotRefreshBtn">刷新快照</button>
+        </div>
+      </div>
+      <div id="opsSnapshotList" class="ops-snap-list u-mt-8"><div class="meta">加载快照列表中…</div></div>
+      <div class="ops-mig-bar u-mt-10">
+        <label class="ops-chk"><input type="checkbox" id="opsMigIncludeRoles" checked> 包含角色卡</label>
+        <label class="ops-chk"><input type="checkbox" id="opsMigIncludeSlang" checked> 包含黑话词库</label>
+        <label class="ops-chk" title="默认关闭以防泄露 API Key 与 Token"><input type="checkbox" id="opsMigIncludeSecrets"> 包含密钥（谨慎）</label>
+        <button type="button" class="small primary" id="opsMigrationExportBtn">导出迁移包</button>
+        <label class="small ops-file-btn" tabindex="0">导入迁移包<input type="file" id="opsMigrationImportFile" accept=".json,application/json" hidden></label>
+        <span class="meta" id="opsMigrationMsg" role="status"></span>
+      </div>
+    </section>
     <section id="section-extensions" data-page="operations" class="card span-all">
       <div class="card-head-unified">
         <div>
@@ -1106,7 +1126,7 @@
         <div class="market-page-head">
           <div class="market-head-copy">
             <div class="market-head-title-row">
-              <h2 class="u-m-0">扩展目录</h2>
+              <h2 class="u-m-0" id="marketSectionTitle">探索</h2>
               <span class="pill b" id="marketSourcePill" title="点击刷新插件市场索引">读取中</span>
             </div>
             <div class="meta market-head-sub">安装启用后自动按归属模块挂载至左侧边栏胶囊。</div>

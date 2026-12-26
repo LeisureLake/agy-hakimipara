@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   createMissingDiscussionsGraphql,
+  fetchJsDelivrDownloadStats,
   fetchRepoDiscussionsGraphql,
   mergeStatsIntoCatalog,
   planMissingDiscussions,
@@ -95,11 +96,24 @@ export async function runDiscussionsStatsSyncCli(argv = process.argv.slice(2)) {
     createdCount = createdNodes.length;
   }
 
+  let downloadsMap = new Map();
+  if (!flags.fixtures && flags['no-downloads'] !== true && (plan.mode === 'mods' || flags['sync-downloads'] === true)) {
+    const [owner, repo] = repoSlug.split('/');
+    if (owner && repo) {
+      downloadsMap = await fetchJsDelivrDownloadStats({
+        owner,
+        repo,
+        branch: String(flags['downloads-branch'] || 'mods-registry'),
+      });
+    }
+  }
+
   const generatedAt = typeof flags['generated-at'] === 'string' ? flags['generated-at'] : new Date().toISOString();
   const merged = mergeStatsIntoCatalog(catalogObj, discussions, {
     mode: plan.mode,
     repo: repoSlug,
     generatedAt,
+    downloadsMap,
   });
 
   if (flags['write-catalog'] === true) {

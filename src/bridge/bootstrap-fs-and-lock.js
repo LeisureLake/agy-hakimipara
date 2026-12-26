@@ -115,7 +115,27 @@ export function atomicWriteText(file, text) {
   }
 }
 
+let _configSnapshotTargetPath = '';
+let _configSnapshotHook = null;
+
+/**
+ * 注册指定 config.json 绝对路径的自动快照钩子（仅精确匹配该路径才触发，绝不误扫临时测试目录）。
+ */
+export function registerConfigSnapshotHook(configPath, hookFn) {
+  _configSnapshotTargetPath = configPath ? path.resolve(configPath) : '';
+  _configSnapshotHook = typeof hookFn === 'function' ? hookFn : null;
+}
+
 export function atomicWriteJson(file, obj) {
+  if (_configSnapshotHook && _configSnapshotTargetPath && file) {
+    try {
+      const target = path.resolve(file);
+      const match = process.platform === 'win32'
+        ? target.toLowerCase() === _configSnapshotTargetPath.toLowerCase()
+        : target === _configSnapshotTargetPath;
+      if (match) _configSnapshotHook(target, 'auto_save');
+    } catch {}
+  }
   atomicWriteText(file, JSON.stringify(obj, null, 2) + '\n');
 }
 
