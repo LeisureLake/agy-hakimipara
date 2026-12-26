@@ -1,3 +1,4 @@
+import { createGrowthStore } from './memory/growth-store.js';
 import { safeParseJsonArray, safeParseJsonObj } from './memory/profile-json.js';
 import { createAffectionSync } from './memory/affection-sync.js';
 import { createVectorRecall } from './memory/vector-recall.js';
@@ -618,7 +619,7 @@ export function createSqliteMemoryEngine({
     resolveOwnerWechatId: () => resolveOwnerWechatId() || String((typeof getOwnerWechatId === 'function' ? getOwnerWechatId() : getOwnerWechatId) || '').trim().replace(/^wechat:(?:private:)?/i, ''),
     sanitizeDisplayName,
   });
-  const growth = createPersonalityGrowth({ db, getGrowthMood, resolveOwnerQq, resolveOwnerWechatId, writeAudit, isClosed: () => closed });
+  const growth = createPersonalityGrowth({ store: createGrowthStore(db), getGrowthMood, resolveOwnerQq, resolveOwnerWechatId, writeAudit, isClosed: () => closed });
   function recordEvent({
     scope = '',
     groupId = '',

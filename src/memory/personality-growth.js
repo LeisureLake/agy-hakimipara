@@ -22,7 +22,7 @@ const rules = { ...topics, ...habits };
 const names = Object.keys(rules);
 const help = '/成长 开启、联动、断开、暂停、撤销 摄影、停用 摄影、恢复 摄影、清空 确认';
 export function createPersonalityGrowth({
-  db,
+  store,
   resolveOwnerQq,
   resolveOwnerWechatId,
   writeAudit,
@@ -36,26 +36,9 @@ export function createPersonalityGrowth({
   const supported = scope => groupScope(scope) || Boolean(uidFor(scope));
   function read(scope) {
     if (isClosed() || !supported(scope)) return null;
-    const row = db.prepareCached('SELECT state FROM personality_growth WHERE scope=?').get(scope);
-    if (!row) return null;
-    try {
-      const s = JSON.parse(row.state);
-      return s &&
-        Array.isArray(s.blocked) &&
-        Array.isArray(s.history) &&
-        s.evidence &&
-        typeof s.evidence === 'object'
-        ? s
-        : null;
-    } catch {
-      return null;
-    }
+    return store.read(scope);
   }
-  function save(scope, s) {
-    db.prepareCached(
-      'INSERT INTO personality_growth(scope,state) VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET state=excluded.state',
-    ).run(scope, JSON.stringify(s));
-  }
+  const { save } = store;
   function change(s, t, why) {
     s.history.unshift({ at: t, why });
     s.history.length = Math.min(30, s.history.length);
@@ -166,7 +149,7 @@ export function createPersonalityGrowth({
     if (group && ['联动','断开'].includes(action)) return '群成长独立保存，不与私聊 MOD 联动。';
     let s = read(scope);
     if (action === '清空' && key === '确认') {
-      db.prepareCached('DELETE FROM personality_growth WHERE scope=?').run(scope);
+      store.remove(scope);
       return '已清除本会话的成长档案。普通记忆及 MOD 手记分别管理。';
     }
     if (group && !s && action !== '本群开启') return '仅支持由主人在本群发送 /成长 本群开启。';
@@ -273,9 +256,7 @@ export function createPersonalityGrowth({
   }
   function profiles() {
     if (isClosed()) return [];
-    return db
-      .prepareCached('SELECT scope FROM personality_growth')
-      .all()
+    return store.scopes()
       .filter((x) => supported(x.scope))
       .map(({ scope }) => ({ scope, ...snapshot(scope), preview: preview(scope) }));
   }

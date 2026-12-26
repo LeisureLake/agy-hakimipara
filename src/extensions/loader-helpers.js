@@ -1,3 +1,4 @@
+import { tickHealth, eligibleTicks, recordTick } from './tick-health.js';
 import { sanitizeTickDeliveries } from './scheduled-text-policy.js';
 import { REPLY_DELIVERY_ERROR, replyHookContext } from './reply-subscriptions.js';
 /**
@@ -891,6 +892,7 @@ export function formatExtensionRegistryEntry(r, { disabledIds, useSandbox, getCo
     })),
     errorCount: r.errorCount || 0,
     lastError: r.lastError || '',
+    ...(r.hooks?.onTick ? { tickHealth: tickHealth(r) } : {}),
     hitCount: r.hitCount || 0,
     loadedAt: r.loadedAt || 0,
   };
@@ -1016,6 +1018,11 @@ export async function dispatchExtensionHook({
       if (!selected?.has(extensionId) || deliveries.length >= 2) return;
       for (const item of sanitizeTickDeliveries(out?.deliveries)) deliveries.push({ extensionId, ...item });
     };
+    const ticking = hookName === 'onTick';
+    if (ticking) {
+      selected = eligibleTicks(registry, selected);
+      if (!selected.size) return formatHookReturn();
+    }
     if (!hasActiveHook(hookName, selected)) {
       return formatHookReturn();
     }
@@ -1028,6 +1035,7 @@ export async function dispatchExtensionHook({
 
     if (useSandbox) {
       try {
+        const tickRecords = ticking ? new Map([...selected].map(id => [id, registry.get(id)])) : null;
         const res = await sandboxHost.runHook(hookName, {
           ctx,
           configs: getMatchingConfigs('hooks', hookName, selected),
@@ -1037,6 +1045,14 @@ export async function dispatchExtensionHook({
           disabledIds: [...disabledIds],
           timeoutMs: hookTimeoutMs,
         });
+        // A host failure is not evidence against every plugin in the batch.
+        if (ticking) {
+          const failed = new Set((res?.errors || []).map(e => e.pluginId));
+          for (const [id, rec] of tickRecords) {
+            if (failed.has(id)) recordTick(rec, false);
+            else if (res?.hits?.includes(id)) recordTick(rec, true);
+          }
+        }
         for (const pid of res?.hits || []) {
           const rec = registry.get(pid);
           if (rec) rec.hitCount = (rec.hitCount || 0) + 1;
@@ -1093,6 +1109,7 @@ export async function dispatchExtensionHook({
           requestReplyDelivery?.(rec.id, res.requestReplyDelivery);
           if (hookName === 'onTick') {
             collectTickOutputs(rec.id, res);
+            recordTick(rec, true);
             continue;
           }
           if (res.block === true) blocked = true;
@@ -1100,7 +1117,9 @@ export async function dispatchExtensionHook({
           collectMessageReplyAndHistory(rec.id, res);
           collectExtraPrompt(rec.id, res.extraPrompt);
         }
+        if (ticking) recordTick(rec, true);
       } catch (err) {
+        if (ticking) recordTick(rec, false);
         rec.errorCount = (rec.errorCount || 0) + 1;
         rec.lastError = hookName === 'onReplyDelivered' ? REPLY_DELIVERY_ERROR : String(err?.message || err).slice(0, 200);
         log(`[extensions] 钩子 ${hookName} 执行异常 (${rec.id}): ${rec.lastError}`);

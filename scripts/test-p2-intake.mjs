@@ -1,3 +1,7 @@
+import { allowsDirectAt, evaluateSilence } from '../src/bridge/wake-policy.js';
+import { dispatchExtensionHook } from '../src/extensions/loader-helpers.js';
+import { eligibleTicks, recordTick, tickHealth } from '../src/extensions/tick-health.js';
+import { createPersonalityGrowth } from '../src/memory/personality-growth.js';
 import { mergeAffectionSnapshot } from '../src/memory/affection-sync.js';
 import { createPriorityCommands } from '../src/bridge/priority-commands.js';
 import test from 'node:test';
@@ -81,5 +85,77 @@ test('priority command routing stops after the first match and preserves quote c
     });
     assert.equal(await handle(context), match !== 'none');
     assert.deepEqual(calls, ['remote','join','admin'].slice(0, {remote:1,join:2,admin:3,none:3}[match]));
+  }
+});
+
+test('growth scope checks run before storage access and deletion', () => {
+  const touched = [];
+  const growth = createPersonalityGrowth({
+    store: {
+      read(scope) { touched.push(scope); return null; },
+      remove(scope) { touched.push(scope); },
+      scopes() { return [{ scope:'qq:private:99999' }]; },
+    },
+    isClosed: () => false, resolveOwnerQq: () => '12345', resolveOwnerWechatId: () => '',
+  });
+  growth.command('qq:private:99999', '清空', '确认');
+  assert.deepEqual(growth.profiles(), []);
+  assert.deepEqual(touched, []);
+  growth.command('qq:private:12345', '清空', '确认');
+  assert.deepEqual(touched, ['qq:private:12345', 'qq:private:12345']);
+});
+
+for (const useSandbox of [false, true]) {
+  test('tick cooldown isolates failures, sandbox=' + useSandbox, async () => {
+    const bad = { id:'bad', hooks:{ onTick() { throw Error('bad'); } } };
+    const good = { id:'good', hooks:{ onTick() {} } };
+    const registry = new Map([['bad',bad],['good',good]]);
+    const selected = new Set(registry.keys());
+    const deps = {
+      registry, useSandbox, disabledIds:new Set(), hasActiveHook: () => true,
+      hasMatchingMenuConsumer: () => false, hookTimeoutMs:1000, log() {}, getConfig: () => ({}),
+      getMatchingConfigs: (_, name, ids) => Object.fromEntries([...ids].map(id => [id,{}])),
+      sandboxHost: { runHook(name, { configs }) {
+        return { hits:['good'], errors: configs.bad ? [{pluginId:'bad', error:'bad'}] : [] };
+      } },
+    };
+    for (let i=0; i<4; i++) await dispatchExtensionHook(deps, 'onTick', {}, selected);
+    assert.equal(tickHealth(bad).runs, 3);
+    assert.equal(tickHealth(bad).skipped, 1);
+    assert.equal(tickHealth(good).runs, 4);
+    assert.equal(selected.size, 2);
+    assert.ok(eligibleTicks(registry, selected, tickHealth(bad).retryAt).has('bad'));
+    recordTick(bad, true);
+    assert.equal(tickHealth(bad).failures, 0);
+    assert.equal(tickHealth(bad).retryAt, 0);
+  });
+}
+
+test('direct @ acceleration excludes stale events, pending input, quotes and media', () => {
+  const input = {
+    cfg:{ socialV2:{fastPath:{directAtTurbo:true}} }, reason:'atMention', incoming:{},
+    ticket:{id:'42', liveOneBot:true, lane:{pending:new Set([1])}},
+    incomingChannel:'qq', kind:'group', receivedAt:10000, selfUserId:123,
+    explicitAtSelfForRepeat:true, mediaList:[], allForwardIds:[],
+    event:{post_type:'message', message_type:'group', sub_type:'normal', time:10,
+      user_id:234, self_id:123, message:[{type:'at'}, {type:'text',data:{text:'hello'}}]},
+  };
+  assert.ok(allowsDirectAt(input));
+  for (const override of [{receivedAt:15001}, {ticket:{...input.ticket, previous:{}}},
+    {quoteTargetIsSelf:true}, {mediaList:[{}]}, {allForwardIds:['x']}, {cfg:{}},
+    {incomingChannel:'wechat'}, {event:{...input.event, message:'bad'}}]) {
+    assert.equal(allowsDirectAt({...input,...override}), false);
+  }
+});
+
+test('rule-only silence policy never offers the model callback', () => {
+  for (const judgeDriver of ['rule-only','hybrid','llm-all']) {
+    const policy = evaluateSilence({
+      cfg:{ socialV2:{silenceJudge:{judgeDriver}}, semanticAux:{enabled:true} },
+      silenceJudge:{evaluateAsync: input => input}, isDirect:true,
+    });
+    assert.equal(policy.isDirect, true);
+    assert.equal(policy.backgroundShadow, true);
+    assert.equal(typeof policy.llmJudge === 'function', judgeDriver === 'llm-all');
   }
 });
