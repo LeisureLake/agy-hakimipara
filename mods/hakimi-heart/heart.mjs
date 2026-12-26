@@ -54,6 +54,10 @@ export function fresh(t) {
     dreamDay: '',
     shareAt: 0,
     hintAt: 0,
+    yesterdayMood: null,
+    wishMeta: {},
+    proactiveDay: '',
+    proactiveCount: 0,
   };
 }
 function note(s, t, why) {
@@ -63,11 +67,25 @@ function note(s, t, why) {
 export function mood(s, t) {
   if (s.hybrid) return s.host?.mood || { name: s.host ? '心情未开启' : '等待主体同步', v: 0, energy: 0 };
   const factor = 2 ** (-Math.max(0, t - s.mood.at) / (2 * HOUR));
-  const v = Math.round(s.mood.v * factor),
-    b = Math.round(s.mood.b * factor);
+  let v = Math.round(s.mood.v * factor);
+  const b = Math.round(s.mood.b * factor);
+  // 情绪连续性：次日上午若尚无新强波动，温和继承昨日余韵的 30%
+  const ym = s.yesterdayMood;
+  if (ym && Math.abs(v) < 8 && hour(t) >= 5 && hour(t) < 12 && ym.day === date(t - DAY)) {
+    v = Math.round(v + (Number(ym.v) || 0) * 0.3);
+  }
   const name =
     v < -12 ? (s.mood.cause === '委屈' ? '委屈' : '低落') : b > 14 ? '害羞' : v > 12 ? '开心' : '平静';
-  return { v, b, name };
+  return { v, b, name, ...(ym ? { carryoverFrom: ym.name } : {}) };
+}
+
+export function isInDndWindow(t, c = {}) {
+  if (c.dndEnabled === false) return false;
+  const start = Number.isFinite(Number(c.dndStartHour)) ? Math.max(0, Math.min(23, Math.round(Number(c.dndStartHour)))) : 23;
+  const end = Number.isFinite(Number(c.dndEndHour)) ? Math.max(0, Math.min(23, Math.round(Number(c.dndEndHour)))) : 7;
+  if (start === end) return false;
+  const h = hour(t);
+  return start > end ? (h >= start || h < end) : (h >= start && h < end);
 }
 function active(s, table, t, n) {
   if (s.hybrid)
@@ -108,6 +126,10 @@ function finishDay(s, t) {
   if (s.count || changes.length) {
     s.diary.unshift({ day: s.day, line });
     s.diary = s.diary.slice(0, 30);
+  }
+  if (!s.hybrid && s.mood) {
+    const endMood = mood(s, Date.parse(s.day + 'T23:00:00+08:00'));
+    s.yesterdayMood = Math.abs(endMood.v) >= 10 ? { day: s.day, name: endMood.name, v: endMood.v } : null;
   }
   s.day = date(t);
   s.count = 0;
@@ -195,6 +217,8 @@ export function observe(s, text, t, c = {}) {
       if (!s.today.includes(k)) s.today.push(k);
       if (/下次|改天|以后一起|有空一起|想和你/.test(text) && !s.wishes.includes(k)) {
         s.wishes.push(k);
+        s.wishMeta = s.wishMeta && typeof s.wishMeta === 'object' ? s.wishMeta : {};
+        s.wishMeta[k] = { createdAt: t, remindedAt: 0 };
         note(s, t, '记下一件想一起做的事 · ' + k);
       }
     }
@@ -248,6 +272,8 @@ export function view(s, t) {
     dream: s.dreamDay === date(t) ? s.dream : '',
     thought: idea ? '我有点想' + idea[2] + '。' : '今天还想多听听你的近况。',
     count: s.count,
+    yesterdayMood: s.yesterdayMood || null,
+    proactiveToday: s.proactiveDay === date(t) ? (Number(s.proactiveCount) || 0) : 0,
   };
 }
 export function beforeWake(s, ctx, t) {
@@ -263,17 +289,31 @@ export function beforeWake(s, ctx, t) {
       .trim();
   const lines = [];
   if (ctx.reason === 'proactiveCheck') {
-    if (!c.share || ctx.unreadCount || t - s.shareAt < 24 * HOUR || ['委屈', '低落'].includes(v.mood.name))
+    const maxPerDay = Math.max(1, Math.min(5, Math.round(Number(c.maxProactivePerDay) || 1)));
+    const todayStr = date(t);
+    const sentToday = s.proactiveDay === todayStr ? (Number(s.proactiveCount) || 0) : 0;
+    if (!c.share || c.proactiveMuted === true || isInDndWindow(t, c) || sentToday >= maxPerDay || ctx.unreadCount || t - s.shareAt < 24 * HOUR || ['委屈', '低落'].includes(v.mood.name))
       return {};
     const idea = thought(s, t);
     if (!idea) return {};
-    lines.push(
-      '可选的生活灵感：想' +
-        idea[2] +
-        '。只能说是设想，不能说真的经历过；若已有安排、对方在忙或不合适就忽略。',
-    );
-    s.pending = { k: idea[0], at: t, kind: 'share' };
+    const overdueWish = (s.wishes || []).find((wk) => {
+      const meta = s.wishMeta?.[wk];
+      return meta && (t - (Number(meta.createdAt) || 0)) >= 3 * DAY && (t - (Number(meta.remindedAt) || 0)) >= 7 * DAY;
+    });
+    if (overdueWish) {
+      lines.push(`未完成的心愿提醒：之前约定过一起「${overdueWish}」，若对方此刻有空可轻声提起一次，不催促。`);
+      s.wishMeta[overdueWish].remindedAt = t;
+    } else {
+      lines.push(
+        '可选的生活灵感：想' +
+          idea[2] +
+          '。只能说是设想，不能说真的经历过；若已有安排、对方在忙或不合适就忽略。',
+      );
+    }
+    s.pending = { k: overdueWish || idea[0], at: t, kind: 'share' };
     s.shareAt = t;
+    s.proactiveDay = todayStr;
+    s.proactiveCount = sentToday + 1;
   } else {
     if (!ctx.unreadCount || !text || /别|不要|不喜欢|不想|引用|转发|^[/>]/.test(text)) return {};
     const habit = !s.hybrid && patterns.find(([k, re]) => v.habits.includes(k) && re.test(text));
