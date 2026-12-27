@@ -36,6 +36,7 @@ const MAX_COOLDOWN_MS = 60 * 60 * 1000;
 let persistTimer = null;
 let persistSuspended = false;
 let persistenceError = '';
+let stateLoadBlocked = false;
 
 const EXTENSION_META = Object.freeze({
   id: 'poke-guard',
@@ -416,7 +417,7 @@ function resolvePokeActor(ctx, deps, nowMs) {
   const actorKey = uid ? 'uid:' + uid : 'name:' + lower;
   const current = matched && hasUnreadPoke && matchesUnreadSummary(unread, ctx);
   return { uid, name, lower, actorKey, isOwner: matched && meta.isOwner === true,
-    unread: current ? unread : [] };
+    unread: current ? unread : [], unreadVerified: current };
 }
 
 function pruneWindow(arr, nowMs, windowMs) {
@@ -487,6 +488,12 @@ function serializeRuntimeState(nowMs) {
 export function flushPersistedState(filePath = RUNTIME_STATE_FILE, nowMs = Date.now(), { reset = false } = {}) {
   clearTimeout(persistTimer);
   persistTimer = null;
+  if (!reset && stateLoadBlocked) {
+    if (!persistenceError) {
+      persistenceError = '节流状态读取失败，已暂停覆盖写入以保护原文件，请检查状态文件或点击重置。';
+    }
+    return false;
+  }
   try {
     const snapshot = reset
       ? { version: 2, updatedAt: nowMs, stats: EMPTY_STATS, recentLogs: [],
@@ -494,6 +501,7 @@ export function flushPersistedState(filePath = RUNTIME_STATE_FILE, nowMs = Date.
         groupLastUserAnnounceAt: {}, userLastPokeBackAt: {} }
       : serializeRuntimeState(nowMs);
     writeJsonAtomic(filePath, snapshot);
+    stateLoadBlocked = false;
     persistenceError = '';
     return true;
   } catch (error) {
@@ -531,7 +539,10 @@ function restoreActorKey(key, version) {
 
 export function loadPersistedState(filePath = RUNTIME_STATE_FILE, nowMs = Date.now()) {
   try {
-    if (!filePath || !fs.existsSync(filePath)) return false;
+    if (!filePath || !fs.existsSync(filePath)) {
+      stateLoadBlocked = false;
+      return false;
+    }
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
         ![1, 2].includes(parsed.version ?? 1)) throw new Error('invalid state');
@@ -578,10 +589,12 @@ export function loadPersistedState(filePath = RUNTIME_STATE_FILE, nowMs = Date.n
     restoreTimes(parsed.userCooldownUntil, userCooldownUntil, true, nowMs, nowMs + MAX_COOLDOWN_MS);
     restoreTimes(parsed.groupLastUserAnnounceAt, groupLastUserAnnounceAt, false, nowMs - USER_ANNOUNCE_COOLDOWN_MS, nowMs);
     restoreTimes(parsed.userLastPokeBackAt, userLastPokeBackAt, true, nowMs - MAX_POKEBACK_PERSIST_MS, nowMs);
+    stateLoadBlocked = false;
     persistenceError = '';
     return true;
   } catch {
-    persistenceError = '节流状态读取失败，请检查状态文件。';
+    stateLoadBlocked = true;
+    persistenceError = '节流状态读取失败，已暂停覆盖写入以保护原文件，请检查状态文件或点击重置。';
     return false;
   }
 }
@@ -641,7 +654,7 @@ export function evaluatePokeWake(ctx = {}, deps = {}) {
 
 // 同一函数也随面板脚本发给沙箱。只接收判定前计数，不依赖外部状态。
 export function decidePokeStep(cfg, u, g, {
-  hasUnread = false, requestReady = true, announceReady = true,
+  hasUnread = false, unreadUnverified = false, requestReady = true, announceReady = true,
 } = {}) {
   const group = cfg.baseProbability * Math.pow(cfg.groupDecayFactor, g);
   const groupProb = Number(group.toFixed(12));
@@ -649,7 +662,7 @@ export function decidePokeStep(cfg, u, g, {
   const cooldown = cfg.groupCooldownSec > 0 && groupProb <= cfg.cooldownThreshold ? 'group'
     : cfg.userCooldownSec > 0 && probability <= cfg.cooldownThreshold ? 'user' : '';
   const allowUnread = cfg.allowWithUnreadMessages && hasUnread;
-  const requestPoke = !cooldown && cfg.firstPokeBackEnabled && !hasUnread && u === 0
+  const requestPoke = !cooldown && cfg.firstPokeBackEnabled && !hasUnread && !unreadUnverified && u === 0
     && requestReady && g <= cfg.firstPokeBackMaxGroupPokes;
   const announce = !allowUnread && (cooldown === 'group'
     ? cfg.announceGroupCooldown : cooldown === 'user' && cfg.announceUserCooldown && announceReady);
@@ -747,6 +760,8 @@ function evaluatePokeWakeInner(ctx, deps) {
   const windowMs = cfg.decayWindowMin * 60_000;
   const g = countWindow(groupTimes, nowMs, windowMs);
   const u = countWindow(userTimes, nowMs, windowMs);
+  const unreadVerified = Boolean(deps.hasActorSubstantiveUnread) || actor.unreadVerified;
+  const unreadUnverified = Number(unreadCount) > 1 && !unreadVerified;
   const hasUnread = Number(unreadCount) > 1 && (deps.hasActorSubstantiveUnread
     ? Boolean(deps.hasActorSubstantiveUnread(sessionKey, {
       actorId: actor.uid || actor.lower, actorName: actor.name, actorNameLower: actor.lower, recentUserText,
@@ -756,6 +771,7 @@ function evaluatePokeWakeInner(ctx, deps) {
   const lastAnnounce = groupLastUserAnnounceAt.get(sessionKey);
   const step = decidePokeStep(cfg, u, g, {
     hasUnread,
+    unreadUnverified,
     requestReady: lastRequest == null || nowMs - lastRequest >= cfg.firstPokeBackCooldownMin * 60_000,
     announceReady: lastAnnounce == null || nowMs - lastAnnounce >= USER_ANNOUNCE_COOLDOWN_MS,
   });
@@ -1189,28 +1205,39 @@ function buildPanelHtml() {
   .preset-chip {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
     border: 1px solid var(--border-strong);
     background: var(--surface);
     color: var(--text);
     border-radius: 999px;
-    padding: 3px 9px;
+    padding: 0 5px 0 0;
     font-size: 11.5px;
-    cursor: pointer;
     transition: all .15s ease;
     max-width: 190px;
   }
-  .preset-chip:hover { border-color: var(--primary); color: var(--primary); }
+  .preset-chip:hover, .preset-chip:focus-within { border-color: var(--primary); color: var(--primary); }
   .preset-chip.active {
     background: var(--primary-soft);
     border-color: var(--primary);
     color: var(--primary);
     font-weight: 600;
   }
-  .preset-chip-name {
+  .preset-chip-btn {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    padding: 3px 6px 3px 9px;
+    border-radius: 999px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    outline: none;
+  }
+  .preset-chip-btn:only-child { padding-right: 9px; }
+  .preset-chip-btn:focus-visible, .preset-chip-del:focus-visible {
+    box-shadow: 0 0 0 2px var(--primary-soft);
   }
   .preset-chip-del {
     border: 0;
@@ -1732,8 +1759,8 @@ function buildPanelHtml() {
         p.cooldownHint || '',
       ].filter(Boolean).join(' · ');
       html.push(
-        '<span class="preset-chip' + (isMatch ? ' active' : '') + '" data-preset-id="' + esc(p.id) + '" title="' + esc(tip) + '">' +
-          '<span class="preset-chip-name">' + esc(p.name) + '</span>' +
+        '<span class="preset-chip' + (isMatch ? ' active' : '') + '">' +
+          '<button type="button" class="preset-chip-btn" data-preset-id="' + esc(p.id) + '" title="' + esc(tip) + '" aria-pressed="' + (isMatch ? 'true' : 'false') + '">' + esc(p.name) + '</button>' +
           (p.builtin ? '' : '<button type="button" class="preset-chip-del" data-del-preset-id="' + esc(p.id) + '" title="删除自定义预设" aria-label="删除自定义预设">×</button>') +
         '</span>'
       );
@@ -1747,9 +1774,8 @@ function buildPanelHtml() {
         hintEl.hidden = true;
       }
     }
-    box.querySelectorAll('.preset-chip').forEach((chip) => {
-      chip.addEventListener('click', (ev) => {
-        if (ev.target && ev.target.closest('.preset-chip-del')) return;
+    box.querySelectorAll('.preset-chip-btn').forEach((chip) => {
+      chip.addEventListener('click', () => {
         const pid = chip.getAttribute('data-preset-id');
         const hit = all.find((x) => x.id === pid);
         if (!hit || !hit.params) return;

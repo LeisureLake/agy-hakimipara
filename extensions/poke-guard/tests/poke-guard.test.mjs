@@ -86,13 +86,14 @@ test('主人豁免只对当前事件生效，不缓存身份或从过期记录�
   assert.equal((await snapshot()).stats.exemptedOwner, 1);
 });
 
-test('未读总数相同但内容已变更时，旧消息不能豁免本人', async () => {
+test('未读总数相同但内容已变更时，旧消息不能豁免本人且未核实时不盲目回戳', async () => {
   const old = [{ userId: '11', sender: '甲', plain: '明天开会吗' }, actor('甲', '11')];
   fs.writeFileSync(social, JSON.stringify({ conversations: { [key]: { unread: old } } }));
   const c = context(request);
   const result = pg.evaluatePokeWake({ ...c, unreadCount: 2, recentUserText: '好的\n' + c.recentUserText },
-    { now: () => time });
-  assert.equal(result.pokeBack, true);
+    { now: () => time, random: () => 0 });
+  assert.equal(result.pokeBack, undefined);
+  assert.equal(result.skip, false);
   assert.equal((await snapshot()).stats.allowedWithUnread, 0);
 });
 
@@ -434,4 +435,27 @@ test('设置声明、实际边界及保存的曲线参数一致', async () => {
   assert.equal(saved.config.groupDecayFactor, 0.1);
   assert.equal(saved.config.decayWindowMin, 120);
   assert.deepEqual(saved.config, (await snapshot()).config);
+});
+
+test('状态文件读取失败后暂停覆盖写盘，直到恢复读取或用户确认重置', async () => {
+  const broken = '{corrupted-json';
+  fs.writeFileSync(state, broken, 'utf8');
+  assert.equal(pg.loadPersistedState(), false);
+  assert.match((await snapshot()).persistenceError, /暂停覆盖写入/);
+  assert.equal(pg.flushPersistedState(), false);
+  assert.equal(fs.readFileSync(state, 'utf8'), broken);
+  assert.equal(pg.resetInternalState({ persist: true }), true);
+  assert.equal((await snapshot()).persistenceError, '');
+  assert.equal(stored().version, 2);
+});
+
+test('unreadCount > 1 且磁盘快照无法核实本人未读时，不触发首戳 0-Token 请求回戳', async () => {
+  fs.writeFileSync(social, JSON.stringify({ conversations: { [key]: { unread: [actor('甲', '11')] } } }));
+  const c = context(request);
+  const res = pg.evaluatePokeWake(
+    { ...c, unreadCount: 2, recentUserText: '明天开会需要准备哪些材料\n' + c.recentUserText },
+    { now: () => time, random: () => 0 },
+  );
+  assert.equal(res.pokeBack, undefined);
+  assert.equal(res.skip, false);
 });
