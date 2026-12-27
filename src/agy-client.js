@@ -1539,7 +1539,9 @@ export class AgyApiClient {
   }
 
   _drainEligibleSlotWaiters() {
-    while (this._globalSlotWaiters.length > 0) {
+    // Background capacity never exceeds foreground capacity. Stop before
+    // scanning the queue again once the last available slot is occupied.
+    while (this._globalSlotWaiters.length > 0 && this._canGrantSlot(false)) {
       const next = this._pickNextEligibleWaiter();
       if (!next) break;
       this._globalRunningSlots += 1;

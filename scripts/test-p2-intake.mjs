@@ -15,6 +15,21 @@ import { createPersonalityGrowth } from '../src/memory/personality-growth.js';
 import { mergeAffectionSnapshot } from '../src/memory/affection-sync.js';
 import { createPriorityCommands } from '../src/bridge/priority-commands.js';
 import test from 'node:test';
+import { handleBuiltinCommands } from '../src/bridge/incoming-builtin-commands.js';
+
+test('private controls consume denied commands and leave ordinary plugin commands alone', async () => {
+  const sent = [];
+  const opts = { cfg: {}, kind: 'group', key: 'qq:group:1', isOwner: false,
+    sendToQQ: async (_, text) => sent.push(text) };
+  for (const plainContent of ['/成长', '/心', '/heart']) {
+    assert.equal(await handleBuiltinCommands({ ...opts, plainContent }), true);
+  }
+  assert.equal(await handleBuiltinCommands({ ...opts, plainContent: '/demo' }), false);
+  assert.deepEqual(sent, []);
+  await handleBuiltinCommands({ ...opts, kind: 'private', isOwner: true, plainContent: '/成长',
+    sqliteMemory: { growth: { command: () => 'ok' } } });
+  assert.deepEqual(sent, ['ok']);
+});
 import assert from 'node:assert/strict';
 import { createMessageIntake } from '../src/bridge/message-intake.js';
 import { createVectorRecall } from '../src/memory/vector-recall.js';

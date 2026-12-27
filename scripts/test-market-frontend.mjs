@@ -6,6 +6,21 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 
 const source = readConsoleViewSource('market');
+
+test('商店读取期间本地安装状态更新，补读一次并保留最新调度授权', async () => {
+  const { ctx, calls } = harness();
+  const pending = ctx.refreshExtensionMarket();
+  ctx.syncInstalledExtensionsData(list('local'));
+  calls[0].resolve(list('old'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+  assert.deepEqual([...ctx.__installedExtensionsMap.keys()], ['local']);
+  ctx.setExtSched({ enabled: true, allowedExtensions: ['local'] });
+  calls[1].resolve({ ...list('local'), scheduler: { enabled: false } });
+  await pending;
+  assert.equal(ctx.__extSchedulerState.enabled, true);
+  assert.equal(ctx.marketState.list[0].id, 'local');
+});
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const list = (id) => ({ ok: true, extensions: [{ id }], list: [{ id }], updatesCount: 1 });
 

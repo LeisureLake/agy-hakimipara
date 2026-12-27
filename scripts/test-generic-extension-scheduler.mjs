@@ -277,7 +277,7 @@ test('admin scheduler routes persist to config.json, preserve market config, blo
 });
 
 test('public/views/market.js renders onTick scheduler toggle only for onTick extensions and persists via API', async () => {
-  const marketSrc = readConsoleViewSource('market', { includeCompanions: false });
+  const marketSrc = readConsoleViewSource('market');
   const apiCalls = [];
   const toasts = [];
   let schedBtnHandler = null;

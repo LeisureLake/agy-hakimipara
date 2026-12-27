@@ -120,7 +120,7 @@ for (const sandbox of [true, false]) {
 
 // 4. public/views/market.js generic sandboxed iframe panel & postMessage bridge
 {
-  const marketSrc = ['market-panels', 'market'].map(view => readConsoleViewSource(view, { includeCompanions: false })).join('\n');
+  const marketSrc = readConsoleViewSource('market');
   const listeners = new Map();
   const apiCalls = [];
   const sentMessages = [];
