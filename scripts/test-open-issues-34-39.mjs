@@ -5770,6 +5770,11 @@ test('Test 58: 模态弹窗打开与桌宠高频动画叠加时，顶部清透�
     lgCss.includes('html:not([data-theme-variant^="google-"]):has(.modal-overlay.open, .cat-modal-backdrop:not([hidden]), .wp-modal-backdrop:not([hidden])) :is(.topbar > .lg-topbar-lens, .sidebar > .lg-sidebar-lens, .topbar, .sidebar, .lg-bottom-dock.v2-main-tabs, .card, section.card, .overview-summary > .metric) { backdrop-filter: none !important;'),
     '全屏模态框打开期间必须冻结底层被遮罩玻璃的 backdrop-filter 回读，根除 Windows DWM 桌宠动画跨 256px 瓦片阴影断层',
   );
+  const marketCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/components-market-and-views.css'), 'utf8');
+  assert.match(marketCss, /#marketDetailDrawer\.market-detail-drawer\.is-wide\s*\{[^}]*backdrop-filter:\s*none\s*!important;/, '商店宽版详情抽屉必须禁用跨 512px 瓦片 backdrop-filter 以消除桌宠十字接缝');
+  assert.match(lgCss, /\.sess-drawer\s*\{[^}]*backdrop-filter:\s*none\s*!important;/, '右侧会话/详情抽屉必须禁用跨 512px 瓦片 backdrop-filter 以消除桌宠十字接缝');
+  checkBalancedCssBraces(marketCss, 'components-market-and-views.css');
+  checkBalancedCssBraces(lgCss, 'liquid-glass.css');
 });
 
 test('Test 59: 苹果控制中心大一统外观面板（一屏零滚动网格、移除全透 Crystal 与独立水滴弹窗、3 根竖向粗胶囊滑块实时驱动全屏雾度/高光/鲜艳）', () => {

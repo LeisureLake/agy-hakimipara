@@ -242,4 +242,93 @@ await test('5. 无 mods/ 目录时本体仍可独立启动并完整运行哈基�
   }
 });
 
+await test('6. 默认免 /心 开启自动启用 + 总开关 enabled=false 立即静默停用', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-bheart-auto-'));
+  try {
+    const heart = createBuiltinHakimiHeart({ stateDir: tmpDir });
+    const sk = 'qq:private:60001';
+    const day = Date.parse('2026-12-20T14:00:00+08:00');
+    assert.equal(heart.getUiSnapshot({}).config.enabled, true, '默认应开启总开关');
+
+    // 未发送 /心 开启，直接聊一句即自动建档并记录
+    assert.equal(heart.observeMessage({ sessionKey: sk, text: '今天出去拍照超开心', nowMs: day }), true);
+    assert.equal(heart.isSessionEnabled(sk), true);
+    const wakeOn = heart.onBeforeWake({ sessionKey: sk, isOwnerSession: true, unreadCount: 1, nowMs: day + 1000 });
+    assert.equal(wakeOn.active, true);
+
+    // 关闭总开关后立即静默停用
+    heart.updateConfig({ enabled: false });
+    assert.equal(heart.observeMessage({ sessionKey: sk, text: '关闭后不应记录', nowMs: day + 2000 }), false);
+    assert.equal(heart.onBeforeWake({ sessionKey: sk, isOwnerSession: true, unreadCount: 1, nowMs: day + 2000 }).active, false);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+await test('7. hakimi-heart-panel.js 按 api(url, method, body) 正确签名保存与刷新（杜绝 Failed to fetch）', async () => {
+  const { evalConsoleViewInVm } = await import('./helpers/console-view-vm.mjs');
+  const handlers = new Map();
+  const els = new Map();
+  const makeEl = (id, props = {}) => {
+    const el = {
+      id,
+      checked: true,
+      value: '1',
+      textContent: '',
+      dataset: {},
+      open: false,
+      addEventListener: (ev, fn) => handlers.set(`${id}:${ev}`, fn),
+      ...props,
+    };
+    els.set(id, el);
+    return el;
+  };
+  makeEl('memBuiltinHeartDrawer');
+  makeEl('btnHhRefresh');
+  makeEl('btnHhSave');
+  makeEl('hhBadge');
+  makeEl('hhMood');
+  makeEl('hhThought');
+  makeEl('hhDream');
+  makeEl('hhWishes');
+  makeEl('hhDiary');
+  makeEl('hhStatusMsg');
+  makeEl('hhEnabled', { checked: false });
+  makeEl('hhHints', { checked: true });
+  makeEl('hhDreams', { checked: true });
+  makeEl('hhShare', { checked: false });
+  makeEl('hhMuted', { checked: false });
+  makeEl('hhDndEnabled', { checked: true });
+  makeEl('hhDndStart', { value: '23' });
+  makeEl('hhDndEnd', { value: '7' });
+  makeEl('hhMaxDaily', { value: '2' });
+
+  const calls = [];
+  const ctx = {
+    document: {
+      readyState: 'complete',
+      getElementById: (id) => els.get(id) || null,
+      addEventListener() {},
+    },
+    api: async (url, method, body) => {
+      calls.push({ url, method, body });
+      if (url === '/api/hakimi-heart/settings') return { ok: true, config: body };
+      return { ok: true, config: { enabled: false, hints: true, dreams: true, share: false, proactiveMuted: false, dndEnabled: true, dndStartHour: 23, dndEndHour: 7, maxProactivePerDay: 2 }, state: null, activeCount: 0 };
+    },
+    window: null,
+  };
+  ctx.window = ctx;
+  evalConsoleViewInVm('hakimi-heart-panel', ctx, { includeCompanions: false });
+
+  await handlers.get('btnHhSave:click')();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(calls[0].url, '/api/hakimi-heart/settings');
+  assert.equal(calls[0].method, 'POST', '第二个参数必须是字符串 POST');
+  assert.equal(typeof calls[0].body, 'object', '第三个参数必须是普通对象而非 options 字符串');
+  assert.equal(calls[0].body.enabled, false);
+  assert.equal(calls[0].body.maxProactivePerDay, 2);
+  assert.match(els.get('hhStatusMsg').textContent, /已保存/);
+  assert.equal(els.get('hhBadge').textContent, '已关闭');
+});
+
 console.log(`=== 完成：${passed} 项通过 ===`);

@@ -79,8 +79,9 @@
     const hintEl = document.getElementById('ovStabHint');
     try {
       const qs = maintain ? '?maintain=1' : '';
-      const fn = typeof window.api === 'function'
-        ? (u) => window.api(u)
+      const apiFn = typeof api === 'function' ? api : (typeof window.api === 'function' ? window.api : null);
+      const fn = apiFn
+        ? (u) => apiFn(u, 'GET')
         : async (u) => (await fetch(u, { credentials: 'same-origin' })).json();
       const res = await fn(`/api/system/stability-diagnostics${qs}`);
       if (res?.ok && res.diagnostics) {
@@ -96,8 +97,9 @@
 
   async function loadQuickModels() {
     try {
-      const fn = typeof window.api === 'function'
-        ? (u) => window.api(u)
+      const apiFn = typeof api === 'function' ? api : (typeof window.api === 'function' ? window.api : null);
+      const fn = apiFn
+        ? (u) => apiFn(u, 'GET')
         : async (u) => (await fetch(u, { credentials: 'same-origin' })).json();
       const res = await fn('/api/socialV2/config');
       const fp = res?.config?.fastPath || {};
@@ -123,9 +125,11 @@
       const oaiVal = String(document.getElementById('ovQuickModelOpenai')?.value || '').trim();
       const gemVal = String(document.getElementById('ovQuickModelGemini')?.value || '').trim();
       try {
-        const res = typeof window.api === 'function'
-          ? await window.api('/api/socialV2/config', { method: 'POST', body: JSON.stringify({ fastPath: { openaiQuickModel: oaiVal, geminiQuickModel: gemVal } }) })
-          : await (await fetch('/api/socialV2/config', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fastPath: { openaiQuickModel: oaiVal, geminiQuickModel: gemVal } }) })).json();
+        const payload = { fastPath: { openaiQuickModel: oaiVal, geminiQuickModel: gemVal } };
+        const apiFn = typeof api === 'function' ? api : (typeof window.api === 'function' ? window.api : null);
+        const res = apiFn
+          ? await apiFn('/api/socialV2/config', 'POST', payload)
+          : await (await fetch('/api/socialV2/config', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })).json();
         if (res?.ok && hintEl) {
           hintEl.textContent = `✅ 已保存按轮轻量模型配置（OpenAI: ${oaiVal || '关闭'} / Gemini: ${gemVal || '关闭'}）。`;
         }

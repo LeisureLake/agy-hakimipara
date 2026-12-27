@@ -2687,13 +2687,15 @@ tr.sess-row.is-disabled:hover td { opacity: 1; }
   z-index: 60;
   display: flex;
   flex-direction: column;
-  background: var(--surface, rgba(15,23,42,.97));
-  backdrop-filter: blur(22px);
+  background: var(--surface, rgba(15,23,42,.98));
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  isolation: isolate;
   border-left: 1px solid var(--card-border);
   box-shadow: -16px 0 44px rgba(0,0,0,.38);
   transform: translateX(100%);
 }
-:root:not([data-theme="dark"]) .sess-drawer { background: rgba(255,255,255,.84); }
+:root:not([data-theme="dark"]) .sess-drawer { background: rgba(250,252,255,.98); }
 .sess-drawer.is-open { transform: translateX(0); }
 .sess-drawer-head {
   display: flex;

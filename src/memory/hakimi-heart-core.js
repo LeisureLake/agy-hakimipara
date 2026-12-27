@@ -23,6 +23,7 @@ import {
 const HELP_TEXT = '/心 开启 ｜ 状态 ｜ 日记 ｜ 梦境 ｜ 成长 ｜ 完成 摄影 ｜ 停用 摄影 ｜ 恢复 摄影 ｜ 平复 ｜ 免打扰 23-7/开/关 ｜ 关闭主动 ｜ 开启主动 ｜ 暂停 ｜ 清空 确认';
 
 export const DEFAULT_BUILTIN_HEART_CONFIG = Object.freeze({
+  enabled: true,
   hints: true,
   dreams: true,
   share: false,
@@ -51,6 +52,7 @@ export function normalizeBuiltinHeartConfig(raw = {}, prev = DEFAULT_BUILTIN_HEA
   const src = raw && typeof raw === 'object' ? raw : {};
   const base = prev && typeof prev === 'object' ? prev : DEFAULT_BUILTIN_HEART_CONFIG;
   return {
+    enabled: src.enabled !== undefined ? src.enabled !== false : base.enabled !== false,
     hints: src.hints !== undefined ? src.hints !== false : base.hints !== false,
     dreams: src.dreams !== undefined ? src.dreams !== false : base.dreams !== false,
     share: src.share !== undefined ? src.share === true : base.share === true,
@@ -197,9 +199,11 @@ export function createBuiltinHakimiHeart({
   function observeMessage({ sessionKey = '', text = '', nowMs = Date.now() } = {}) {
     if (!isPrivateSessionKeyLocal(sessionKey) || !text) return false;
     const db = ensureLoaded();
+    if (db.config.enabled === false) return false;
     const id = hashKey(sessionKey);
+    if (!db.sessions[id]) db.sessions[id] = fresh(nowMs);
     const s = db.sessions[id];
-    if (!s?.enabled) return false;
+    if (s.enabled === false) return false;
     attachProjection(s, id, nowMs);
     observe(s, String(text), nowMs, db.config);
     save();
@@ -296,9 +300,14 @@ export function createBuiltinHakimiHeart({
   } = {}) {
     if (!isOwnerSession || !isPrivateSessionKeyLocal(sessionKey)) return { active: false };
     const db = ensureLoaded();
+    if (db.config.enabled === false) return { active: false };
     const id = hashKey(sessionKey);
+    if (!db.sessions[id]) {
+      db.sessions[id] = fresh(nowMs);
+      save();
+    }
     const s = db.sessions[id];
-    if (!s?.enabled) return { active: false };
+    if (s.enabled === false) return { active: false };
 
     if (heartSnapshot && heartSnapshot.enabled && heartSnapshot.linked) {
       projections.set(id, { profile: heartSnapshot, at: nowMs });

@@ -5,9 +5,18 @@
   if (typeof document === 'undefined') return;
   let loaded = false;
 
-  async function apiCall(url, opts) {
-    if (typeof window.api === 'function') return window.api(url, opts);
-    const res = await fetch(url, { credentials: 'same-origin', ...(opts || {}) });
+  async function apiCall(url, method = 'GET', body = undefined) {
+    const fn = typeof api === 'function'
+      ? api
+      : (typeof window !== 'undefined' && typeof window.api === 'function' ? window.api : null);
+    if (fn) return fn(url, method, body);
+    const res = await fetch(url, {
+      method,
+      credentials: 'same-origin',
+      ...(body !== undefined
+        ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+        : {}),
+    });
     return res.json();
   }
 
@@ -22,7 +31,13 @@
     const st = payload?.state || null;
 
     if (badge) {
-      badge.textContent = st ? (st.enabled ? `已启用 (${payload.activeCount || 1})` : '已暂停') : '未开启';
+      if (cfg.enabled === false) {
+        badge.textContent = '已关闭';
+      } else if (st) {
+        badge.textContent = st.enabled ? `已启用 (${payload.activeCount || 1})` : '已暂停';
+      } else {
+        badge.textContent = '已就绪（待私聊）';
+      }
     }
     if (moodEl) {
       moodEl.textContent = st?.mood?.name
@@ -36,11 +51,14 @@
       const recent = Array.isArray(st?.diary) ? st.diary.slice(0, 2) : [];
       diaryEl.textContent = recent.length
         ? recent.map((d) => `${d.day}：${String(d.line || '').replace(/\s+/g, ' ')}`).join(' ｜ ')
-        : (st ? '跨日后自动整理第一篇心情手记。' : '在主人私聊发送 /心 开启 即可启用内置哈基米之心（免装 MOD）。');
+        : (cfg.enabled === false
+          ? '已关闭哈基米之心，重新勾选「启用哈基米之心」并保存即可恢复。'
+          : (st ? '跨日后自动整理第一篇心情手记。' : '默认已自动启用，无需发 /心 开启，在主人私聊聊天即可自动积累情绪与手记。'));
     }
 
     const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
     const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
+    setChk('hhEnabled', cfg.enabled !== false);
     setChk('hhHints', cfg.hints !== false);
     setChk('hhDreams', cfg.dreams !== false);
     setChk('hhShare', cfg.share === true);
@@ -54,10 +72,13 @@
   async function refreshHeart() {
     const msgEl = document.getElementById('hhStatusMsg');
     try {
-      const data = await apiCall('/api/hakimi-heart/state');
+      const data = await apiCall('/api/hakimi-heart/state', 'GET');
       if (data?.ok) {
         loaded = true;
         renderHeart(data);
+        if (msgEl && String(msgEl.textContent || '').startsWith('读取失败')) msgEl.textContent = '';
+      } else if (msgEl) {
+        msgEl.textContent = `读取失败：${data?.error || '未知错误'}`;
       }
     } catch (err) {
       if (msgEl) msgEl.textContent = `读取失败：${err?.message || err}`;
@@ -67,6 +88,7 @@
   async function saveHeartConfig() {
     const msgEl = document.getElementById('hhStatusMsg');
     const body = {
+      enabled: document.getElementById('hhEnabled')?.checked !== false,
       hints: Boolean(document.getElementById('hhHints')?.checked),
       dreams: Boolean(document.getElementById('hhDreams')?.checked),
       share: Boolean(document.getElementById('hhShare')?.checked),
@@ -77,13 +99,12 @@
       maxProactivePerDay: Number(document.getElementById('hhMaxDaily')?.value ?? 1),
     };
     try {
-      const data = await apiCall('/api/hakimi-heart/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      if (data?.ok && msgEl) {
-        msgEl.textContent = '✅ 已保存哈基米之心设置。';
+      const data = await apiCall('/api/hakimi-heart/settings', 'POST', body);
+      if (data?.ok) {
+        if (msgEl) msgEl.textContent = '✅ 已保存哈基米之心设置。';
+        await refreshHeart();
+      } else if (msgEl) {
+        msgEl.textContent = `保存失败：${data?.error || '未知错误'}`;
       }
     } catch (err) {
       if (msgEl) msgEl.textContent = `保存失败：${err?.message || err}`;
