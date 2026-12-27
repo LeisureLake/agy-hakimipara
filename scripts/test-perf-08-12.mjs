@@ -95,7 +95,8 @@ test('Perf 12 & TTFB 仪表盘: createPerformanceWindow 输出五段标准化 tt
   assert.ok(snap.ttfbBreakdown, 'snapshot 必须输出 ttfbBreakdown 五段分解');
   assert.equal(snap.ttfbBreakdown.mergeWaitMs.p50, 80);
   assert.equal(snap.ttfbBreakdown.memoryRecallMs.p50, 18);
-  assert.equal(snap.ttfbBreakdown.queueWaitMs.p50, 25);
+  assert.equal(snap.ttfbBreakdown.queueWaitMs.p50, 30);
+  assert.equal(snap.stages.slotWaitMs.p50, 25);
   assert.equal(snap.ttfbBreakdown.modelFirstTokenMs.p50, 500);
   assert.equal(snap.ttfbBreakdown.sendTransportMs.p50, 50);
   assert.equal(snap.ttfbBreakdown.totalTtfbMs.p50, 740);
@@ -107,4 +108,14 @@ test('typing cadence ignores replayed timestamps and resets after inactivity', (
   assert.equal(learner.getHint('a').samples, 3);
   learner.observe('a', 182000);
   assert.equal(learner.getHint('a').style, 'unknown');
+});
+test('queue latency is measured per turn and provider labels are bounded', () => {
+  const win = createPerformanceWindow(16, (v, p) => v[Math.ceil(v.length * p / 100) - 1]);
+  for (const [backend, split] of [['openai-compat', 110], ['gemini-api', 190], ['sensitive-id', 180]]) {
+    win.record({ backend, enqueuedAt:100, dequeuedAt:split, slotRequestedAt:split, slotAt:200 }, 'acknowledged');
+  }
+  win.record({ enqueuedAt:100, slotAt:500, continuationAt:450 }, 'acknowledged');
+  const data = win.snapshot();
+  assert.deepEqual(data.ttfbBreakdown.queueWaitMs, { n:3, p50:100, p95:100 });
+  assert.deepEqual(Object.keys(data.groups.backend).sort(), ['gemini-api','openai-compat','unknown']);
 });

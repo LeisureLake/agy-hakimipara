@@ -44,6 +44,7 @@ import {
 } from '../social-video-extractor.js';
 
 export function createIncomingCommandAndChatHandler({
+  botLoopGuard = createBotLoopGuard(),
   sessionRegistry = null,
   ROOT,
   STATE_DIR = '',
@@ -358,7 +359,7 @@ export function createIncomingCommandAndChatHandler({
     recordSentMessagesV2, saveSocialV2State, sendToQQ, appendActivity, log,
   });
   const handlePriorityCommands = createPriorityCommands({ remoteTaskRunner, joinRequestManager, handleAdminSlashCommand });
-  const botLoopGuard = (globalThis.__hakimiBotLoopGuard ??= createBotLoopGuard());
+
 
   async function dispatchIncoming(kind, id, event, cfg, receivedAt, prep, ticket) {
     const {

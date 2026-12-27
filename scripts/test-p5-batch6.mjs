@@ -55,7 +55,9 @@ await test('2. GET /api/system/stability-diagnostics 返回完整脱敏诊断包
     const mem = createSqliteMemoryEngine({ stateDir: tmpDir, log: () => {} });
     let captured = null;
     const url = new URL('http://127.0.0.1:8787/api/system/stability-diagnostics?maintain=1');
+    const liveTask = { id: 'active', status: 'running' };
     const handler = createUsageAndSystemRoutes({
+      remoteTaskRunner: { listTasks: () => [liveTask] },
       getCfg: () => ({}),
       getApi: () => ({}),
       getIsAgyBackend: () => true,
@@ -78,11 +80,10 @@ await test('2. GET /api/system/stability-diagnostics 返回完整脱敏诊断包
     assert.equal(captured.code, 200);
     assert.equal(captured.payload.ok, true);
     assert.equal(captured.payload.diagnostics.sqliteHealth.ok, true);
+    assert.equal(liveTask.status, 'running');
+    assert.equal(captured.payload.diagnostics.startupRecovery, null);
     assert.equal(captured.payload.diagnostics.silenceJudgeStats.actuallyBlocked, 4);
     assert.ok(captured.payload.diagnostics.memoryHealth.latest.rssMiB > 0);
-    globalThis.__hakimiStabilityScheduler?.stop?.();
-    globalThis.__hakimiStabilityScheduler = null;
-    globalThis.__hakimiStabilityMonitor = null;
     mem.close();
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}

@@ -192,6 +192,8 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
     for (const [axis, key, label] of [
       ['chat','private','私聊'], ['chat','group','群聊'], ['content','text','文字'],
       ['content','image','图片'], ['conversation','first','新会话'], ['conversation','continued','续聊'],
+      ['backend','openai-compat','OpenAI 兼容'], ['backend','gemini-api','Gemini API'],
+      ['backend','client-ls','Client LS'], ['backend','agy-cli','AGY CLI'],
     ]) {
       const sample = perf?.groups?.[axis]?.[key]?.stages?.inboundToTextMs;
       if (sample?.n) segments.push(label + ' ' + sample.p50 + ' / ' + sample.p95 + '（' + sample.n + ' 条）');
@@ -209,7 +211,7 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
       inboundToTextMs: '收消息至模型首段文字', endToEndMs: '收消息至首泡确认', intakeMs: '收消息至调度', wakeWaitMs: '调度至唤醒（含重试）',
       retryWaitMs: '重试等待', prepareMs: '唤醒至入队', sessionInitMs: '会话初始化',
       recallMs: '记忆召回（含预热）', imageMs: '图片准备（含预热）', inputWaitMs: '现场等待输入',
-      promptBuildMs: '组装提示', enqueueMs: '提示完成至入队', sessionQueueMs: '会话排队',
+      promptBuildMs: '组装提示', enqueueMs: '提示完成至入队', queueTotalMs: '入队至获得槽位（含预建等待）', sessionQueueMs: '会话排队',
       lookupMs: '宿主代查', continuationQueueMs: '代查续答排队',
       standbyWaitMs: '等待会话预建（未占槽）', slotWaitMs: '等待空闲槽位', backendSelectMs: '选择后端', dispatchPrepMs: '提交准备',
       submitAckMs: '提交确认', requestToTextMs: '请求至首段文本', textToReadyMs: '文本至首泡就绪',

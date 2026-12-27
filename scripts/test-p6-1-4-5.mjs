@@ -16,6 +16,7 @@ import {
   normalizeSessionHintOverrideEntryHelper,
   redactKnownTokensOnlyHelper,
   suggestQuietMsV2Helper,
+  selectWakeWindow, waitForWakeInputs,
 } from '../src/bridge/send-chain-utils.js';
 import { evalConsoleViewInVm } from './helpers/console-view-vm.mjs';
 
@@ -253,4 +254,20 @@ test('invalidate during recall cannot repopulate or detach a newer request', asy
   fresh.resolve(['new']);
   assert.deepEqual(await second, ['new']);
   assert.deepEqual(await third, ['new']);
+});
+test('wake timing ignores late arrivals and retries use only their original trigger', async () => {
+  const rows = [{ seq:1, receivedAt:100 }, { seq:2, receivedAt:180 }, { seq:3, receivedAt:250 }];
+  const snapshot = { messages:rows.slice(1) };
+  const opts = { scheduledAt:200, wakeAt:300 };
+  const result = selectWakeWindow(rows, snapshot, opts, false, true);
+  assert.equal(result.timing.receivedAt, 180);
+  assert.deepEqual(result.rows, rows.slice(1));
+  opts.retry = { triggerSeq:1, firstWakeAt:225 };
+  assert.equal(selectWakeWindow(rows, snapshot, opts, false, true).timing, undefined);
+  const controller = new AbortController();
+  const pending = { task: new Promise(() => {}) };
+  const waiting = waitForWakeInputs(pending, null, controller.signal);
+  controller.abort();
+  assert.deepEqual(await waiting, []);
+  assert.deepEqual(await waitForWakeInputs(pending, null, controller.signal), []);
 });

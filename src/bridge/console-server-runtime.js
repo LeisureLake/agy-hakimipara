@@ -685,6 +685,7 @@ export function startConsoleServerRuntime(deps) {
     botPermissions,
     silenceJudge,
     sqliteMemory,
+    stability: deps.stability,
     remoteTaskRunner: deps.remoteTaskRunner,
     joinRequestManager: deps.joinRequestManager,
     semanticAux,

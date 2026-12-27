@@ -450,6 +450,49 @@ export function createWhaleWeChatBridgeInstance({
   });
 }
 
+// Resolve late-bound subsystem handles at shutdown, after bridge initialization.
+export function bridgeShutdownHooks(host) {
+  return {
+    getStopHooks: () => [
+      host.__qqCatStopSidecarOwnerWatchdog, host.__qqCatStopReminders, host.__qqCatStopExtensionScheduler, host.__qqCatStopAgySchedule,
+      host.__qqCatStopDouyin, host.__qqCatStopNcm, host.__qqCatStopOnebotLauncher,
+      host.__qqCatStopWechatLauncher, host.__qqCatStopWechatBot, host.__qqCatStopWhaleWechat,
+      host.__qqCatStopDesktopPet, host.__qqCatStopExtensions,
+    ],
+    closeWarmProcesses: () => host.__agyApiInstance?.closeAllWarmProcesses?.(),
+    flushSocialV2State: () => host.__qqCatFlushSocialV2State?.(),
+    closeConsoleServers: () => host.__qqCatCloseConsoleServers?.(),
+    closeRuntimeDb: () => host.__runtimeDbClose?.(),
+    flushHeart: () => host.__hakimiBuiltinHeart?.flush?.(),
+  };
+}
+
+export function createBridgeStability({ sqliteMemory, log = () => {}, memoryMonitor = createMemoryAndLoopMonitor() }) {
+  const scheduler = createStabilityMaintenanceScheduler({ memoryMonitor, sqliteMemory, log });
+  let started = false;
+  let closed = false;
+  let startupRecovery = null;
+  return {
+    memoryMonitor, scheduler,
+    get startupRecovery() { return startupRecovery; },
+    start({ reminderStore, remoteTaskRunner }) {
+      if (started || closed) return;
+      started = true;
+      scheduler.start();
+      try {
+        startupRecovery = runStartupRecoveryAudit({ reminderStore, remoteTaskRunner, sqliteMemory, log });
+      } catch (error) {
+        log('[stability] startup audit failed: ' + error.message);
+      }
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      try { scheduler.stop(); } finally { sqliteMemory.close(); }
+    },
+  };
+}
+
 export function launchBridgeConsoleServer(ctx) {
   const {
     cfg,
@@ -565,31 +608,9 @@ export function launchBridgeConsoleServer(ctx) {
     log,
   });
 
-  // P6-0.4: 桥接启动时自动初始化稳定性监控、SQLite 定时维护与异常重启自恢复，不依赖控制台诊断接口触发
-  if (!globalThis.__hakimiStabilityScheduler) {
-    try {
-      globalThis.__hakimiStabilityMonitor ??= createMemoryAndLoopMonitor();
-      globalThis.__hakimiStabilityScheduler = createStabilityMaintenanceScheduler({
-        memoryMonitor: globalThis.__hakimiStabilityMonitor,
-        sqliteMemory,
-        log,
-      });
-      globalThis.__hakimiStabilityScheduler.start();
-    } catch {}
-  }
-  if (!globalThis.__hakimiStartupRecovery) {
-    try {
-      globalThis.__hakimiStartupRecovery = runStartupRecoveryAudit({
-        reminderStore: ctx?.reminderStore || null,
-        remoteTaskRunner: ctx?.remoteTaskRunner || null,
-        sqliteMemory,
-        log,
-      });
-    } catch {}
-  }
-
   return startConsoleServerRuntime({
     ...runtimeParams,
+    stability: ctx.stability,
     port,
     tokenEq,
     agentTokenOk,
@@ -616,6 +637,7 @@ export function launchBridgeConsoleServer(ctx) {
  */
 export function createGracefulShutdownController({
   getStopHooks = () => [],
+  flushHeart = () => {},
   closeWarmProcesses = () => {},
   flushSocialV2State = () => {},
   closeConsoleServers = () => {},
@@ -648,8 +670,10 @@ export function createGracefulShutdownController({
       }
     } catch {}
 
-    const heartFlush = globalThis.__hakimiBuiltinHeart?.flush?.();
-    if (heartFlush) pendingAsync.push(heartFlush);
+    try {
+      const heartFlush = flushHeart();
+      if (heartFlush) pendingAsync.push(heartFlush);
+    } catch {}
     if (pendingAsync.length > 0 && timeoutMs > 0) {
       let timer = null;
       await Promise.race([
@@ -666,7 +690,6 @@ export function createGracefulShutdownController({
     if (closeServers) {
       try { closeConsoleServers(); } catch {}
     }
-    try { globalThis.__hakimiStabilityScheduler?.stop?.(); } catch {}
     try { closeSqliteMemory(); } catch {}
     try { closeRuntimeDb(); } catch {}
   }

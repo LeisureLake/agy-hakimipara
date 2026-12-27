@@ -1,5 +1,4 @@
 import { createMemoryAndLoopMonitor, buildSanitizedDiagnosticBundle, createStabilityMaintenanceScheduler } from '../runtime-stability.js';
-import { runStartupRecoveryAudit } from '../startup-recovery.js';
 import { getSoftErrorSnapshot } from '../runtime-error-telemetry.js';
 /**
  * 用量分析（Token / Prompt Audit）、环境体检 Doctor 与系统版本热更新 HTTP 路由模块 (src/routes/usage-and-system.js)
@@ -258,21 +257,13 @@ export function createUsageAndSystemRoutes(ctx) {
         return true;
       }
       if (req.method === 'GET' && url.pathname === '/api/system/stability-diagnostics') {
-        globalThis.__hakimiStabilityMonitor ??= createMemoryAndLoopMonitor();
-        if (!globalThis.__hakimiStabilityScheduler) {
-          globalThis.__hakimiStabilityScheduler = createStabilityMaintenanceScheduler({
-            memoryMonitor: globalThis.__hakimiStabilityMonitor,
-            sqliteMemory,
-            log,
-          });
-          globalThis.__hakimiStabilityScheduler.start();
-        }
-        globalThis.__hakimiStabilityMonitor.sampleNow();
-        const memHealth = globalThis.__hakimiStabilityMonitor.getHealthSummary();
+        const monitor = ctx.stability?.memoryMonitor ?? createMemoryAndLoopMonitor();
+        const scheduler = ctx.stability?.scheduler ?? createStabilityMaintenanceScheduler({ memoryMonitor: monitor, sqliteMemory, log });
+        monitor.sampleNow();
+        const memHealth = monitor.getHealthSummary();
         const runMaint = url.searchParams.get('maintain') === '1';
-        const sqliteHealth = runMaint
-          ? globalThis.__hakimiStabilityScheduler.runMaintenanceNow()
-          : globalThis.__hakimiStabilityScheduler.getLastMaintenance();
+        const sqliteHealth = runMaint ? scheduler.runMaintenanceNow() : scheduler.getLastMaintenance();
+        if (!ctx.stability) scheduler.stop();
         const bundle = buildSanitizedDiagnosticBundle({
           version: getLocalVersionInfo?.()?.version || '',
           memoryHealth: memHealth,
@@ -287,11 +278,7 @@ export function createUsageAndSystemRoutes(ctx) {
           diagnostics: {
             ...bundle,
             silenceJudgeStats: typeof ctx.silenceJudge?.getStats === 'function' ? ctx.silenceJudge.getStats() : null,
-            startupRecovery: globalThis.__hakimiStartupRecovery || runStartupRecoveryAudit({
-              reminderStore: ctx.reminderStore,
-              remoteTaskRunner: ctx.remoteTaskRunner,
-              sqliteMemory: null,
-            }),
+            startupRecovery: ctx.stability?.startupRecovery ?? null,
           },
         });
         return true;

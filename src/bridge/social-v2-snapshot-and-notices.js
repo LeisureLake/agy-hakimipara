@@ -9,6 +9,7 @@ import { evaluateFactCheckCacheEligibility } from '../fact-check.js';
 import { normalizeLongMessageFoldConfig } from '../qq-model-view.js';
 
 export function createSnapshotAndNoticesRuntime({
+  botLoopGuard = null,
   STATE_DIR,
   SEND_TIMEOUT_MS,
   getCfg,
@@ -306,7 +307,7 @@ export function createSnapshotAndNoticesRuntime({
 
     if (wrote > 0) {
       if (replyList.length > 0 && isGroupSessionKey(key)) {
-        try { globalThis.__hakimiBotLoopGuard?.noteSelfReply?.(key, now); } catch {}
+        try { botLoopGuard?.noteSelfReply?.(key, now); } catch {}
       }
       if (st.unread.length === 0) {
         st.lastReadThroughSeq = Math.max(st.lastReadThroughSeq || 0, st.lastUnreadSeq || 0);
@@ -374,7 +375,7 @@ export function createSnapshotAndNoticesRuntime({
     st.preSleepWaitAccumMs = 0;
     if (isGroupSessionKey(key) && list.length > 0) {
       recordSmartChimeReply(st, { count: list.length, now });
-      try { globalThis.__hakimiBotLoopGuard?.noteSelfReply?.(key, now); } catch {}
+      try { botLoopGuard?.noteSelfReply?.(key, now); } catch {}
     }
     const isOwnerSession = (typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)(key);
     if (isOwnerSession && list.length > 0) {
