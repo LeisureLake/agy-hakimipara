@@ -3,7 +3,7 @@
  * 内置「哈基米之心 3.0」核心引擎 (src/memory/hakimi-heart-core.js)
  *
  * 将原本作为独立 MOD 的 `mods/hakimi-heart` 正式融入本体：
- * - 直接复用 `mods/hakimi-heart/heart.mjs` 的全部纯函数（避免双份逻辑漂移）；
+ * - 使用本体内聚的 `src/memory/hakimi-heart-engine.js` 纯函数引擎，彻底解除对 `mods/` 目录的依赖；
  * - 数据持久化于 `<stateDir>/hakimi-heart.json`，首次启动自动无损迁移旧 MOD `.hakimi-cache/heart-v1.json`；
  * - 主人私聊一句 `/心 开启` 即可开箱即用，零跨进程沙箱开销，并支持免打扰时段、每日主动上限与一键静音。
  */
@@ -18,7 +18,7 @@ import {
   revoke,
   view,
   date,
-} from '../../mods/hakimi-heart/heart.mjs';
+} from './hakimi-heart-engine.js';
 
 const HELP_TEXT = '/心 开启 ｜ 状态 ｜ 日记 ｜ 梦境 ｜ 成长 ｜ 完成 摄影 ｜ 停用 摄影 ｜ 恢复 摄影 ｜ 平复 ｜ 免打扰 23-7/开/关 ｜ 关闭主动 ｜ 开启主动 ｜ 暂停 ｜ 清空 确认';
 
