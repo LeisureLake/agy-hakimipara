@@ -416,7 +416,8 @@ function resolvePokeActor(ctx, deps, nowMs) {
   // 昵称只是临时桶，不能据此迁移已有 UID 的冷却或恢复角色权限。
   const actorKey = uid ? 'uid:' + uid : 'name:' + lower;
   const current = matched && hasUnreadPoke && matchesUnreadSummary(unread, ctx);
-  return { uid, name, lower, actorKey, isOwner: matched && meta.isOwner === true,
+  const trustedOwner = matched && meta.isOwner === true && (Boolean(deps.readPokeMeta) || current);
+  return { uid, name, lower, actorKey, isOwner: trustedOwner,
     unread: current ? unread : [], unreadVerified: current };
 }
 
@@ -539,7 +540,7 @@ function restoreActorKey(key, version) {
 
 export function loadPersistedState(filePath = RUNTIME_STATE_FILE, nowMs = Date.now()) {
   try {
-    if (!filePath || !fs.existsSync(filePath)) {
+    if (!filePath) {
       stateLoadBlocked = false;
       return false;
     }
@@ -592,7 +593,11 @@ export function loadPersistedState(filePath = RUNTIME_STATE_FILE, nowMs = Date.n
     stateLoadBlocked = false;
     persistenceError = '';
     return true;
-  } catch {
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      stateLoadBlocked = false;
+      return false;
+    }
     stateLoadBlocked = true;
     persistenceError = '节流状态读取失败，已暂停覆盖写入以保护原文件，请检查状态文件或点击重置。';
     return false;

@@ -459,3 +459,28 @@ test('unreadCount > 1 且磁盘快照无法核实本人未读时，不触发首�
   assert.equal(res.pokeBack, undefined);
   assert.equal(res.skip, false);
 });
+
+test('状态目录权限错误(EACCES)时阻止覆盖写盘，磁盘快照不匹配时不沿用旧主人豁免', async (t) => {
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (p, ...rest) => {
+    if (p === state) {
+      const e = new Error('permission denied');
+      e.code = 'EACCES';
+      throw e;
+    }
+    return read.call(fs, p, ...rest);
+  });
+  assert.equal(pg.loadPersistedState(), false);
+  assert.equal(pg.flushPersistedState(), false);
+  assert.match((await snapshot()).persistenceError, /暂停覆盖写入/);
+  t.mock.restoreAll();
+
+  // 磁盘 recentMessages 保留 15 秒内同名主人记录，但当前 unread 不匹配时，不授予主人豁免
+  fs.writeFileSync(social, JSON.stringify({
+    conversations: { [key]: { unread: [], recentMessages: [actor('甲', '10', { isOwner: true })] } },
+  }));
+  const c = context();
+  const r = pg.evaluatePokeWake(c, { now: () => time, random: () => 0 });
+  assert.equal(r.skip, false);
+  assert.equal((await snapshot()).stats.exemptedOwner, 0);
+});
