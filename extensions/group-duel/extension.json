@@ -1,11 +1,12 @@
 {
   "id": "group-duel",
   "name": "恶魔轮盘",
-  "version": "1.12.0",
+  "version": "1.12.1",
   "description": "0-Token 群聊恶魔轮盘精简版：默认 4 血 + 5 种战术道具（每人最多持 3 件）+ 120s 超时折半结算 + 16-bit 像素战况卡自动出图；支持与今日人品（daily-luck）无缝联动掠夺，也支持未安装今日人品时自动切换独立决斗积分模式。",
   "module": "daily",
   "capsuleId": "group-duel",
   "capsuleLabel": "恶魔轮盘",
+  "icon": "assets/icon.png",
   "tags": [
     "娱乐",
     "游戏",
@@ -59,9 +60,33 @@
       "ownerOnly": true
     }
   ],
+  "previewChat": [
+    {
+      "role": "user",
+      "sender": "小明",
+      "text": "决斗 @小红 10"
+    },
+    {
+      "role": "bot",
+      "text": "🔫 [小明]（人品 78）向 [小红]（人品 54）发起了恶魔轮盘决斗！\n💰 赌注：10 点今日人品分\n👉 请 [小红] 在 60 秒内发「接战」应战，或发「拒绝」认怂（发起方发「取消决斗」可撤回）"
+    },
+    {
+      "role": "user",
+      "sender": "小红",
+      "text": "接战"
+    },
+    {
+      "role": "bot",
+      "text": "🔥 恶魔轮盘开局！[小明] vs [小红]（赌注 10 分 · 各 4 血）\n✨ [小明] 人品领先 ≥15 分，开局额外获得 1 件道具\n👉 先手：[小明]（战况图马上送到）"
+    },
+    {
+      "role": "bot",
+      "image": "assets/preview-battle-card.png"
+    }
+  ],
   "author": "evencyan",
   "license": "MIT",
-  "homepage": "https://github.com/evencyan/hakimi-ext-group-duel",
+  "homepage": "",
   "api": 1,
   "minPluginVersion": "3.1.5",
   "requires": [],

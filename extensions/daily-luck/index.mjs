@@ -128,7 +128,7 @@ const DEFAULT_CANDIDATES = [
   '刷视频', '午睡', '散步', '开黑', '吃火锅', '吃烧烤', '吃螺蛳粉',
   '吃夜宵', '打卡', '冲浪', '斗图', '拆快递', '晒太阳', '喝热茶',
   '整理桌面', '背单词', '刷题', '写周报', '改Bug', '发呆放空', '看电影',
-  '逛B站', '吃甜品', '喝可乐', '拍自拍', '约饭', '断舍离', '夸本小姐',
+  '逛B站', '吃甜品', '喝可乐', '拍自拍', '约饭', '断舍离', '夸夸群友',
   '给猫猫投喂', '买盲盒', '听播客', '泡澡', '早起', '买皮肤', '翻旧照',
 ];
 
@@ -139,6 +139,10 @@ const TIERS = [
   {
     min: -100, max: -100, label: '地心非酋',
     comments: [
+      '负 100 分？！恭喜解锁隐藏地心非酋成就，今天还是低调行事吧',
+      '居然真把人品打穿到 -100 分……今天请远离一切需要运气的活动',
+    ],
+    tsundereComments: [
       '负 100 分？！恭喜解锁隐藏地心非酋成就，本小姐都不忍心再催债了',
       '居然真把人品打穿到 -100 分……今天请远离一切需要运气的活动',
     ],
@@ -147,26 +151,34 @@ const TIERS = [
     min: -99, max: -51, label: '破产',
     comments: [
       '人品账户已经彻底破产啦，快去决斗赢一把翻盘回血吧',
+      '欠了一笔不小的人品债，得找机会翻盘补回来才行',
+    ],
+    tsundereComments: [
+      '人品账户已经彻底破产啦，快去决斗赢一把翻盘回血吧',
       '欠了一屁股人品债，本小姐的小本本都快记不下了哦',
     ],
   },
   {
     min: -50, max: -21, label: '血亏',
     comments: [
-      '血亏负债中……看来刚才在轮盘桌上被狠狠教育了一顿嘛',
+      '血亏负债中……看来刚才在轮盘桌上被狠狠教育了一顿',
       '人品已经透支成负数啦，再输下去真要变成群里头号老赖了',
     ],
   },
   {
     min: -20, max: -1, label: '欠运',
     comments: [
-      '刚跌破 0 分进入欠运状态，赶紧找个软柿子赢把决斗回回血吧',
-      '小额负债而已，趁欠条还没滚大赶紧翻盘还债呀',
+      '刚跌破 0 分进入欠运状态，赶紧赢把决斗回回血吧',
+      '小额负债而已，趁欠条还没滚大赶紧翻盘还债吧',
     ],
   },
   {
     min: 0, max: 0, label: '非酋',
     comments: [
+      '0 分？！恭喜解锁隐藏非酋成就，今天建议稳妥行事保平安',
+      '居然真抽到了 0 分……今天千万别碰抽卡也别乱立 flag',
+    ],
+    tsundereComments: [
       '0 分？！恭喜解锁隐藏非酋成就，本小姐建议你今天原地封机保平安',
       '居然真能抽到 0 分……笨蛋，今天千万别碰抽卡也别立 flag 啦',
     ],
@@ -174,6 +186,11 @@ const TIERS = [
   {
     min: 1, max: 15, label: '极凶',
     comments: [
+      '这运气，今天还是老老实实稳着过吧',
+      '今天运势偏低，凡事低调稳妥一点准没错',
+      '手气有点背，抽卡什么的今天先忍一忍吧',
+    ],
+    tsundereComments: [
       '这运气，出门都不建议，老老实实窝着苟过今天吧',
       '啧，惨得本小姐都有点于心不忍了，今天凡事低调点准没错',
       '黑气都快溢出屏幕啦，抽卡什么的今天绝对别手痒',
@@ -182,6 +199,11 @@ const TIERS = [
   {
     min: 16, max: 30, label: '凶',
     comments: [
+      '有点小背，重要决定最好留到明天再拍板',
+      '运气不太给面子，今天稳扎稳打比较划算',
+      '今天手气一般，顺其自然别太较劲就好',
+    ],
+    tsundereComments: [
       '有点小背哦，重要决定最好留到明天再拍板',
       '运气不太给面子呢，今天专心摸鱼保命比较划算',
       '哼，看你这么倒霉，本小姐今天就不欺负你啦',
@@ -190,7 +212,7 @@ const TIERS = [
   {
     min: 31, max: 45, label: '小凶',
     comments: [
-      '稍微差了一点点意思，稳扎稳打别搞骚操作就行',
+      '稍微差了一点意思，稳扎稳打别搞冒险操作就行',
       '不算太惨但也别浪，平平安安过完今天就是胜利',
       '勉勉强强吧，记得多喝热水少跟概率较劲',
     ],
@@ -199,13 +221,18 @@ const TIERS = [
     min: 46, max: 60, label: '正常',
     comments: [
       '运气还行，干点正事吧',
-      '四平八稳的一天，不好不坏全靠你自己发挥啦',
-      '中规中矩的分数，想干嘛就顺其自然去干呗',
+      '四平八稳的一天，不好不坏全靠自己发挥',
+      '中规中矩的分数，想做什么顺其自然就好',
     ],
   },
   {
     min: 61, max: 75, label: '吉',
     comments: [
+      '手气挺顺的，今天可以试试平时没敢碰的小事',
+      '还不错，顺风局记得趁热把计划推进一下',
+      '运势挺稳的，说不定下午会有意外小惊喜',
+    ],
+    tsundereComments: [
       '手气挺顺的嘛，今天可以试试平时没敢碰的小事',
       '还不错哦，顺风局记得别光顾着摸鱼呀',
       '哼，运势挺稳的，说不定下午会有意外小惊喜呢',
@@ -214,6 +241,11 @@ const TIERS = [
   {
     min: 76, max: 90, label: '大吉',
     comments: [
+      '这手气很不错，拿去抽一发说不定真能出货',
+      '今天欧气挺足的，适合放手去冲一波',
+      '大吉开局！趁运气热乎赶紧把想做的事搞定吧',
+    ],
+    tsundereComments: [
       '哇哦，这手气拿去抽一发说不定真能出货呢',
       '今天欧气挺足的嘛，本小姐都稍微有点羡慕啦',
       '大吉开局！趁运气热乎赶紧把想做的事搞定吧',
@@ -222,6 +254,11 @@ const TIERS = [
   {
     min: 91, max: 99, label: '欧皇',
     comments: [
+      '欧气直接拉满了！今天手气实在太旺',
+      '这分数简直是顺风顺水，今天干啥都有底气',
+      '手气爆棚的一天，赶紧把拖延的事一口气解决掉吧',
+    ],
+    tsundereComments: [
       '离谱，欧气直接拉满了！分本小姐一半不过分吧？',
       '这分数简直是老天追着喂饭，今天干啥都顺风顺水啦',
       '哈——？凭什么你这么欧呀，赶紧去把拖延的事一口气解决掉',
@@ -230,11 +267,26 @@ const TIERS = [
   {
     min: 100, max: 100, label: '天选欧皇',
     comments: [
+      '100 分天选欧皇！！快截图留念，今天运气拉到最满了',
+      '竟然真出了 100 分隐藏款！今天连风都在帮你',
+    ],
+    tsundereComments: [
       '100 分天选欧皇！！快截图留念，本小姐今天勉强认你当一次运气之神',
       '竟然真出了 100 分隐藏款！别愣着了，今天连风都在帮你的啦',
     ],
   },
 ];
+
+function getToneStyle(config) {
+  return config?.toneStyle === 'tsundere' ? 'tsundere' : 'neutral';
+}
+
+function getTierComments(tier, config) {
+  if (getToneStyle(config) === 'tsundere' && Array.isArray(tier?.tsundereComments) && tier.tsundereComments.length > 0) {
+    return tier.tsundereComments;
+  }
+  return tier?.comments || [];
+}
 
 function getBeijingDateKey(nowMs = Date.now()) {
   const shifted = new Date(nowMs + 8 * 3_600_000);
@@ -496,7 +548,7 @@ function findTierIndexByScore(score) {
 function findTierIndexByComment(comment) {
   if (!comment) return -1;
   for (let i = 0; i < TIERS.length; i += 1) {
-    if (TIERS[i].comments.includes(comment)) return i;
+    if (TIERS[i].comments.includes(comment) || (Array.isArray(TIERS[i].tsundereComments) && TIERS[i].tsundereComments.includes(comment))) return i;
   }
   return -1;
 }
@@ -505,9 +557,12 @@ function pickOne(list) {
   return list[crypto.randomInt(0, list.length)];
 }
 
-function resolveDisplayComment(rec, displayTier) {
+function resolveDisplayComment(rec, displayTier, config) {
   const score = Number(rec.score) || 0;
-  if (rec.comment && Number.isFinite(Number(rec.commentScore)) && Number(rec.commentScore) === score) {
+  const tone = getToneStyle(config);
+  const isTsundere = tone === 'tsundere';
+  const tierComments = getTierComments(displayTier, config);
+  if (rec.comment && Number.isFinite(Number(rec.commentScore)) && Number(rec.commentScore) === score && rec.commentTone === tone) {
     return rec.comment;
   }
 
@@ -518,7 +573,7 @@ function resolveDisplayComment(rec, displayTier) {
   const origIdx = hasBase ? findTierIndexByScore(baseScore) : findTierIndexByComment(rec.comment);
   const tierDiff = origIdx >= 0 ? (curIdx - origIdx) : 0;
 
-  if (delta === 0 && displayTier.comments.includes(rec.comment)) {
+  if (delta === 0 && tierComments.includes(rec.comment)) {
     return rec.comment;
   }
 
@@ -528,25 +583,29 @@ function resolveDisplayComment(rec, displayTier) {
     const deltaTag = delta > 0 ? `+${delta}` : '';
     if (score >= 100) {
       return pickOne([
-        `100 分天选欧皇竟是靠在轮盘桌上硬生生抢出来的${gainTag}？！这哪是天选，分明是群里头号强盗嘛`,
-        `好家伙，硬生生把运势抢到了 100 分天选欧皇${gainTag}！别人靠天吃饭，你全靠枪口说话是吧`,
+        `100 分天选欧皇竟是靠在轮盘桌上硬生生抢出来的${gainTag}？！这实力也是没谁了`,
+        `好家伙，硬生生把运势抢到了 100 分天选欧皇${gainTag}！别人靠天吃饭，你全靠实力说话`,
       ]);
     }
     if (score >= 76) {
       return pickOne(hasBase ? [
-        `从 ${baseScore} 分一路反杀到 ${score} 分（${deltaTag}）！靠手艺抢来的欧气也是欧气，本小姐姑且承认你今天手热啦`,
-        `硬生生从 ${baseScore} 分抢成了 ${score} 分（${deltaTag}）的大佬，今天群里的欧气怕不是全被你抄家了`,
+        isTsundere
+          ? `从 ${baseScore} 分一路反杀到 ${score} 分（${deltaTag}）！靠手艺抢来的欧气也是欧气，本小姐姑且承认你今天手热啦`
+          : `从 ${baseScore} 分一路反杀到 ${score} 分（${deltaTag}）！靠实力赢来的欧气也是欧气，今天手气真热`,
+        `硬生生从 ${baseScore} 分抢成了 ${score} 分（${deltaTag}）的高分，今天群里的欧气怕不是全被你收走了`,
       ] : [
-        `靠在轮盘桌上硬生生抢到了 ${score} 分！靠手艺赢来的欧气也是欧气，本小姐姑且承认你今天手热啦`,
-        `这 ${score} 分看着就不像正经抽出来的，怕不是在轮盘桌上把群友的欧气都抄家了吧`,
+        isTsundere
+          ? `靠在轮盘桌上硬生生抢到了 ${score} 分！靠手艺赢来的欧气也是欧气，本小姐姑且承认你今天手热啦`
+          : `靠在轮盘桌上硬生生赢到了 ${score} 分！靠实力打出来的欧气也是欧气，今天手气真热`,
+        `这 ${score} 分看着就不像单靠抽出来的，怕不是在轮盘桌上把群友的欧气都收走了吧`,
       ]);
     }
     return pickOne(hasBase ? [
-      `本来今天手气也就 ${baseScore} 分，硬是靠轮盘桌一路反杀到了 ${score} 分（${deltaTag}），逆天改命成功啦`,
+      `本来今天手气也就 ${baseScore} 分，硬是靠轮盘桌一路反杀到了 ${score} 分（${deltaTag}），逆天改命成功`,
       `从 ${baseScore} 分一路抢回 ${score} 分（${deltaTag}），虽然离欧皇还差口气，但硬气程度拉满了`,
     ] : [
-      `这运势明显是在轮盘桌上硬抢回来的嘛，一路涨到 ${score} 分，逆天改命成功啦`,
-      `靠手艺把运气硬拽到了 ${score} 分，虽然离欧皇还差口气，但硬气程度拉满了`,
+      `这运势明显是在轮盘桌上赢回来的，一路涨到 ${score} 分，逆天改命成功`,
+      `靠实力把运气硬拽到了 ${score} 分，虽然离欧皇还差口气，但硬气程度拉满了`,
     ]);
   }
 
@@ -556,35 +615,43 @@ function resolveDisplayComment(rec, displayTier) {
     if (score < 0) {
       if (hasBase && baseScore >= 50) {
         return pickOne([
-          `离谱！原本好好的 ${baseScore} 分居然能在轮盘桌上输成 ${score} 分负债，这反向操作本小姐都看呆了`,
-          `从 ${baseScore} 分一路暴跌成 ${score} 分欠债（${deltaTag}）……早让你见好就收，现在真成群里老赖啦`,
+          isTsundere
+            ? `离谱！原本好好的 ${baseScore} 分居然能在轮盘桌上输成 ${score} 分负债，这反向操作本小姐都看呆了`
+            : `原本好好的 ${baseScore} 分居然在轮盘桌上输成了 ${score} 分负债，这波反转实在太狠了`,
+          `从 ${baseScore} 分一路暴跌成 ${score} 分欠债（${deltaTag}）……看来还是得见好就收呀`,
         ]);
       }
       return pickOne(hasBase ? [
-        `从 ${baseScore} 分一路输成了 ${score} 分负债（${deltaTag}），赶紧找个软柿子翻盘还债吧`,
-        `本来还有 ${baseScore} 分打底，结果全交在轮盘桌上了（现 ${score} 分），惨得本小姐都不忍心嘲笑啦`,
-      ] : displayTier.comments);
+        `从 ${baseScore} 分一路输成了 ${score} 分负债（${deltaTag}），赶紧找机会翻盘还债吧`,
+        isTsundere
+          ? `本来还有 ${baseScore} 分打底，结果全交在轮盘桌上了（现 ${score} 分），惨得本小姐都不忍心嘲笑啦`
+          : `本来还有 ${baseScore} 分打底，结果全交在轮盘桌上了（现 ${score} 分），下次记得稳一点`,
+      ] : tierComments);
     }
     if (score <= 15) {
       return pickOne(hasBase ? [
-        `本来好端端的 ${baseScore} 分，硬生生在轮盘桌上输到只剩 ${score} 分（${deltaTag}）……笨蛋，早说过见好就收啦`,
-        `从 ${baseScore} 分暴跌到 ${score} 分（${deltaTag}），辛辛苦苦抽出来的运势全给别人做嫁衣咯`,
+        isTsundere
+          ? `本来好端端的 ${baseScore} 分，硬生生在轮盘桌上输到只剩 ${score} 分（${deltaTag}）……笨蛋，早说过见好就收啦`
+          : `本来好端端的 ${baseScore} 分，在轮盘桌上输到只剩 ${score} 分（${deltaTag}），下次记得见好就收`,
+        `从 ${baseScore} 分暴跌到 ${score} 分（${deltaTag}），辛辛苦苦抽出来的运势全给别人做嫁衣了`,
       ] : [
-        `好端端的运势硬是在轮盘桌上输到只剩 ${score} 分……笨蛋，早说过见好就收啦`,
-        `这 ${score} 分一看就是在赌桌上翻车跌下来的，辛辛苦苦抽的运势全给别人做嫁衣咯`,
+        isTsundere
+          ? `好端端的运势硬是在轮盘桌上输到只剩 ${score} 分……笨蛋，早说过见好就收啦`
+          : `好端端的运势在轮盘桌上输到只剩 ${score} 分，下次记得见好就收`,
+        `这 ${score} 分一看就是在赌桌上翻车跌下来的，辛辛苦苦抽的运势全给别人做嫁衣了`,
       ]);
     }
     return pickOne(hasBase ? [
-      `从 ${baseScore} 分一路跌到 ${score} 分（${deltaTag}），在轮盘桌上交了不少学费嘛`,
-      `本来手气还行（${baseScore} 分），结果硬是输掉了 ${Math.abs(delta)} 分，剩下的 ${score} 分省着点花吧`,
+      `从 ${baseScore} 分一路跌到 ${score} 分（${deltaTag}），在轮盘桌上交了不少学费`,
+      `本来手气还行（${baseScore} 分），结果输掉了 ${Math.abs(delta)} 分，剩下的 ${score} 分省着点花吧`,
     ] : [
-      `好端端的运势在轮盘桌上大缩水到 ${score} 分，今天怕是交了不少学费嘛`,
-      `这波跳水有点狠哦，运势跌到 ${score} 分了，剩下的分省着点花吧`,
+      `好端端的运势在轮盘桌上大缩水到 ${score} 分，今天交了不少学费`,
+      `这波跳水有点狠，运势跌到 ${score} 分了，剩下的分省着点花吧`,
     ]);
   }
 
-  if (displayTier.comments.includes(rec.comment)) return rec.comment;
-  return pickOne(displayTier.comments);
+  if (tierComments.includes(rec.comment)) return rec.comment;
+  return pickOne(tierComments);
 }
 
 function pickRandomDistinct(pool, count) {
@@ -600,7 +667,9 @@ function pickRandomDistinct(pool, count) {
 function drawFortune(config) {
   const score = crypto.randomInt(0, 101); // 0..100 均匀随机
   const tier = getTierForScore(score);
-  const comment = tier.comments[crypto.randomInt(0, tier.comments.length)];
+  const tone = getToneStyle(config);
+  const tierComments = getTierComments(tier, config);
+  const comment = tierComments[crypto.randomInt(0, tierComments.length)];
   const candidates = parseListSetting(config?.candidates, DEFAULT_CANDIDATES);
   const itemCount = Math.max(1, Math.min(6, Math.round(Number(config?.itemsPerGroup) || 3)));
   const pool = candidates.length >= itemCount * 2 ? candidates : DEFAULT_CANDIDATES;
@@ -611,31 +680,52 @@ function drawFortune(config) {
     tier: tier.label,
     comment,
     commentScore: score,
+    commentTone: tone,
     yi: picked.slice(0, itemCount),
     ji: picked.slice(itemCount, itemCount * 2),
     drawnAt: Date.now(),
   };
 }
 
-function pickRankTailComment(kingScore, count) {
+function pickRankTailComment(kingScore, count, config) {
+  if (getToneStyle(config) === 'tsundere') {
+    if (kingScore === 100) {
+      return '竟然真有人拉满 100 分，今天这榜首本小姐服气啦';
+    }
+    if (kingScore >= 90) {
+      return `${kingScore} 分直接把榜首焊死了嘛，其他人怕是只能抢倒霉蛋位置啦`;
+    }
+    if (kingScore >= 70) {
+      return `${kingScore} 就把榜首抢走了，本小姐的椅子都还没捂热呢哼`;
+    }
+    if (kingScore >= 50) {
+      return count <= 2
+        ? `才 ${count} 个人测过，${kingScore} 分就能当老大，群里其他人快出来挑战呀`
+        : `${kingScore} 分居然也能稳坐第一，今天全群手气都挺佛系嘛`;
+    }
+    if (kingScore < 0) {
+      return `全群最高分居然都是负数（${kingScore}）……你们今天到底打了多少把轮盘呀`;
+    }
+    return `最高分才 ${kingScore}……今天全群是被非酋结界笼罩了吗`;
+  }
   if (kingScore === 100) {
-    return '竟然真有人拉满 100 分，今天这榜首本小姐服气啦';
+    return '100 分满格登顶，今天的运气王实至名归';
   }
   if (kingScore >= 90) {
-    return `${kingScore} 分直接把榜首焊死了嘛，其他人怕是只能抢倒霉蛋位置啦`;
+    return `${kingScore} 分稳居榜首，今天的手气相当亮眼`;
   }
   if (kingScore >= 70) {
-    return `${kingScore} 就把榜首抢走了，本小姐的椅子都还没捂热呢哼`;
+    return `${kingScore} 分暂居今日榜首，手气相当不错`;
   }
   if (kingScore >= 50) {
     return count <= 2
-      ? `才 ${count} 个人测过，${kingScore} 分就能当老大，群里其他人快出来挑战呀`
-      : `${kingScore} 分居然也能稳坐第一，今天全群手气都挺佛系嘛`;
+      ? `目前只有 ${count} 人测过，${kingScore} 分暂列第一，欢迎群友继续挑战`
+      : `${kingScore} 分暂居第一，今天大家手气整体比较平稳`;
   }
   if (kingScore < 0) {
-    return `全群最高分居然都是负数（${kingScore}）……你们今天到底打了多少把轮盘呀`;
+    return `当前最高分为负数（${kingScore}），看来大家今天轮盘局打得挺激烈`;
   }
-  return `最高分才 ${kingScore}……今天全群是被非酋结界笼罩了吗`;
+  return `当前最高分 ${kingScore}，今天整体手气偏低`;
 }
 
 function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
@@ -651,16 +741,16 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
   const userKey = resolveCanonicalUserKey(sessionKey, uid, config);
 
   let rec = store.users[userKey];
-  if (!rec) {
-    for (const candidateKey of Object.keys(store.users)) {
-      if (candidateKey === userKey) continue;
-      if (candidateKey === rawKey || resolveCanonicalKeyForStoreKey(candidateKey, config) === userKey) {
-        if (!rec && store.users[candidateKey]) {
-          rec = store.users[candidateKey];
-          store.users[userKey] = rec;
-        }
-        delete store.users[candidateKey];
+  let mergedAliases = false;
+  for (const candidateKey of Object.keys(store.users)) {
+    if (candidateKey === userKey) continue;
+    if (candidateKey === rawKey || resolveCanonicalKeyForStoreKey(candidateKey, config) === userKey) {
+      if (!rec && store.users[candidateKey]) {
+        rec = store.users[candidateKey];
+        store.users[userKey] = rec;
       }
+      delete store.users[candidateKey];
+      mergedAliases = true;
     }
   }
   const isRepeat = Boolean(rec);
@@ -669,7 +759,22 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
     store.users[userKey] = rec;
   }
 
+  if (mergedAliases && rec) {
+    for (const [grpSessionKey, otherGrp] of Object.entries(store.groups)) {
+      if (grpSessionKey === sessionKey || !otherGrp?.entries) continue;
+      let otherChanged = false;
+      for (const [entryId, entry] of Object.entries(otherGrp.entries)) {
+        if (resolveCanonicalUserKey(grpSessionKey, entryId, config) === userKey && Number(entry.score) !== Number(rec.score)) {
+          entry.score = rec.score;
+          otherChanged = true;
+        }
+      }
+      if (otherChanged) recalcGroupKing(otherGrp);
+    }
+  }
+
   let kingNotice = '';
+  let isQuerierNewKing = false;
   const showKingNotice = config?.announceKingChange !== false;
 
   if (kind === 'group') {
@@ -679,51 +784,61 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
       store.groups[sessionKey] = grp;
     }
     const displayName = resolveDisplayName(sessionKey, uid, config, senderName);
+    const hadEntries = Object.keys(grp.entries).length > 0;
+    const prevKingId = grp.kingId;
     const alreadyInGroup = Boolean(grp.entries[uid]);
+    let groupChanged = false;
+
+    if (mergedAliases) {
+      for (const [entryId, entry] of Object.entries(grp.entries)) {
+        if (entryId === uid) continue;
+        if (resolveCanonicalUserKey(sessionKey, entryId, config) === userKey && Number(entry.score) !== Number(rec.score)) {
+          entry.score = rec.score;
+          groupChanged = true;
+        }
+      }
+    }
+
     if (!alreadyInGroup) {
-      const hadEntries = Object.keys(grp.entries).length > 0;
-      const prevKingId = grp.kingId;
-      const prevKingScore = grp.kingScore;
       grp.entries[uid] = {
         id: uid,
         name: displayName,
         score: rec.score,
         joinedAt: Date.now(),
       };
-      if (rec.score > prevKingScore) {
-        grp.kingId = uid;
-        grp.kingScore = rec.score;
-        if (showKingNotice) {
-          if (hadEntries && prevKingId && prevKingId !== uid) {
-            kingNotice = `👑 运气王换人了：[${displayName}] (${rec.score})`;
-          } else if (!hadEntries) {
-            kingNotice = `👑 暂居本群运气王：[${displayName}] (${rec.score})`;
-          }
-        }
-      }
+      groupChanged = true;
     } else {
       if (displayName && displayName !== uid && grp.entries[uid].name !== displayName) {
         grp.entries[uid].name = displayName;
       }
       if (Number(grp.entries[uid].score) !== Number(rec.score)) {
-        const prevKingId = grp.kingId;
         grp.entries[uid].score = rec.score;
-        recalcGroupKing(grp);
-        if (showKingNotice && grp.kingId && grp.kingId !== prevKingId) {
+        groupChanged = true;
+      }
+    }
+
+    if (groupChanged) {
+      recalcGroupKing(grp);
+      if (grp.kingId && grp.kingId !== prevKingId) {
+        isQuerierNewKing = (grp.kingId === uid);
+        if (showKingNotice) {
           const newKingName = grp.entries[grp.kingId]?.name || grp.kingId;
-          kingNotice = prevKingId
-            ? `👑 运气王换人了：[${newKingName}] (${grp.kingScore})`
-            : `👑 暂居本群运气王：[${newKingName}] (${grp.kingScore})`;
+          if (hadEntries && prevKingId) {
+            kingNotice = `👑 运气王换人了：[${newKingName}] (${grp.kingScore})`;
+          } else {
+            kingNotice = `👑 暂居本群运气王：[${newKingName}] (${grp.kingScore})`;
+          }
         }
       }
     }
   }
 
   const displayTier = getTierForScore(rec.score);
-  const displayComment = resolveDisplayComment(rec, displayTier);
+  const displayComment = resolveDisplayComment(rec, displayTier, config);
   rec.tier = displayTier.label;
   rec.comment = displayComment;
   rec.commentScore = rec.score;
+  rec.commentTone = getToneStyle(config);
 
   try {
     saveStore(store);
@@ -750,7 +865,7 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
   if (kingNotice) {
     lines.push('', kingNotice);
   }
-  const kingSuffix = kingNotice ? '，登顶本群运气王' : '';
+  const kingSuffix = (kingNotice && isQuerierNewKing) ? '，登顶本群运气王' : '';
   const summary = `今日人品：${rec.score}（${displayTier.label}），宜${rec.yi.join('、')}，忌${rec.ji.join('、')}${kingSuffix}`;
   return { reply: lines.join('\n'), historySummary: summary };
 }
@@ -785,33 +900,9 @@ async function handleRankBoard({ sessionKey, kind, userId, config, getGroupMembe
   // 刷新最新昵称（优先结合 #222 只读群成员名片列表）
   const liveMembers = await fetchLiveGroupMembers(getGroupMembers);
   const members = collectKnownMembers(sessionKey, config, null, liveMembers);
-  let remarkScrubMap = null;
-  if (normalizeNamePriority(config) === 'group_card') {
-    const platform = detectPlatform(sessionKey);
-    const cc = readJsonSafe(path.join(DATA_STATE_DIR, 'contacts-cache.json'));
-    if (Array.isArray(cc?.friends)) {
-      remarkScrubMap = new Map();
-      for (const f of cc.friends) {
-        if (!f || f.user_id == null) continue;
-        if (f.platform && String(f.platform).toLowerCase() !== platform) continue;
-        const remark = String(f.remark ?? '').trim();
-        const nickname = String(f.nickname ?? '').trim();
-        if (remark && remark !== nickname) {
-          remarkScrubMap.set(String(f.user_id).trim(), { remark, nickname });
-        }
-      }
-    }
-  }
   for (const item of list) {
     const fresh = members.get(item.id)?.primaryName;
-    if (fresh) {
-      item.name = fresh;
-    } else if (remarkScrubMap) {
-      const scrub = remarkScrubMap.get(String(item.id).trim());
-      if (scrub && item.name === scrub.remark) {
-        item.name = scrub.nickname || item.id;
-      }
-    }
+    if (fresh) item.name = fresh;
   }
 
   list.sort((a, b) => (b.score - a.score) || ((a.joinedAt || 0) - (b.joinedAt || 0)));
@@ -830,11 +921,11 @@ async function handleRankBoard({ sessionKey, kind, userId, config, getGroupMembe
     } else if (!truncated && i === lastIdx && list.length >= 2) {
       lines.push(`💀 ${name} ${item.score}`);
     } else {
-      lines.push(`  ${i + 1}. ${name} ${item.score}`);
+      lines.push(`${i + 1}. ${name} ${item.score}`);
     }
   }
   if (truncated) {
-    lines.push(`  …（省略中间 ${list.length - maxShown - 1} 人）`);
+    lines.push(`…（省略中间 ${list.length - maxShown - 1} 人）`);
     const last = list[lastIdx];
     lines.push(`💀 ${last.name || last.id} ${last.score}`);
   }
@@ -850,7 +941,7 @@ async function handleRankBoard({ sessionKey, kind, userId, config, getGroupMembe
 
   if (config?.showBoardTail !== false) {
     lines.push('');
-    lines.push(pickRankTailComment(king.score, list.length));
+    lines.push(pickRankTailComment(king.score, list.length, config));
   }
   const kingPart = `运气王 ${king.name || king.id}(${king.score})`;
   const unluckyPart = list.length >= 2
@@ -927,11 +1018,11 @@ export default {
   id: 'daily-luck',
   name: '今日人品',
   capsuleLabel: '今日人品',
-  version: '1.4.0',
+  version: '1.4.1',
   description: '0-Token 秒回今日人品（0~100 均匀随机 + 宜/忌 + 运气王换人播报 + 今日人品榜，支持负分负债显示），每日北京时间 0 点重置。',
   author: 'evencyan',
   license: 'MIT',
-  homepage: 'https://github.com/evencyan/hakimi-ext-daily-luck',
+  homepage: '',
   module: 'daily',
   tags: ['娱乐', '签到', '人品', '排行榜'],
   menuGroup: '娱乐互动',
@@ -981,8 +1072,19 @@ export default {
       description: '群里有人抽到更高分刷新榜首时，在结果末尾追加 👑 运气王换人提示。',
     },
     {
+      key: 'toneStyle',
+      label: '文案风格',
+      type: 'select',
+      default: 'neutral',
+      options: [
+        { value: 'neutral', label: '中性普适（默认，不绑定特定角色人设）' },
+        { value: 'tsundere', label: '傲娇人设（保留「本小姐」等经典吐槽口癖）' },
+      ],
+      description: '控制测人品评语与运气榜末尾点评的措辞风格；默认使用普适文案，适配任意角色卡。',
+    },
+    {
       key: 'showBoardTail',
-      label: '榜单末尾附带猫猫傲娇吐槽',
+      label: '榜单末尾附带点评语',
       type: 'boolean',
       default: true,
     },
