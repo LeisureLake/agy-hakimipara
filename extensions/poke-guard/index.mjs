@@ -382,7 +382,7 @@ function matchesUnreadSummary(unread, ctx) {
   if (unread.length !== Number(ctx.unreadCount)) return false;
   const summary = unread.filter(m => m && !m.isSelf).slice(-3)
     .map(m => String(m.plain || m.text || '').trim()).filter(Boolean).join('\n').slice(0, 300);
-  return summary === ctx.recentUserText;
+  return summary === String(ctx.recentUserText || '').trim();
 }
 
 function resolvePokeActor(ctx, deps, nowMs) {
