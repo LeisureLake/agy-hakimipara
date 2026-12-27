@@ -218,7 +218,10 @@ let warmupStarted = false;
 let warmupTimer = null;
 let cacheGeneration = 0;
 let snapshotRequestSeq = 0;
+let snapshotCommitSeq = 0;
 let inFlightSnapshotRefresh = null;
+let inFlightForceSnapshot = null;
+let inFlightColdSnapshot = null;
 
 function isCacheEntryFresh(entry, partialTtlMs = PARTIAL_CACHE_TTL_MS) {
   if (!entry || typeof entry !== 'object') return false;
@@ -252,15 +255,19 @@ function readJsonSafe(filePath) {
 
 function writeJsonSafe(filePath, data) {
   try {
-    if (!isInsideCacheDir(filePath)) return;
+    if (!isInsideCacheDir(filePath)) return false;
     ensureCacheDir();
     fs.writeFileSync(filePath, JSON.stringify(data), 'utf8');
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function clearAllCaches() {
   cacheGeneration += 1;
   snapshotRequestSeq += 1;
+  snapshotCommitSeq = snapshotRequestSeq;
   if (warmupTimer) {
     clearTimeout(warmupTimer);
     warmupTimer = null;
@@ -278,6 +285,8 @@ export function clearAllCaches() {
   inFlightAugJobs.clear();
   inFlightHeroAugJobs.clear();
   inFlightSnapshotRefresh = null;
+  inFlightForceSnapshot = null;
+  inFlightColdSnapshot = null;
   warmupStarted = false;
   try {
     if (fs.existsSync(RESOLVED_CACHE_DIR)) {
@@ -615,24 +624,25 @@ async function fetchAndStoreSnapshotMeta(gen, diskFile, seq) {
   };
   if (gen === cacheGeneration && seq === snapshotRequestSeq) {
     memorySnapshot = meta;
+    snapshotCommitSeq = seq;
     writeJsonSafe(diskFile, meta);
     return meta;
   }
-  if (gen === cacheGeneration && memorySnapshot) {
+  // 仅当有更新序号的请求已经成功提交时才复用 memorySnapshot；若后者尚在进行或失败，返回本次成功取得的 meta
+  if (gen === cacheGeneration && snapshotCommitSeq > seq && memorySnapshot) {
     return memorySnapshot;
   }
   return meta;
 }
 
 function triggerBackgroundSnapshotRefresh(prevSnapshotId, gen, diskFile) {
-  if (inFlightSnapshotRefresh || isExtensionDisabled('haidou-hex')) return;
+  if (inFlightSnapshotRefresh || inFlightForceSnapshot || isExtensionDisabled('haidou-hex')) return;
   const seq = ++snapshotRequestSeq;
   const job = (async () => {
     try {
       const nextMeta = await fetchAndStoreSnapshotMeta(gen, diskFile, seq);
       if (gen === cacheGeneration && seq === snapshotRequestSeq && nextMeta.snapshotId !== prevSnapshotId) {
-        warmupStarted = false;
-        scheduleBackgroundWarmup({ delayMs: 500 });
+        scheduleBackgroundWarmup({ delayMs: 500, force: true });
       }
     } catch {
     } finally {
@@ -671,10 +681,38 @@ export async function getSnapshotMeta({ forceRefresh = false } = {}) {
       }
       return disk;
     }
+    if (inFlightColdSnapshot) {
+      return inFlightColdSnapshot;
+    }
+    const coldJob = (async () => {
+      const seq = ++snapshotRequestSeq;
+      try {
+        return await fetchAndStoreSnapshotMeta(gen, diskFile, seq);
+      } finally {
+        if (inFlightColdSnapshot === coldJob) {
+          inFlightColdSnapshot = null;
+        }
+      }
+    })();
+    inFlightColdSnapshot = coldJob;
+    return coldJob;
   }
 
-  const seq = ++snapshotRequestSeq;
-  return fetchAndStoreSnapshotMeta(gen, diskFile, seq);
+  if (inFlightForceSnapshot) {
+    return inFlightForceSnapshot;
+  }
+  const forceJob = (async () => {
+    const seq = ++snapshotRequestSeq;
+    try {
+      return await fetchAndStoreSnapshotMeta(gen, diskFile, seq);
+    } finally {
+      if (inFlightForceSnapshot === forceJob) {
+        inFlightForceSnapshot = null;
+      }
+    }
+  })();
+  inFlightForceSnapshot = forceJob;
+  return forceJob;
 }
 
 async function getDdragonItemMap(patch) {
@@ -978,12 +1016,12 @@ function computeAugmentsBiasBuild({ augIds, buildOrders, lockBuilds, baselineWin
   };
 }
 
-export async function fetchHeroRecommendData(heroInput, { forceRefresh = false } = {}) {
+export async function fetchHeroRecommendData(heroInput, { forceRefresh = false, snapshotMeta = null } = {}) {
   const hero = typeof heroInput === 'object' ? heroInput : resolveChampion(heroInput, { strict: false });
   if (!hero) throw new Error('未识别的英雄名称');
 
   const gen = cacheGeneration;
-  const meta = await getSnapshotMeta({ forceRefresh });
+  const meta = snapshotMeta || await getSnapshotMeta({ forceRefresh });
   const safeHeroId = assertSafeSegment(hero.id, 'heroId');
   const memKey = `${meta.snapshotId}:${safeHeroId}`;
   if (!forceRefresh && memoryHeroCache.has(memKey)) {
@@ -1581,12 +1619,12 @@ export async function queryHeroAugmentWithBudget(hero, aug, { budgetMs = 2500, f
 /**
  * 轻量获取单英雄整体胜率与各阶 Top1 海克斯（仅 1 个网络文件）。
  */
-export async function fetchHeroOverviewOnly(heroInput, { forceRefresh = false } = {}) {
+export async function fetchHeroOverviewOnly(heroInput, { forceRefresh = false, snapshotMeta = null } = {}) {
   const hero = typeof heroInput === 'object' ? heroInput : resolveChampion(heroInput, { strict: false });
   if (!hero) throw new Error('未识别的英雄名称');
 
   const gen = cacheGeneration;
-  const meta = await getSnapshotMeta({ forceRefresh });
+  const meta = snapshotMeta || await getSnapshotMeta({ forceRefresh });
   const safeHeroId = assertSafeSegment(hero.id, 'heroId');
   const memKey = `${meta.snapshotId}:${safeHeroId}`;
 
@@ -1717,9 +1755,12 @@ export function formatMultiHeroes(data) {
 
 export async function queryMultiHeroesWithBudget(heroes, { budgetMs = 950, forceRefresh = false } = {}) {
   const jobPromise = (async () => {
-    const results = await Promise.all(heroes.map((h) => fetchHeroOverviewOnly(h, { forceRefresh })));
+    const meta = await getSnapshotMeta({ forceRefresh });
+    const results = await Promise.all(
+      heroes.map((h) => fetchHeroOverviewOnly(h, { forceRefresh, snapshotMeta: meta })),
+    );
     const items = results.map((r) => r.data);
-    const patch = items[0]?.patch || '16.24';
+    const patch = meta.patch || items[0]?.patch || '16.24';
     return {
       data: { patch, items },
       cached: results.every((r) => r.cached),
@@ -1789,9 +1830,19 @@ export async function queryMultiAugmentsWithBudget(augments, { budgetMs = 950, f
 export function scheduleBackgroundWarmup({
   delayMs = 2500,
   batchSleepMs = 250,
+  force = false,
   isDisabled = () => isExtensionDisabled('haidou-hex'),
 } = {}) {
-  if (warmupStarted || isDisabled()) return false;
+  if (isDisabled()) return false;
+  if (force) {
+    if (warmupTimer) {
+      clearTimeout(warmupTimer);
+      warmupTimer = null;
+    }
+    warmupStarted = false;
+  } else if (warmupStarted) {
+    return false;
+  }
   warmupStarted = true;
   const gen = cacheGeneration;
   const shouldAbort = () => gen !== cacheGeneration || isDisabled();
@@ -1825,7 +1876,15 @@ export function scheduleBackgroundWarmup({
       }
 
       const doneMarker = resolveCacheFilePath(`warmup-full-${meta.snapshotId}.done`);
-      if (fs.existsSync(doneMarker)) return;
+      const allHeroFilesExist = () => CHAMPIONS.every((h) => {
+        try {
+          const p = resolveCacheFilePath(`hero-${meta.snapshotId}-${h.id}.json`);
+          return fs.existsSync(p);
+        } catch {
+          return false;
+        }
+      });
+      if (fs.existsSync(doneMarker) && allHeroFilesExist()) return;
 
       const batchSize = 3;
       for (let i = 0; i < CHAMPIONS.length; i += batchSize) {
@@ -1835,7 +1894,7 @@ export function scheduleBackgroundWarmup({
         }
         const batch = CHAMPIONS.slice(i, i + batchSize);
         const batchRes = await Promise.all(
-          batch.map((h) => fetchHeroRecommendData(h).catch(() => null)),
+          batch.map((h) => fetchHeroRecommendData(h, { snapshotMeta: meta }).catch(() => null)),
         );
         for (const r of batchRes) {
           if (!r || r.data?.snapshotId !== meta.snapshotId || r.data?.partial || parseValidWinRate(r.data?.baselineWinRate) === null) {
@@ -1848,7 +1907,7 @@ export function scheduleBackgroundWarmup({
       }
 
       const activeMeta = await getSnapshotMeta().catch(() => null);
-      if (!activeMeta || activeMeta.snapshotId !== meta.snapshotId) {
+      if (!activeMeta || activeMeta.snapshotId !== meta.snapshotId || !allHeroFilesExist()) {
         allSucceeded = false;
       }
 

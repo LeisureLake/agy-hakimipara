@@ -286,8 +286,12 @@ export default {
       description: '强制拉取 haidoubang.com 最新版本、快照 ID 与海克斯榜目录',
       timeoutMs: 10000,
       run: async () => {
+        const prev = await getSnapshotMeta().catch(() => null);
         const meta = await getSnapshotMeta({ forceRefresh: true });
         await ensureAugmentBoardForSnapshot(meta, { forceRefresh: true }).catch(() => {});
+        if (meta?.snapshotId && meta.snapshotId !== prev?.snapshotId) {
+          scheduleBackgroundWarmup({ delayMs: 500, force: true });
+        }
         return { ok: true, meta };
       },
     },
@@ -296,6 +300,7 @@ export default {
       description: '清空插件内存与磁盘缓存',
       run: async () => {
         clearAllCaches();
+        scheduleBackgroundWarmup({ delayMs: 500, force: true });
         return { ok: true, cleared: true };
       },
     },
