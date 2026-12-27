@@ -4,6 +4,8 @@ import { sanitizeDisplayName } from '../memory-sqlite.js';
  * (src/bridge/wake-scheduler-runtime.js)
  */
 import { buildPrivateCrossGroupMemory } from '../bm25-search.js';
+import { sessionSendConfig } from '../send-limits.js';
+import { evaluateContinuationRateLimit } from './outbound-reply-pipeline.js';
 import { buildOwnerRecentCrossChannelDialog, resolveOwnerChannelPersonaSignature } from '../desktop-pet.js';
 import { evaluateGroupRhythmGuardrails, evaluateGroupSmartChime, isInNightQuietHours } from '../group-enhancements.js';
 import { computeDynamicGroupCadence } from '../group-intelligence.js';
@@ -152,11 +154,36 @@ export function isTimerWakeReason(reason) {
   return TIMER_WAKE_REASONS.has(String(reason ?? '').split(':')[0]);
 }
 
+// 和常规发送共用会话频率与拍一拍冷却。在第一个 await 之前同步占位。
+function reservePokeBack(st, cfg, parsed, botPermissions) {
+  const now = Date.now();
+  const limits = sessionSendConfig(cfg, parsed.key);
+  const rate = evaluateContinuationRateLimit({
+    sendTimes: st.sendTimes, now, requestedCount: 1,
+    maxPerMin: Number(limits.maxSendPerMinute), maxPerHr: Number(limits.maxSendPerHour),
+  });
+  if (!rate.allowed) return null;
+  const permission = { action: 'sendPoke', actorRole: 'autonomous', groupId: parsed.id, sessionKey: parsed.key };
+  const reservation = botPermissions?.reservePoke?.(permission) ?? botPermissions?.evaluate({ ...permission, commit: true });
+  if (reservation && !reservation.allowed) return null;
+  st.sendTimes ??= [];
+  st.sendTimes.push(now);
+  return (charged) => {
+    reservation?.finish?.(charged);
+    if (!charged) {
+      const i = st.sendTimes.indexOf(now);
+      if (i >= 0) st.sendTimes.splice(i, 1);
+    } else if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
+  };
+}
+
 // 同一会话只允许一个在途动作，平台接受后再冷却 10 秒。
 const pokeBackBusy = new Set();
 export async function executeControlledPokeBackV2({
   key = '',
   st = null,
+  cfg = {},
+  canPokeBack = () => true,
   v2ToolEnabled = null,
   getBotForKey = null,
   captureSendGuard = null,
@@ -176,27 +203,51 @@ export async function executeControlledPokeBackV2({
   if (!lastPoke?.userId) return false;
   const targetUid = String(lastPoke.userId).trim();
   if (!/^[1-9]\d*$/.test(targetUid) || !Number.isSafeInteger(Number(targetUid))) return false;
-  const permission = { action: 'sendPoke', actorRole: 'autonomous', groupId: parsed.id, sessionKey: parsed.key };
+  const seq = Number(lastPoke.seq) || 0;
+  const samePoke = m => isPokeEntry(m) && String(m.userId).trim() === targetUid
+    && (m === lastPoke || (seq > 0 && Number(m.seq) === seq));
+  let finish, charged = false;
   try {
+    if (!canPokeBack()) return false;
     const activeBot = typeof getBotForKey === 'function' ? getBotForKey(key) : null;
     if (typeof activeBot?.raw !== 'function') return false;
-    if (botPermissions && !botPermissions.evaluate(permission).allowed) return false;
-    if (captureSendGuard) captureSendGuard(key, { ai: true, explicitAllow: true })();
+    const guard = captureSendGuard?.(key, { ai: true, explicitAllow: true });
+    guard?.();
+    finish = reservePokeBack(st, cfg, parsed, botPermissions);
+    if (!finish) return false;
     pokeBackBusy.add(parsed.key);
-    // QQ OneBotClient 和微信虚拟通道都通过 raw 发动作，成功可返回 null。
-    const result = await activeBot.raw('group_poke', { group_id: Number(parsed.id), user_id: Number(targetUid) });
-    if (result === false || result?.ok === false) throw new Error('平台拒绝回戳');
+    const params = { group_id: Number(parsed.id), user_id: Number(targetUid) };
+    // 微信执行器延迟领取时，重新检查模式、会话、目标、当前权限和连接。
+    const canClaim = () => {
+      guard?.();
+      return canPokeBack() && v2ToolEnabled('sendPoke') && getBotForKey(key) === activeBot
+        && st.unread?.some(samePoke)
+        && botPermissions?.resolveActionAllowed?.('sendPoke', 'autonomous', parsed.id, parsed.platform)?.allowed !== false;
+    };
+    const whale = activeBot.peerId === 'whale-wechat-4x';
+    const result = whale
+      ? await activeBot.raw('group_poke', params, { canClaim })
+      : await activeBot.raw('group_poke', params);
+    if (whale ? result?.ok !== true : result === false || result?.ok === false) {
+      // 已领取但丢失回执时，保留未读和冷却，避免把一次不确定的动作立即重发。
+      charged = result?.unconfirmed === true;
+      throw new Error(charged ? '执行器未确认结果' : '动作未执行');
+    }
+    charged = true;
   } catch (err) {
-    pokeBackBusy.delete(parsed.key);
     log(`[extensions] 0-Token 受控回戳失败 ${key}: ${err?.message ?? err}`);
     return false;
+  } finally {
+    if (finish) {
+      finish(charged);
+      if (charged) setTimeout(() => pokeBackBusy.delete(parsed.key), 10_000).unref?.();
+      else pokeBackBusy.delete(parsed.key);
+    }
   }
-  setTimeout(() => pokeBackBusy.delete(parsed.key), 10_000).unref?.();
   // 平台已接受动作，状态保存失败也不能当作发送失败重试。
   try {
-    const seq = Number(lastPoke.seq) || 0;
     if (Array.isArray(st.unread)) {
-      st.unread = st.unread.filter(m => m !== lastPoke && !(seq > 0 && isPokeEntry(m) && Number(m.seq) === seq));
+      st.unread = st.unread.filter(m => !samePoke(m));
     }
     const label = sanitizeDisplayName(lastPoke.sender || targetUid) || targetUid;
     if (Array.isArray(st.recentMessages)) {
@@ -210,7 +261,6 @@ export async function executeControlledPokeBackV2({
         time: Date.now(),
       });
     }
-    botPermissions?.evaluate({ ...permission, commit: true });
     await saveSocialV2State?.({ key });
     log(`[extensions] 0-Token 受控回戳已受理 ${key}`);
   } catch (err) {

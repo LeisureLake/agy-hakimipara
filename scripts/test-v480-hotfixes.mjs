@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -148,7 +149,7 @@ await test('受控回戳使用实际入队的 kind 与目标，保留群友互�
 
 await test('受控回戳不回应自己或群友互戳，发送失败也保留原未读', async () => {
   const other = { seq: 1, kind: 'poke', userId: '12101', isSelf: false, poke: { targetIsSelf: false } };
-  const st = { unread: [other, { ...other, isPoke: true }, { ...other, isSelf: true, poke: { targetIsSelf: true } }], recentMessages: [] };
+  const st = { unread: [other, { ...other, isPoke: true }, { ...other, isSelf: true, poke: { targetIsSelf: true } }], recentMessages: [], sendTimes: [] };
   let sent = 0;
   const args = {
     key: 'qq:group:12102', st, v2ToolEnabled: () => true,
@@ -230,9 +231,61 @@ await test('受控回戳遵守平台与权限限制，只有平台受理才提�
   assert.equal(sent, 2);
 });
 
-await test('Whale 回戳将本群目标带入动作队列，缺少会话时可立即重试，私聊保持原行为', async () => {
+await test('受控回戳和常规发送共享分钟、小时额度与在途冷却，失败只释放自己的占位', async () => {
+  const botPermissions = createBotPermissionsManager();
+  const key = 'qq:group:12602';
+  const probe = { action: 'sendPoke', groupId: '12602', sessionKey: key, commit: true };
+  const cfg = { socialV2: { send: { maxSendPerMinute: 1, maxSendPerHour: 1 } } };
+  const st = { unread: [{ kind: 'poke', userId: '12601' }], recentMessages: [], sendTimes: [] };
+  const pending = Promise.withResolvers();
+  let sent = 0;
+  const args = { key, st, cfg, botPermissions, v2ToolEnabled: () => true,
+    getBotForKey: () => ({ raw() { sent++; return pending.promise; } }) };
+  st.sendTimes = [Date.now()];
+  cfg.socialV2.send.maxSendPerHour = 0;
+  const minute = executeControlledPokeBackV2(args);
+  assert.equal(sent, 0);
+  assert.equal(await minute, false);
+  cfg.socialV2.send.maxSendPerHour = 1;
+  st.sendTimes = [Date.now() - 120_000];
+  const hour = executeControlledPokeBackV2(args);
+  assert.equal(sent, 0);
+  assert.equal(await hour, false);
+  st.sendTimes = [];
+  const result = executeControlledPokeBackV2(args);
+  assert.equal(st.sendTimes.length, 1);
+  assert.equal(botPermissions.evaluate(probe).allowed, false);
+  const other = Date.now() + 1;
+  st.sendTimes.push(other);
+  pending.reject(new Error('offline'));
+  assert.equal(await result, false);
+  assert.deepEqual(st.sendTimes, [other]);
+  assert.equal(st.unread.length, 1);
+  assert.equal(botPermissions.evaluate(probe).allowed, true);
+  st.sendTimes = [];
+  assert.equal(await executeControlledPokeBackV2(args), false, '常规发送先占用冷却时受控路径也要避让');
+  assert.equal(sent, 1);
+});
+
+function whalePokeHarness() {
   const records = new Map();
-  const whale = createWhaleOutboxAndTransport({ idStore: { getByNumericId: id => records.get(id) } });
+  const whale = createWhaleOutboxAndTransport({
+    idStore: { getByNumericId: id => records.get(id) },
+    verifyAuth: () => ({ ok: true }), runtimeState: { totalPatsSent: 0 },
+  });
+  async function route(name, body) {
+    const path = '/api/wechat/whale/bridge-actions/' + name;
+    let payload;
+    await whale.handleOutboxHttpRoutes({ method: body ? 'POST' : 'GET' }, new URL(path, 'http://localhost'), path, {}, {
+      readBody: async () => body, sendJson: result => { payload = result; },
+    });
+    return payload;
+  }
+  return { whale, records, due: async () => (await route('due')).items, ack: (id, ok) => route('ack', { id, ok }) };
+}
+
+await test('Whale 回戳等执行器确认后才清未读，明确失败可立即重试，普通动作仍可直接入队', async () => {
+  const { whale, records, due, ack } = whalePokeHarness();
   const bot = whale.virtualOneBotTransport;
   const st = { unread: [{ kind: 'poke', userId: '12301', seq: 1 }], recentMessages: [] };
   const args = { key: 'wechat:group:12302', st, v2ToolEnabled: () => true, getBotForKey: () => bot };
@@ -242,18 +295,113 @@ await test('Whale 回戳将本群目标带入动作队列，缺少会话时可�
   records.set(12302, { wxid: 'demo@chatroom', sessionKey: args.key, is_group: true });
   whale.noteObservedGroupMember(12302, '12301', '小梨', '本群名片');
   whale.noteObservedGroupMember(12303, '12301', '小梨', '其他群名片');
-  assert.equal(await executeControlledPokeBackV2(args), true);
-  assert.equal(st.unread.length, 0);
+  const failed = executeControlledPokeBackV2(args);
+  const [first] = await due();
+  assert.equal(first.targetUid, '12301');
+  assert.equal(first.targetName, '本群名片');
+  assert.deepEqual(await due(), []);
+  await ack(first.id, false);
+  assert.equal(await failed, false);
+  assert.equal(st.unread.length, 1);
+  assert.deepEqual(st.recentMessages, []);
+  const retry = executeControlledPokeBackV2(args);
+  const [id] = whale.bridgeActionQueue.keys();
+  await ack(id, true); // 未领取前的 ACK 不能提前完成动作。
+  const [next] = await due();
+  assert.equal(next.id, id);
+  assert.notEqual(first.id, next.id);
+  await ack(first.id, true);
+  assert.equal(st.unread.length, 1);
+  st.unread.push({ kind: 'poke', userId: '12304', seq: 2 });
+  await ack(next.id, true);
+  assert.equal(await retry, true);
+  assert.deepEqual(st.unread.map(m => m.seq), [2]);
+  assert.equal(st.sendTimes.length, 1);
+  assert.equal(whale.bridgeActionQueue.size, 0);
   await bot.raw('group_poke', { group_id: 12302, user_id: 12304 });
   records.set(12301, { wxid: 'demo_peer', sessionKey: 'wechat:private:12301' });
   await assert.rejects(bot.raw('group_poke', { user_id: 12301 }), /群号和成员号/);
   await assert.rejects(bot.raw('group_poke', { group_id: 12302 }), /群号和成员号/);
   await bot.raw('friend_poke', { user_id: 12301 });
   assert.deepEqual([...whale.bridgeActionQueue.values()].map(a => [a.kind, a.chatUsername, a.targetUid, a.targetName]), [
-    ['pat', 'demo@chatroom', '12301', '本群名片'],
     ['pat', 'demo@chatroom', '12304', ''],
     ['pat', 'demo_peer', '', ''],
   ]);
+});
+
+await test('Whale 未领取时可取消，超时或关闭后不再下发，迟到的确认不清理未读', async () => {
+  const { whale, records, due, ack } = whalePokeHarness();
+  const key = 'wechat:group:12702';
+  records.set(12702, { wxid: 'test@chatroom', sessionKey: key, is_group: true });
+  const st = { unread: [{ seq: 1, kind: 'poke', userId: '12701' }], recentMessages: [], sendTimes: [] };
+  const socialV2 = { paused: false };
+  const args = { key, st, botPermissions: createBotPermissionsManager(),
+    v2ToolEnabled: () => true, getBotForKey: () => whale.virtualOneBotTransport };
+  const scheduler = createWakePromptAndScheduler({
+    ...args, cfg: {}, socialV2, getCurrentMode: () => 'reserved2',
+    getSocialV2State: () => st, isGroupMutedNow: () => false, isSessionAllowedInCurrentMode: () => true,
+    extensionManager: { runHook: async () => ({ skip: true, pokeBack: true }) },
+    rollbackFactCheckAutoCooldown() {}, log() {},
+  });
+  const cancelled = scheduler.sendWakePromptV2(key, 'poke');
+  await Promise.resolve();
+  assert.equal(whale.bridgeActionQueue.size, 1);
+  socialV2.paused = true;
+  assert.deepEqual(await due(), []);
+  await cancelled;
+  assert.deepEqual(st.sendTimes, []);
+  socialV2.paused = false;
+  assert.deepEqual(await due(), []);
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  try {
+    const expired = executeControlledPokeBackV2(args);
+    assert.equal(whale.bridgeActionQueue.size, 1);
+    mock.timers.tick(60_000);
+    assert.equal(await expired, false);
+    assert.deepEqual(await due(), []);
+    assert.deepEqual(st.sendTimes, []);
+    const closed = executeControlledPokeBackV2(args);
+    assert.equal(whale.bridgeActionQueue.size, 1);
+    whale.closeOutboxWaiters();
+    assert.equal(await closed, false);
+    assert.equal(whale.bridgeActionQueue.size, 0);
+    const unconfirmed = executeControlledPokeBackV2(args);
+    const [act] = await due();
+    mock.timers.tick(60_000);
+    assert.equal(await unconfirmed, false);
+    await ack(act.id, true);
+    assert.deepEqual(await due(), []);
+    assert.equal(st.sendTimes.length, 1);
+    assert.equal(await executeControlledPokeBackV2(args), false, '已领取但结果未知，不立即重复拍一拍');
+    mock.timers.tick(60_000);
+  } finally {
+    mock.timers.reset();
+  }
+  assert.equal(whale.bridgeActionQueue.size, 0);
+  assert.equal(st.unread.length, 1);
+  assert.deepEqual(st.recentMessages, []);
+});
+
+await test('扩展等待期间切换模式或暂停，保留原来的跳过唤醒决定且不回戳', async () => {
+  for (const change of ['mode', 'pause']) {
+    const st = { unread: [{ kind: 'poke', userId: '12801' }], recentMessages: [] };
+    const hook = Promise.withResolvers();
+    const socialV2 = { paused: false };
+    let mode = 'reserved2', calls = 0;
+    const scheduler = createWakePromptAndScheduler({
+      cfg: {}, socialV2, getCurrentMode: () => mode, isSessionAllowedInCurrentMode: () => true,
+      isGroupMutedNow: () => false, getSocialV2State: () => st, rollbackFactCheckAutoCooldown() {}, log() {},
+      extensionManager: { runHook: () => hook.promise }, v2ToolEnabled: () => true,
+      getBotForKey: () => ({ raw() { calls++; } }), deliverPrompt: () => assert.fail('不应唤醒'),
+    });
+    const wake = scheduler.sendWakePromptV2('wechat:group:12802', 'poke');
+    if (change === 'mode') mode = 'chat';
+    else socialV2.paused = true;
+    hook.resolve({ skip: true, pokeBack: true });
+    await wake;
+    assert.equal(calls, 0, change);
+    assert.equal(st.unread.length, 1);
+  }
 });
 
 await test('扩展跳过唤醒与回戳结果分别处理，回戳失败保留未读且不调用大模型', async () => {

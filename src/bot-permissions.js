@@ -183,6 +183,7 @@ export function createBotPermissionsManager({ stateDir = '', atomicWriteJson = n
   const filePath = stateDir ? path.join(stateDir, 'bot-permissions.json') : '';
   let config = normalizeBotPermissions({});
   const lastPokeByGroup = new Map(); // scopeKey -> ts
+  const pendingPokeByGroup = new Map(); // scopeKey -> 当前等待平台确认的回戳
   const imageCountBySession = new Map(); // sessionKey -> number
   const turnEpochBySession = new Map(); // sessionKey -> monotonic turn epoch
 
@@ -308,6 +309,9 @@ export function createBotPermissionsManager({ stateDir = '', atomicWriteJson = n
     const scopeKey = canonicalScopeKey(sessionKey, groupId);
 
     if (action === 'sendPoke' && config.limits.pokeCooldownSec > 0) {
+      if (pendingPokeByGroup.has(scopeKey)) {
+        return { allowed: false, source: 'limit:pokeCooldown', reason: '拍一拍正在等待平台确认' };
+      }
       const lastTs = lastPokeByGroup.get(scopeKey) || 0;
       const elapsedSec = (nowMs - lastTs) / 1000;
       if (lastTs > 0 && elapsedSec < config.limits.pokeCooldownSec) {
@@ -344,6 +348,20 @@ export function createBotPermissionsManager({ stateDir = '', atomicWriteJson = n
     return { allowed: true, source: base.source };
   }
 
+  // 在发出请求前占用共享冷却。失败仅撤销本次预留，成功从平台确认时开始计时。
+  function reservePoke({ groupId, sessionKey, actorRole = 'autonomous' }) {
+    const check = evaluate({ action: 'sendPoke', actorRole, groupId, sessionKey });
+    if (!check.allowed || !config.limits.pokeCooldownSec) return check;
+    const scopeKey = canonicalScopeKey(sessionKey, groupId);
+    const finish = (sent) => {
+      if (pendingPokeByGroup.get(scopeKey) !== finish) return;
+      pendingPokeByGroup.delete(scopeKey);
+      if (sent) lastPokeByGroup.set(scopeKey, Date.now());
+    };
+    pendingPokeByGroup.set(scopeKey, finish);
+    return { ...check, finish };
+  }
+
   function releaseImageQuota({ groupId = '', sessionKey = '', reservation = null } = {}) {
     if (reservation && typeof reservation === 'object') {
       if (reservation.released) return imageCountBySession.get(reservation.scopeKey) || 0;
@@ -371,6 +389,7 @@ export function createBotPermissionsManager({ stateDir = '', atomicWriteJson = n
     getConfig,
     updateConfig,
     evaluate,
+    reservePoke,
     releaseImageQuota,
     resetTurnCounters,
     resolveActionAllowed,

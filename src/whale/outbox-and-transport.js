@@ -14,6 +14,9 @@ import {
   detectImageFormatFromBytes,
 } from './id-store-and-config.js';
 
+// 受控回戳只允许领取一次，在通用动作的 45 秒重领窗口前结束等待。
+const CONTROLLED_PAT_TIMEOUT_MS = 30_000;
+
 export function createWhaleOutboxAndTransport({
   idStore,
   launcher,
@@ -74,7 +77,13 @@ export function createWhaleOutboxAndTransport({
     }
   }
 
+  function cancelControlledPat(act, error) {
+    if (!act.canClaim || !bridgeActionQueue.delete(act.id)) return;
+    for (const finish of act.waiters) finish({ ok: false, error, unconfirmed: act.claimedAt > 0 });
+  }
+
   function closeOutboxWaiters() {
+    for (const act of bridgeActionQueue.values()) cancelControlledPat(act, 'closed');
     notifyOutboxPollWaiters(bridgeActionPollWaiters);
     notifyOutboxPollWaiters(reminderPollWaiters);
   }
@@ -180,6 +189,10 @@ export function createWhaleOutboxAndTransport({
       }
     }
     for (const [id, item] of bridgeActionQueue.entries()) {
+      if (item.canClaim && nowMs >= item.expiresAt) {
+        cancelControlledPat(item, 'expired');
+        continue;
+      }
       if (nowMs - item.createdAt > OUTBOX_ITEM_TTL_MS) {
         if (item.cleanupOnFinish) unlinkQuietly(item.stagedFilePath);
         item.waiters?.forEach((w) => w({ ok: false, error: 'expired' }));
@@ -343,8 +356,20 @@ export function createWhaleOutboxAndTransport({
       stagedFilePath: '',
       waiters: [],
     };
+    // 仅受控动作需要执行器明确回执。普通拍一拍仍沿用原有入队/短等语义。
+    let receipt;
+    if (typeof opts.canClaim === 'function') {
+      item.canClaim = opts.canClaim;
+      item.expiresAt = item.createdAt + CONTROLLED_PAT_TIMEOUT_MS;
+      receipt = new Promise(resolve => {
+        const timer = setTimeout(() => cancelControlledPat(item, 'expired'), CONTROLLED_PAT_TIMEOUT_MS);
+        timer.unref?.();
+        item.waiters.push(outcome => { clearTimeout(timer); resolve(outcome); });
+      });
+    }
     bridgeActionQueue.set(id, item);
     notifyOutboxPollWaiters(bridgeActionPollWaiters);
+    if (receipt) return receipt;
     const baseRes = { ok: true, queued: true, id, actionId: id, patId };
     if (waitMs > 0) {
       return new Promise((resolve) => {
@@ -592,7 +617,7 @@ export function createWhaleOutboxAndTransport({
     async setInputStatus() {
       return null;
     },
-    async call(action, params = {}) {
+    async call(action, params = {}, options = {}) {
       const cleanAct = String(action || '').replace(/^\/+/, '').trim();
       if (cleanAct === 'get_login_info') {
         return {
@@ -729,8 +754,9 @@ export function createWhaleOutboxAndTransport({
         const targetUid = isGroup ? String(uid) : '';
         const member = targetUid && groupMembersByGroupId.get(gid)?.get(targetUid);
         const targetName = member?.card || member?.nickname || '';
-        await enqueuePatAction({ target: targetRec, targetUid, targetName, waitMs: 0 });
-        return { ok: true };
+        const canClaim = cleanAct === 'group_poke' ? options?.canClaim : null;
+        const result = await enqueuePatAction({ target: targetRec, targetUid, targetName, canClaim });
+        return typeof canClaim === 'function' ? result : { ok: true };
       }
       if (cleanAct === 'send_private_msg' || cleanAct === 'send_group_msg') {
         const isGroup = cleanAct === 'send_group_msg';
@@ -1320,7 +1346,15 @@ export function createWhaleOutboxAndTransport({
         const now = Date.now();
         const list = [];
         for (const act of bridgeActionQueue.values()) {
-          if (act.claimedAt > 0 && now - act.claimedAt < 45_000) continue;
+          if (act.claimedAt > 0 && (act.canClaim || now - act.claimedAt < 45_000)) continue;
+          if (act.canClaim) {
+            let allowed = false;
+            try { allowed = act.canClaim() === true; } catch {}
+            if (!allowed) {
+              cancelControlledPat(act, 'cancelled');
+              continue;
+            }
+          }
           act.claimedAt = now;
           const meta = act.path ? inferWhaleMediaMeta(act.fileName || act.path, act.mime || '') : null;
           list.push({
@@ -1369,11 +1403,13 @@ export function createWhaleOutboxAndTransport({
     if (req.method === 'POST' && pathname === '/api/wechat/whale/bridge-actions/ack') {
       const body = await readBody().catch(() => ({}));
       const id = String(body?.id ?? '').trim();
-      const ok = body?.ok !== false;
       const errStr = String(body?.error || '').trim().slice(0, 180);
       const sentMsgId = String(body?.sent_msg_id ?? body?.sentMsgId ?? body?.msg_id ?? '').trim().slice(0, 180);
       const act = id ? bridgeActionQueue.get(id) : null;
-      if (act) {
+      if (act?.canClaim && Date.now() >= act.expiresAt) {
+        cancelControlledPat(act, 'expired');
+      } else if (act && (!act.canClaim || act.claimedAt > 0)) {
+        const ok = act.canClaim ? body?.ok === true : body?.ok !== false;
         if (ok) {
           if (act.kind === 'send_file') runtimeState.totalFilesSent += 1;
           if (act.kind === 'pat') runtimeState.totalPatsSent += 1;

@@ -1112,12 +1112,9 @@ export function createWakePromptAndScheduler(deps) {
 
   async function sendWakePromptV2(key, reason, scheduledAt = 0, retry = null, prepTicket = null, triggerSeqArg = 0) {
     const wakeAt = Date.now();
-    if (cfg.socialV2?.enabled === false) {
-      rollbackFactCheckAutoCooldown(key, reason);
-      return;
-    }
-    const curMode = typeof getCurrentMode === 'function' ? getCurrentMode() : (typeof currentMode !== 'undefined' ? currentMode : 'chat');
-    if (curMode !== 'reserved2' || socialV2.paused) {
+    const canWake = () => cfg.socialV2?.enabled !== false && !socialV2.paused
+      && (typeof getCurrentMode === 'function' ? getCurrentMode() : (typeof currentMode !== 'undefined' ? currentMode : 'chat')) === 'reserved2';
+    if (!canWake()) {
       rollbackFactCheckAutoCooldown(key, reason);
       return;
     }
@@ -1197,7 +1194,10 @@ export function createWakePromptAndScheduler(deps) {
       if (wakeHook?.skip) {
         // 跳过模型唤醒和执行扩展动作是两个结果。失败保留未读，不自动重发或转交大模型。
         const requested = reason === 'poke' && wakeHook?.pokeBack === true;
-        const poked = requested && await executeControlledPokeBackV2({ key, st, v2ToolEnabled, getBotForKey, captureSendGuard, botPermissions, saveSocialV2State, log });
+        const canPokeBack = () => canWake() && isSessionAllowedInCurrentMode(key) && !isGroupMutedNow(key) && getSocialV2State(key) === st;
+        const poked = requested && await executeControlledPokeBackV2({
+          key, st, cfg, canPokeBack, v2ToolEnabled, getBotForKey, captureSendGuard, botPermissions, saveSocialV2State, log,
+        });
         rollbackFactCheckAutoCooldown(key, reason);
         log(`[extensions] 扩展钩子跳过唤醒 ${key}（${reason}）${requested && !poked ? '，回戳未完成' : ''}`);
         return;

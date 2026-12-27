@@ -578,6 +578,10 @@
     const pairs = { '[': ']', '(': ')', '（': '）' };
     const closers = [];
     let full = '', required = '';
+    const shortTrigger = () => {
+      const short = cmd + required.replace(/\s+/g, ' ').trimEnd();
+      return short.length <= 18 ? short : cmd;
+    };
     for (let i = 0; i < suffix.length; i++) {
       const ch = suffix[i];
       if (!closers.length && '|｜(（'.includes(ch)) break;
@@ -594,15 +598,13 @@
       }
       if (pairs[ch]) closers.push(pairs[ch]);
       else if ('])）'.includes(ch)) {
-        if (closers.pop() !== ch) return cmd;
+        if (!closers.length) return cmd;
+        if (closers.pop() !== ch) return shortTrigger();
       } else if (!closers.length) required += ch;
       full += ch;
     }
-    if (closers.length) return cmd;
     const first = cmd + full.trimEnd();
-    if (first.length <= 16) return first;
-    const short = cmd + required.replace(/\s+/g, ' ').trimEnd();
-    return short.length <= 18 ? short : cmd;
+    return !closers.length && first.length <= 16 ? first : shortTrigger();
   }
 
   function extractMarketTriggerInfo(item, commands = marketMenuCommands(item)) {

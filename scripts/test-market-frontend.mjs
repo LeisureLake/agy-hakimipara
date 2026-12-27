@@ -129,11 +129,13 @@ test('商店详情：仅精简用法后缀，显示和复制保留触发词及�
 
 test('商店详情：显示和复制保留斜杠连接的两个必填参数', () => {
   const render = detailHarness();
-  const usage = '.sc <成功损耗>/<失败损耗>';
-  const html = render({ menuCommands: [{ cmd: '.sc', usage }] });
   const expected = '.sc &lt;成功损耗&gt;/&lt;失败损耗&gt;';
-  assert.ok(html.includes(`data-mkt-copy-cmd="${expected}" title="${expected}"`));
-  assert.ok(html.includes(`>${expected}</strong>`));
+  for (const suffix of ['', ' [备注)', ' [备注', ' [备注（可选]']) {
+    const usage = '.sc <成功损耗>/<失败损耗>' + suffix;
+    const html = render({ menuCommands: [{ cmd: '.sc', usage }] });
+    assert.ok(html.includes(`data-mkt-copy-cmd="${expected}" title="${expected}${suffix}"`), usage);
+    assert.ok(html.includes(`>${expected}</strong>`), usage);
+  }
 });
 
 test('商店详情：枚举参数内的分隔符不截断指令，过长或括号残缺时显示与复制都安全回退', () => {
@@ -146,6 +148,8 @@ test('商店详情：枚举参数内的分隔符不截断指令，过长或括�
     ['拼酒 [甲(乙 / 丙)]/别名', '拼酒 [甲(乙 / 丙)]'],
     ['拼酒 @玩家 [甲|[乙|丙]] [很长的可选参数]', '拼酒 @玩家'],
     ['拼酒 [甲|乙', '拼酒'],
+    ['拼酒 @玩家 [甲|乙', '拼酒 @玩家'],
+    ['拼酒 @玩家 [甲（乙]', '拼酒 @玩家'],
     ['拼酒 [甲(乙] | 别名', '拼酒'],
     ['拼酒 [甲]乙] / 别名', '拼酒'],
   ]) {
