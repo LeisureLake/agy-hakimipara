@@ -1,0 +1,166 @@
+{
+  "schemaVersion": 1,
+  "mode": "mods",
+  "repository": "LeisureLake/agy-hakimipara",
+  "generatedAt": "2026-12-27T10:57:30.237Z",
+  "totals": {
+    "items": 30,
+    "linkedDiscussions": 0,
+    "likes": 0,
+    "comments": 0,
+    "downloads": 9
+  },
+  "items": {
+    "anti-prompt-injector": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 5
+    },
+    "bili-qq-parser": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "buckshot-dealer": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "cat-farm": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "daily-luck": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "fluidsynth-composer": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "game-watch": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "group-ban": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "group-daily-analysis": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "group-duel": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "hakimi-autostart-launcher": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "hakimi-qq-call": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "hakimi-scrapbook": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "heybox-community": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "life-scheduler": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "live-keyword-watch": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "media-parser": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "napcat-assistant": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "office-doc-studio": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "ops-ping-doctor": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "overview-quick-notes": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "owner-quiet": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "persona-fortune": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "qq-file-bridge": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "quota-sense": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "sing-cover": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 4
+    },
+    "soul-doodle-sticker": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "steam-status-monitor": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "trpg-replay-studio": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "what-to-eat": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    }
+  },
+  "sha256": "a67a871e199eee1e1fb4c82d62201aecc1d6c9a9435f761075aa5e5d1ccb5ee3"
+}

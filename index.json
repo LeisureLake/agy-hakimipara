@@ -61,7 +61,13 @@
           "scope": "all",
           "ownerOnly": true
         }
-      ]
+      ],
+      "downloads": 5,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 5
+      }
     },
     {
       "id": "bili-qq-parser",
@@ -94,7 +100,13 @@
       "sha256": "37ae186c3c98677a33d81f19e5eb09515d40d903a963ab5b9a59cb2cd1aab93f",
       "sizeBytes": 14099,
       "publishedAt": "2026-12-24",
-      "updatedAt": "2026-12-24"
+      "updatedAt": "2026-12-24",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "buckshot-dealer",
@@ -164,7 +176,13 @@
           "scope": "all",
           "ownerOnly": false
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "cat-farm",
@@ -194,7 +212,13 @@
       "sha256": "f98d0d91452be7d5f4f5dfdceb0b0002e323e0ec5ff6f462306cc382197726be",
       "sizeBytes": 1796779,
       "publishedAt": "2026-12-16",
-      "updatedAt": "2026-12-26"
+      "updatedAt": "2026-12-26",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "daily-luck",
@@ -267,7 +291,13 @@
           "role": "bot",
           "text": "📊 今日人品榜 (3 人)\n🏆 小明 88\n2. 小红 64\n💀 阿杰 -10\n\n👑 运气王：小明 (88)\n💀 倒霉蛋（负债中）：阿杰 (-10)\n\n88 分暂居今日榜首，手气相当不错"
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "fluidsynth-composer",
@@ -299,7 +329,13 @@
       "path": "packages/fluidsynth-composer-v1.3.0.zip",
       "sha256": "a3b21f7eb299a7b98d8a3d25b44e382cd039c2ab21b9ac7cb9f0f713e03550c3",
       "sizeBytes": 41346,
-      "publishedAt": "2026-12-13"
+      "publishedAt": "2026-12-13",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "game-watch",
@@ -329,7 +365,13 @@
       "sha256": "8ae54d13185754b508549271019398170430bcff6d14a4a0e240c4e9cf5f2a53",
       "sizeBytes": 33588,
       "publishedAt": "2026-12-21",
-      "updatedAt": "2026-12-21"
+      "updatedAt": "2026-12-21",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "group-ban",
@@ -402,7 +444,13 @@
           "role": "bot",
           "text": "本群拒收 (1)：\n- 刷屏路人(10008) [剩余 29分，已拦截 3 条 | 原因：连续刷屏]"
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "group-daily-analysis",
@@ -469,7 +517,13 @@
           "scope": "group",
           "ownerOnly": false
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "group-duel",
@@ -570,7 +624,13 @@
           "role": "bot",
           "image": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/extensions/group-duel/assets/preview-battle-card.png"
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "hakimi-autostart-launcher",
@@ -605,7 +665,13 @@
       "sha256": "e9d50d06143f512f805e0862a8c8ea8fb2ad2e3ff2e7173edd97d3765aa664e6",
       "sizeBytes": 57614,
       "publishedAt": "2026-12-20",
-      "updatedAt": "2026-12-26"
+      "updatedAt": "2026-12-26",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "hakimi-qq-call",
@@ -631,7 +697,13 @@
       "sha256": "580baeb7793e9eb282595dba254d57d58c27024c77f9f7d00df3fb2b65410154",
       "sizeBytes": 17687,
       "publishedAt": "2026-12-25",
-      "updatedAt": "2026-12-25"
+      "updatedAt": "2026-12-25",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "hakimi-scrapbook",
@@ -660,7 +732,13 @@
       "sha256": "169cf78837256bffa98ef8ec968443c2b428fe7f592aa26b17a56902fd2addbb",
       "sizeBytes": 57242,
       "publishedAt": "2026-12-23",
-      "updatedAt": "2026-12-24"
+      "updatedAt": "2026-12-24",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "heybox-community",
@@ -694,7 +772,13 @@
       "sha256": "7ed7b5762ddfc099d57608dea9a48d2dabc1a3f297e1df849bfc4a309571c803",
       "sizeBytes": 53311,
       "publishedAt": "2026-12-19",
-      "updatedAt": "2026-12-21"
+      "updatedAt": "2026-12-21",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "life-scheduler",
@@ -754,7 +838,13 @@
           "scope": "all",
           "ownerOnly": true
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "live-keyword-watch",
@@ -779,7 +869,13 @@
       "path": "packages/live-keyword-watch-v1.0.0.zip",
       "sha256": "d14c5a8ae34c1135a4117f62b3a624523eaf5f79b7b52a1a5885a2025bfdd76e",
       "sizeBytes": 2744,
-      "publishedAt": "2026-12-10"
+      "publishedAt": "2026-12-10",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "media-parser",
@@ -813,7 +909,13 @@
       "sha256": "fa5da3ff0be69f126a2d6f487812304634001520c5b23bc0e73fe602a582a92e",
       "sizeBytes": 405341,
       "publishedAt": "2026-12-24",
-      "updatedAt": "2026-12-24"
+      "updatedAt": "2026-12-24",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "napcat-assistant",
@@ -843,7 +945,13 @@
       "sha256": "7ea444d109a4aba3ff10f4929875eb68dfb2edc98a2dd1f852384ef1b0490c00",
       "sizeBytes": 25878,
       "publishedAt": "2026-12-20",
-      "updatedAt": "2026-12-20"
+      "updatedAt": "2026-12-20",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "office-doc-studio",
@@ -874,7 +982,13 @@
       "sha256": "abfd1c4e29688d9f8f4cfb42aa5f1e878162c0357938f8918a7cb61fb4024760",
       "sizeBytes": 7514,
       "publishedAt": "2026-12-26",
-      "updatedAt": "2026-12-26"
+      "updatedAt": "2026-12-26",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "ops-ping-doctor",
@@ -899,7 +1013,13 @@
       "path": "packages/ops-ping-doctor-v1.0.0.zip",
       "sha256": "18caa6c2748ac8141a04d40e8ddb375dd1f4517a0a977d55a847892f93c81fe3",
       "sizeBytes": 2133,
-      "publishedAt": "2026-12-10"
+      "publishedAt": "2026-12-10",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "overview-quick-notes",
@@ -924,7 +1044,13 @@
       "path": "packages/overview-quick-notes-v1.0.0.zip",
       "sha256": "a9d174515c2fd4798766bdec9030170c53ed2f34cb0b55e2393b6858c40b2364",
       "sizeBytes": 2617,
-      "publishedAt": "2026-12-10"
+      "publishedAt": "2026-12-10",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "owner-quiet",
@@ -949,7 +1075,13 @@
       "sha256": "fc5faf068ae29cd174ce408544164858bb051d059f38f16d4565c64777fc9c76",
       "sizeBytes": 33114,
       "publishedAt": "2026-12-25",
-      "updatedAt": "2026-12-27"
+      "updatedAt": "2026-12-27",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "persona-fortune",
@@ -974,7 +1106,13 @@
       "path": "packages/persona-fortune-v1.0.0.zip",
       "sha256": "33df98c0d16a9da04a8c34f3799fdd3988da2ca94f2be54d758a09e8ef155eac",
       "sizeBytes": 2608,
-      "publishedAt": "2026-12-10"
+      "publishedAt": "2026-12-10",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "qq-file-bridge",
@@ -1008,7 +1146,13 @@
       "sha256": "3faee0cc1b6325b7932b28801c034ee93d7131960a8ea1fb4f122ca84f1a8bf8",
       "sizeBytes": 37673,
       "publishedAt": "2026-12-20",
-      "updatedAt": "2026-12-20"
+      "updatedAt": "2026-12-20",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "quota-sense",
@@ -1038,7 +1182,13 @@
       "sha256": "30545b70ef83e0fec36647cfb70ed386d89bdbdbdbde604d4bc9e71e76ab6505",
       "sizeBytes": 9117,
       "publishedAt": "2026-12-21",
-      "updatedAt": "2026-12-23"
+      "updatedAt": "2026-12-23",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "sing-cover",
@@ -1062,7 +1212,13 @@
       "sha256": "2a28ed199abfe17f4cbd900f3cf5016a39d7a8034342b9ca567931ec3e4320f8",
       "sizeBytes": 19530,
       "publishedAt": "2026-12-24",
-      "updatedAt": "2026-12-25"
+      "updatedAt": "2026-12-25",
+      "downloads": 4,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 4
+      }
     },
     {
       "id": "soul-doodle-sticker",
@@ -1092,7 +1248,13 @@
       "sha256": "3a714d751a583e51ce3cbeb1067be9b3cb1448a791dd0e6c73ffe08e9aa0fd90",
       "sizeBytes": 5365,
       "publishedAt": "2026-12-26",
-      "updatedAt": "2026-12-26"
+      "updatedAt": "2026-12-26",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "steam-status-monitor",
@@ -1167,7 +1329,13 @@
           "scope": "all",
           "ownerOnly": false
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "trpg-replay-studio",
@@ -1198,7 +1366,13 @@
       "sha256": "5907345b5f5689b10b713c4ad18481681e24173ddf266caaec5b64917fcb04c9",
       "sizeBytes": 17813,
       "publishedAt": "2026-12-26",
-      "updatedAt": "2026-12-26"
+      "updatedAt": "2026-12-26",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "what-to-eat",
@@ -1265,8 +1439,15 @@
           "scope": "all",
           "ownerOnly": false
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     }
   ],
-  "revoked": []
+  "revoked": [],
+  "statsUpdatedAt": "2026-12-27T10:57:30.237Z"
 }
