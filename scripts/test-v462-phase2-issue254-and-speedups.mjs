@@ -36,7 +36,25 @@ import {
   hydrateTrajectoryBaselinesFromDisk,
   lookupCachedTrajectoryBaseline,
   rememberTrajectoryBaseline,
+  forgetTrajectoryBaseline,
 } from '../src/client-ls/transcript-and-trajectory.js';
+
+test('overlapping trajectory flushes isolate directories and persist invalidation', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'baseline-dirs-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const a = path.join(root, 'a'), b = path.join(root, 'b');
+  const read = dir => JSON.parse(fs.readFileSync(path.join(dir, 'client-ls-traj-baselines.json'), 'utf8')).items;
+  rememberTrajectoryBaseline('ls', 'same', 12, a);
+  rememberTrajectoryBaseline('ls', 'same', 34, b);
+  assert.equal(lookupCachedTrajectoryBaseline('ls', 'same', Date.now(), a), 12);
+  await new Promise(resolve => setTimeout(resolve, 320));
+  assert.equal(read(a).same.rawLen, 12);
+  assert.equal(read(b).same.rawLen, 34);
+  forgetTrajectoryBaseline('ls', 'same', a);
+  await new Promise(resolve => setTimeout(resolve, 320));
+  assert.deepEqual(read(a), {});
+  assert.equal(read(b).same.rawLen, 34);
+});
 import { createVoiceAndMusicRuntime } from '../src/bridge/voice-and-music-runtime.js';
 import { canonicalPlatformSessionKey } from '../src/platform-key.js';
 

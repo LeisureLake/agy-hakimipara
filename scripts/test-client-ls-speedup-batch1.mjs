@@ -6,6 +6,21 @@ import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 
+test('new conversation detects a first write that preceded watcher attachment', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'late-transcript-'));
+  const watcher = createTranscriptFileWatcher('late', home);
+  try {
+    const dir = path.join(home, '.gemini', 'antigravity', 'brain', 'late', '.system_generated', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'transcript_full.jsonl'), '{}\n');
+    await delay(60);
+    assert.equal(await watcher.wait(100), 'fs_event');
+  } finally {
+    watcher.close();
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
 import { wakeSlotPriority } from '../src/bridge/qq-send-chain-and-prompt-queue.js';
 import { AgyApiClient } from '../src/agy-client.js';
 import { createAgyDailySchedule } from '../src/agy-daily-schedule.js';

@@ -21,9 +21,6 @@ import crypto from 'node:crypto';
 import {
   resolveGeminiRootDirs,
   UNSUPPORTED_CONV_SERVICE_ADDRS,
-  TRAJECTORY_BASELINE_CACHE,
-  TRAJECTORY_BASELINE_TTL_MS,
-  bindTrajectoryBaselineStateDir,
   lookupCachedTrajectoryBaseline,
   rememberTrajectoryBaseline,
   forgetTrajectoryBaseline,
@@ -517,9 +514,8 @@ async function runClientTurn({
       observationBaseline = disk?.entries ?? [];
       baselineCount = observationBaseline.length;
       maxDiskStepIdx = disk?.maxStep ?? -1;
-      if (stateDir) bindTrajectoryBaselineStateDir(stateDir);
       if (baselineCount === 0) {
-        const cachedLen = lookupCachedTrajectoryBaseline(endpoint.address, convId);
+        const cachedLen = lookupCachedTrajectoryBaseline(endpoint.address, convId, Date.now(), stateDir || '');
         if (cachedLen > 0) {
           rawTrajBaselineLen = cachedLen;
           usedCachedTrajBaseline = true;
@@ -535,7 +531,7 @@ async function runClientTurn({
             const preSteps = preTraj?.trajectory?.steps;
             rawTrajBaselineLen = Array.isArray(preSteps) ? preSteps.length : 0;
             if (rawTrajBaselineLen > 0) {
-              rememberTrajectoryBaseline(endpoint.address, convId, rawTrajBaselineLen);
+              rememberTrajectoryBaseline(endpoint.address, convId, rawTrajBaselineLen, stateDir || '');
             }
           } catch {}
         }
@@ -612,7 +608,7 @@ async function runClientTurn({
         if (_isFirstOutputRetry && convId && shouldArchive) {
           void archiveClientConversationQuietly(convId, { fetchImpl, homeDir });
         }
-        forgetTrajectoryBaseline(endpoint.address, convId);
+        forgetTrajectoryBaseline(endpoint.address, convId, stateDir || '');
         convId = '';
         usedStandbyCascade = false;
         usedCachedTrajBaseline = false;
@@ -1082,7 +1078,7 @@ async function runClientTurn({
         if (steps.length) lastObservedTrajLength = steps.length;
         if (usedCachedTrajBaseline && steps.length > 0 && steps.length < rawTrajBaselineLen
           && !trajectoryReader.progressed) {
-          forgetTrajectoryBaseline(endpoint.address, convId);
+          forgetTrajectoryBaseline(endpoint.address, convId, stateDir || '');
           usedCachedTrajBaseline = false;
           rawTrajBaselineLen = steps.findLastIndex((s) => s?.type === 'CORTEX_STEP_TYPE_USER_INPUT') + 1;
           trajectoryReader = createTrajectoryReader(rawTrajBaselineLen);
@@ -1534,7 +1530,7 @@ async function runClientTurn({
   }
 
   if (!turnState?.aborted) {
-    rememberTrajectoryBaseline(endpoint.address, convId, lastObservedTrajLength);
+    rememberTrajectoryBaseline(endpoint.address, convId, lastObservedTrajLength, stateDir || '');
   }
 
   if (!turnState?.aborted && !sawPlannerSuccess && lastSystemError) {

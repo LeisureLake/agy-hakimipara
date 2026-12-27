@@ -1669,7 +1669,7 @@ export function createSqliteMemoryEngine({
 
   function close() {
     if (closed) return;
-    flushTraces();
+    flushTraces({ closing: true });
     closed = true;
     stopHistoryScan();
     vectorRecall.clear();

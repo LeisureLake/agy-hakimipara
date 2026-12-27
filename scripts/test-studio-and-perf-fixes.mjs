@@ -26,6 +26,35 @@ import { createWakePromptAndScheduler } from '../src/bridge/wake-prompt-and-sche
 import { createMuxAndNoticeRuntime } from '../src/bridge/mux-and-notice-runtime.js';
 import { fitPromptWithinBudget, MAX_CLIENT_LS_PROMPT_CHARS } from '../src/agy-client.js';
 import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
+import { createRecallTraces } from '../src/memory/recall-traces.js';
+
+test('SQLite trace contention restores timeout and retries after writer release', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-busy-'));
+  const file = path.join(dir, 'test.db');
+  const db = new DatabaseSync(file), other = new DatabaseSync(file);
+  db.prepareCached = db.prepare.bind(db);
+  const metrics = { traceDrops: 0 };
+  const traces = createRecallTraces({ db, metrics, isClosed: () => false });
+  try {
+    db.exec('PRAGMA busy_timeout=900; CREATE TABLE memory_recalls(id INTEGER PRIMARY KEY,scope,speaker_id,query,hit_count,preview,created_at)');
+    other.exec('BEGIN IMMEDIATE');
+    traces.enqueueTrace(['group', '1', 'query', 1, 'preview', 100]);
+    const start = performance.now();
+    traces.flushTraces();
+    assert.ok(performance.now() - start < 500);
+    assert.equal(db.prepare('PRAGMA busy_timeout').get().timeout, 900);
+    other.exec('ROLLBACK');
+    await new Promise(resolve => setTimeout(resolve, 70));
+    assert.equal(db.prepare('SELECT count(*) AS n FROM memory_recalls').get().n, 1);
+    assert.equal(metrics.traceDrops, 0);
+  } finally {
+    traces.flushTraces({ closing: true });
+    other.close();
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
 
 test('archive during pending embedding invalidates lexical fallback', async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-edit-'));
