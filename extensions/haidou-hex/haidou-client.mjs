@@ -1,8 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CHAMPIONS, FALLBACK_ITEM_NAMES } from './champion-aliases.mjs';
 import { AUGMENTS } from './augment-aliases.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const BASE_URL = 'https://haidoubang.com';
 const SNAPSHOT_TTL_MS = 30 * 60 * 1000;
@@ -10,9 +14,84 @@ const SINGLE_FETCH_TIMEOUT_MS = 4500;
 
 const SANDBOX_HOME = process.env.HOME || process.env.USERPROFILE || os.homedir();
 const CACHE_DIR = path.join(SANDBOX_HOME, 'haidou-hex-cache');
+const RESOLVED_CACHE_DIR = path.resolve(CACHE_DIR);
+const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]{1,80}$/;
+
+function resolveDataStateDir() {
+  if (path.basename(SANDBOX_HOME) === 'plugin-sandbox-home') {
+    return path.dirname(SANDBOX_HOME);
+  }
+  let cur = __dirname;
+  for (let i = 0; i < 6; i += 1) {
+    const candidate = path.join(cur, 'state');
+    if (fs.existsSync(candidate)) return candidate;
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return path.resolve(__dirname, '..', 'state');
+}
+
+const DATA_STATE_DIR = resolveDataStateDir();
+
+function readExternalJsonSafe(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+export function isExtensionDisabled(extId = 'haidou-hex') {
+  const extState = readExternalJsonSafe(path.join(DATA_STATE_DIR, 'extensions-state.json'));
+  const disabled = Array.isArray(extState?.disabled) ? extState.disabled : [];
+  return disabled.includes(extId);
+}
+
+export function parseValidWinRate(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || n > 1) return null;
+  return n;
+}
+
+export function isSafeSegment(value, { allowEmpty = false } = {}) {
+  const s = String(value ?? '').trim();
+  if (!s) return allowEmpty;
+  if (s === '.' || s === '..' || s.includes('..')) return false;
+  return SAFE_SEGMENT_RE.test(s);
+}
+
+function assertSafeSegment(value, fieldName, { allowEmpty = false } = {}) {
+  const s = String(value ?? '').trim();
+  if (!isSafeSegment(s, { allowEmpty })) {
+    throw new Error(`非法快照元数据字段: ${fieldName}`);
+  }
+  return s;
+}
+
+export function isInsideCacheDir(filePath) {
+  const resolved = path.resolve(String(filePath || ''));
+  const rel = path.relative(RESOLVED_CACHE_DIR, resolved);
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+export function resolveCacheFilePath(fileName) {
+  const name = String(fileName || '').trim();
+  if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\') || name.includes('..')) {
+    throw new Error('非法缓存文件名');
+  }
+  const target = path.resolve(RESOLVED_CACHE_DIR, name);
+  if (!isInsideCacheDir(target)) {
+    throw new Error('缓存路径越界');
+  }
+  return target;
+}
 
 const STRICT_ALIAS_MAP = new Map();
 const LOOSE_ALIAS_MAP = new Map();
+const LOOSE_ALIAS_CANDIDATES = new Map();
 const HERO_BY_ID = new Map();
 
 for (const h of CHAMPIONS) {
@@ -22,6 +101,12 @@ for (const h of CHAMPIONS) {
   }
   for (const a of h.loose) {
     if (!LOOSE_ALIAS_MAP.has(a)) LOOSE_ALIAS_MAP.set(a, h);
+    let bucket = LOOSE_ALIAS_CANDIDATES.get(a);
+    if (!bucket) {
+      bucket = [];
+      LOOSE_ALIAS_CANDIDATES.set(a, bucket);
+    }
+    if (!bucket.includes(h)) bucket.push(h);
   }
 }
 
@@ -34,25 +119,36 @@ function cleanAugSymbol(s) {
   return String(s || '').replace(/[\s！!，,。.\-—:：？?、()（）]/g, '').toLowerCase();
 }
 
-function registerAugmentEntry(entry) {
+export function registerAugmentEntry(entry) {
   if (!entry || !entry.id || !entry.name) return;
   const id = String(entry.id);
+  const nextName = String(entry.name);
+  const parsedWinRate = parseValidWinRate(entry.winRate);
   const existing = AUG_BY_ID.get(id);
   if (existing) {
-    existing.name = String(entry.name || existing.name);
+    existing.name = nextName || existing.name;
+    const lowerNm = existing.name.toLowerCase();
+    const cleanNm = cleanAugSymbol(existing.name);
+    for (const alias of [lowerNm, cleanNm.length >= 2 ? cleanNm : '']) {
+      if (!alias) continue;
+      if (!existing.strict.includes(alias)) existing.strict.push(alias);
+      if (!STRICT_AUG_MAP.has(alias) && !STRICT_ALIAS_MAP.has(alias)) {
+        STRICT_AUG_MAP.set(alias, existing);
+      }
+    }
     if (entry.rarity) existing.rarity = String(entry.rarity);
     if (entry.column) existing.column = String(entry.column);
-    if (Number.isFinite(entry.winRate) && entry.winRate > 0) existing.winRate = Number(entry.winRate);
+    if (parsedWinRate !== null) existing.winRate = parsedWinRate;
     return;
   }
   const rec = {
     id,
-    name: String(entry.name),
+    name: nextName,
     rarity: String(entry.rarity || ''),
     column: String(entry.column || ''),
-    winRate: Number(entry.winRate || 0),
+    winRate: parsedWinRate,
     games: Number(entry.games || 0),
-    strict: Array.isArray(entry.strict) ? [...entry.strict] : [String(entry.name).toLowerCase()],
+    strict: Array.isArray(entry.strict) ? [...entry.strict] : [nextName.toLowerCase()],
     loose: Array.isArray(entry.loose) ? [...entry.loose] : [],
   };
   const cleanNm = cleanAugSymbol(rec.name);
@@ -85,15 +181,18 @@ const inFlightAugJobs = new Map();
 const inFlightHeroAugJobs = new Map();
 const loadedBoardSnapshots = new Set();
 let warmupStarted = false;
+let warmupTimer = null;
+let cacheGeneration = 0;
 
 function ensureCacheDir() {
   try {
-    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    fs.mkdirSync(RESOLVED_CACHE_DIR, { recursive: true });
   } catch {}
 }
 
 function readJsonSafe(filePath) {
   try {
+    if (!isInsideCacheDir(filePath)) return null;
     if (!fs.existsSync(filePath)) return null;
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
   } catch {
@@ -103,12 +202,18 @@ function readJsonSafe(filePath) {
 
 function writeJsonSafe(filePath, data) {
   try {
+    if (!isInsideCacheDir(filePath)) return;
     ensureCacheDir();
     fs.writeFileSync(filePath, JSON.stringify(data), 'utf8');
   } catch {}
 }
 
 export function clearAllCaches() {
+  cacheGeneration += 1;
+  if (warmupTimer) {
+    clearTimeout(warmupTimer);
+    warmupTimer = null;
+  }
   memorySnapshot = null;
   memoryItemsByPatch.clear();
   memoryHeroCache.clear();
@@ -116,12 +221,19 @@ export function clearAllCaches() {
   memoryAugCache.clear();
   memoryHeroAugCache.clear();
   loadedBoardSnapshots.clear();
+  inFlightHeroJobs.clear();
+  inFlightHeroSummaryJobs.clear();
+  inFlightAugJobs.clear();
+  inFlightHeroAugJobs.clear();
   warmupStarted = false;
   try {
-    if (fs.existsSync(CACHE_DIR)) {
-      for (const name of fs.readdirSync(CACHE_DIR)) {
-        if (name.endsWith('.json')) {
-          try { fs.unlinkSync(path.join(CACHE_DIR, name)); } catch {}
+    if (fs.existsSync(RESOLVED_CACHE_DIR)) {
+      for (const name of fs.readdirSync(RESOLVED_CACHE_DIR)) {
+        if (name.endsWith('.json') || (name.startsWith('warmup-') && name.endsWith('.done'))) {
+          try {
+            const target = resolveCacheFilePath(name);
+            fs.unlinkSync(target);
+          } catch {}
         }
       }
     }
@@ -175,7 +287,8 @@ function resolveChampionUniqueInCombo(rawText) {
   const q = cleanHeroQuery(rawText, { allowWrapper: true });
   if (!q || COMBO_HERO_STOP_CHARS.has(q)) return null;
   if (HERO_BY_ID.has(q)) return HERO_BY_ID.get(q);
-  if (LOOSE_ALIAS_MAP.has(q)) return LOOSE_ALIAS_MAP.get(q);
+  const looseHits = LOOSE_ALIAS_CANDIDATES.get(q);
+  if (looseHits) return looseHits.length === 1 ? looseHits[0] : null;
 
   // 仅在唯一命中时放行（优先前缀，其次包含），避免歧义乱猜
   const prefixHits = CHAMPIONS.filter(
@@ -237,32 +350,37 @@ export function resolveAugment(rawText, { strict = true } = {}) {
 }
 
 async function ensureAugmentBoardForSnapshot(meta, { forceRefresh = false } = {}) {
-  const key = `${meta.snapshotId}:${meta.patch}`;
+  const snapshotId = assertSafeSegment(meta?.snapshotId, 'snapshotId');
+  const patch = assertSafeSegment(meta?.patch, 'patch');
+  const gen = cacheGeneration;
+  const key = `${snapshotId}:${patch}`;
   if (!forceRefresh && loadedBoardSnapshots.has(key)) return;
 
-  const diskFile = path.join(CACHE_DIR, `augment-board-${meta.snapshotId}.json`);
+  const diskFile = resolveCacheFilePath(`augment-board-${snapshotId}.json`);
   if (!forceRefresh) {
     const disk = readJsonSafe(diskFile);
     if (Array.isArray(disk) && disk.length > 50) {
       for (const e of disk) registerAugmentEntry(e);
-      loadedBoardSnapshots.add(key);
+      if (gen === cacheGeneration) loadedBoardSnapshots.add(key);
       return;
     }
   }
 
-  const board = await fetchJson(`${BASE_URL}/snapshots/${meta.snapshotId}/${meta.patch}/augment-board.json`, 4000);
+  const board = await fetchJson(`${BASE_URL}/snapshots/${snapshotId}/${patch}/augment-board.json`, 4000);
   const slim = (Array.isArray(board?.entries) ? board.entries : []).map((e) => ({
     id: String(e.id),
     name: String(e.name || ''),
     rarity: String(e.rarity || ''),
     column: String(e.column || ''),
-    winRate: Number(e.winRate || 0),
+    winRate: parseValidWinRate(e.winRate),
     games: Number(e.games || 0),
   }));
   if (slim.length > 50) {
     for (const e of slim) registerAugmentEntry(e);
-    loadedBoardSnapshots.add(key);
-    writeJsonSafe(diskFile, slim);
+    if (gen === cacheGeneration) {
+      loadedBoardSnapshots.add(key);
+      writeJsonSafe(diskFile, slim);
+    }
   }
 }
 
@@ -322,7 +440,7 @@ export function resolveHeroAugmentCombo(rawText, { strict = true } = {}) {
   return null;
 }
 
-function splitMultiTokens(rawText) {
+function splitMultiTokens(rawText, { strict = true, preserveAugments = false } = {}) {
   let s = String(rawText || '').trim();
   s = s.replace(/^[\s,，。!?！？:：~～、()（）\[\]【】]+|[\s,，。!?！？:：~～、()（）\[\]【】]+$/g, '');
   if (!s) return [];
@@ -331,14 +449,53 @@ function splitMultiTokens(rawText) {
     .replace(/\s*(?:哪个好|选哪个|选谁|胜率|对比|排名|推荐|怎么样|咋样)$/i, '')
     .trim();
   if (!s) return [];
-  return s.split(/(?:\s*[,，、/|｜+＋×]\s*|\s+(?:和|与|跟)\s+|\s+)/).map((x) => x.trim()).filter(Boolean);
+
+  const segments = s.split(/(?:\s*[,，、/|｜+＋×]\s*|\s+(?:和|与|跟)\s+)/).map((x) => x.trim()).filter(Boolean);
+  const tokens = [];
+  for (const seg of segments) {
+    if (preserveAugments && resolveAugment(seg, { strict })) {
+      tokens.push(seg);
+      continue;
+    }
+    if (!preserveAugments && resolveChampion(seg, { strict })) {
+      tokens.push(seg);
+      continue;
+    }
+    const words = seg.split(/\s+/).filter(Boolean);
+    if (!preserveAugments || words.length <= 1) {
+      tokens.push(...words);
+      continue;
+    }
+    let i = 0;
+    while (i < words.length) {
+      let matchedSpan = '';
+      let matchedEnd = i + 1;
+      const maxEnd = Math.min(words.length, i + 6);
+      for (let j = maxEnd; j >= i + 2; j -= 1) {
+        const span = words.slice(i, j).join(' ');
+        if (resolveAugment(span, { strict })) {
+          matchedSpan = span;
+          matchedEnd = j;
+          break;
+        }
+      }
+      if (matchedSpan) {
+        tokens.push(matchedSpan);
+        i = matchedEnd;
+      } else {
+        tokens.push(words[i]);
+        i += 1;
+      }
+    }
+  }
+  return tokens;
 }
 
 /**
  * 解析多个英雄列表（2~6个），要求所有词元均严格命中英雄，避免普通聊天误触发。
  */
 export function resolveChampionList(rawText, { strict = true } = {}) {
-  const tokens = splitMultiTokens(rawText);
+  const tokens = splitMultiTokens(rawText, { strict, preserveAugments: false });
   if (tokens.length < 2 || tokens.length > 6) return null;
   const result = [];
   const seen = new Set();
@@ -357,7 +514,7 @@ export function resolveChampionList(rawText, { strict = true } = {}) {
  * 解析多个海克斯列表（2~8个），要求所有词元均严格命中海克斯，避免普通聊天误触发。
  */
 export function resolveAugmentList(rawText, { strict = true } = {}) {
-  const tokens = splitMultiTokens(rawText);
+  const tokens = splitMultiTokens(rawText, { strict, preserveAugments: true });
   if (tokens.length < 2 || tokens.length > 8) return null;
   const result = [];
   const seen = new Set();
@@ -385,30 +542,33 @@ async function fetchJson(url, timeoutMs = SINGLE_FETCH_TIMEOUT_MS) {
 
 export async function getSnapshotMeta({ forceRefresh = false } = {}) {
   const now = Date.now();
+  const gen = cacheGeneration;
   if (!forceRefresh && memorySnapshot && (now - memorySnapshot.fetchedAt) < SNAPSHOT_TTL_MS) {
     return memorySnapshot;
   }
-  const diskFile = path.join(CACHE_DIR, 'snapshot-current.json');
+  const diskFile = resolveCacheFilePath('snapshot-current.json');
   if (!forceRefresh) {
     const disk = readJsonSafe(diskFile);
-    if (disk && disk.patch && disk.snapshotId && (now - Number(disk.fetchedAt || 0)) < SNAPSHOT_TTL_MS) {
-      memorySnapshot = disk;
+    const diskValid = disk
+      && isSafeSegment(disk.patch)
+      && isSafeSegment(disk.snapshotId)
+      && isSafeSegment(disk.derivedId, { allowEmpty: true })
+      && isSafeSegment(disk.derivedGen, { allowEmpty: true })
+      && isSafeSegment(disk.top20Gen, { allowEmpty: true });
+    if (diskValid && (now - Number(disk.fetchedAt || 0)) < SNAPSHOT_TTL_MS) {
+      if (gen === cacheGeneration) memorySnapshot = disk;
       return disk;
     }
   }
 
   const cur = await fetchJson(`${BASE_URL}/snapshots/current.json?schema=2`);
-  const patch = String(cur.defaultPatch || '').trim();
-  const patchObj = (cur.patches || []).find((p) => p.patch === patch) || {};
-  const snapshotId = String(patchObj.generation || cur.generation || '').trim();
-  const derivedObj = cur.derived?.[patch] || {};
-  const derivedId = String(derivedObj.id || '').trim();
-  const derivedGen = String(derivedObj.generation || snapshotId).trim();
-  const top20Gen = String(derivedObj.samples?.top20 || snapshotId).trim();
-
-  if (!patch || !snapshotId) {
-    throw new Error('海斗榜快照元数据缺少 patch 或 snapshotId');
-  }
+  const patch = assertSafeSegment(cur?.defaultPatch, 'defaultPatch');
+  const patchObj = (cur?.patches || []).find((p) => p.patch === patch) || {};
+  const snapshotId = assertSafeSegment(patchObj.generation || cur?.generation, 'snapshotId');
+  const derivedObj = cur?.derived?.[patch] || {};
+  const derivedId = assertSafeSegment(derivedObj.id || '', 'derivedId', { allowEmpty: true });
+  const derivedGen = assertSafeSegment(derivedObj.generation || snapshotId, 'derivedGen');
+  const top20Gen = assertSafeSegment(derivedObj.samples?.top20 || snapshotId, 'top20Gen');
 
   const meta = {
     fetchedAt: now,
@@ -418,29 +578,33 @@ export async function getSnapshotMeta({ forceRefresh = false } = {}) {
     derivedGen,
     top20Gen,
   };
-  memorySnapshot = meta;
-  writeJsonSafe(diskFile, meta);
+  if (gen === cacheGeneration) {
+    memorySnapshot = meta;
+    writeJsonSafe(diskFile, meta);
+  }
   return meta;
 }
 
 async function getDdragonItemMap(patch) {
-  if (memoryItemsByPatch.has(patch)) return memoryItemsByPatch.get(patch);
-  const diskFile = path.join(CACHE_DIR, `dd-items-${patch}.json`);
+  const safePatch = assertSafeSegment(patch, 'patch');
+  const gen = cacheGeneration;
+  if (memoryItemsByPatch.has(safePatch)) return memoryItemsByPatch.get(safePatch);
+  const diskFile = resolveCacheFilePath(`dd-items-${safePatch}.json`);
   const disk = readJsonSafe(diskFile);
   if (disk && typeof disk === 'object' && Object.keys(disk).length > 100) {
-    memoryItemsByPatch.set(patch, disk);
+    if (gen === cacheGeneration) memoryItemsByPatch.set(safePatch, disk);
     return disk;
   }
 
-  let ddVer = `${patch}.1`;
+  let ddVer = `${safePatch}.1`;
   let itemJson = null;
   try {
     itemJson = await fetchJson(`https://ddragon.leagueoflegends.com/cdn/${ddVer}/data/zh_CN/item.json`, 4500);
   } catch {
     try {
       const recent = await fetchJson(`${BASE_URL}/champion-patches/recent.json`, 3500);
-      if (recent?.ddragon && recent.ddragon !== ddVer) {
-        ddVer = String(recent.ddragon);
+      if (recent?.ddragon && isSafeSegment(recent.ddragon) && recent.ddragon !== ddVer) {
+        ddVer = String(recent.ddragon).trim();
         itemJson = await fetchJson(`https://ddragon.leagueoflegends.com/cdn/${ddVer}/data/zh_CN/item.json`, 4500);
       }
     } catch {}
@@ -451,8 +615,8 @@ async function getDdragonItemMap(patch) {
     for (const [id, info] of Object.entries(itemJson.data)) {
       if (info?.name) map[String(id)] = String(info.name);
     }
-    if (Object.keys(map).length > 100) {
-      memoryItemsByPatch.set(patch, map);
+    if (Object.keys(map).length > 100 && gen === cacheGeneration) {
+      memoryItemsByPatch.set(safePatch, map);
       writeJsonSafe(diskFile, map);
     }
   }
@@ -716,16 +880,18 @@ export async function fetchHeroRecommendData(heroInput, { forceRefresh = false }
   if (!hero) throw new Error('未识别的英雄名称');
 
   const meta = await getSnapshotMeta({ forceRefresh });
-  const memKey = `${meta.snapshotId}:${hero.id}`;
+  const safeHeroId = assertSafeSegment(hero.id, 'heroId');
+  const gen = cacheGeneration;
+  const memKey = `${meta.snapshotId}:${safeHeroId}`;
   if (!forceRefresh && memoryHeroCache.has(memKey)) {
     return { data: memoryHeroCache.get(memKey), cached: true };
   }
 
-  const heroCacheFile = path.join(CACHE_DIR, `hero-${meta.snapshotId}-${hero.id}.json`);
+  const heroCacheFile = resolveCacheFilePath(`hero-${meta.snapshotId}-${safeHeroId}.json`);
   if (!forceRefresh) {
     const disk = readJsonSafe(heroCacheFile);
-    if (disk && disk.heroId === hero.id && disk.snapshotId === meta.snapshotId) {
-      memoryHeroCache.set(memKey, disk);
+    if (disk && disk.heroId === hero.id && disk.snapshotId === meta.snapshotId && parseValidWinRate(disk.baselineWinRate) !== null) {
+      if (gen === cacheGeneration) memoryHeroCache.set(memKey, disk);
       return { data: disk, cached: true };
     }
   }
@@ -737,23 +903,35 @@ export async function fetchHeroRecommendData(heroInput, { forceRefresh = false }
 
   const job = (async () => {
     const { patch, snapshotId, derivedId, derivedGen, top20Gen } = meta;
-    const allUrl = `${BASE_URL}/snapshots/${snapshotId}/${patch}/hero-cohorts/${hero.id}/all.json`;
-    const pairsUrl = `${BASE_URL}/snapshots/${snapshotId}/${patch}/hero-rune-pairs/${hero.id}.json`;
-    const boUrlTop20 = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/build-orders/${top20Gen}/${hero.id}.json`;
-    const boUrlAll = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/build-orders/${snapshotId}/${hero.id}.json`;
-    const lbUrl = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/lock-builds/${hero.id}.json`;
+    const allUrl = `${BASE_URL}/snapshots/${snapshotId}/${patch}/hero-cohorts/${safeHeroId}/all.json`;
+    const pairsUrl = `${BASE_URL}/snapshots/${snapshotId}/${patch}/hero-rune-pairs/${safeHeroId}.json`;
+    const boUrlTop20 = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/build-orders/${top20Gen}/${safeHeroId}.json`;
+    const boUrlAll = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/build-orders/${snapshotId}/${safeHeroId}.json`;
+    const lbUrl = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/lock-builds/${safeHeroId}.json`;
+
+    let pairsOk = true;
+    let boOk = true;
+    let lbOk = true;
+    let ddOk = true;
+    const hasDerived = Boolean(derivedId);
 
     const [heroAll, heroPairs, buildOrders, lockBuilds, ddMap] = await Promise.all([
       fetchJson(allUrl),
-      fetchJson(pairsUrl).catch(() => null),
-      fetchJson(boUrlTop20).catch(() => fetchJson(boUrlAll).catch(() => null)),
-      fetchJson(lbUrl).catch(() => null),
-      getDdragonItemMap(patch).catch(() => ({})),
+      fetchJson(pairsUrl).catch(() => { pairsOk = false; return null; }),
+      hasDerived
+        ? fetchJson(boUrlTop20).catch(() => fetchJson(boUrlAll).catch(() => { boOk = false; return null; }))
+        : Promise.resolve(null),
+      hasDerived
+        ? fetchJson(lbUrl).catch(() => { lbOk = false; return null; })
+        : Promise.resolve(null),
+      getDdragonItemMap(patch).catch(() => { ddOk = false; return {}; }),
     ]);
+    if (!ddMap || Object.keys(ddMap).length === 0) ddOk = false;
 
     const resolveItemName = buildItemNameResolver(heroAll, ddMap);
     const groups = heroAll?.detail?.groups || {};
-    const baselineWinRate = Number(heroAll?.summary?.winRate || 0.5);
+    const baselineWinRate = parseValidWinRate(heroAll?.summary?.winRate);
+    const partialFailure = !pairsOk || !boOk || !lbOk || !ddOk || baselineWinRate === null;
 
     const prismatic = pickTopAugments(groups.kPrismatic, 3);
     const gold = pickTopAugments(groups.kGold, 3);
@@ -768,7 +946,7 @@ export async function fetchHeroRecommendData(heroInput, { forceRefresh = false }
         augIds: p.runeIds,
         buildOrders,
         lockBuilds,
-        baselineWinRate,
+        baselineWinRate: baselineWinRate ?? 0.5,
         defaultCoreIds: coreBuild.itemIds,
         resolveItemName,
       });
@@ -795,8 +973,10 @@ export async function fetchHeroRecommendData(heroInput, { forceRefresh = false }
       bootsName: boots?.name || '',
     };
 
-    memoryHeroCache.set(memKey, result);
-    writeJsonSafe(heroCacheFile, result);
+    if (!partialFailure && gen === cacheGeneration) {
+      memoryHeroCache.set(memKey, result);
+      writeJsonSafe(heroCacheFile, result);
+    }
     return result;
   })();
 
@@ -805,12 +985,16 @@ export async function fetchHeroRecommendData(heroInput, { forceRefresh = false }
     const data = await job;
     return { data, cached: false };
   } finally {
-    inFlightHeroJobs.delete(memKey);
+    if (inFlightHeroJobs.get(memKey) === job) {
+      inFlightHeroJobs.delete(memKey);
+    }
   }
 }
 
 function fmtPct(v) {
-  return `${(Number(v || 0) * 100).toFixed(1)}%`;
+  const n = parseValidWinRate(v);
+  if (n === null) return '暂无数据';
+  return `${(n * 100).toFixed(1)}%`;
 }
 
 function fmtAugList(list) {
@@ -890,16 +1074,18 @@ export async function fetchAugmentTopHeroesData(augInput, { forceRefresh = false
   if (!aug) throw new Error('未识别的海克斯名称');
 
   const meta = await getSnapshotMeta({ forceRefresh });
-  const memKey = `${meta.snapshotId}:${aug.id}`;
+  const safeAugId = assertSafeSegment(aug.id, 'augId');
+  const gen = cacheGeneration;
+  const memKey = `${meta.snapshotId}:${safeAugId}`;
   if (!forceRefresh && memoryAugCache.has(memKey)) {
     return { data: memoryAugCache.get(memKey), cached: true };
   }
 
-  const diskFile = path.join(CACHE_DIR, `augment-${meta.snapshotId}-${aug.id}.json`);
+  const diskFile = resolveCacheFilePath(`augment-${meta.snapshotId}-${safeAugId}.json`);
   if (!forceRefresh) {
     const disk = readJsonSafe(diskFile);
     if (disk && disk.augId === aug.id && disk.snapshotId === meta.snapshotId) {
-      memoryAugCache.set(memKey, disk);
+      if (gen === cacheGeneration) memoryAugCache.set(memKey, disk);
       return { data: disk, cached: true };
     }
   }
@@ -910,21 +1096,22 @@ export async function fetchAugmentTopHeroesData(augInput, { forceRefresh = false
   }
 
   const job = (async () => {
-    const url = `${BASE_URL}/snapshots/${meta.snapshotId}/${meta.patch}/rune-heroes/${aug.id}.json`;
+    const url = `${BASE_URL}/snapshots/${meta.snapshotId}/${meta.patch}/rune-heroes/${safeAugId}.json`;
+    let boardOk = true;
     const [runeHeroes] = await Promise.all([
       fetchJson(url),
-      ensureAugmentBoardForSnapshot(meta, { forceRefresh }).catch(() => {}),
+      ensureAugmentBoardForSnapshot(meta, { forceRefresh }).catch(() => { boardOk = false; }),
     ]);
 
     const latestAug = AUG_BY_ID.get(String(aug.id)) || aug;
     const entries = Array.isArray(runeHeroes?.entries) ? runeHeroes.entries : [];
     const sortFn = (a, b) => (b.winRate - a.winRate) || ((b.games || 0) - (a.games || 0));
-    const valid = entries.filter((x) => !x?.lowSample && Number.isFinite(x?.winRate)).sort(sortFn);
-    const rest = entries.filter((x) => x?.lowSample && Number.isFinite(x?.winRate)).sort(sortFn);
+    const valid = entries.filter((x) => !x?.lowSample && parseValidWinRate(x?.winRate) !== null).sort(sortFn);
+    const rest = entries.filter((x) => x?.lowSample && parseValidWinRate(x?.winRate) !== null).sort(sortFn);
     const topHeroes = [...valid, ...rest].slice(0, 10).map((x) => ({
       id: String(x.id),
       name: String(x.name || HERO_BY_ID.get(String(x.id))?.name || ''),
-      winRate: Number(x.winRate),
+      winRate: parseValidWinRate(x.winRate),
       delta: Number(x.delta || 0),
       games: Number(x.games || 0),
     }));
@@ -934,14 +1121,16 @@ export async function fetchAugmentTopHeroesData(augInput, { forceRefresh = false
       augName: latestAug.name,
       column: latestAug.column || '',
       rarity: latestAug.rarity || '',
-      overallWinRate: Number(latestAug.winRate || 0),
+      overallWinRate: parseValidWinRate(latestAug.winRate),
       patch: meta.patch,
       snapshotId: meta.snapshotId,
       topHeroes,
     };
 
-    memoryAugCache.set(memKey, result);
-    writeJsonSafe(diskFile, result);
+    if (boardOk && gen === cacheGeneration) {
+      memoryAugCache.set(memKey, result);
+      writeJsonSafe(diskFile, result);
+    }
     return result;
   })();
 
@@ -950,7 +1139,9 @@ export async function fetchAugmentTopHeroesData(augInput, { forceRefresh = false
     const data = await job;
     return { data, cached: false };
   } finally {
-    inFlightAugJobs.delete(memKey);
+    if (inFlightAugJobs.get(memKey) === job) {
+      inFlightAugJobs.delete(memKey);
+    }
   }
 }
 
@@ -966,8 +1157,9 @@ export function formatAugmentTopHeroes(data) {
   const ico = iconMap[data.rarity] || iconMap[data.column] || '✨';
   const tierLabel = data.column ? `${data.column}海克斯` : '海克斯';
   const lines = [`${ico} ${data.augName} · ${tierLabel} (${data.patch})`];
-  if (Number.isFinite(data.overallWinRate) && data.overallWinRate > 0) {
-    lines.push(`整体胜率：${fmtPct(data.overallWinRate)}`);
+  const overallWr = parseValidWinRate(data.overallWinRate);
+  if (overallWr !== null) {
+    lines.push(`整体胜率：${fmtPct(overallWr)}`);
   }
   lines.push('', '🏆 胜率 Top10 英雄');
 
@@ -988,16 +1180,25 @@ export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh =
   if (!aug) throw new Error('未识别的海克斯名称');
 
   const meta = await getSnapshotMeta({ forceRefresh });
-  const memKey = `${meta.snapshotId}:${hero.id}:${aug.id}`;
+  const safeHeroId = assertSafeSegment(hero.id, 'heroId');
+  const safeAugId = assertSafeSegment(aug.id, 'augId');
+  const gen = cacheGeneration;
+  const memKey = `${meta.snapshotId}:${safeHeroId}:${safeAugId}`;
   if (!forceRefresh && memoryHeroAugCache.has(memKey)) {
     return { data: memoryHeroAugCache.get(memKey), cached: true };
   }
 
-  const diskFile = path.join(CACHE_DIR, `hero-aug-${meta.snapshotId}-${hero.id}-${aug.id}.json`);
+  const diskFile = resolveCacheFilePath(`hero-aug-${meta.snapshotId}-${safeHeroId}-${safeAugId}.json`);
   if (!forceRefresh) {
     const disk = readJsonSafe(diskFile);
-    if (disk && disk.heroId === hero.id && disk.augId === aug.id && disk.snapshotId === meta.snapshotId) {
-      memoryHeroAugCache.set(memKey, disk);
+    if (
+      disk
+      && disk.heroId === hero.id
+      && disk.augId === aug.id
+      && disk.snapshotId === meta.snapshotId
+      && (!disk.found || (parseValidWinRate(disk.winRate) !== null && parseValidWinRate(disk.baselineWinRate) !== null))
+    ) {
+      if (gen === cacheGeneration) memoryHeroAugCache.set(memKey, disk);
       return { data: disk, cached: true };
     }
   }
@@ -1009,20 +1210,31 @@ export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh =
 
   const job = (async () => {
     const { patch, snapshotId, derivedId, derivedGen, top20Gen } = meta;
-    const allUrl = `${BASE_URL}/snapshots/${snapshotId}/${patch}/hero-cohorts/${hero.id}/all.json`;
-    const boUrlTop20 = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/build-orders/${top20Gen}/${hero.id}.json`;
-    const boUrlAll = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/build-orders/${snapshotId}/${hero.id}.json`;
-    const lbUrl = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/lock-builds/${hero.id}.json`;
+    const allUrl = `${BASE_URL}/snapshots/${snapshotId}/${patch}/hero-cohorts/${safeHeroId}/all.json`;
+    const boUrlTop20 = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/build-orders/${top20Gen}/${safeHeroId}.json`;
+    const boUrlAll = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/build-orders/${snapshotId}/${safeHeroId}.json`;
+    const lbUrl = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/lock-builds/${safeHeroId}.json`;
+
+    let boOk = true;
+    let lbOk = true;
+    let ddOk = true;
+    const hasDerived = Boolean(derivedId);
 
     const [heroAll, buildOrders, lockBuilds, ddMap] = await Promise.all([
       fetchJson(allUrl),
-      fetchJson(boUrlTop20).catch(() => fetchJson(boUrlAll).catch(() => null)),
-      fetchJson(lbUrl).catch(() => null),
-      getDdragonItemMap(patch).catch(() => ({})),
+      hasDerived
+        ? fetchJson(boUrlTop20).catch(() => fetchJson(boUrlAll).catch(() => { boOk = false; return null; }))
+        : Promise.resolve(null),
+      hasDerived
+        ? fetchJson(lbUrl).catch(() => { lbOk = false; return null; })
+        : Promise.resolve(null),
+      getDdragonItemMap(patch).catch(() => { ddOk = false; return {}; }),
     ]);
+    if (!ddMap || Object.keys(ddMap).length === 0) ddOk = false;
 
     const groups = heroAll?.detail?.groups || {};
-    const baselineWinRate = Number(heroAll?.summary?.winRate || 0.5);
+    const baselineWinRate = parseValidWinRate(heroAll?.summary?.winRate);
+    const partialFailure = !boOk || !lbOk || !ddOk || baselineWinRate === null;
 
     const tierConfigs = [
       { key: 'kPrismatic', column: '棱彩' },
@@ -1040,7 +1252,8 @@ export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh =
       }
     }
 
-    if (!matchedAug || !Number.isFinite(matchedAug.winRate)) {
+    const matchedWinRate = parseValidWinRate(matchedAug?.winRate);
+    if (!matchedAug || matchedWinRate === null) {
       const notFoundRes = {
         found: false,
         heroId: hero.id,
@@ -1052,8 +1265,11 @@ export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh =
         patch,
         snapshotId,
       };
-      memoryHeroAugCache.set(memKey, notFoundRes);
-      writeJsonSafe(diskFile, notFoundRes);
+      const hasValidGroups = heroAll?.detail?.groups && typeof heroAll.detail.groups === 'object';
+      if (hasValidGroups && baselineWinRate !== null && gen === cacheGeneration) {
+        memoryHeroAugCache.set(memKey, notFoundRes);
+        writeJsonSafe(diskFile, notFoundRes);
+      }
       return notFoundRes;
     }
 
@@ -1064,12 +1280,11 @@ export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh =
       augIds: [aug.id],
       buildOrders,
       lockBuilds,
-      baselineWinRate,
+      baselineWinRate: baselineWinRate ?? 0.5,
       defaultCoreIds: coreBuild.itemIds,
       resolveItemName,
     });
 
-    const winRate = Number(matchedAug.winRate);
     const result = {
       found: true,
       heroId: hero.id,
@@ -1081,8 +1296,8 @@ export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh =
       patch,
       snapshotId,
       baselineWinRate,
-      winRate,
-      delta: winRate - baselineWinRate,
+      winRate: matchedWinRate,
+      delta: baselineWinRate === null ? null : (matchedWinRate - baselineWinRate),
       games: Number(matchedAug.games || 0),
       pickRate: Number(matchedAug.pickRate || 0),
       lowSample: Boolean(matchedAug.lowSample),
@@ -1091,8 +1306,10 @@ export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh =
       bootsName: boots?.name || '',
     };
 
-    memoryHeroAugCache.set(memKey, result);
-    writeJsonSafe(diskFile, result);
+    if (!partialFailure && gen === cacheGeneration) {
+      memoryHeroAugCache.set(memKey, result);
+      writeJsonSafe(diskFile, result);
+    }
     return result;
   })();
 
@@ -1101,7 +1318,9 @@ export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh =
     const data = await job;
     return { data, cached: false };
   } finally {
-    inFlightHeroAugJobs.delete(memKey);
+    if (inFlightHeroAugJobs.get(memKey) === job) {
+      inFlightHeroAugJobs.delete(memKey);
+    }
   }
 }
 
@@ -1125,8 +1344,12 @@ export function formatHeroAugmentDetail(data) {
     ].join('\n');
   }
 
-  const deltaPct = Number(data.delta || 0) * 100;
-  const deltaSign = deltaPct >= 0 ? '+' : '';
+  let deltaLabel = '英雄均值暂无数据';
+  if (data.delta !== null && data.delta !== undefined && Number.isFinite(Number(data.delta))) {
+    const deltaPct = Number(data.delta) * 100;
+    const deltaSign = deltaPct >= 0 ? '+' : '';
+    deltaLabel = `较英雄均值 ${deltaSign}${deltaPct.toFixed(1)}%`;
+  }
   const sampleNote = data.lowSample ? ' · 样本较少' : '';
 
   const buildNames = (Array.isArray(data.biasBuild?.names) && data.biasBuild.names.length > 0)
@@ -1144,7 +1367,7 @@ export function formatHeroAugmentDetail(data) {
     `${ico} ${tierLabel}`,
     '',
     '📈 该海克斯表现',
-    `胜率：${fmtPct(data.winRate)}（较英雄均值 ${deltaSign}${deltaPct.toFixed(1)}%${sampleNote}）`,
+    `胜率：${fmtPct(data.winRate)}（${deltaLabel}${sampleNote}）`,
     '',
     '🛡️ 偏向出装',
     `${buildStr}${tailStr}`,
@@ -1189,7 +1412,9 @@ export async function fetchHeroOverviewOnly(heroInput, { forceRefresh = false } 
   if (!hero) throw new Error('未识别的英雄名称');
 
   const meta = await getSnapshotMeta({ forceRefresh });
-  const memKey = `${meta.snapshotId}:${hero.id}`;
+  const safeHeroId = assertSafeSegment(hero.id, 'heroId');
+  const gen = cacheGeneration;
+  const memKey = `${meta.snapshotId}:${safeHeroId}`;
 
   // 优先复用完整英雄缓存
   if (!forceRefresh && memoryHeroCache.has(memKey)) {
@@ -1200,7 +1425,7 @@ export async function fetchHeroOverviewOnly(heroInput, { forceRefresh = false } 
         heroName: full.heroName,
         patch: full.patch,
         snapshotId: full.snapshotId,
-        winRate: Number(full.baselineWinRate || 0),
+        winRate: parseValidWinRate(full.baselineWinRate),
         topPrismatic: full.prismatic?.[0] || null,
         topGold: full.gold?.[0] || null,
         topSilver: full.silver?.[0] || null,
@@ -1213,11 +1438,11 @@ export async function fetchHeroOverviewOnly(heroInput, { forceRefresh = false } 
     return { data: memoryHeroSummaryCache.get(memKey), cached: true };
   }
 
-  const diskFile = path.join(CACHE_DIR, `hero-summary-${meta.snapshotId}-${hero.id}.json`);
+  const diskFile = resolveCacheFilePath(`hero-summary-${meta.snapshotId}-${safeHeroId}.json`);
   if (!forceRefresh) {
     const disk = readJsonSafe(diskFile);
-    if (disk && disk.heroId === hero.id && disk.snapshotId === meta.snapshotId) {
-      memoryHeroSummaryCache.set(memKey, disk);
+    if (disk && disk.heroId === hero.id && disk.snapshotId === meta.snapshotId && parseValidWinRate(disk.winRate) !== null) {
+      if (gen === cacheGeneration) memoryHeroSummaryCache.set(memKey, disk);
       return { data: disk, cached: true };
     }
   }
@@ -1228,26 +1453,29 @@ export async function fetchHeroOverviewOnly(heroInput, { forceRefresh = false } 
   }
 
   const job = (async () => {
-    const allUrl = `${BASE_URL}/snapshots/${meta.snapshotId}/${meta.patch}/hero-cohorts/${hero.id}/all.json`;
+    const allUrl = `${BASE_URL}/snapshots/${meta.snapshotId}/${meta.patch}/hero-cohorts/${safeHeroId}/all.json`;
     const heroAll = await fetchJson(allUrl);
     const groups = heroAll?.detail?.groups || {};
     const pick1 = (arr) => {
-      const list = Array.isArray(arr) ? arr.filter((x) => !x?.lowSample && Number.isFinite(x?.winRate)) : [];
+      const list = Array.isArray(arr) ? arr.filter((x) => !x?.lowSample && parseValidWinRate(x?.winRate) !== null) : [];
       list.sort((a, b) => b.winRate - a.winRate);
-      return list[0] ? { name: String(list[0].name || ''), winRate: Number(list[0].winRate) } : null;
+      return list[0] ? { name: String(list[0].name || ''), winRate: parseValidWinRate(list[0].winRate) } : null;
     };
+    const winRate = parseValidWinRate(heroAll?.summary?.winRate);
     const summary = {
       heroId: hero.id,
       heroName: hero.name,
       patch: meta.patch,
       snapshotId: meta.snapshotId,
-      winRate: Number(heroAll?.summary?.winRate || 0.5),
+      winRate,
       topPrismatic: pick1(groups.kPrismatic),
       topGold: pick1(groups.kGold),
       topSilver: pick1(groups.kSilver),
     };
-    memoryHeroSummaryCache.set(memKey, summary);
-    writeJsonSafe(diskFile, summary);
+    if (winRate !== null && gen === cacheGeneration) {
+      memoryHeroSummaryCache.set(memKey, summary);
+      writeJsonSafe(diskFile, summary);
+    }
     return summary;
   })();
 
@@ -1256,13 +1484,22 @@ export async function fetchHeroOverviewOnly(heroInput, { forceRefresh = false } 
     const data = await job;
     return { data, cached: false };
   } finally {
-    inFlightHeroSummaryJobs.delete(memKey);
+    if (inFlightHeroSummaryJobs.get(memKey) === job) {
+      inFlightHeroSummaryJobs.delete(memKey);
+    }
   }
 }
 
 export function formatMultiHeroes(data) {
   const lines = [`📊 英雄胜率对比 (${data.patch})`, ''];
-  const sorted = [...data.items].sort((a, b) => b.winRate - a.winRate);
+  const sorted = [...data.items].sort((a, b) => {
+    const wa = parseValidWinRate(a.winRate);
+    const wb = parseValidWinRate(b.winRate);
+    if (wa === null && wb === null) return 0;
+    if (wa === null) return 1;
+    if (wb === null) return -1;
+    return wb - wa;
+  });
   sorted.forEach((item, idx) => {
     const topAugs = [
       item.topPrismatic ? `🌈${item.topPrismatic.name}` : '',
@@ -1296,11 +1533,18 @@ export async function queryMultiHeroesWithBudget(heroes, { budgetMs = 950, force
 export function formatMultiAugments(data) {
   const iconMap = { kPrismatic: '🌈', 棱彩: '🌈', kGold: '🥇', 黄金: '🥇', kSilver: '🥈', 白银: '🥈' };
   const lines = [`✨ 海克斯胜率对比 (${data.patch})`, ''];
-  const sorted = [...data.items].sort((a, b) => b.winRate - a.winRate);
+  const sorted = [...data.items].sort((a, b) => {
+    const wa = parseValidWinRate(a.winRate);
+    const wb = parseValidWinRate(b.winRate);
+    if (wa === null && wb === null) return 0;
+    if (wa === null) return 1;
+    if (wb === null) return -1;
+    return wb - wa;
+  });
   sorted.forEach((item, idx) => {
     const ico = iconMap[item.rarity] || iconMap[item.column] || '✨';
     const tier = item.column ? `${item.column}` : '';
-    const wr = item.winRate > 0 ? fmtPct(item.winRate) : '暂无胜率';
+    const wr = fmtPct(item.winRate);
     lines.push(`${idx + 1}. ${ico} ${item.name}${tier ? `（${tier}）` : ''} — ${wr}`);
   });
   return lines.join('\n');
@@ -1318,7 +1562,7 @@ export async function queryMultiAugmentsWithBudget(augments, { budgetMs = 950, f
         name: latest.name,
         column: latest.column || '',
         rarity: latest.rarity || '',
-        winRate: Number(latest.winRate || 0),
+        winRate: parseValidWinRate(latest.winRate),
       };
     });
     return {
@@ -1337,27 +1581,77 @@ export async function queryMultiAugmentsWithBudget(augments, { budgetMs = 950, f
 /**
  * 后台静默限速预热当前快照：先预热海克斯总表，再分批预热全部英雄胜率概览。
  */
-export function scheduleBackgroundWarmup({ delayMs = 2500 } = {}) {
-  if (warmupStarted) return;
+export function scheduleBackgroundWarmup({
+  delayMs = 2500,
+  batchSleepMs = 200,
+  isDisabled = () => isExtensionDisabled('haidou-hex'),
+} = {}) {
+  if (warmupStarted || isDisabled()) return false;
   warmupStarted = true;
-  const timer = setTimeout(async () => {
+  const gen = cacheGeneration;
+  const shouldAbort = () => gen !== cacheGeneration || isDisabled();
+
+  warmupTimer = setTimeout(async () => {
+    warmupTimer = null;
     try {
+      if (shouldAbort()) {
+        if (gen === cacheGeneration) warmupStarted = false;
+        return;
+      }
       const meta = await getSnapshotMeta();
-      await ensureAugmentBoardForSnapshot(meta).catch(() => {});
-      await getDdragonItemMap(meta.patch).catch(() => {});
-      const doneMarker = path.join(CACHE_DIR, `warmup-${meta.snapshotId}.done`);
+      if (shouldAbort()) {
+        if (gen === cacheGeneration) warmupStarted = false;
+        return;
+      }
+
+      let allSucceeded = true;
+      await ensureAugmentBoardForSnapshot(meta).catch(() => { allSucceeded = false; });
+      if (shouldAbort()) {
+        if (gen === cacheGeneration) warmupStarted = false;
+        return;
+      }
+
+      const ddMap = await getDdragonItemMap(meta.patch).catch(() => ({}));
+      if (!ddMap || Object.keys(ddMap).length <= 100) allSucceeded = false;
+      if (shouldAbort()) {
+        if (gen === cacheGeneration) warmupStarted = false;
+        return;
+      }
+
+      const doneMarker = resolveCacheFilePath(`warmup-${meta.snapshotId}.done`);
       if (fs.existsSync(doneMarker)) return;
 
       const batchSize = 4;
       for (let i = 0; i < CHAMPIONS.length; i += batchSize) {
+        if (shouldAbort()) {
+          if (gen === cacheGeneration) warmupStarted = false;
+          return;
+        }
         const batch = CHAMPIONS.slice(i, i + batchSize);
-        await Promise.all(batch.map((h) => fetchHeroOverviewOnly(h).catch(() => null)));
-        await new Promise((r) => setTimeout(r, 200));
+        const batchRes = await Promise.all(
+          batch.map((h) => fetchHeroOverviewOnly(h).catch(() => null)),
+        );
+        for (const r of batchRes) {
+          if (!r || parseValidWinRate(r.data?.winRate) === null) {
+            allSucceeded = false;
+          }
+        }
+        if (batchSleepMs > 0) {
+          await new Promise((r) => setTimeout(r, batchSleepMs));
+        }
       }
-      writeJsonSafe(doneMarker, { at: Date.now(), count: CHAMPIONS.length });
-    } catch {}
+
+      if (allSucceeded && !shouldAbort()) {
+        writeJsonSafe(doneMarker, { at: Date.now(), count: CHAMPIONS.length });
+      } else if (gen === cacheGeneration) {
+        warmupStarted = false;
+      }
+    } catch {
+      if (gen === cacheGeneration) warmupStarted = false;
+    }
   }, delayMs);
-  timer.unref?.();
+  warmupTimer.unref?.();
+  return true;
 }
 
 export { ensureAugmentBoardForSnapshot };
