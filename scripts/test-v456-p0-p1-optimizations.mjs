@@ -8,6 +8,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -35,6 +36,40 @@ import {
 } from './run-tests.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('NCM joins status reads and ignores obsolete QR creation and check results', async () => {
+  const requests = [], timers = new Set(), img = {}, title = {};
+  let start;
+  const els = { ncmQrStartBtn: { addEventListener(_, fn) { start = fn; } }, ncmQrImg: img, ncmQrTitle: title };
+  const window = { HakimiPollScheduler: { register() {} } };
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'public/views/ncm.js'), 'utf8'), {
+    window, document: { getElementById: id => els[id] },
+    setTimeout() {}, clearInterval: fn => timers.delete(fn),
+    setInterval(fn) { timers.add(fn); return fn; },
+    api: () => new Promise(resolve => requests.push(resolve)),
+  });
+  const reads = [window.refreshNcmAdmin(), window.refreshNcmAdmin({ fillForm: true })];
+  await Promise.resolve();
+  assert.equal(requests.length, 1);
+  requests.shift()({ ok: false });
+  await Promise.all(reads);
+  const old = start(), next = start();
+  requests.pop()({ ok: true, unikey: 'new', image: 'new' });
+  await next;
+  requests.shift()({ ok: true, unikey: 'old', image: 'old' });
+  await old;
+  assert.equal(img.src, 'new');
+  assert.equal(timers.size, 1);
+  const poll = [...timers][0]();
+  const latest = start();
+  requests.pop()({ ok: true, unikey: 'latest', image: 'latest' });
+  await latest;
+  const before = title.textContent;
+  requests.shift()({ code: 800 });
+  await poll;
+  assert.equal(title.textContent, before);
+  assert.equal(timers.size, 1);
+});
 
 const VALID_1X1_PNG = Buffer.from(
   '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',

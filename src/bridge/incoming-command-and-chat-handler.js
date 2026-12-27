@@ -383,7 +383,7 @@ export function createIncomingCommandAndChatHandler({
       if (sid && /^[1-9]\d{4,12}$/.test(sid)) void warmSelfGroupCard(key, sid).catch(() => {});
     }
 
-    if (await handlePriorityCommands({ kind, id, event, cfg, prep })) return;
+    if (await handlePriorityCommands({ kind, id, event, cfg, prep }) || ticket.recalled) return;
 
     if (plainContent.trimStart().startsWith('/') && await handleBuiltinCommands({
       plainContent, cfg, extensionManager, kind, key, isOwner, event, ownerContext,
@@ -603,12 +603,13 @@ export function createIncomingCommandAndChatHandler({
               fetchFn: socialVideoFetchFn || null,
               lookupFn: socialVideoLookupFn || undefined,
             });
+            if (ticket.recalled) return;
             const captionLine = `🎬 ${extracted.platform}视频${extracted.title ? '：' + truncateText(extracted.title, 48) : ''}`;
             const whaleAdapter = typeof getWhaleWechatAdapter === 'function' ? getWhaleWechatAdapter() : null;
             if (incomingChannel === 'wechat' && whaleAdapter?.isTransportReady?.()) {
               const safeTitle = String(extracted.title || extracted.platform || 'video').replace(/[\\/:*?"<>|\r\n]+/g, '_').trim().slice(0, 48) || 'video';
               await whaleAdapter.enqueueFileSend(key, extracted.filePath, { fileName: `${safeTitle}.mp4` });
-              whaleAdapter.enqueueAsyncTextMessage(key, captionLine);
+              if (!ticket.recalled) whaleAdapter.enqueueAsyncTextMessage(key, captionLine);
             } else if (typeof sendExtractedVideoV2 === 'function') {
               await sendExtractedVideoV2(key, extracted.filePath, {
                 ai: false,
@@ -623,6 +624,7 @@ export function createIncomingCommandAndChatHandler({
             saveSocialV2State({ key });
             appendActivity(`${key} [video_extract] ${sender} 0-Token 提取 ${extracted.platform} 视频`);
           } catch (err) {
+            if (ticket.recalled) return;
             const errReply = `⚠️ 视频提取失败：${truncateText(String(err?.message || err), 120)}`;
             const sentErr = await sendToQQ(key, errReply, { ai: false }).catch(() => false);
             if (sentErr && lastSendSucceeded(key)) {

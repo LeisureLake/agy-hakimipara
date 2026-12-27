@@ -4,6 +4,8 @@
   let ncmLastSnap = null;
   let ncmQrPollTimer = null;
   let ncmActiveUnikey = '';
+  let qrGeneration = 0;
+  let statusRead = null;
   let ncmTickTimer = null;
 
   function fmtMmSs(sec) {
@@ -13,6 +15,8 @@
   }
 
   function stopNcmQrPoll() {
+    qrGeneration++;
+    ncmActiveUnikey = '';
     if (ncmQrPollTimer) { clearInterval(ncmQrPollTimer); ncmQrPollTimer = null; }
   }
 
@@ -176,17 +180,29 @@
     setVal('ncmCfgListenClipSec', cfg.listenClipSec ?? 0);
   }
 
-  async function refreshNcmAdmin({ fillForm = false } = {}) {
-    try {
-      const r = await api('/api/ncm/status');
-      if (!r?.ok) return;
-      ncmLastSnap = r;
-      renderNcmStage(r);
-      if (fillForm || !window.__ncmFormLoaded) {
+  function applyNcmStatus(snap) {
+    statusRead = null;
+    ncmLastSnap = snap;
+    renderNcmStage(snap);
+  }
+
+  function refreshNcmAdmin({ fillForm = false } = {}) {
+    if (statusRead) {
+      statusRead.fillForm ||= fillForm;
+      return statusRead.promise;
+    }
+    const request = statusRead = { fillForm };
+    request.promise = Promise.resolve().then(() => api('/api/ncm/status')).then(r => {
+      if (statusRead !== request || !r?.ok) return;
+      applyNcmStatus(r);
+      if (request.fillForm || !window.__ncmFormLoaded) {
         hydrateNcmForm(r.config);
         window.__ncmFormLoaded = true;
       }
-    } catch {}
+    }).catch(() => {}).finally(() => {
+      if (statusRead === request) statusRead = null;
+    });
+    return request.promise;
   }
   window.refreshNcmAdmin = refreshNcmAdmin;
 
@@ -214,8 +230,11 @@
     const title = document.getElementById('ncmQrTitle');
     const hint = document.getElementById('ncmQrHint');
     stopNcmQrPoll();
+    const generation = qrGeneration;
+    if (stage) stage.hidden = true;
     try {
       const r = await api('/api/ncm/qr/create', 'POST', {});
+      if (generation !== qrGeneration) return;
       if (!r?.ok || !r.unikey) throw new Error(r?.error || '生成二维码失败');
       ncmActiveUnikey = r.unikey;
       if (img && r.image) img.src = r.image;
@@ -224,14 +243,15 @@
       if (stage) stage.hidden = false;
       let ncmQrPollBusy = false;
       ncmQrPollTimer = setInterval(async () => {
-        if (!ncmActiveUnikey || ncmQrPollBusy) return;
+        if (generation !== qrGeneration || !ncmActiveUnikey || ncmQrPollBusy) return;
         if (document.hidden || (typeof currentConsolePage !== 'undefined' && currentConsolePage !== 'ncm')) return;
         ncmQrPollBusy = true;
         try {
           const p = await api('/api/ncm/qr/check', 'POST', { unikey: ncmActiveUnikey });
+          if (generation !== qrGeneration) return;
           if (p?.loggedIn) {
             stopNcmQrPoll();
-            ncmActiveUnikey = '';
+            statusRead = null;
             if (stage) stage.hidden = true;
             showConsoleToast('✅ 网易云小号登录成功');
             void refreshNcmAdmin({ fillForm: false });
@@ -246,14 +266,15 @@
         }
       }, 2500);
     } catch (err) {
-      showConsoleToast('❌ 生成扫码二维码失败：' + (err?.message ?? err));
+      if (generation === qrGeneration) showConsoleToast('❌ 生成扫码二维码失败：' + (err?.message ?? err));
     }
   });
 
   document.getElementById('ncmLogoutBtn')?.addEventListener('click', async () => {
     if (!(await uiConfirm('确定退出网易云小号登录？'))) return;
+    stopNcmQrPoll();
     const r = await api('/api/ncm/logout', 'POST', {});
-    if (r?.status) { ncmLastSnap = r.status; renderNcmStage(r.status); }
+    if (r?.status) { applyNcmStatus(r.status); }
     showConsoleToast('✅ 已退出网易云小号');
   });
 
@@ -264,7 +285,7 @@
     try {
       const r = await api('/api/ncm/room/join', 'POST', { input });
       if (!r?.ok) throw new Error(r?.error || '操作失败');
-      if (r.status) { ncmLastSnap = r.status; renderNcmStage(r.status); }
+      if (r.status) { applyNcmStatus(r.status); }
       if (msg) msg.textContent = r.inviteUrl ? `✅ 已进入房间，邀请链接已显示在上方` : '✅ 已进入一起听房间';
       showConsoleToast('✅ 已进入网易云一起听房间');
     } catch (err) {
@@ -275,7 +296,7 @@
 
   document.getElementById('ncmRoomLeaveBtn')?.addEventListener('click', async () => {
     const r = await api('/api/ncm/room/leave', 'POST', {});
-    if (r?.status) { ncmLastSnap = r.status; renderNcmStage(r.status); }
+    if (r?.status) { applyNcmStatus(r.status); }
     showConsoleToast('✅ 已退出一起听房间');
   });
 
@@ -284,7 +305,7 @@
     if (!query) return showConsoleToast('请先输入歌名或歌手');
     const r = await api('/api/ncm/queue', 'POST', { action: 'add', query });
     if (r?.ok) {
-      if (r.status) { ncmLastSnap = r.status; renderNcmStage(r.status); }
+      if (r.status) { applyNcmStatus(r.status); }
       showConsoleToast(`✅ 已推歌：${r.song?.name || query}`);
     } else {
       showConsoleToast('❌ 推歌失败：' + (r?.error || '未知错误'));
@@ -333,7 +354,7 @@
       };
       const r = await api('/api/ncm/config', 'POST', payload);
       if (!r?.ok) throw new Error(r?.error || '保存失败');
-      if (r.status) { ncmLastSnap = r.status; renderNcmStage(r.status); }
+      if (r.status) { applyNcmStatus(r.status); }
       if (msg) msg.textContent = '✅ 已保存并同步进程事件钩子';
       showConsoleToast('✅ 网易云设置已保存');
     } catch (err) {
@@ -343,7 +364,7 @@
 
   document.getElementById('ncmClearLogsBtn')?.addEventListener('click', async () => {
     const r = await api('/api/ncm/logs/clear', 'POST', {});
-    if (r?.status) { ncmLastSnap = r.status; renderNcmStage(r.status); }
+    if (r?.status) { applyNcmStatus(r.status); }
     showConsoleToast('✅ 已清空网易云运行日志');
   });
 

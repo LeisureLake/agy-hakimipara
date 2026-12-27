@@ -289,17 +289,19 @@ export async function executeClientLsTurn(options = {}) {
           };
         }
         const prevConvId = String(err.conversationId || attemptOptions.conversationId || '').trim();
-        if (prevConvId) {
-          options.turnState?._canceledConvIds?.delete?.(prevConvId);
-        }
         const stillRunning = prevConvId
           ? await isCascadeStillRunningOnEndpoint(err.endpoint, prevConvId, {
+              turnState: options.turnState,
               callClientLsRpc,
               mapCascadeRunStatus,
               unsupportedConvServiceAddrs: UNSUPPORTED_CONV_SERVICE_ADDRS,
               fetchImpl: options.fetchImpl || fetch,
             })
           : false;
+        if (options.turnState?.aborted) {
+          return { conversationId: prevConvId, model: options.model || 'flash', aborted: true };
+        }
+        if (prevConvId) options.turnState?._canceledConvIds?.delete?.(prevConvId);
         if (stillRunning && prevConvId && options.archiveConversation !== false) {
           void archiveClientConversationQuietly(prevConvId, {
             fetchImpl: options.fetchImpl || fetch,

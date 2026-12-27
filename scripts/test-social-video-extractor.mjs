@@ -682,7 +682,13 @@ test('Social Video Extractor: HTTP route /api/socialV2/extract-and-send-video (Q
         return { messageId: 'msg-zero-1' };
       },
       socialVideoLookupFn: PUBLIC_DNS_LOOKUP,
-      socialVideoFetchFn: mockCtx.socialVideoFetchFn,
+      socialVideoFetchFn: async u => {
+        if (recallDuringFetch) {
+          handler.recallIncoming({ group_id: 654321, message_id: 5003 });
+          recalledDuringFetch = true;
+        }
+        return mockCtx.socialVideoFetchFn(u);
+      },
       lastSendSucceeded: () => true,
       recordSentMessagesV2: () => {},
       appendSocialV2Message: (_k, sender, text, plain) => {
@@ -707,7 +713,8 @@ test('Social Video Extractor: HTTP route /api/socialV2/extract-and-send-video (Q
       log: () => {},
     });
 
-    await handler.handleIncoming('group', '654321', {
+    let recallDuringFetch = false, recalledDuringFetch = false;
+    const videoCommand = {
       post_type: 'message',
       message_type: 'group',
       group_id: 654321,
@@ -720,10 +727,15 @@ test('Social Video Extractor: HTTP route /api/socialV2/extract-and-send-video (Q
         { type: 'text', data: { text: '.提取视频' } },
       ],
       sender: { card: '群友乙', nickname: '群友乙' },
-    }, cfgZero);
+    };
+    await handler.handleIncoming('group', '654321', videoCommand, cfgZero);
 
     assert.equal(zeroTokenVideos.length, 1, 'quote-reply .提取视频 must extract and send video with 0 LLM wake');
     assert.match(zeroTokenVideos[0].opts.caption, /weibo视频/);
+    recallDuringFetch = true;
+    await handler.handleIncoming('group', '654321', { ...videoCommand, message_id: 5003 }, cfgZero);
+    assert.ok(recalledDuringFetch);
+    assert.equal(zeroTokenVideos.length, 1, '撤回提取命令后不再发送视频');
   } finally {
     fs.rmSync(dataRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }

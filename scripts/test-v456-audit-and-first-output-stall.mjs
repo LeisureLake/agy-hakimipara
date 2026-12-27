@@ -10,8 +10,30 @@ import {
   DEFAULT_FIRST_OUTPUT_STALL_TIMEOUT_MS,
   RELAXED_FIRST_OUTPUT_STALL_TIMEOUT_MS,
   computeHasAnyTurnOutput,
+  isCascadeStillRunningOnEndpoint,
   resolveFirstOutputStallTimeoutMs,
 } from '../src/client-ls/first-output-stall.js';
+
+test('retry probes share one deadline and stop on cancellation', async () => {
+  const original = Date.now;
+  let clock = 10000;
+  Date.now = () => clock;
+  try {
+    for (const mode of ['fallback', 'expired', 'aborted']) {
+      const calls = [], turnState = {};
+      await isCascadeStillRunningOnEndpoint({ address: 'test' }, 'abc', {
+        turnState,
+        async callClientLsRpc(ep, method, args, timeout) {
+          calls.push(timeout);
+          clock += mode === 'expired' ? 2500 : 900;
+          turnState.aborted = mode === 'aborted';
+          return {};
+        },
+      });
+      assert.deepEqual(calls, mode === 'fallback' ? [2500, 1600] : [2500]);
+    }
+  } finally { Date.now = original; }
+});
 import { extractVideoFromSocialUrl, isSsrfBlockedError } from '../src/social-video-extractor.js';
 import { createMediaPipeline } from '../src/bridge/media-pipeline.js';
 import { createStickerCollectAndNotesRuntime } from '../src/bridge/sticker-collect-and-notes.js';

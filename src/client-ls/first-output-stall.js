@@ -87,12 +87,14 @@ export async function waitAbortableRetryDelay(delayMs, turnState) {
  * 检查主动取消后的会话是否仍僵死在 RUN_STATE_RUNNING；若未能回到 IDLE，重试时应新建备用空会话。
  */
 export async function isCascadeStillRunningOnEndpoint(endpoint, convId, {
+  turnState,
   callClientLsRpc,
   mapCascadeRunStatus,
   unsupportedConvServiceAddrs,
   fetchImpl,
 } = {}) {
-  if (!endpoint?.address || !convId || typeof callClientLsRpc !== 'function') return false;
+  if (turnState?.aborted || !endpoint?.address || !convId || typeof callClientLsRpc !== 'function') return false;
+  const deadline = Date.now() + 2500;
   if (!unsupportedConvServiceAddrs?.has?.(endpoint.address)) {
     try {
       const st = await callClientLsRpc(
@@ -106,12 +108,14 @@ export async function isCascadeStillRunningOnEndpoint(endpoint, convId, {
       if (rs) return rs === 'RUN_STATE_RUNNING';
     } catch {}
   }
+  const remaining = deadline - Date.now();
+  if (turnState?.aborted || remaining <= 0) return false;
   try {
     const traj = await callClientLsRpc(
       endpoint,
       'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
       { cascadeId: convId },
-      2500,
+      remaining,
       fetchImpl,
     );
     const mapped = typeof mapCascadeRunStatus === 'function'

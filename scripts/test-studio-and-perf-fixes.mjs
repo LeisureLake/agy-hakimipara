@@ -26,6 +26,27 @@ import { createWakePromptAndScheduler } from '../src/bridge/wake-prompt-and-sche
 import { createMuxAndNoticeRuntime } from '../src/bridge/mux-and-notice-runtime.js';
 import { fitPromptWithinBudget, MAX_CLIENT_LS_PROMPT_CHARS } from '../src/agy-client.js';
 import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
+
+test('archive during pending embedding invalidates lexical fallback', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-edit-'));
+  const mem = createSqliteMemoryEngine({ stateDir });
+  try {
+    const scope = 'group:3003', query = '阿杰喜欢玩什么无畏契约';
+    mem.addFact({ scope, kind: 'fact', factKey: 'fav_game', content: '阿杰最喜欢玩无畏契约', importance: 4 });
+    const [fact] = await mem.recallAsync({ scope, query });
+    assert.ok(fact?.id);
+    let finish;
+    const pending = mem.recallAsync({ scope, query, embedTimeoutMs: 2000,
+      embedFn: () => new Promise(resolve => { finish = resolve; }) });
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+    mem.archiveFact(fact.id);
+    finish(null);
+    assert.deepEqual(await pending, []);
+  } finally {
+    mem.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
 import { createSnapshotAndNoticesRuntime } from '../src/bridge/social-v2-snapshot-and-notices.js';
 import { convertTrajectoryStepsToEntries } from '../src/client-ls-runner.js';
 
