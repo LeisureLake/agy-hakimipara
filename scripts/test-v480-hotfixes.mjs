@@ -4,6 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { weaveMainMjs } from '../sidecars/pet/lib/interop-weaver.mjs';
 import { executeControlledPokeBackV2 } from '../src/bridge/wake-scheduler-runtime.js';
+import { createWakePromptAndScheduler } from '../src/bridge/wake-prompt-and-scheduler.js';
+import { createBotPermissionsManager } from '../src/bot-permissions.js';
+import { OneBotClient } from '../src/onebot-client.js';
+import { createWhaleOutboxAndTransport } from '../src/whale/outbox-and-transport.js';
 import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
 import { createSnapshotAndNoticesRuntime } from '../src/bridge/social-v2-snapshot-and-notices.js';
 
@@ -90,7 +94,7 @@ await test('2. #313 零 Token 回戳仅移除当前 poke 条目，保留此前�
     st,
     v2ToolEnabled: (name) => name === 'sendPoke',
     getBotForKey: () => ({
-      async send(action, params) {
+      async raw(action, params) {
         poked.push({ action, params });
       },
     }),
@@ -120,7 +124,7 @@ await test('受控回戳使用实际入队的 kind 与目标，保留群友互�
     assert.ok(!Object.hasOwn(latest, 'isPoke'));
     const other = poke('12004', false);
     const sent = [], saves = [];
-    const send = (...args) => {
+    const raw = (...args) => {
       sent.push(args);
       // 模拟发送期间状态经序列化重载，必须按序号清理，不能按对象引用或队尾删除。
       st.unread = structuredClone(st.unread);
@@ -128,14 +132,16 @@ await test('受控回戳使用实际入队的 kind 与目标，保留群友互�
     };
     const ok = await executeControlledPokeBackV2({
       key, st, v2ToolEnabled: name => name === 'sendPoke',
-      getBotForKey: () => ({ send, enqueuePatAction: send }),
+      getBotForKey: () => ({ raw }),
       saveSocialV2State: args => saves.push(args),
     });
     assert.equal(ok, true);
-    assert.deepEqual(sent, [platform === 'qq' ? ['group_poke', { group_id: 12001, user_id: 12003 }] : ['12001', '12003']]);
+    assert.deepEqual(sent, [['group_poke', { group_id: 12001, user_id: 12003 }]]);
     assert.deepEqual(st.unread.map(m => m.seq), [first.seq, other.seq, 4]);
     assert.equal(st.recentMessages.at(-1).isSelf, true);
     assert.match(st.recentMessages.at(-1).plain, /回戳了 小梨/);
+    const replySeq = st.recentMessages.at(-1).seq;
+    assert.equal(poke('12006', true).seq, replySeq + 1, '下一条未读不能和回戳记录重号');
     assert.deepEqual(saves, [{ key }]);
   }
 });
@@ -146,7 +152,7 @@ await test('受控回戳不回应自己或群友互戳，发送失败也保留�
   let sent = 0;
   const args = {
     key: 'qq:group:12102', st, v2ToolEnabled: () => true,
-    getBotForKey: () => ({ send() { sent++; throw new Error('offline'); } }),
+    getBotForKey: () => ({ raw() { sent++; throw new Error('offline'); } }),
   };
   assert.equal(await executeControlledPokeBackV2(args), false);
   assert.equal(sent, 0);
@@ -155,6 +161,120 @@ await test('受控回戳不回应自己或群友互戳，发送失败也保留�
   assert.equal(await executeControlledPokeBackV2(args), false);
   assert.equal(sent, 1);
   assert.deepEqual(st, before);
+  args.getBotForKey = () => ({ send() { sent++; } });
+  assert.equal(await executeControlledPokeBackV2(args), false);
+  assert.equal(sent, 1, '不能把 send(data) 当作动作接口');
+  assert.deepEqual(st, before);
+  args.getBotForKey = () => ({ raw() { sent++; } });
+  assert.equal(await executeControlledPokeBackV2(args), true, '失败和缺少接口都不能消耗成功冷却');
+  assert.equal(sent, 2);
+});
+
+await test('OneBot 回戳仅在动作成功后消费未读并冷却，发送中禁止并发重发', async () => {
+  const bot = new OneBotClient();
+  const requests = [];
+  const pending = Promise.withResolvers();
+  bot.request = async (action, params) => {
+    requests.push([action, params]);
+    if (requests.length === 1) return { status: 'failed', retcode: 100 };
+    return pending.promise;
+  };
+  const poke = { kind: 'poke', userId: '12201', seq: 1 };
+  const st = { unread: [poke], recentMessages: [] };
+  const args = { key: 'qq:group:12202', st, v2ToolEnabled: () => true, getBotForKey: () => bot };
+  assert.equal(await executeControlledPokeBackV2(args), false);
+  assert.deepEqual(st.unread, [poke]);
+  assert.deepEqual(st.recentMessages, []);
+  const second = executeControlledPokeBackV2(args);
+  assert.equal(await executeControlledPokeBackV2(args), false);
+  pending.resolve({ status: 'ok', retcode: 0, data: null });
+  assert.equal(await second, true);
+  assert.deepEqual(st.unread, []);
+  st.unread.push({ ...poke, seq: 2 });
+  assert.equal(await executeControlledPokeBackV2(args), false);
+  assert.equal(st.unread[0].seq, 2);
+  assert.deepEqual(requests, Array(2).fill(['group_poke', { group_id: 12202, user_id: 12201 }]));
+});
+
+await test('受控回戳遵守平台与权限限制，只有平台受理才提交冷却，状态保存异常不重复发送', async () => {
+  const botPermissions = createBotPermissionsManager();
+  const key = 'qq:group:12502';
+  const probe = { action: 'sendPoke', groupId: '12502', sessionKey: key };
+  const st = { unread: [{ kind: 'poke', userId: '12501' }], recentMessages: [] };
+  let sent = 0;
+  const args = {
+    key, st, botPermissions, v2ToolEnabled: () => true,
+    getBotForKey: () => ({ raw: () => ({ ok: ++sent > 1 }) }),
+    saveSocialV2State: async () => { throw new Error('disk busy'); },
+  };
+  for (const override of [
+    { key: 'group:12502' }, { key: 'qq:private:12502' }, { v2ToolEnabled: () => false },
+    { captureSendGuard: () => () => { throw new Error('silent'); } },
+    { st: { unread: [{ kind: 'poke', userId: '1e4' }] } },
+  ]) {
+    assert.equal(await executeControlledPokeBackV2({ ...args, ...override }), false);
+  }
+  botPermissions.updateConfig({ groups: { 'qq:12502': { sendPoke: false } } });
+  assert.equal(await executeControlledPokeBackV2(args), false);
+  assert.equal(sent, 0);
+  botPermissions.updateConfig({ groups: { 'qq:12502': { sendPoke: true } } });
+  assert.equal(await executeControlledPokeBackV2(args), false);
+  assert.equal(st.unread.length, 1);
+  assert.equal(botPermissions.evaluate(probe).allowed, true);
+  assert.equal(await executeControlledPokeBackV2(args), true);
+  assert.equal(st.unread.length, 0);
+  assert.equal(botPermissions.evaluate(probe).source, 'limit:pokeCooldown');
+  assert.equal(botPermissions.evaluate({ ...probe, sessionKey: 'wechat:group:12502' }).allowed, true);
+  st.unread.push({ kind: 'poke', userId: '12503' });
+  assert.equal(await executeControlledPokeBackV2(args), false);
+  assert.equal(sent, 2);
+});
+
+await test('Whale 回戳将本群目标带入动作队列，缺少会话时可立即重试，私聊保持原行为', async () => {
+  const records = new Map();
+  const whale = createWhaleOutboxAndTransport({ idStore: { getByNumericId: id => records.get(id) } });
+  const bot = whale.virtualOneBotTransport;
+  const st = { unread: [{ kind: 'poke', userId: '12301', seq: 1 }], recentMessages: [] };
+  const args = { key: 'wechat:group:12302', st, v2ToolEnabled: () => true, getBotForKey: () => bot };
+  assert.equal(await executeControlledPokeBackV2(args), false);
+  assert.equal(st.unread.length, 1);
+  assert.equal(whale.bridgeActionQueue.size, 0);
+  records.set(12302, { wxid: 'demo@chatroom', sessionKey: args.key, is_group: true });
+  whale.noteObservedGroupMember(12302, '12301', '小梨', '本群名片');
+  whale.noteObservedGroupMember(12303, '12301', '小梨', '其他群名片');
+  assert.equal(await executeControlledPokeBackV2(args), true);
+  assert.equal(st.unread.length, 0);
+  await bot.raw('group_poke', { group_id: 12302, user_id: 12304 });
+  records.set(12301, { wxid: 'demo_peer', sessionKey: 'wechat:private:12301' });
+  await assert.rejects(bot.raw('group_poke', { user_id: 12301 }), /群号和成员号/);
+  await assert.rejects(bot.raw('group_poke', { group_id: 12302 }), /群号和成员号/);
+  await bot.raw('friend_poke', { user_id: 12301 });
+  assert.deepEqual([...whale.bridgeActionQueue.values()].map(a => [a.kind, a.chatUsername, a.targetUid, a.targetName]), [
+    ['pat', 'demo@chatroom', '12301', '本群名片'],
+    ['pat', 'demo@chatroom', '12304', ''],
+    ['pat', 'demo_peer', '', ''],
+  ]);
+});
+
+await test('扩展跳过唤醒与回戳结果分别处理，回戳失败保留未读且不调用大模型', async () => {
+  const st = { unread: [{ kind: 'poke', userId: '12401' }], recentMessages: [] };
+  const logs = [];
+  let calls = 0;
+  const scheduler = createWakePromptAndScheduler({
+    cfg: {}, socialV2: {}, getCurrentMode: () => 'reserved2',
+    isSessionAllowedInCurrentMode: () => true, isGroupMutedNow: () => false,
+    getSocialV2State: () => st, rollbackFactCheckAutoCooldown() {}, log: line => logs.push(line),
+    extensionManager: { runHook: async () => ({ skip: true, pokeBack: true }) },
+    v2ToolEnabled: () => true,
+    getBotForKey: () => ({ raw: async () => { calls++; throw new Error('offline'); } }),
+    deliverPrompt: () => assert.fail('扩展要求跳过唤醒'),
+  });
+  await scheduler.sendWakePromptV2('wechat:group:12402', 'poke');
+  assert.equal(calls, 1);
+  assert.equal(st.unread.length, 1);
+  assert.deepEqual(st.recentMessages, []);
+  assert.ok(logs.some(line => line.includes('回戳失败')));
+  assert.ok(logs.some(line => line.includes('跳过唤醒') && line.includes('回戳未完成')));
 });
 
 await test('3. #296 L0 原始流裁剪按 scope 独立水位线保护，不被死水群全局最小水位线拖死', () => {

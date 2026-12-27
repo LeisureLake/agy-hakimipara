@@ -200,7 +200,7 @@ function createMockForwardServer({ expectedToken = '' } = {}) {
   };
 }
 
-function dialReverseMockBot({ port, wsPath = '/onebot/v11/ws', token = '', selfId = '20001' }) {
+function dialReverseMockBot({ port, wsPath = '/onebot/v11/ws', token = '', selfId = '20001', onAction }) {
   return new Promise((resolve, reject) => {
     const key = crypto.randomBytes(16).toString('base64');
     const headers = {
@@ -221,6 +221,7 @@ function dialReverseMockBot({ port, wsPath = '/onebot/v11/ws', token = '', selfI
       if (head?.length) socket.unshift(head);
       attachFrameReader(socket, false, (msg) => {
         const reqObj = JSON.parse(msg);
+        onAction?.(reqObj);
         const replyObj = handleMockAction(reqObj);
         socket.write(encodeFrame(JSON.stringify(replyObj), true));
       });
@@ -613,13 +614,21 @@ await test('Bridge E2E boot: isolated QQ_CAT_DATA_DIR + Reverse WS + Console Onb
   const sidecarPort = await getFreePort();
   const consoleToken = 'test-console-token-abcdef1234567890';
 
+  fs.mkdirSync(path.join(tmpDataDir, 'extensions'));
+  fs.writeFileSync(path.join(tmpDataDir, 'extensions', 'poke-test.mjs'), `
+    export default {
+      id: 'poke-test', name: '回戳测试', version: '1.0.0',
+      hooks: { onBeforeWake: ({ reason }) => ({ skip: true, pokeBack: reason === 'poke' }) },
+    };
+  `);
   fs.writeFileSync(
     path.join(tmpDataDir, 'config.json'),
     JSON.stringify({
       consolePort: bridgePort,
       consoleToken,
       ownerQQ: '',
-      allow: { groups: [], private: [], allowAllWhenEmpty: false },
+      allow: { groups: ['30001'], private: [], allowAllWhenEmpty: false },
+      socialV2: { enabled: true, wake: { directBatchWindowMs: 300, recommendedPoke: true } },
       agy: {
         backendMode: 'client-ls',
         contextGuard: { enabled: false, maxTurnsPerConv: 9 },
@@ -711,7 +720,11 @@ await test('Bridge E2E boot: isolated QQ_CAT_DATA_DIR + Reverse WS + Console Onb
     assert.equal(rebindStatus, 403, 'Sidecar must reject non-loopback Host header (DNS Rebinding protection)');
 
     // 3. Connect mock NapCat reverse WS client into bridgePort
-    peer = await dialReverseMockBot({ port: bridgePort, token: 'e2e-ob-tok' });
+    const pokes = [];
+    peer = await dialReverseMockBot({
+      port: bridgePort, token: 'e2e-ob-tok',
+      onAction: ({ action, params }) => { if (action === 'group_poke') pokes.push(params); },
+    });
     await new Promise((r) => setTimeout(r, 150));
 
     // 4. Verify /api/onebot/config, /api/onebot/test, /api/onebot/contacts, /api/onebot/proxy
@@ -925,6 +938,30 @@ await test('Bridge E2E boot: isolated QQ_CAT_DATA_DIR + Reverse WS + Console Onb
     } finally {
       proxySrv.close();
     }
+
+    // 12. 经过真实 Bridge 装配、扩展钩子和反向 WS，不能只在调度器单测里注入客户端。
+    const mode = await fetch(`http://127.0.0.1:${bridgePort}/api/mode`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-console-token': consoleToken },
+      body: JSON.stringify({ mode: 'reserved2' }),
+    });
+    assert.equal(mode.status, 200);
+    const waitForBridge = async (ready, message) => {
+      for (let i = 0; i < 100; i++) {
+        if (ready()) return;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.fail(message);
+    };
+    const poke = userId => peer.sendEvent({
+      post_type: 'notice', notice_type: 'notify', sub_type: 'poke',
+      self_id: 20001, group_id: 30001, user_id: userId, target_id: 20001,
+    });
+    poke(40001); // 首次唤醒是 bootstrap，扩展仅跳过。
+    await waitForBridge(() => logs.includes('跳过唤醒 qq:group:30001（bootstrap）'), '扩展未处理首次唤醒');
+    assert.deepEqual(pokes, []);
+    poke(40002);
+    await waitForBridge(() => pokes.length > 0, '模拟 OneBot 网关没有收到 group_poke');
+    assert.deepEqual(pokes, [{ group_id: 30001, user_id: 40002 }]);
   } finally {
     peer?.close();
     child.kill();

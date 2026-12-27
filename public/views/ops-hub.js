@@ -578,8 +578,20 @@
     const pairs = { '[': ']', '(': ')', '（': '）' };
     const closers = [];
     let full = '', required = '';
-    for (const ch of suffix) {
-      if (!closers.length && '/|｜(（'.includes(ch)) break;
+    for (let i = 0; i < suffix.length; i++) {
+      const ch = suffix[i];
+      if (!closers.length && '|｜(（'.includes(ch)) break;
+      if (!closers.length && ch === '/') {
+        // 「 / 」和「[选项]/别名」分隔用法，<成功>/<失败>、1/2 等参数要原样保留。
+        const prev = suffix[i - 1] || '', next = suffix[i + 1] || '';
+        if (/\s/.test(prev) && /\s/.test(next)) break;
+        if ((i === 0 || prev === ']') && /[\p{L}\p{N}_]/u.test(next)) break;
+        // 缩短 [甲]/[乙] 时，连接符也随可选参数一起移除。
+        if (prev === ']' || next === '[') {
+          full += ch;
+          continue;
+        }
+      }
       if (pairs[ch]) closers.push(pairs[ch]);
       else if ('])）'.includes(ch)) {
         if (closers.pop() !== ch) return cmd;

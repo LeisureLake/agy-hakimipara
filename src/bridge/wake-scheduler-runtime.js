@@ -152,20 +152,21 @@ export function isTimerWakeReason(reason) {
   return TIMER_WAKE_REASONS.has(String(reason ?? '').split(':')[0]);
 }
 
-const pokeBackCooldownByKey = new Map();
+// 同一会话只允许一个在途动作，平台接受后再冷却 10 秒。
+const pokeBackBusy = new Set();
 export async function executeControlledPokeBackV2({
   key = '',
   st = null,
   v2ToolEnabled = null,
   getBotForKey = null,
+  captureSendGuard = null,
+  botPermissions = null,
   saveSocialV2State = null,
   log = () => {},
 } = {}) {
   if (!key || !st || typeof v2ToolEnabled !== 'function' || !v2ToolEnabled('sendPoke')) return false;
   const parsed = parsePlatformKey(key);
-  if (!parsed || parsed.kind !== 'group' || !parsed.id) return false;
-  const now = Date.now();
-  if ((now - (pokeBackCooldownByKey.get(key) || 0)) < 10_000) return false;
+  if (!parsed?.explicit || parsed.kind !== 'group' || pokeBackBusy.has(parsed.key)) return false;
   // 实际入队使用 kind，兼容旧版 isPoke 标记。只消费发给自己的那一次戳一戳。
   const isPokeEntry = m => (m?.kind === 'poke' || m?.isPoke === true)
     && !m.isSelf && m.poke?.targetIsSelf !== false && Boolean(m.userId);
@@ -174,39 +175,48 @@ export async function executeControlledPokeBackV2({
     : null;
   if (!lastPoke?.userId) return false;
   const targetUid = String(lastPoke.userId).trim();
-  if (!targetUid) return false;
-  pokeBackCooldownByKey.set(key, now);
+  if (!/^[1-9]\d*$/.test(targetUid) || !Number.isSafeInteger(Number(targetUid))) return false;
+  const permission = { action: 'sendPoke', actorRole: 'autonomous', groupId: parsed.id, sessionKey: parsed.key };
   try {
     const activeBot = typeof getBotForKey === 'function' ? getBotForKey(key) : null;
-    if (parsed.platform === 'qq' && activeBot?.send) {
-      await activeBot.send('group_poke', { group_id: Number(parsed.id), user_id: Number(targetUid) });
-    } else if (parsed.platform === 'wechat' && typeof activeBot?.enqueuePatAction === 'function') {
-      await activeBot.enqueuePatAction(parsed.id, targetUid);
-    } else {
-      return false;
-    }
+    if (typeof activeBot?.raw !== 'function') return false;
+    if (botPermissions && !botPermissions.evaluate(permission).allowed) return false;
+    if (captureSendGuard) captureSendGuard(key, { ai: true, explicitAllow: true })();
+    pokeBackBusy.add(parsed.key);
+    // QQ OneBotClient 和微信虚拟通道都通过 raw 发动作，成功可返回 null。
+    const result = await activeBot.raw('group_poke', { group_id: Number(parsed.id), user_id: Number(targetUid) });
+    if (result === false || result?.ok === false) throw new Error('平台拒绝回戳');
+  } catch (err) {
+    pokeBackBusy.delete(parsed.key);
+    log(`[extensions] 0-Token 受控回戳失败 ${key}: ${err?.message ?? err}`);
+    return false;
+  }
+  setTimeout(() => pokeBackBusy.delete(parsed.key), 10_000).unref?.();
+  // 平台已接受动作，状态保存失败也不能当作发送失败重试。
+  try {
     const seq = Number(lastPoke.seq) || 0;
     if (Array.isArray(st.unread)) {
       st.unread = st.unread.filter(m => m !== lastPoke && !(seq > 0 && isPokeEntry(m) && Number(m.seq) === seq));
     }
     const label = sanitizeDisplayName(lastPoke.sender || targetUid) || targetUid;
     if (Array.isArray(st.recentMessages)) {
+      st.lastUnreadSeq = (Number(st.lastUnreadSeq) || 0) + 1;
       st.recentMessages.push({
-        seq: (Number(st.lastUnreadSeq) || 0) + 1,
+        seq: st.lastUnreadSeq,
         sender: '我',
         isSelf: true,
         text: `[动作] 回戳了 ${label}`,
         plain: `[动作] 回戳了 ${label}`,
-        time: now,
+        time: Date.now(),
       });
     }
-    saveSocialV2State?.({ key });
-    log(`[extensions] 0-Token 受控回戳成功 ${key} -> ${label}(${targetUid})`);
-    return true;
+    botPermissions?.evaluate({ ...permission, commit: true });
+    await saveSocialV2State?.({ key });
+    log(`[extensions] 0-Token 受控回戳已受理 ${key}`);
   } catch (err) {
-    log(`[extensions] 0-Token 受控回戳失败 ${key}: ${err?.message ?? err}`);
-    return false;
+    log(`[extensions] 0-Token 受控回戳已受理，但状态更新失败 ${key}: ${err?.message ?? err}`);
   }
+  return true;
 }
 
 export function buildWakeCrossSessionMemoryBlock({

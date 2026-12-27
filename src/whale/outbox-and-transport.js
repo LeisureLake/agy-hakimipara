@@ -717,13 +717,19 @@ export function createWhaleOutboxAndTransport({
       if (cleanAct === 'group_poke' || cleanAct === 'send_poke' || cleanAct === 'friend_poke') {
         const gid = Number(params?.group_id);
         const uid = Number(params?.user_id);
-        const targetRec = Number.isSafeInteger(gid) && gid > 0
-          ? idStore.getByNumericId(gid)
-          : idStore.getByNumericId(uid);
-        if (!targetRec) {
+        const isGroup = Number.isSafeInteger(gid) && gid > 0;
+        if ((cleanAct === 'group_poke' && !isGroup) || (isGroup && (!Number.isSafeInteger(uid) || uid <= 0))) {
+          throw new Error('微信 4.x 群拍一拍需要有效的群号和成员号');
+        }
+        const targetRec = idStore.getByNumericId(isGroup ? gid : uid);
+        if (!targetRec || (isGroup && targetRec.is_group === false)) {
           throw new Error('未找到对应的微信 4.x 会话映射，无法发送拍一拍');
         }
-        await enqueuePatAction({ target: targetRec, waitMs: 0 });
+        // 群映射只确定会话，拍一拍还需指定群内成员。私聊沿用会话目标。
+        const targetUid = isGroup ? String(uid) : '';
+        const member = targetUid && groupMembersByGroupId.get(gid)?.get(targetUid);
+        const targetName = member?.card || member?.nickname || '';
+        await enqueuePatAction({ target: targetRec, targetUid, targetName, waitMs: 0 });
         return { ok: true };
       }
       if (cleanAct === 'send_private_msg' || cleanAct === 'send_group_msg') {

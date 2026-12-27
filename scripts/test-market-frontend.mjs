@@ -116,11 +116,24 @@ test('商店详情：仅精简用法后缀，显示和复制保留触发词及�
     ['接战 / 拒绝', '接战 / 拒绝 / 取消', '接战 / 拒绝'],
     ['!查', '!查:城市 | 别名', '!查:城市'],
     ['人品', '人品 / jrrp', '人品'],
+    ['查', '查 1/2 / 别名', '查 1/2'],
+    ['查', '查 a/b', '查 a/b'],
+    ['查', '查 [甲]/[乙]', '查 [甲]/[乙]'],
+    ['查', '查 [很长的可选参数]/[另一个可选参数]', '查'],
   ]) {
     const html = render({ menuCommands: [{ cmd, usage }] });
     assert.ok(html.includes(`data-mkt-copy-cmd="${expected}" title="${usage}"`), usage);
     assert.ok(html.includes(`>${expected}</strong>`), usage);
   }
+});
+
+test('商店详情：显示和复制保留斜杠连接的两个必填参数', () => {
+  const render = detailHarness();
+  const usage = '.sc <成功损耗>/<失败损耗>';
+  const html = render({ menuCommands: [{ cmd: '.sc', usage }] });
+  const expected = '.sc &lt;成功损耗&gt;/&lt;失败损耗&gt;';
+  assert.ok(html.includes(`data-mkt-copy-cmd="${expected}" title="${expected}"`));
+  assert.ok(html.includes(`>${expected}</strong>`));
 });
 
 test('商店详情：枚举参数内的分隔符不截断指令，过长或括号残缺时显示与复制都安全回退', () => {

@@ -48,7 +48,7 @@ export function createWakePromptAndScheduler(deps) {
     activeWaits = null, ACTIVE_WAIT_LEASE_MS = 900_000, pendingFactCheckByKey, pendingIdiomByKey, pendingNcmEventByKey,
     pendingWakeKeys, wakeConfigUpdatedKeys, markReadCalledKeys, wakeConfigMissCount, messageMediaStore, promptQueues,
     v2TurnStartAt, collectors, turnLeaseNoted, botPermissions = null, autoVoiceRng = Math.random, getState,
-    getCurrentMode, getSelfUserId, getStickerEntries, getBotForKey = null, canonicalV2Key, allowed, isOwnerQqSessionKey,
+    getCurrentMode, getSelfUserId, getStickerEntries, getBotForKey = null, captureSendGuard = null, canonicalV2Key, allowed, isOwnerQqSessionKey,
     isOwnerChatSessionKey = null, isOwnerPrivateSessionKey = null, isOwnerUser = null, resolveLinkedPeer = null,
     getOwnerInteropContext = null, getSocialV2State, saveSocialV2State, rememberSeenForwardIds, onOwnerPrivateIncomingV2,
     onOwnerCrossChannelBubble = null, appendSocialV2PokeImpl, isGroupMutedNow, hasAtAllWithoutExplicitSelf,
@@ -1195,9 +1195,11 @@ export function createWakePromptAndScheduler(deps) {
         replyDelivery = { source: replySource, deliver: wakeHook.replyDelivery };
       }
       if (wakeHook?.skip) {
-        if (reason === 'poke' && wakeHook?.pokeBack === true) await executeControlledPokeBackV2({ key, st, v2ToolEnabled, getBotForKey, saveSocialV2State, log });
+        // 跳过模型唤醒和执行扩展动作是两个结果。失败保留未读，不自动重发或转交大模型。
+        const requested = reason === 'poke' && wakeHook?.pokeBack === true;
+        const poked = requested && await executeControlledPokeBackV2({ key, st, v2ToolEnabled, getBotForKey, captureSendGuard, botPermissions, saveSocialV2State, log });
         rollbackFactCheckAutoCooldown(key, reason);
-        log(`[extensions] 扩展钩子跳过唤醒 ${key}（${reason}）`);
+        log(`[extensions] 扩展钩子跳过唤醒 ${key}（${reason}）${requested && !poked ? '，回戳未完成' : ''}`);
         return;
       }
       const mergedExtra = mergeBuiltinHeartExtraPrompts({ stateDir: STATE_DIR, log, key, ownerWake, isPrivate: isPrivateSessionKey(key), isTargetKey: Boolean(ownerContext?.isTargetKey?.(key)), reason, unreadCount: Array.isArray(st.unread) ? st.unread.length : 0, recentUserText, heartSnapshot, extraPrompts: wakeHook?.extraPrompts });
