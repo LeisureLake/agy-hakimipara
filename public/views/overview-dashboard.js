@@ -72,13 +72,18 @@ function renderConcurrencyPanel(data, perf) {
   el('ovLoadTitle').textContent = live
     ? '多群并发 · ' + live.lanes + ' 个活跃会话 · ' + live.mux + ' 帧排队 · 主线程延迟 P95 ' + loop
     : '多群并发 · 暂无监控数据';
-  for (const id of ['ovLoadCards', 'ovLoadStages', 'ovLoadGroups']) el(id).replaceChildren();
+  const cardsChanged = overviewDataChanged(el('ovLoadCards'), [live, peak]);
+  const stagesChanged = overviewDataChanged(el('ovLoadStages'), live ? [stages, perf?.stages] : null);
+  const groupsChanged = overviewDataChanged(el('ovLoadGroups'), live ? top : null);
+  if (cardsChanged) el('ovLoadCards').replaceChildren();
+  if (stagesChanged) el('ovLoadStages').replaceChildren();
+  if (groupsChanged) el('ovLoadGroups').replaceChildren();
   el('ovLoadInfo').textContent = live
     ? '本次运行累计合并 ' + data.merged + ' 帧 · 暂停读取 ' + data.pauses + ' 次 · 文字优先调度 ' + (data.promotions ?? 0) + ' 次 · 轨迹复用 '
       + (data.trajectoryHits ?? 0) + ' / ' + (data.trajectoryReads ?? 0) + ' 次 · 并发指标各保留最近 ' + data.cap + ' 条 · 主线程按 20 ms 采样，约每分钟重置'
     : '';
   if (!live) return;
-  for (const [key, title] of [['intake', '处理中入站'], ['slots', '使用中槽位'], ['heavy', '图片回合'], ['lanes', '活跃会话'], ['mux', '待处理帧']]) {
+  if (cardsChanged) for (const [key, title] of [['intake', '处理中入站'], ['slots', '使用中槽位'], ['heavy', '图片回合'], ['lanes', '活跃会话'], ['mux', '待处理帧']]) {
     const card = document.createElement('div');
     card.className = 'lg-inset-box';
     card.style.cssText = 'padding:10px;border-radius:10px';
@@ -101,7 +106,7 @@ function renderConcurrencyPanel(data, perf) {
     });
     el(id).append(tr);
   }
-  for (const [key, title] of [['voiceMs', '语音转写'], ['intakeQueueMs', '入站保序'], ['muxQueueMs', '事件排队'],
+  if (stagesChanged) for (const [key, title] of [['voiceMs', '语音转写'], ['intakeQueueMs', '入站保序'], ['muxQueueMs', '事件排队'],
     ['slotWaitMs', '等待模型槽位'], ['textSlotWaitMs', '文字等槽'], ['imageSlotWaitMs', '图片等槽'],
     ['longSlotWaitMs', '长上下文等槽'], ['backgroundSlotWaitMs', '后台等槽'], ['slotHeldMs', '槽位占用'], ['requestToReadyMs', '请求至首条就绪'],
     ['trajectoryBytes', '轨迹大小'], ['trajectoryParseMs', '轨迹解析']]) {
@@ -109,13 +114,14 @@ function renderConcurrencyPanel(data, perf) {
     const fmt = n => key === 'trajectoryBytes' ? (n / 1024).toFixed(1) + ' KiB' : n + ' ms';
     row('ovLoadStages', [title, stats && fmt(stats.p50), stats && fmt(stats.p95), stats?.n ?? 0]);
   }
+  if (!groupsChanged) return;
   if (!top.length) row('ovLoadGroups', ['等待首条回执', null, null, null, 0]);
   for (const group of top) row('ovLoadGroups', [group.label, group.wait?.p95, group.model?.p95, group.total.p95, group.total.n]);
 }
 
 function renderQqFirstReply(cohorts) {
   const target = document.getElementById('ovQqFirstReply');
-  if (!target) return;
+  if (!overviewDataChanged(target, cohorts)) return;
   if (!cohorts?.length) {
     target.textContent = '暂无可比较的首条回复回执。';
     return;
@@ -163,13 +169,23 @@ function renderQqFirstReply(cohorts) {
   target.replaceChildren(...sections);
 }
 
+// Retain only the last rendered values, scoped to the current DOM node.
+function overviewDataChanged(target, values) {
+  if (!target) return false;
+  const snapshots = overviewDataChanged.snapshots ??= new WeakMap();
+  const next = JSON.stringify(values ?? null);
+  if (snapshots.get(target) === next) return false;
+  snapshots.set(target, next);
+  return true;
+}
+
 function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
   renderConcurrencyPanel(cls?.concurrency, cls?.performance);
   const badgeEl = document.getElementById('ovClsBadge');
   if (!badgeEl) return;
   const setChip = (id, val) => {
     const el = document.getElementById(id);
-    if (el) el.textContent = val;
+    if (el && el.textContent !== String(val)) el.textContent = val;
   };
   const perf = cls?.performance;
   renderQqFirstReply(perf?.qqFirstReply);
@@ -225,8 +241,9 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
       readyToAckMs: '首泡就绪至确认', transportMs: '发送至确认', modelMs: '模型整轮',
       archiveMs: '归档', releaseLagMs: '完成至释放', slotHeldMs: '槽位占用',
     };
+    const cacheTarget = document.getElementById('ovCacheLatency');
     const cacheRows = [];
-    for (const [gap, interval] of [['short', '不足 5 分钟'], ['long', '至少 5 分钟']]) {
+    if (overviewDataChanged(cacheTarget, perf?.cacheLatency)) for (const [gap, interval] of [['short', '不足 5 分钟'], ['long', '至少 5 分钟']]) {
       for (const [kind, label] of [['hit', '有命中'], ['miss', '零命中'], ['unknown', '未上报']]) {
         const data = perf?.cacheLatency?.[gap + '_' + kind];
         const fmt = stage => stage ? stage.p50 + ' / ' + stage.p95 : '—';
@@ -240,7 +257,7 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
         cacheRows.push(tr);
       }
     }
-    document.getElementById('ovCacheLatency')?.replaceChildren(...cacheRows);
+    if (cacheRows.length) cacheTarget.replaceChildren(...cacheRows);
     const slow = perf?.slow;
     const stageName = key => labels[key] || ({
       sendQueueMs: '发送前等待', beforeLookupMs: '首轮入队至代查', untracked: '未覆盖时段合计',
@@ -251,12 +268,13 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
       ? '慢回复（首条确认 ≥ ' + slow.thresholdMs + ' ms）共 ' + slow.n + ' 条'
         + (causes ? ' · 最长阶段分布前三项：' + causes + '。以下按总耗时列出最慢的 5 条以内。' : '')
       : '慢回复 · 待采样');
-    document.getElementById('ovSlowRanking')?.replaceChildren(...(slow?.worst || []).map(item => {
+    const ranking = document.getElementById('ovSlowRanking');
+    if (overviewDataChanged(ranking, slow?.worst)) ranking.replaceChildren(...(slow?.worst || []).map(item => {
       const li = document.createElement('li');
       li.textContent = '共 ' + item.total + ' ms · ' + stageName(item.stage) + ' ' + item.ms + ' ms';
       return li;
     }));
-    rows.replaceChildren(...Object.entries(labels).map(([key, label]) => {
+    if (overviewDataChanged(rows, perf?.stages)) rows.replaceChildren(...Object.entries(labels).map(([key, label]) => {
       const stage = perf?.stages?.[key];
       const tr = document.createElement('tr');
       for (const value of [label, stage?.p50 ?? '—', stage?.p95 ?? '—', stage?.n ?? 0]) {

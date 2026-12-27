@@ -533,7 +533,7 @@ test('security P2 batch (P2-1 ~ P2-11): 架构迁移/缓存淘汰/解压限制/�
   assert.equal(setRes.key, 'group:12345');
 
   // P2-2: registerCatClientConversation 内存 Set + renameSync 重试
-  const lsSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'client-ls-runner.js'), 'utf8');
+  const lsSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'client-ls', 'conversation-registry.js'), 'utf8');
   assert.match(lsSrc, /registeredCatConvMemory/);
   assert.match(lsSrc, /EPERM/);
 

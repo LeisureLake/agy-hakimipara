@@ -123,6 +123,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
   ['public', 'views', 'sidebar-nav-logic.js'], ['public', 'views', 'sidebar-nav.js'],
   ['public', 'views', 'sticker-manager.js'], ['public', 'views', 'liquid-glass.js'],
   ['public', 'views', 'pet-stage.js'], ['public', 'views', 'wallpaper-prism.js'],
+  ['src', 'client-ls', 'conversation-registry.js'],
   ['src', 'client-ls', 'trajectory-baselines.js'],
   ['src', 'client-ls', 'first-output-stall.js'], ['src', 'routes', 'console-admin-ui-prefs.js'],
   ['src', 'agy', 'unary-rpc-router.js'], ['src', 'external-chat-probe.js'],

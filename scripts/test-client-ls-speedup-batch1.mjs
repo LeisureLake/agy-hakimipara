@@ -6,6 +6,36 @@ import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 
+test('abort before dispatch or while resolving standby model never sends the prompt', async () => {
+  const calls = [];
+  const turnState = { aborted: true };
+  const opts = {
+    endpointOverride: { address: '127.0.0.1:58318' }, conversationId: 'standby-cancel',
+    turnState, standbyBootstrap: true, promptText: 'cancel me', archiveConversation: false,
+    fetchImpl: async url => {
+      calls.push(String(url).split('/').pop());
+      turnState.aborted = true;
+      return new Response('{}');
+    },
+  };
+  assert.equal((await executeClientLsTurn(opts)).aborted, true);
+  assert.deepEqual(calls, []);
+  turnState.aborted = false;
+  assert.equal((await executeClientLsTurn(opts)).aborted, true);
+  assert.ok(calls.includes('GetCascadeModelConfigData'));
+  assert.ok(!calls.includes('SendUserCascadeMessage'));
+});
+
+test('registry evicts idle directories and reloads their persisted conversations', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'registry-cap-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  for (let i = 0; i <= 16; i++) registerCatClientConversation(path.join(root, String(i)), 'first');
+  const dir = path.join(root, '0'), file = path.join(dir, 'client-ls-registry.json');
+  fs.writeFileSync(file, JSON.stringify({ conversationIds: ['other'] }));
+  registerCatClientConversation(dir, 'first');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).conversationIds, ['other', 'first']);
+});
+
 test('new conversation detects a first write that preceded watcher attachment', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'late-transcript-'));
   const watcher = createTranscriptFileWatcher('late', home);
