@@ -938,6 +938,7 @@
     .market-preview-gallery { grid-template-columns: 1fr; }
   }
   .market-preview-shot {
+    position: relative;
     display: grid;
     place-items: center;
     min-width: 0;
@@ -946,8 +947,52 @@
     overflow: hidden;
     border: 1px solid var(--border-subtle);
     background: var(--surface-subtle);
+    cursor: zoom-in;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease;
   }
-  .market-preview-shot img { width: 100%; height: auto; max-height: 360px; object-fit: contain; display: block; }
+  .market-preview-shot img {
+    width: 100%;
+    height: auto;
+    max-height: 360px;
+    object-fit: contain;
+    display: block;
+    transition: transform 0.2s ease;
+  }
+  .market-preview-shot::after {
+    content: "点击查看大图";
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.2;
+    color: #ffffff;
+    background: rgba(15, 23, 42, 0.72);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 6px 18px -6px rgba(15, 23, 42, 0.45);
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+  .market-preview-shot:hover,
+  .market-preview-shot:focus-visible {
+    border-color: color-mix(in srgb, var(--primary, #007aff) 55%, var(--border-subtle));
+    box-shadow: 0 12px 28px -18px rgba(15, 23, 42, 0.38);
+    outline: none;
+  }
+  .market-preview-shot:hover img,
+  .market-preview-shot:focus-visible img {
+    transform: scale(1.012);
+  }
+  .market-preview-shot:hover::after,
+  .market-preview-shot:focus-visible::after {
+    opacity: 1;
+    transform: translateY(0);
+  }
   .market-preview-card.is-panel:nth-child(odd) { grid-column: 1 / -1; }
   @media (min-width: 821px) {
     /* 单张截图与概览上下排列在图文对话右侧。 */
@@ -1011,12 +1056,119 @@
     max-height: 220px;
     border-radius: 9px;
     object-fit: contain;
+    cursor: zoom-in;
+    transition: transform 0.18s ease, box-shadow 0.18s ease;
+  }
+  .market-pv-chat-img:hover,
+  .market-pv-chat-img:focus-visible {
+    transform: scale(1.015);
+    box-shadow: 0 8px 20px -10px rgba(15, 23, 42, 0.45);
+    outline: 2px solid color-mix(in srgb, var(--primary, #007aff) 55%, transparent);
+    outline-offset: 1px;
   }
   .market-pv-msg:has(.market-pv-chat-img) {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
     gap: 7px;
+  }
+  .market-pv-msg:has(.market-pv-chat-img)::after {
+    content: "点击查看大图";
+    position: absolute;
+    right: 16px;
+    bottom: 14px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.2;
+    color: #ffffff;
+    background: rgba(15, 23, 42, 0.74);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(3px);
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+  .market-pv-msg:has(.market-pv-chat-img:hover)::after,
+  .market-pv-msg:has(.market-pv-chat-img:focus-visible)::after {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .market-img-lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 2600;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 28px 24px;
+    background: rgba(10, 15, 28, 0.78);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+  .market-img-lightbox[hidden] { display: none; }
+  .market-img-lightbox-close {
+    position: fixed;
+    top: 18px;
+    right: 20px;
+    width: 38px;
+    height: 38px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(15, 23, 42, 0.72);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.16s ease, transform 0.16s ease;
+  }
+  .market-img-lightbox-close:hover,
+  .market-img-lightbox-close:focus-visible {
+    background: rgba(30, 41, 59, 0.94);
+    transform: scale(1.06);
+    outline: none;
+  }
+  .market-img-lightbox-stage {
+    margin: 0;
+    max-width: 92vw;
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  .market-img-lightbox-img {
+    display: block;
+    max-width: 92vw;
+    max-height: 82vh;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.4);
+    box-shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.65);
+    cursor: zoom-out;
+  }
+  .market-img-lightbox-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #f8fafc;
+    font-size: 12.5px;
+    max-width: 88vw;
+  }
+  .market-img-lightbox-hint {
+    color: rgba(226, 232, 240, 0.74);
+    font-size: 11.5px;
+    white-space: nowrap;
   }
   .market-pv-bubble.is-user .market-pv-msg {
     background: #007aff;

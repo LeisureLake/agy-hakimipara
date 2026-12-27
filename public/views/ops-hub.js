@@ -535,7 +535,82 @@
     if (event.target?.matches?.('img.market-custom-icon-img')) event.target.remove();
   }, true);
 
+  const MARKET_ZOOMABLE_SRC = /^(?:https:\/\/|data:image\/(?:png|jpeg|webp|gif);base64,)/i;
+  let mktLightboxReturnFocus = null;
+
+  function ensureMktImageLightboxDom() {
+    if (!document.body) return null;
+    let box = document.getElementById('marketImageLightbox');
+    if (box) return box;
+    box = document.createElement('div');
+    box.id = 'marketImageLightbox';
+    box.className = 'market-img-lightbox';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', '预览大图');
+    box.hidden = true;
+    box.innerHTML = '<button type="button" class="market-img-lightbox-close" id="mktLightboxCloseBtn" aria-label="关闭大图预览" title="关闭 (Esc)"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button><figure class="market-img-lightbox-stage"><img id="mktLightboxImg" class="market-img-lightbox-img" alt="" referrerpolicy="no-referrer"><figcaption class="market-img-lightbox-bar"><span id="mktLightboxCaption">预览大图</span><span class="market-img-lightbox-hint">点击空白处或按 Esc 关闭</span></figcaption></figure>';
+    document.body.appendChild(box);
+    box.addEventListener('click', (ev) => {
+      if (ev.target === box || ev.target?.closest?.('#mktLightboxCloseBtn') || ev.target?.id === 'mktLightboxImg') {
+        closeMarketImageLightbox();
+      }
+    });
+    return box;
+  }
+
+  function isMarketLightboxOpen() {
+    const box = document.getElementById('marketImageLightbox');
+    return Boolean(box && !box.hidden);
+  }
+
+  function closeMarketImageLightbox() {
+    const box = document.getElementById('marketImageLightbox');
+    if (!box || box.hidden) return;
+    box.classList.remove('is-open');
+    box.hidden = true;
+    const img = box.querySelector('#mktLightboxImg');
+    if (img) img.removeAttribute?.('src');
+    const prev = mktLightboxReturnFocus;
+    mktLightboxReturnFocus = null;
+    if (prev && prev.isConnected) prev.focus?.();
+  }
+
+  async function openMarketImageLightbox(zoomEl) {
+    if (!zoomEl) return;
+    const img = zoomEl.tagName === 'IMG' ? zoomEl : zoomEl.querySelector?.('img');
+    if (!img) return;
+    if (!img.getAttribute?.('src') && !img.src && img.dataset?.mktPreview) {
+      await loadMarketImage(img);
+    }
+    const src = String(img.currentSrc || img.getAttribute?.('src') || img.src || '').trim();
+    if (!MARKET_ZOOMABLE_SRC.test(src)) return;
+    const box = ensureMktImageLightboxDom();
+    if (!box) return;
+    const fullImg = box.querySelector('#mktLightboxImg');
+    const caption = box.querySelector('#mktLightboxCaption');
+    const alt = String(img.getAttribute?.('alt') || img.alt || '预览大图').trim();
+    if (fullImg) {
+      fullImg.src = src;
+      fullImg.alt = alt;
+    }
+    if (caption) caption.textContent = alt;
+    mktLightboxReturnFocus = zoomEl;
+    box.hidden = false;
+    box.classList.add('is-open');
+    box.querySelector('#mktLightboxCloseBtn')?.focus?.();
+  }
+
+  function handleMktZoomKeydown(ev) {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    const zoomEl = ev.target?.closest?.('[data-mkt-zoomable]');
+    if (!zoomEl) return;
+    ev.preventDefault?.();
+    void openMarketImageLightbox(zoomEl);
+  }
+
   function closeMktFullDetailPage() {
+    closeMarketImageLightbox();
     if (!mktFullDetailId) return;
     mktFullDetailId = '';
     const page = document.getElementById('marketDetailPage');
@@ -555,6 +630,7 @@
   }
 
   function closeMktDetailDrawer() {
+    closeMarketImageLightbox();
     activeMktDetailId = '';
     const drawer = document.getElementById('marketDetailDrawer');
     const backdrop = document.getElementById('marketDetailBackdrop');
@@ -659,7 +735,7 @@
       const bubbles = chat.map(({ role, sender, text, image }) => {
         const label = (typeof sender === 'string' && sender.trim()) || (role === 'user' ? '群友' : '哈基米');
         const picture = image
-          ? `<img class="market-pv-chat-img" loading="lazy" ${marketImageAttribute(image, escHtml)} alt="${escHtml(label)}发送的图片" referrerpolicy="no-referrer">`
+          ? `<img class="market-pv-chat-img" loading="lazy" ${marketImageAttribute(image, escHtml)} alt="${escHtml(label)}发送的图片" referrerpolicy="no-referrer" data-mkt-zoomable="1" title="点击查看大图" role="button" tabindex="0">`
           : '';
         return `<div class="market-pv-bubble is-${role}"><span class="market-pv-sender">${escHtml(label)}</span><div class="market-pv-msg">${escHtml(text)}${picture}</div></div>`;
       }).join('');
@@ -669,7 +745,7 @@
       </div>`);
     }
     screenshots.forEach((src, i) => {
-      cards.push(`<div class="market-preview-shot"><img ${marketImageAttribute(src, escHtml)} alt="${escHtml(item.name)} 预览 ${i + 1}" loading="lazy" referrerpolicy="no-referrer"></div>`);
+      cards.push(`<div class="market-preview-shot" data-mkt-zoomable="1" title="点击查看大图" role="button" tabindex="0"><img ${marketImageAttribute(src, escHtml)} alt="${escHtml(item.name)} 预览 ${i + 1}" loading="lazy" referrerpolicy="no-referrer"></div>`);
     });
 
     const tagChips = (tags.length ? tags.slice(0, 5) : [item.moduleLabel || '扩展插件', isZeroToken ? '0-Token' : '一键即用'])
@@ -719,6 +795,11 @@
     drawer.addEventListener('click', (ev) => {
       const target = ev?.target;
       if (!target) return;
+      const zoomEl = target.closest?.('[data-mkt-zoomable]');
+      if (zoomEl) {
+        void openMarketImageLightbox(zoomEl);
+        return;
+      }
       if (target.closest?.('[data-mkt-expand-full]')) {
         const targetId = activeMktDetailId;
         const isLoc = drawer.dataset.mktIsLocal === '1';
@@ -779,9 +860,12 @@
       }
     });
 
+    drawer.addEventListener('keydown', handleMktZoomKeydown);
+
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
-        if (activeMktDetailId) closeMktDetailDrawer();
+        if (isMarketLightboxOpen()) closeMarketImageLightbox();
+        else if (activeMktDetailId) closeMktDetailDrawer();
         else if (mktFullDetailId) closeMktFullDetailPage();
       }
     });
@@ -801,6 +885,11 @@
     page.addEventListener('click', (ev) => {
       const target = ev?.target;
       if (!target) return;
+      const zoomEl = target.closest?.('[data-mkt-zoomable]');
+      if (zoomEl) {
+        void openMarketImageLightbox(zoomEl);
+        return;
+      }
       if (target.closest?.('[data-mkt-detail-back]')) {
         closeMktFullDetailPage();
         return;
@@ -858,6 +947,7 @@
         }).finally(() => { actBtn.disabled = false; });
       }
     });
+    page.addEventListener('keydown', handleMktZoomKeydown);
     document.getElementById('marketMainTabs')?.addEventListener('click', () => {
       if (mktFullDetailId) closeMktFullDetailPage();
     });

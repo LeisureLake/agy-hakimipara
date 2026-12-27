@@ -271,6 +271,128 @@ test('商店详情：仅截图时不虚构对话，旧索引保留描述提取�
   assert.match(render({}), /后台静默运行/);
 });
 
+test('商店详情：气泡图与独立截图支持悬停提示和点击查看大图，Esc 优先关闭灯箱', async () => {
+  const listeners = new Map();
+  const drawerListeners = new Map();
+  const elements = new Map();
+  function makeEl(id = '') {
+    const elListeners = new Map();
+    const classes = new Set();
+    const el = {
+      id,
+      hidden: false,
+      dataset: {},
+      style: {},
+      innerHTML: '',
+      textContent: '',
+      isConnected: true,
+      attributes: new Map(),
+      classList: {
+        add: (...names) => names.forEach((n) => classes.add(n)),
+        remove: (...names) => names.forEach((n) => classes.delete(n)),
+        contains: (n) => classes.has(n),
+      },
+      setAttribute(k, v) { this.attributes.set(k, String(v)); },
+      getAttribute(k) { return this.attributes.get(k) ?? null; },
+      removeAttribute(k) { this.attributes.delete(k); if (k === 'src') delete this.src; },
+      addEventListener(type, fn) { elListeners.set(type, fn); if (this.id === 'marketDetailDrawer') drawerListeners.set(type, fn); },
+      querySelector(sel) {
+        if (sel === '#mktLightboxImg') return this._img;
+        if (sel === '#mktLightboxCaption') return this._caption;
+        if (sel === '#mktLightboxCloseBtn') return this._closeBtn;
+        return null;
+      },
+      focus() { this.focused = true; },
+      _listeners: elListeners,
+    };
+    if (id) elements.set(id, el);
+    return el;
+  }
+  const mktDetailBody = makeEl('mktDetailBody');
+  makeEl('mktDetailTitle');
+  makeEl('mktDetailSub');
+  const { ctx } = harness();
+  ctx.document = {
+    body: {
+      append(...nodes) {
+        for (const n of nodes) {
+          if (n?.id) elements.set(n.id, n);
+          if (n?.id === 'marketDetailDrawer') {
+            const origAdd = n.addEventListener.bind(n);
+            n.addEventListener = (type, fn) => { drawerListeners.set(type, fn); origAdd(type, fn); };
+          }
+        }
+      },
+      appendChild(node) {
+        if (node?.id) elements.set(node.id, node);
+        if (node?.id === 'marketImageLightbox') {
+          node._img = makeEl('mktLightboxImg');
+          node._caption = makeEl('mktLightboxCaption');
+          node._closeBtn = makeEl('mktLightboxCloseBtn');
+        }
+      },
+    },
+    getElementById: (id) => elements.get(id) ?? null,
+    createElement: () => makeEl(''),
+    querySelector: () => null,
+    addEventListener(type, fn) { listeners.set(type, fn); },
+  };
+  Object.assign(ctx, { URL, setInterval() {}, setTimeout: (fn) => { fn(); return 1; }, clearTimeout() {}, requestAnimationFrame: (fn) => fn(), esc: (s) => String(s).replaceAll('&', '&amp;') });
+  evalConsoleViewInVm('ops-hub', ctx);
+
+  const entry = {
+    id: 'demo', name: '演示插件',
+    previewChat: [{ role: 'bot', sender: '哈基米', text: '战况图', image: 'https://cdn.invalid/battle.png' }],
+    screenshots: ['https://cdn.invalid/panel.png'],
+  };
+  ctx.marketState = { list: [entry], localExtensions: [], sourceInfo: {} };
+  ctx.__catOpenMarketDetailDrawer('demo');
+  const html = mktDetailBody.innerHTML;
+  assert.match(html, /class="market-pv-chat-img"[\s\S]*data-mkt-zoomable="1" title="点击查看大图"/);
+  assert.match(html, /class="market-preview-shot" data-mkt-zoomable="1" title="点击查看大图"/);
+
+  const bubbleImg = {
+    tagName: 'IMG',
+    src: 'https://cdn.invalid/battle.png',
+    alt: '哈基米发送的图片',
+    isConnected: true,
+    focus() { this.focused = true; },
+    closest: (sel) => (sel === '[data-mkt-zoomable]' ? bubbleImg : null),
+  };
+  drawerListeners.get('click')({ target: bubbleImg });
+  await flush();
+  const lightbox = elements.get('marketImageLightbox');
+  assert.ok(lightbox && !lightbox.hidden);
+  assert.equal(lightbox._img.src, 'https://cdn.invalid/battle.png');
+  assert.equal(lightbox._caption.textContent, '哈基米发送的图片');
+
+  const drawer = elements.get('marketDetailDrawer');
+  listeners.get('keydown')({ key: 'Escape' });
+  assert.equal(lightbox.hidden, true);
+  assert.equal(drawer.hidden, false);
+  assert.equal(bubbleImg.focused, true);
+
+  const badImg = { tagName: 'IMG', src: 'javascript:alert(1)', alt: 'bad', closest: (sel) => (sel === '[data-mkt-zoomable]' ? badImg : null) };
+  drawerListeners.get('click')({ target: badImg });
+  await flush();
+  assert.equal(lightbox.hidden, true);
+
+  const shotCard = {
+    tagName: 'DIV',
+    querySelector: (sel) => (sel === 'img' ? { src: 'https://cdn.invalid/panel.png', alt: '演示插件 预览 1' } : null),
+    closest: (sel) => (sel === '[data-mkt-zoomable]' ? shotCard : null),
+  };
+  drawerListeners.get('click')({ target: shotCard });
+  await flush();
+  assert.equal(lightbox.hidden, false);
+  assert.equal(lightbox._img.src, 'https://cdn.invalid/panel.png');
+
+  lightbox._listeners.get('click')({ target: lightbox._img });
+  assert.equal(lightbox.hidden, true);
+  listeners.get('keydown')({ key: 'Escape' });
+  assert.equal(drawer.hidden, true);
+});
+
 test('并发打开、启动同步只读一次；强制刷新后旧结果与过期错误均不覆盖新视图', async () => {
   const { ctx, calls, tick } = harness();
   const opening = ctx.openExtensionMarket();
