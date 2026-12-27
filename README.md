@@ -4,7 +4,7 @@
 > 所有 `test-*` 仅测试用占位包均已剔除；每个扩展包均通过 `scripts/market-check.mjs` 静态安全与能力审计。
 
 - 索引地址：`https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/index.json`
-- 收录插件数：**30**
+- 收录插件数：**29**
 
 | 插件 ID | 名称 | 版本 | 归属模块 / 胶囊 | 权限声明 | 包体积 |
 |---|---|---|---|---|---|
@@ -18,7 +18,6 @@
 | `group-daily-analysis` | 群聊日常分析 · 活跃日报 | `1.0.0` | `daily` (群聊日报) | `filesystem` | `19188 B` |
 | `group-duel` | 恶魔轮盘 | `1.12.1` | `daily` (恶魔轮盘) | `network, filesystem, process` | `1738159 B` |
 | `hakimi-autostart-launcher` | 伴随自启 · 全家桶极速启动器 | `1.2.3` | `ops` (全家桶自启) | `process, filesystem, network` | `57614 B` |
-| `hakimi-heart` | 哈基米之心 | `2.0.0` | `daily` (哈基米之心) | `filesystem` | `18904 B` |
 | `hakimi-qq-call` | 哈基米·QQ 语音电话 | `0.2.1` | `channels` (哈基米·QQ 语音电话) | `process, filesystem, network` | `17687 B` |
 | `hakimi-scrapbook` | 猫猫的私藏册 | `0.2.2` | `daily` (私藏册) | `filesystem` | `57242 B` |
 | `heybox-community` | 小黑盒社区 · 混合 MCP、逛贴与记忆联动 | `2.0.0` | `channels` (小黑盒社区) | `network, filesystem, process, external-mcp` | `53311 B` |
