@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-27T02:39:17.267Z",
+  "generatedAt": "2026-12-27T02:56:39.718Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -536,32 +536,6 @@
       "sizeBytes": 57614,
       "publishedAt": "2026-12-20",
       "updatedAt": "2026-12-26"
-    },
-    {
-      "id": "hakimi-heart",
-      "name": "哈基米之心",
-      "version": "2.0.0",
-      "description": "与主体人格成长联动，提供心愿、生活灵感、梦境和手记。需支持 /成长 的主体。",
-      "module": "daily",
-      "capsuleId": "hakimi-heart",
-      "capsuleLabel": "哈基米之心",
-      "author": "HAKIMI☆PARA Community",
-      "license": "MIT",
-      "api": 1,
-      "minPluginVersion": "4.2.0",
-      "capabilities": [
-        "filesystem"
-      ],
-      "requires": [],
-      "tags": [
-        "人格成长",
-        "手记",
-        "主人私聊"
-      ],
-      "path": "packages/hakimi-heart-v2.0.0.zip",
-      "sha256": "11387bef0f622b880877879bcbf21faa13008e49899fe99069663345baaba0d6",
-      "sizeBytes": 18904,
-      "publishedAt": "2026-12-19"
     },
     {
       "id": "hakimi-qq-call",
