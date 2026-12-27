@@ -143,7 +143,42 @@ export function createBuiltinHakimiHeart({
     return store;
   }
 
+  // Batch chat updates; commands and config changes still commit immediately.
+  let pendingSave = null;
+  let generation = 0;
+  let writing = Promise.resolve();
+  function scheduleSave() {
+    if (!dataFile || !store || pendingSave) return;
+    pendingSave = setTimeout(flush, 500);
+  }
+
+  function flush() {
+    if (!pendingSave) return writing;
+    clearTimeout(pendingSave);
+    pendingSave = null;
+    const expected = generation;
+    writing = writing.then(async () => {
+      if (expected !== generation) return;
+      const tmp = dataFile + '.pending.' + process.pid;
+      try {
+        await fs.promises.mkdir(baseDir, { recursive: true, mode: 0o700 });
+        await fs.promises.writeFile(tmp, JSON.stringify(store), { encoding: 'utf8', mode: 0o600 });
+        // Do not let a queued snapshot overwrite an explicit save or erasure.
+        if (expected === generation) fs.renameSync(tmp, dataFile);
+        else await fs.promises.unlink(tmp);
+      } catch (err) {
+        await fs.promises.unlink(tmp).catch(() => {});
+        log('[hakimi-heart] 异步保存失败: ' + err.message);
+        if (expected === generation) save();
+      }
+    });
+    return writing;
+  }
+
   function save() {
+    generation++;
+    clearTimeout(pendingSave);
+    pendingSave = null;
     if (!dataFile || !store) return;
     try {
       atomicWriteJsonFile(dataFile, store);
@@ -206,7 +241,7 @@ export function createBuiltinHakimiHeart({
     if (s.enabled === false) return false;
     attachProjection(s, id, nowMs);
     observe(s, String(text), nowMs, db.config);
-    save();
+    scheduleSave();
     return true;
   }
 
@@ -304,7 +339,7 @@ export function createBuiltinHakimiHeart({
     const id = hashKey(sessionKey);
     if (!db.sessions[id]) {
       db.sessions[id] = fresh(nowMs);
-      save();
+      scheduleSave();
     }
     const s = db.sessions[id];
     if (s.enabled === false) return { active: false };
@@ -339,7 +374,7 @@ export function createBuiltinHakimiHeart({
         }
       }
       if (heartSnapshot.quiet || heartSnapshot.sleeping) {
-        save();
+        scheduleSave();
         return { active: true, extraPrompt: '' };
       }
     } else {
@@ -352,7 +387,7 @@ export function createBuiltinHakimiHeart({
       recentUserText,
       config: db.config,
     }, nowMs);
-    save();
+    scheduleSave();
     return { active: true, extraPrompt: res?.extraPrompt || '' };
   }
 
@@ -366,7 +401,7 @@ export function createBuiltinHakimiHeart({
     if (nowMs - p.at < 600_000 && Array.isArray(messages) && messages.some((x) => String(x || '').includes(p.k))) {
       s.last = p;
     }
-    save();
+    scheduleSave();
     return true;
   }
 
@@ -409,6 +444,7 @@ export function createBuiltinHakimiHeart({
 
   return {
     dataFile,
+    flush,
     isSessionEnabled,
     observeMessage,
     handleCommand,

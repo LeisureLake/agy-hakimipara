@@ -648,6 +648,8 @@ export function createGracefulShutdownController({
       }
     } catch {}
 
+    const heartFlush = globalThis.__hakimiBuiltinHeart?.flush?.();
+    if (heartFlush) pendingAsync.push(heartFlush);
     if (pendingAsync.length > 0 && timeoutMs > 0) {
       let timer = null;
       await Promise.race([

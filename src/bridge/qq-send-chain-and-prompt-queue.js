@@ -39,8 +39,6 @@ import {
   parseQqFaceSegments,
 } from '../qq-faces.js';
 import { escapeCqText, sleep, withTimeout } from './bootstrap-fs-and-lock.js';
-import { createModelFallbackGuard } from '../model-fallback-guard.js';
-globalThis.__hakimiModelFallbackGuard ||= createModelFallbackGuard();
 
 // 仅使用桥接层判定的唤醒原因；关键词或消息正文不能自行抬高队列优先级。
 export function wakeSlotPriority(key, reason, isOwner) {
@@ -1208,10 +1206,11 @@ export function createSendChainAndPromptQueue(deps) {
       }
       dietMeta.guidedWake = guidedWake;
       const activeBackendMode = String(cfg.agy?.backendMode || '').toLowerCase();
-      const quick = activeBackendMode === 'gemini-api' ? (fast?.geminiQuickModel || fast?.openaiQuickModel) : fast?.openaiQuickModel;
+      const quick = activeBackendMode === 'gemini-api' ? fast?.geminiQuickModel : fast?.openaiQuickModel;
       if (guidedWake && typeof quick === 'string' && quick.trim() && !opts.silent && !episode?.explicit
         && !preCachedImages.length && ['simple_question', 'greeting'].includes(privateBudget?.tier)) {
         dietMeta.quickModel = quick.trim();
+        dietMeta.quickProvider = activeBackendMode === 'gemini-api' ? 'gemini-api' : 'openai-compat';
       }
       promptText += snapBlock;
       if (wakeTiming) wakeTiming.promptReadyAt = Date.now();
@@ -1358,8 +1357,6 @@ export function createSendChainAndPromptQueue(deps) {
       });
     }
     let accepted;
-    const activeModelHint = String(dietMeta.quickModel || cfg.model || cfg.chatModel || 'default').trim() || 'default';
-    const promptStartAt = performance.now();
     try {
       accepted = await api.sessions.prompt({
         sessionId,
@@ -1376,20 +1373,10 @@ export function createSendChainAndPromptQueue(deps) {
         } : {}),
         ...(dietMeta.guidedWake ? { guidedWake: true } : {}),
         ...(recallSignal ? { recallSignal } : {}),
-        ...(dietMeta.quickModel ? { quickModel: dietMeta.quickModel } : {}),
+        ...(dietMeta.quickModel ? { quickModel: dietMeta.quickModel, quickProvider: dietMeta.quickProvider } : {}),
         ...(livePromptPreview ? { promptPreview: livePromptPreview } : {}),
       });
-      globalThis.__hakimiModelFallbackGuard?.recordResult?.(activeModelHint, {
-        elapsedMs: performance.now() - promptStartAt,
-        failed: accepted?.result?.ok === false,
-        timedOut: /time(?:d\s*)?out/i.test(String(accepted?.result?.error?.code || accepted?.result?.error?.message || '')),
-      });
     } catch (error) {
-      globalThis.__hakimiModelFallbackGuard?.recordResult?.(activeModelHint, {
-        elapsedMs: performance.now() - promptStartAt,
-        failed: true,
-        timedOut: /time(?:d\s*)?out/i.test(String(error?.code || error?.message || '')),
-      });
       if (opts.farewell) social.exitingSessions.delete(sessionId);
       if (providerActive && !opts.isProviderContinuation) ownerContext?.clearActiveTurn?.(key);
       throw error;

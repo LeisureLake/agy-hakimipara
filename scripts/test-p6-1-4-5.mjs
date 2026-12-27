@@ -239,3 +239,18 @@ test('P6-4: 拆分后的 market-cards.js 与 memory-formatters.js 核心函数�
   assert.equal(merged[0].msgCount, 8);
   assert.equal(merged[0].dmSummary, '私聊摘要');
 });
+test('invalidate during recall cannot repopulate or detach a newer request', async () => {
+  const c = createRecallCoalescer();
+  const key = c.buildKey('group:1', { q: 'test' });
+  const old = Promise.withResolvers();
+  const fresh = Promise.withResolvers();
+  const first = c.run(key, () => old.promise);
+  c.invalidateScope('group:1');
+  const second = c.run(key, () => fresh.promise);
+  old.resolve(['stale']);
+  await first;
+  const third = c.run(key, () => assert.fail('new flight was detached'));
+  fresh.resolve(['new']);
+  assert.deepEqual(await second, ['new']);
+  assert.deepEqual(await third, ['new']);
+});

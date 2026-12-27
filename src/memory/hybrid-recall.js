@@ -7,6 +7,10 @@ export function createHybridRecall({
   db, dbPath, recall, vectorRecall, isPrivateMemoryScope, buildOwnerInteropPlan, getFactBm25DocKey, metrics,
   isClosed,
 }) {
+  // Cover both writes on this connection and commits made by other connections.
+  const revision = db.prepare('SELECT total_changes() AS localWrites, data_version AS externalVersion FROM pragma_data_version');
+  const embedders = new WeakMap();
+  let nextEmbedder = 0;
   const recallCoalescer = createRecallCoalescer({ ttlMs: 4000, maxEntries: 128 });
   const readMatchedFacts = db.prepareCached(`
     SELECT f.* FROM json_each(?) ids JOIN memory_facts f ON f.id = ids.value
@@ -82,11 +86,8 @@ export function createHybridRecall({
     const q = expandQueryWithRecentContext(query, recentContext);
     const hasEmbedFn = typeof embedFn === 'function' && skipRemoteEmbed !== true;
     const canCoalesce = Boolean(q && !rawFailsGate && (includeNoInject || passesMemoryQueryGate(q)));
-    const interopKey = ownerInterop && typeof ownerInterop === 'object'
-      ? `${String(ownerInterop.ownerQq || '')}:${String(ownerInterop.ownerWechatId || '')}`
-      : '';
-    // 传入 timing 时仅做在途并发合并，避免结果缓存遮盖底层 vectorHits/vectorReads 遥测。
-    const skipResultCache = Boolean(timing);
+    if (hasEmbedFn && !embedders.has(embedFn)) embedders.set(embedFn, ++nextEmbedder);
+    // Only share identical in-flight work. A later lookup must recheck current visibility.
     const coalesceKey = canCoalesce
       ? recallCoalescer.buildKey(scope, {
           q,
@@ -94,7 +95,10 @@ export function createHybridRecall({
           includeDm: Boolean(includeDm),
           includeNoInject: Boolean(includeNoInject),
           ownerUid: String(ownerUid || '').trim(),
-          interopKey,
+          revision: revision.get(),
+          interopKey: ownerInterop ? [ownerInterop.ownerQq ?? ownerInterop.ownerQQ, ownerInterop.ownerWechatId] : null,
+          embedder: hasEmbedFn ? embedders.get(embedFn) : 0,
+          embedTimeoutMs, historyBudgetMs,
           skipRemoteEmbed: !hasEmbedFn,
           vectorWeight: Math.min(0.85, Math.max(0.05, Number(vectorWeight) || 0.35)),
         })
@@ -105,7 +109,7 @@ export function createHybridRecall({
       return recallCoalescer.run(
         coalesceKey,
         () => recall({ scope, query: q, limit: lim, includeDm, includeNoInject, ownerUid, ownerInterop }),
-        { timing, scope, skipCache: skipResultCache },
+        { timing, scope, skipCache: true },
       );
     }
 
@@ -286,7 +290,7 @@ export function createHybridRecall({
         getDecay: factDecay,
       },
     );
-    }, { timing, scope, skipCache: skipResultCache });
+    }, { timing, scope, skipCache: true });
   }
 
   function stopHistoryScan() {
