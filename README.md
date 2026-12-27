@@ -4,12 +4,13 @@
 > 所有 `test-*` 仅测试用占位包均已剔除；每个扩展包均通过 `scripts/market-check.mjs` 静态安全与能力审计。
 
 - 索引地址：`https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/index.json`
-- 收录插件数：**29**
+- 收录插件数：**30**
 
 | 插件 ID | 名称 | 版本 | 归属模块 / 胶囊 | 权限声明 | 包体积 |
 |---|---|---|---|---|---|
 | `anti-prompt-injector` | 提示词注入防护盾 · PTD 4.1 | `1.0.0` | `ops` (防注入护盾) | `filesystem` | `29930 B` |
 | `bili-qq-parser` | QQ 群 B 站视频直链自动解析 | `1.0.0` | `channels` (B站直链解析) | `network, filesystem, process, onebot` | `14099 B` |
+| `buckshot-dealer` | 自定义恶魔轮盘（PVE 角色对决） | `2.0.0` | `daily` (自定义轮盘) | `network, filesystem, process, onebot, plugin-config` | `2614204 B` |
 | `cat-farm` | 猫猫农场（测试中） | `1.3.1` | `daily` (猫猫农场（测试中）) | `filesystem, network, onebot` | `1796779 B` |
 | `daily-luck` | 今日人品 | `1.4.1` | `daily` (今日人品) | `filesystem` | `216544 B` |
 | `fluidsynth-composer` | FluidSynth · AI 编曲工坊 | `1.3.0` | `daily` (AI 编曲工坊) | `process, filesystem, network, onebot` | `41346 B` |
