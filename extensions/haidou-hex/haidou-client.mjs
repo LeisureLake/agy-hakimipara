@@ -121,13 +121,16 @@ function cleanAugSymbol(s) {
   return String(s || '').replace(/[\s！!，,。.\-—:：？?、()（）]/g, '').toLowerCase();
 }
 
-export function getSnapshotAugmentWinRate(snapshotId, augId) {
+export function getSnapshotAugmentEntry(snapshotId, augId) {
   const sid = String(snapshotId || '').trim();
   const aid = String(augId || '').trim();
   if (!sid || !aid) return null;
   const snapMap = AUG_WINRATE_BY_SNAPSHOT.get(sid);
-  if (!snapMap) return null;
-  const rec = snapMap.get(aid);
+  return snapMap ? (snapMap.get(aid) || null) : null;
+}
+
+export function getSnapshotAugmentWinRate(snapshotId, augId) {
+  const rec = getSnapshotAugmentEntry(snapshotId, augId);
   return parseValidWinRate(rec?.winRate);
 }
 
@@ -155,9 +158,8 @@ export function registerAugmentEntry(entry, { snapshotId = '' } = {}) {
 
   const existing = AUG_BY_ID.get(id);
   if (existing) {
-    existing.name = nextName || existing.name;
-    const lowerNm = existing.name.toLowerCase();
-    const cleanNm = cleanAugSymbol(existing.name);
+    const lowerNm = nextName.toLowerCase();
+    const cleanNm = cleanAugSymbol(nextName);
     for (const alias of [lowerNm, cleanNm.length >= 2 ? cleanNm : '']) {
       if (!alias) continue;
       if (!existing.strict.includes(alias)) existing.strict.push(alias);
@@ -165,9 +167,12 @@ export function registerAugmentEntry(entry, { snapshotId = '' } = {}) {
         STRICT_AUG_MAP.set(alias, existing);
       }
     }
-    if (entry.rarity) existing.rarity = String(entry.rarity);
-    if (entry.column) existing.column = String(entry.column);
-    if (!sid && parsedWinRate !== null) existing.winRate = parsedWinRate;
+    if (!sid) {
+      existing.name = nextName || existing.name;
+      if (entry.rarity) existing.rarity = String(entry.rarity);
+      if (entry.column) existing.column = String(entry.column);
+      if (parsedWinRate !== null) existing.winRate = parsedWinRate;
+    }
     return;
   }
   const rec = {
@@ -220,6 +225,13 @@ function isCacheEntryFresh(entry, partialTtlMs = PARTIAL_CACHE_TTL_MS) {
   if (!entry.partial) return true;
   const cachedAt = Number(entry.cachedAt || 0);
   return cachedAt > 0 && (Date.now() - cachedAt) < partialTtlMs;
+}
+
+function hasCompleteCachedEntry(memCache, memKey, diskFile, isValidComplete) {
+  const mem = memCache.get(memKey);
+  if (mem && !mem.partial && isValidComplete(mem)) return true;
+  const disk = readJsonSafe(diskFile);
+  return Boolean(disk && !disk.partial && isValidComplete(disk));
 }
 
 function ensureCacheDir() {
@@ -604,6 +616,10 @@ async function fetchAndStoreSnapshotMeta(gen, diskFile, seq) {
   if (gen === cacheGeneration && seq === snapshotRequestSeq) {
     memorySnapshot = meta;
     writeJsonSafe(diskFile, meta);
+    return meta;
+  }
+  if (gen === cacheGeneration && memorySnapshot) {
+    return memorySnapshot;
   }
   return meta;
 }
@@ -722,7 +738,18 @@ function pickTopAugments(list, limit = 3) {
     name: String(x.name || ''),
     winRate: Number(x.winRate),
     games: Number(x.games || 0),
+    lowSample: Boolean(x?.lowSample),
   }));
+}
+
+function hasMissingSampleFlag(list) {
+  return Array.isArray(list) && list.some((x) => x && typeof x === 'object' && x.lowSample === undefined);
+}
+
+function pickFirstHighSample(list) {
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const hit = list.find((x) => x && !x.lowSample && parseValidWinRate(x.winRate) !== null);
+  return hit ? { name: String(hit.name || ''), winRate: parseValidWinRate(hit.winRate) } : null;
 }
 
 function pickTopPairs(entries, limit = 2) {
@@ -955,9 +982,9 @@ export async function fetchHeroRecommendData(heroInput, { forceRefresh = false }
   const hero = typeof heroInput === 'object' ? heroInput : resolveChampion(heroInput, { strict: false });
   if (!hero) throw new Error('未识别的英雄名称');
 
+  const gen = cacheGeneration;
   const meta = await getSnapshotMeta({ forceRefresh });
   const safeHeroId = assertSafeSegment(hero.id, 'heroId');
-  const gen = cacheGeneration;
   const memKey = `${meta.snapshotId}:${safeHeroId}`;
   if (!forceRefresh && memoryHeroCache.has(memKey)) {
     const memHit = memoryHeroCache.get(memKey);
@@ -1058,10 +1085,22 @@ export async function fetchHeroRecommendData(heroInput, { forceRefresh = false }
     };
 
     if (gen === cacheGeneration) {
-      const toStore = partialFailure ? { ...result, partial: true, cachedAt: Date.now() } : result;
-      memoryHeroCache.set(memKey, toStore);
-      writeJsonSafe(heroCacheFile, toStore);
-      return toStore;
+      if (partialFailure) {
+        const keepExisting = hasCompleteCachedEntry(
+          memoryHeroCache,
+          memKey,
+          heroCacheFile,
+          (d) => d.heroId === hero.id && d.snapshotId === meta.snapshotId && parseValidWinRate(d.baselineWinRate) !== null,
+        );
+        if (keepExisting) return result;
+        const toStore = { ...result, partial: true, cachedAt: Date.now() };
+        memoryHeroCache.set(memKey, toStore);
+        writeJsonSafe(heroCacheFile, toStore);
+        return toStore;
+      }
+      memoryHeroCache.set(memKey, result);
+      writeJsonSafe(heroCacheFile, result);
+      return result;
     }
     return result;
   })();
@@ -1159,9 +1198,9 @@ export async function fetchAugmentTopHeroesData(augInput, { forceRefresh = false
   const aug = typeof augInput === 'object' ? augInput : resolveAugment(augInput, { strict: false });
   if (!aug) throw new Error('未识别的海克斯名称');
 
+  const gen = cacheGeneration;
   const meta = await getSnapshotMeta({ forceRefresh });
   const safeAugId = assertSafeSegment(aug.id, 'augId');
-  const gen = cacheGeneration;
   const memKey = `${meta.snapshotId}:${safeAugId}`;
   if (!forceRefresh && memoryAugCache.has(memKey)) {
     const memHit = memoryAugCache.get(memKey);
@@ -1193,7 +1232,8 @@ export async function fetchAugmentTopHeroesData(augInput, { forceRefresh = false
     const boardOk = Boolean(boardRes?.loaded);
 
     const latestAug = AUG_BY_ID.get(String(aug.id)) || aug;
-    const snapWinRate = boardOk ? getSnapshotAugmentWinRate(meta.snapshotId, aug.id) : null;
+    const snapEntry = boardOk ? getSnapshotAugmentEntry(meta.snapshotId, aug.id) : null;
+    const snapWinRate = snapEntry ? parseValidWinRate(snapEntry.winRate) : null;
     const entries = Array.isArray(runeHeroes?.entries) ? runeHeroes.entries : [];
     const sortFn = (a, b) => (b.winRate - a.winRate) || ((b.games || 0) - (a.games || 0));
     const valid = entries.filter((x) => !x?.lowSample && parseValidWinRate(x?.winRate) !== null).sort(sortFn);
@@ -1208,9 +1248,9 @@ export async function fetchAugmentTopHeroesData(augInput, { forceRefresh = false
 
     const result = {
       augId: latestAug.id,
-      augName: latestAug.name,
-      column: latestAug.column || '',
-      rarity: latestAug.rarity || '',
+      augName: snapEntry?.name || latestAug.name,
+      column: snapEntry?.column || latestAug.column || '',
+      rarity: snapEntry?.rarity || latestAug.rarity || '',
       overallWinRate: snapWinRate,
       patch: meta.patch,
       snapshotId: meta.snapshotId,
@@ -1218,10 +1258,22 @@ export async function fetchAugmentTopHeroesData(augInput, { forceRefresh = false
     };
 
     if (gen === cacheGeneration) {
-      const toStore = !boardOk ? { ...result, partial: true, cachedAt: Date.now() } : result;
-      memoryAugCache.set(memKey, toStore);
-      writeJsonSafe(diskFile, toStore);
-      return toStore;
+      if (!boardOk) {
+        const keepExisting = hasCompleteCachedEntry(
+          memoryAugCache,
+          memKey,
+          diskFile,
+          (d) => d.augId === aug.id && d.snapshotId === meta.snapshotId,
+        );
+        if (keepExisting) return result;
+        const toStore = { ...result, partial: true, cachedAt: Date.now() };
+        memoryAugCache.set(memKey, toStore);
+        writeJsonSafe(diskFile, toStore);
+        return toStore;
+      }
+      memoryAugCache.set(memKey, result);
+      writeJsonSafe(diskFile, result);
+      return result;
     }
     return result;
   })();
@@ -1271,10 +1323,10 @@ export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh =
   const aug = typeof augInput === 'object' ? augInput : resolveAugment(augInput, { strict: false });
   if (!aug) throw new Error('未识别的海克斯名称');
 
+  const gen = cacheGeneration;
   const meta = await getSnapshotMeta({ forceRefresh });
   const safeHeroId = assertSafeSegment(hero.id, 'heroId');
   const safeAugId = assertSafeSegment(aug.id, 'augId');
-  const gen = cacheGeneration;
   const memKey = `${meta.snapshotId}:${safeHeroId}:${safeAugId}`;
   if (!forceRefresh && memoryHeroAugCache.has(memKey)) {
     const memHit = memoryHeroAugCache.get(memKey);
@@ -1364,6 +1416,15 @@ export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh =
       const hasValidGroups = heroAll?.detail?.groups && typeof heroAll.detail.groups === 'object';
       if (gen === cacheGeneration) {
         const isCompleteNotFound = hasValidGroups && baselineWinRate !== null;
+        if (!isCompleteNotFound) {
+          const keepExisting = hasCompleteCachedEntry(
+            memoryHeroAugCache,
+            memKey,
+            diskFile,
+            (d) => d.heroId === hero.id && d.augId === aug.id && d.snapshotId === meta.snapshotId && (!d.found || (parseValidWinRate(d.winRate) !== null && parseValidWinRate(d.baselineWinRate) !== null)),
+          );
+          if (keepExisting) return notFoundRes;
+        }
         const toStore = isCompleteNotFound ? notFoundRes : { ...notFoundRes, partial: true, cachedAt: Date.now() };
         memoryHeroAugCache.set(memKey, toStore);
         writeJsonSafe(diskFile, toStore);
@@ -1406,10 +1467,22 @@ export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh =
     };
 
     if (gen === cacheGeneration) {
-      const toStore = partialFailure ? { ...result, partial: true, cachedAt: Date.now() } : result;
-      memoryHeroAugCache.set(memKey, toStore);
-      writeJsonSafe(diskFile, toStore);
-      return toStore;
+      if (partialFailure) {
+        const keepExisting = hasCompleteCachedEntry(
+          memoryHeroAugCache,
+          memKey,
+          diskFile,
+          (d) => d.heroId === hero.id && d.augId === aug.id && d.snapshotId === meta.snapshotId && (!d.found || (parseValidWinRate(d.winRate) !== null && parseValidWinRate(d.baselineWinRate) !== null)),
+        );
+        if (keepExisting) return result;
+        const toStore = { ...result, partial: true, cachedAt: Date.now() };
+        memoryHeroAugCache.set(memKey, toStore);
+        writeJsonSafe(diskFile, toStore);
+        return toStore;
+      }
+      memoryHeroAugCache.set(memKey, result);
+      writeJsonSafe(diskFile, result);
+      return result;
     }
     return result;
   })();
@@ -1512,16 +1585,19 @@ export async function fetchHeroOverviewOnly(heroInput, { forceRefresh = false } 
   const hero = typeof heroInput === 'object' ? heroInput : resolveChampion(heroInput, { strict: false });
   if (!hero) throw new Error('未识别的英雄名称');
 
+  const gen = cacheGeneration;
   const meta = await getSnapshotMeta({ forceRefresh });
   const safeHeroId = assertSafeSegment(hero.id, 'heroId');
-  const gen = cacheGeneration;
   const memKey = `${meta.snapshotId}:${safeHeroId}`;
 
   // 优先复用完整英雄缓存
   if (!forceRefresh && memoryHeroCache.has(memKey)) {
     const full = memoryHeroCache.get(memKey);
     const fullWr = parseValidWinRate(full?.baselineWinRate);
-    if (full && isCacheEntryFresh(full) && fullWr !== null) {
+    const unknownSample = hasMissingSampleFlag(full?.prismatic)
+      || hasMissingSampleFlag(full?.gold)
+      || hasMissingSampleFlag(full?.silver);
+    if (full && !unknownSample && isCacheEntryFresh(full) && fullWr !== null) {
       return {
         data: {
           heroId: full.heroId,
@@ -1529,9 +1605,9 @@ export async function fetchHeroOverviewOnly(heroInput, { forceRefresh = false } 
           patch: full.patch,
           snapshotId: full.snapshotId,
           winRate: fullWr,
-          topPrismatic: full.prismatic?.[0] || null,
-          topGold: full.gold?.[0] || null,
-          topSilver: full.silver?.[0] || null,
+          topPrismatic: pickFirstHighSample(full.prismatic),
+          topGold: pickFirstHighSample(full.gold),
+          topSilver: pickFirstHighSample(full.silver),
         },
         cached: true,
       };
@@ -1553,7 +1629,10 @@ export async function fetchHeroOverviewOnly(heroInput, { forceRefresh = false } 
     const fullDiskFile = resolveCacheFilePath(`hero-${meta.snapshotId}-${safeHeroId}.json`);
     const fullDisk = readJsonSafe(fullDiskFile);
     const fullDiskWr = parseValidWinRate(fullDisk?.baselineWinRate);
-    if (fullDisk && fullDisk.heroId === hero.id && fullDisk.snapshotId === meta.snapshotId && isCacheEntryFresh(fullDisk) && fullDiskWr !== null) {
+    const diskUnknownSample = hasMissingSampleFlag(fullDisk?.prismatic)
+      || hasMissingSampleFlag(fullDisk?.gold)
+      || hasMissingSampleFlag(fullDisk?.silver);
+    if (fullDisk && !diskUnknownSample && fullDisk.heroId === hero.id && fullDisk.snapshotId === meta.snapshotId && isCacheEntryFresh(fullDisk) && fullDiskWr !== null) {
       if (gen === cacheGeneration) memoryHeroCache.set(memKey, fullDisk);
       return {
         data: {
@@ -1562,9 +1641,9 @@ export async function fetchHeroOverviewOnly(heroInput, { forceRefresh = false } 
           patch: fullDisk.patch,
           snapshotId: fullDisk.snapshotId,
           winRate: fullDiskWr,
-          topPrismatic: fullDisk.prismatic?.[0] || null,
-          topGold: fullDisk.gold?.[0] || null,
-          topSilver: fullDisk.silver?.[0] || null,
+          topPrismatic: pickFirstHighSample(fullDisk.prismatic),
+          topGold: pickFirstHighSample(fullDisk.gold),
+          topSilver: pickFirstHighSample(fullDisk.silver),
         },
         cached: true,
       };
@@ -1682,12 +1761,13 @@ export async function queryMultiAugmentsWithBudget(augments, { budgetMs = 950, f
     const boardLoaded = Boolean(boardRes?.loaded);
     const items = augments.map((a) => {
       const latest = AUG_BY_ID.get(String(a.id)) || a;
+      const snapEntry = boardLoaded ? getSnapshotAugmentEntry(meta.snapshotId, latest.id) : null;
       return {
         id: latest.id,
-        name: latest.name,
-        column: latest.column || '',
-        rarity: latest.rarity || '',
-        winRate: boardLoaded ? getSnapshotAugmentWinRate(meta.snapshotId, latest.id) : null,
+        name: snapEntry?.name || latest.name,
+        column: snapEntry?.column || latest.column || '',
+        rarity: snapEntry?.rarity || latest.rarity || '',
+        winRate: snapEntry ? parseValidWinRate(snapEntry.winRate) : null,
       };
     });
     return {
@@ -1749,7 +1829,7 @@ export function scheduleBackgroundWarmup({
 
       const batchSize = 3;
       for (let i = 0; i < CHAMPIONS.length; i += batchSize) {
-        if (shouldAbort()) {
+        if (shouldAbort() || (memorySnapshot && memorySnapshot.snapshotId !== meta.snapshotId)) {
           if (gen === cacheGeneration) warmupStarted = false;
           return;
         }
@@ -1758,13 +1838,18 @@ export function scheduleBackgroundWarmup({
           batch.map((h) => fetchHeroRecommendData(h).catch(() => null)),
         );
         for (const r of batchRes) {
-          if (!r || r.data?.partial || parseValidWinRate(r.data?.baselineWinRate) === null) {
+          if (!r || r.data?.snapshotId !== meta.snapshotId || r.data?.partial || parseValidWinRate(r.data?.baselineWinRate) === null) {
             allSucceeded = false;
           }
         }
         if (batchSleepMs > 0) {
           await new Promise((r) => setTimeout(r, batchSleepMs));
         }
+      }
+
+      const activeMeta = await getSnapshotMeta().catch(() => null);
+      if (!activeMeta || activeMeta.snapshotId !== meta.snapshotId) {
+        allSucceeded = false;
       }
 
       if (allSucceeded && !shouldAbort()) {
