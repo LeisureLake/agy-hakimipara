@@ -307,3 +307,74 @@ test('Workstream D: OneBot get_group_info 包解包、微信无前缀群号名�
   assert.match(modelsJs, /if \(!isOrch && id\.includes\('helium'\)\) return 15;/);
   assert.match(modelsJs, /grpGrid\.style\.setProperty\('--ms-grid-cols',\s*String\(maxGroupCols\)\)/);
 });
+
+test('Issue #323: /api/socialV2/send-generated-image 发图成功后顺带发送可选 caption 配文且配文失败不回滚发图成功', async () => {
+  const { createSocialV2MediaRoutes } = await import('../src/routes/social-v2-media.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-imgcap-'));
+  const imgFile = path.join(tmpDir, 'out.png');
+  fs.writeFileSync(imgFile, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  try {
+    const sentTexts = [];
+    const sentImages = [];
+    let shouldFailCaption = false;
+    const handler = createSocialV2MediaRoutes({
+      ROOT: tmpDir,
+      currentMode: 'reserved2',
+      cfg: { socialV2: { enabled: true, tools: { sendGeneratedImage: true } } },
+      canonicalV2Key: (k) => k,
+      modeAllowed: () => true,
+      v2SessionAllowed: () => true,
+      v2ToolEnabled: () => true,
+      agentTokenOk: () => true,
+      getSocialV2State: () => ({ unread: [], activeImageTask: null }),
+      shouldBlockSilentReply: () => false,
+      isOwnerChatSessionKey: () => true,
+      isOwnerUser: () => true,
+      botPermissions: { evaluate: () => ({ allowed: true }), releaseImageQuota: () => {} },
+      refImageStore: { imagegenGuard: { checkAndReserve: () => ({ allowed: true }), rollback: () => {}, isAllowed: () => true, evaluate: () => ({ allowed: true }) } },
+      sendGeneratedImageV2: async (key, filePath) => {
+        sentImages.push({ key, filePath });
+        return { messageId: 'img-1' };
+      },
+      sendMessagesV2: async (key, messages) => {
+        if (shouldFailCaption) throw new Error('caption send error');
+        sentTexts.push({ key, messages });
+        return messages;
+      },
+      recordSentMessagesV2: () => {},
+      log: () => {},
+      appendActivity: () => {},
+    });
+
+    const invoke = async (body) => {
+      let out = null;
+      const handled = await handler(
+        { method: 'POST', headers: { 'x-agent-token': 'test-tok' } },
+        {},
+        new URL('http://127.0.0.1/api/socialV2/send-generated-image'),
+        {
+          readBody: async () => body,
+          sendJson: (payload, status = 200) => { out = { payload, status }; },
+        },
+      );
+      return { handled, out };
+    };
+
+    const r1 = await invoke({ key: 'qq:private:10001', imagePath: imgFile, caption: '画好啦，看看喜不喜欢～' });
+    assert.equal(r1.handled, true);
+    assert.equal(r1.out.status, 200);
+    assert.equal(r1.out.payload.ok, true);
+    assert.equal(r1.out.payload.captionSent, true);
+    assert.equal(sentImages.length, 1);
+    assert.deepEqual(sentTexts, [{ key: 'qq:private:10001', messages: ['画好啦，看看喜不喜欢～'] }]);
+
+    shouldFailCaption = true;
+    const r2 = await invoke({ key: 'qq:private:10001', imagePath: imgFile, caption: '失败不回滚' });
+    assert.equal(r2.out.status, 200);
+    assert.equal(r2.out.payload.ok, true);
+    assert.equal(r2.out.payload.captionSent, undefined);
+    assert.equal(sentImages.length, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  }
+});

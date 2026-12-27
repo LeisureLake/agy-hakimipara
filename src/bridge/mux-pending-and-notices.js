@@ -532,9 +532,12 @@ export function createMuxPendingAndNoticeHelpers({
         return;
       }
       if (sendToolSucceeded) {
-        log(`工具已发送消息，跳过自动转发 (${key})`);
-        resetExitingFarewell(`社交模式：${key} 工具发送后退场完成，回到观望`);
-        return;
+        const hasExplicitCatReply = /<cat-reply\b[^>]*>[\s\S]*?<\/cat-reply>/i.test(String(ended.text || ''));
+        if (!hasExplicitCatReply) {
+          log(`工具已发送消息，跳过自动转发 (${key})`);
+          resetExitingFarewell(`社交模式：${key} 工具发送后退场完成，回到观望`);
+          return;
+        }
       }
       if (fastEnvelopeHandled || fastEnvelopeMatched) {
         return;

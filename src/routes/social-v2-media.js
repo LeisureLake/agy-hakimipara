@@ -13,7 +13,7 @@ import { generateImageViaComfyUi, generateImageViaOpenAiCompat } from '../ref-im
 import { getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media-pipeline.js';
 import { truncateText } from '../md-to-plain.js';
 import { SENSITIVE_RE } from '../sensitive.js';
-import { normalizeGeneratedTaskSessionKey, verifyGeneratedImageResend } from '../generated-preview.js';
+import { normalizeGeneratedTaskSessionKey, sendImageCaptionIfAny, verifyGeneratedImageResend } from '../generated-preview.js';
 import { evaluateReplyGuard, extractAndStripHakimiScoreBlocks, resolveTurnComposerOwnerContext, sniffWakePromptIntents } from '../v2-hybrid-speedup.js';
 import { refreshClientLsOnebotMcp } from '../client-ls-runner.js';
 import { evaluateStickerTurnGate, filterStickerEntries, formatStickerList, stickerForScope } from '../sticker-lib.js';
@@ -219,7 +219,8 @@ export function createSocialV2MediaRoutes(ctx) {
         });
         ctx.log(`[generated-image] 已发送生成图片 ${key}: ${path.basename(imagePath)}`);
         ctx.appendActivity(`${key} [reserved2] 发送 AI 生成图片`);
-        sendJson({ ok: true, key, messageId: result.messageId });
+        const captionSent = await sendImageCaptionIfAny(ctx, { canonicalKey, key, kind, id, rawCaption: body.caption });
+        sendJson({ ok: true, key, messageId: result.messageId, ...(captionSent ? { captionSent: true } : {}) });
       } catch (error) {
         if (igGuardRes.reservation && shouldRollbackImageQuota(error, { qqSendStarted })) {
           ctx.refImageStore?.imagegenGuard?.rollback?.(igGuardRes.reservation);
@@ -553,6 +554,7 @@ export function createSocialV2MediaRoutes(ctx) {
         const engineLabel = useComfyUiStudio ? '本地 ComfyUI' : (useOpenAiStudio ? 'OpenAI 兼容接口' : 'Codex');
         ctx.log(`[codex-imagegen] 已通过 ${engineLabel} 生成并发送图片 ${key} (${Math.round(genRes.elapsedMs / 1000)}s, ${Math.round(genRes.bytes / 1024)}KB${appliedRefImages.length ? `, 自动命中参考图=${appliedRefImages.map((x) => x.name).join('/')}` : ''})`);
         ctx.appendActivity(`${key} [reserved2] 发送 ${engineLabel} 生成图片`);
+        const captionSent = await sendImageCaptionIfAny(ctx, { canonicalKey, key, kind, id, rawCaption: body.caption });
         sendJson({
           ok: true,
           key,
@@ -560,6 +562,7 @@ export function createSocialV2MediaRoutes(ctx) {
           elapsedMs: genRes.elapsedMs,
           referenceCount: refBuffers.length,
           matchedRefImages: appliedRefImages,
+          ...(captionSent ? { captionSent: true } : {}),
         });
       } catch (error) {
         if (igGuardRes.reservation && (!qqSendStarted || shouldRollbackImageQuota(error, { qqSendStarted }))) {

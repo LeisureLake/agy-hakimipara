@@ -583,6 +583,11 @@ test('Speedup 5a & 架构瘦身水位: Python 托管桥采用 0.35s/2.0s 自适�
 });
 
 test('托管 Whale 轮询器只向支持成员定位且获准执行的接口发群拍一拍', (t) => {
+  const pyCheck = spawnSync('python3', ['-c', 'import sys; print(sys.version_info[0])'], { encoding: 'utf8' });
+  if (pyCheck.status !== 0) {
+    t.skip('当前环境无 python3，跳过引导脚本实跑验证');
+    return;
+  }
   // 实跑生成的 Python 轮询器，用单批模拟响应替代网络和真实客户端。
   const program = `__name__ = "test_bridge"
 ${buildHakimiBridgeBootstrapPy()}

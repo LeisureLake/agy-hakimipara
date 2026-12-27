@@ -406,6 +406,26 @@ export function verifyGeneratedImageResend({
   return { allowed: true, status: 200, code: 'ok', error: '' };
 }
 
+/** 发图成功后顺带发送可选配文；失败仅记日志，绝不回滚已成功的发图状态（Issue #323）。 */
+export async function sendImageCaptionIfAny(ctx, { canonicalKey, key, kind, id, rawCaption, maxChars = 500 }) {
+  const cleanCaption = typeof rawCaption === 'string' ? rawCaption.trim() : '';
+  if (!cleanCaption || ctx.shouldBlockSilentReply?.(canonicalKey)) return false;
+  const permOk = kind !== 'group' || !ctx.botPermissions
+    ? true
+    : Boolean(ctx.botPermissions.evaluate({ action: 'sendText', actorRole: 'autonomous', groupId: String(id), sessionKey: canonicalKey, commit: true })?.allowed);
+  if (!permOk || typeof ctx.sendMessagesV2 !== 'function') return false;
+  try {
+    const safeMax = Math.max(80, Number(maxChars) || 500);
+    const body = cleanCaption.length > safeMax ? cleanCaption.slice(0, safeMax) : cleanCaption;
+    const sent = await ctx.sendMessagesV2(canonicalKey, [body], [400]);
+    ctx.recordSentMessagesV2?.(canonicalKey, sent);
+    return Array.isArray(sent) && sent.length > 0;
+  } catch (capErr) {
+    ctx.log?.(`[image-caption] 配文发送失败 ${key}: ${capErr?.message ?? capErr}`);
+    return false;
+  }
+}
+
 export function clearGeneratedImageTasksForTest() {
   receipts.clear();
   authorizedTasks.clear();

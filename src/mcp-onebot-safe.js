@@ -1887,19 +1887,23 @@ if (cfg.socialV2?.tools?.sendSelfImage !== false) {
 if (cfg.socialV2?.tools?.sendGeneratedImage !== false) {
   server.tool(
     'qq_send_generated_image',
-    '把刚用谷歌内置生图工具（invoke_subagent TypeName="image-generator"）画好的本地图片发到当前 QQ 会话。只能发送本次生成的图片路径；同一轮别连续画多张刷屏。',
+    '把刚用谷歌内置生图工具（invoke_subagent TypeName="image-generator"）画好的本地图片发到当前 QQ 会话。只能发送本次生成的图片路径；同一轮别连续画多张刷屏。如需随图配文请传 caption 参数，或在发图后另调 qq_send_message。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       previewOnly: z.boolean().optional().describe('设为 true 仅回看本会话十分钟内生成的图片，不发消息；确认后再用原路径发送'),
       imagePath: z.string().describe('生图工具返回的本地图片绝对路径（位于 ~/.gemini/{antigravity,antigravity-cli}/brain/ 下）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+      caption: z.string().max(500).optional().describe('可选，发图成功后顺带发送的一句简短配文，避免只发图没说话'),
       replyToMessageId: z.union([z.string(), z.number()]).optional().describe('可选，引用/回复某条消息的 messageId'),
       atUserId: z.union([z.string(), z.number()]).optional().describe('可选，顺便 @ 某位群友的 QQ 号')
     },
-    async ({ key, imagePath, token, replyToMessageId, atUserId, previewOnly }) => {
+    async ({ key, imagePath, token, caption, replyToMessageId, atUserId, previewOnly }) => {
       try {
         // Older bridges must reject previews rather than interpreting them as sends.
         const body = previewOnly ? { key, previewPath: imagePath, previewOnly: true } : { key, imagePath };
+        if (!previewOnly && typeof caption === 'string' && caption.trim() !== '') {
+          body.caption = caption.trim();
+        }
         if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
           body.replyToMessageId = String(replyToMessageId).trim();
         }
