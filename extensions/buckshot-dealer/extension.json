@@ -1,0 +1,200 @@
+{
+  "id": "buckshot-dealer",
+  "name": "自定义恶魔轮盘（PVE 角色对决）",
+  "description": "与角色卡庄家单挑，支持群聊和管理员私聊、战况图、台词模板和回合提醒。与「恶魔轮盘 (group-duel)」同时启用时，部分菜单别名或触发词可能重叠，默认要求 / 前缀以减少误触。感谢「恶魔轮盘 (group-duel)」原作者提供创意灵感与插件基础框架，本插件在此基础上改编扩展为 PVE 角色卡庄家对决模式。",
+  "version": "2.0.0",
+  "author": "猎鹰的荆芥本人（已下放）",
+  "license": "MIT",
+  "entry": "index.mjs",
+  "api": 1,
+  "minPluginVersion": "3.1.5",
+  "module": "daily",
+  "capsuleId": "buckshot-dealer",
+  "capsuleLabel": "自定义轮盘",
+  "tags": [
+    "娱乐",
+    "游戏",
+    "单人",
+    "PVE"
+  ],
+  "menuGroup": "娱乐互动",
+  "menuAliases": [
+    "恶魔轮盘",
+    "开始游戏",
+    "开始轮盘",
+    "挑战庄家",
+    "自定义轮盘",
+    "自定义恶魔轮盘",
+    "PVE轮盘"
+  ],
+  "menuCommands": [
+    {
+      "cmd": "/恶魔轮盘 /开始游戏 /开始轮盘 /挑战庄家",
+      "usage": "/恶魔轮盘 /开始游戏 /开始轮盘 /挑战庄家",
+      "desc": "与角色卡庄家对决，私聊限机器人管理员",
+      "scope": "all"
+    },
+    {
+      "cmd": "/射击庄家 /射击自己",
+      "usage": "/射击庄家 /射击自己",
+      "desc": "空弹自射保留回合",
+      "scope": "all"
+    },
+    {
+      "cmd": "/放大镜 /啤酒 /手锯 /手铐 /香烟",
+      "usage": "/放大镜 /啤酒 /手锯 /手铐 /香烟",
+      "desc": "开枪前使用道具，连招最多八步",
+      "scope": "all"
+    },
+    {
+      "cmd": "/战局 /规则 /认输",
+      "usage": "/战局 /规则 /认输",
+      "desc": "查询战况、规则或认输",
+      "scope": "all"
+    },
+    {
+      "cmd": "/终止轮盘 /结束游戏",
+      "usage": "/终止轮盘 /结束游戏",
+      "desc": "机器人管理员、群主或群管理员可终止",
+      "scope": "all"
+    }
+  ],
+  "requires": [],
+  "capabilities": [
+    "network",
+    "filesystem",
+    "process",
+    "onebot",
+    "plugin-config"
+  ],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "dealerName": {
+        "type": "string",
+        "title": "庄家名称（留空默认显示“庄家”）",
+        "default": "",
+        "maxLength": 24,
+        "description": "留空使用庄家称呼，默认为“庄家”，不跟随角色卡名。"
+      },
+      "dealerTitle": {
+        "type": "string",
+        "title": "庄家称呼",
+        "default": "庄家",
+        "maxLength": 24
+      },
+      "playerName": {
+        "type": "string",
+        "title": "玩家默认称呼",
+        "default": "你",
+        "maxLength": 24
+      },
+      "playerPrefix": {
+        "type": "string",
+        "title": "玩家称呼前缀",
+        "default": "",
+        "maxLength": 24
+      },
+      "openingLine": {
+        "type": "string",
+        "title": "开局台词",
+        "default": "",
+        "maxLength": 100,
+        "description": "可用 {dealer}、{title}、{player}、{round}，留空不加台词"
+      },
+      "shotLine": {
+        "type": "string",
+        "title": "开枪台词",
+        "default": "",
+        "maxLength": 100,
+        "description": "可用 {dealer}、{title}、{player}、{round}，留空不加台词"
+      },
+      "itemLine": {
+        "type": "string",
+        "title": "道具台词",
+        "default": "",
+        "maxLength": 100,
+        "description": "可用 {dealer}、{title}、{player}、{round}，留空不加台词"
+      },
+      "winLine": {
+        "type": "string",
+        "title": "庄家胜利台词",
+        "default": "",
+        "maxLength": 100,
+        "description": "可用 {dealer}、{title}、{player}、{round}，留空不加台词"
+      },
+      "lossLine": {
+        "type": "string",
+        "title": "庄家落败台词",
+        "default": "",
+        "maxLength": 100,
+        "description": "可用 {dealer}、{title}、{player}、{round}，留空不加台词"
+      },
+      "images": {
+        "type": "boolean",
+        "title": "发送战况图",
+        "default": true
+      },
+      "imageCode": {
+        "type": "string",
+        "title": "起搏器庄家短码（留空默认 DEALER）",
+        "default": "",
+        "maxLength": 14,
+        "description": "留空默认 DEALER。仅保留 A–Z、0–9 和连字符。"
+      },
+      "voice": {
+        "type": "boolean",
+        "title": "关键局势角色卡语音调侃",
+        "description": "默认关闭。开启后跟随控制台角色卡与语音引擎，建议在群聊中 @ 机器人下令。",
+        "default": false
+      },
+      "turnTimeoutSec": {
+        "type": "integer",
+        "title": "行动超时秒数",
+        "default": 120,
+        "minimum": 30,
+        "maximum": 300
+      },
+      "reminderSec": {
+        "type": "integer",
+        "title": "提前提醒秒数（0 关闭）",
+        "default": 20,
+        "minimum": 0,
+        "maximum": 299
+      },
+      "suppression": {
+        "type": "string",
+        "title": "局内唤醒抑制范围",
+        "default": "session",
+        "maxLength": 24,
+        "enum": [
+          "session",
+          "off"
+        ],
+        "description": "仅当前会话或全部放行，不影响其他群和私聊"
+      },
+      "allowOwnerPrivate": {
+        "type": "boolean",
+        "title": "允许机器人管理员私聊挑战",
+        "default": true
+      },
+      "requireReplyToBot": {
+        "type": "boolean",
+        "title": "群聊要求 @ 机器人或可识别的引用",
+        "default": false
+      },
+      "requireSlash": {
+        "type": "boolean",
+        "title": "命令须以 / 开头",
+        "default": true
+      },
+      "forwardCard": {
+        "type": "boolean",
+        "default": true,
+        "title": "群聊战报打包为合并转发聊天记录",
+        "description": "QQ 群聊将文字与战况图合为一张卡片，转发失败时降级为普通消息。"
+      }
+    }
+  },
+  "homepage": ""
+}
