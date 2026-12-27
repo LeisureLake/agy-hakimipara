@@ -1,5 +1,5 @@
 import {access, manage, valid} from './access.mjs';
-import {control, muted, ownerOnly, ignored} from './groups.mjs';
+import {control, muted, ownerOnly, ignored, videoMode, isVideoMessage, videoPrompt} from './groups.mjs';
 import {parse, commands, names} from './parse.mjs';
 import {sessionActions, sessionSetting, globalTarget} from './session.mjs';
 import {drawing, drawActions} from './drawing.mjs';
@@ -27,6 +27,7 @@ const menu = [
   '私聊查看 /模型列表  /角色列表',
   '/仅主人画图  /禁止画图  /允许画图  /画图白名单',
   '/画图授权 @成员  /取消画图授权 @成员  /画图限额 5',
+  '/仅主人看视频  /禁止看视频  /允许看视频  /看视频状态（默认仅主人，非允许静默无视）',
   '仅私聊：/全体安静  /全体恢复',
   '/白名单  /黑名单  /加白 群 123456  /加黑 私聊 123456',
   '也可以说：请查看白名单、把群 123456 加入白名单。',
@@ -42,7 +43,7 @@ const answer = reply => ({...denied,reply});
 const unavailable = '无法核验主人或确认操作结果，请检查插件设置中的本机端口和控制台授权，并核对当前状态。';
 
 // 不让只读查询占用写队列。名单读改写和确认、取消仍保持原来的先后顺序。
-const queries = new Set(['主人菜单','群状态','白名单','黑名单','画图白名单','待审列表',
+const queries = new Set(['主人菜单','群状态','看视频状态','白名单','黑名单','画图白名单','待审列表',
   '模型列表','角色列表','当前模型','当前角色','运行状态',...billActions,'今日日程']);
 const optionalSettings = new Set(['本群模型','本群角色','全局模型','全局角色','思考强度']);
 function isQuery([action,args],group) {
@@ -148,11 +149,31 @@ async function ordinary(ctx,group,candidate) {
     } catch { return denied; }
   }
   if (group && ignored(group,String(ctx.userId ?? ''))) return denied;
+  if (group && isVideoMessage(ctx)) {
+    const mode = videoMode(group);
+    if (mode === 'deny') return denied;
+    if (mode === 'owner') {
+      if (!candidate) return denied;
+      try {
+        return String((await access(ctx.config)).ownerQQ) === String(ctx.userId) ? {} : denied;
+      } catch { return denied; }
+    }
+  }
   return {};
 }
 
+const OWNER_HELP_RE = /命令|指令|菜单|安静|闭嘴|别说话|闭麦|静音|静默|只听|无视|看视频|画图|白名单|黑名单|模型|角色|重置|花费|用量|日程|待审|插件|主人特权|怎么(?:让|控制|管理|关|开|设|查|禁)/;
+const ownerHelpPrompt = [
+  '【主人特权插件指令参考（仅主人私聊可见；主人询问用法时请按人设自然告知对应指令，勿编造未列指令）】',
+  '本机已启用「哈基米·主人特权」插件，主人可直接发送斜杠指令或自然语言（群内发不要带 @；私聊管理指定群时在指令后先写群号）：',
+  '· 群安静与群控：/安静 [时长]（如 /安静 30分钟，私聊发 /安静 群号 30分钟）、/出来、/只听我的、/取消只听我的、/无视 @成员、/解除无视 @成员、/群状态、/全体安静、/全体恢复',
+  '· 看视频权限（默认仅主人，非允许消息静默无视）：/仅主人看视频、/禁止看视频、/允许看视频、/看视频状态',
+  '· 模型与角色：/当前模型、/当前角色、/本群模型、/本群角色、/模型列表、/角色列表、/全局模型、/全局角色、/思考强度、/本群恢复默认、/重置会话',
+  '· 查询与运维：/今日花费、/今日用量、/运行状态、/今日日程、/待审列表、/同意申请、/拒绝申请、/白名单、/黑名单、/主人菜单',
+].join('\n');
+
 export default {
-  id:'owner-quiet',name:'哈基米·主人特权',version:'1.5.4',author:'seele',
+  id:'owner-quiet',name:'哈基米·主人特权',version:'1.5.5',author:'seele',
   menuGroup:'群管运维',
   settings:[
     {key:'port',label:'本机哈基米控制台端口',type:'number',min:1,max:65535,default:3120},
@@ -167,9 +188,15 @@ export default {
   commands:Object.fromEntries(commands.map(cmd=>[cmd,handle])),
   hooks:{
     onMessage:handle,
-    onBeforeWake:({sessionKey})=>{
+    onBeforeWake:({sessionKey,isOwnerSession,recentUserText})=>{
+      if (isOwnerSession && OWNER_HELP_RE.test(String(recentUserText || ''))) {
+        return {extraPrompt:ownerHelpPrompt};
+      }
       const m = session.exec(sessionKey);
-      return m?.[1]==='group' && muted(m[2]) ? {skip:true} : {};
+      if (m?.[1] !== 'group') return {};
+      if (muted(m[2])) return {skip:true};
+      const extraPrompt = videoPrompt(m[2]);
+      return extraPrompt ? {extraPrompt} : {};
     },
   },
 };
