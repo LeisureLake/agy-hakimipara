@@ -1,8 +1,33 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const SHARED_DATA_ROOT = 'C:\\Users\\22203\\.gemini\\book-companion';
+const EXT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const BUNDLED_AGY_PLUGIN_DIR = path.join(EXT_DIR, 'agy-plugin');
+
+function resolveRealHomeDir() {
+  let cur = EXT_DIR;
+  for (let i = 0; i < 8; i += 1) {
+    if (path.basename(cur) === '.gemini') {
+      return path.dirname(cur);
+    }
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  const candidates = [process.env.USERPROFILE, os.homedir(), process.env.HOME].filter(Boolean);
+  for (const dir of candidates) {
+    if (!dir.includes('plugin-sandbox-home')) return dir;
+  }
+  return os.homedir();
+}
+
+const REAL_HOME = resolveRealHomeDir();
+const TARGET_AGY_PLUGIN_DIR = path.join(REAL_HOME, '.gemini', 'config', 'plugins', 'book-companion');
+
+const SHARED_DATA_ROOT = path.join(REAL_HOME, '.gemini', 'book-companion');
 const SHARED_CONFIG_PATH = path.join(SHARED_DATA_ROOT, 'config.json');
 const SHARED_BOOKS_DIR = path.join(SHARED_DATA_ROOT, 'books');
 const SUPPORTED_EXTS = new Set(['.epub', '.txt', '.md']);
@@ -14,10 +39,10 @@ function readSharedConfig() {
     }
   } catch {}
   return {
-    shelfDir: 'D:\\books\\猫猫书架',
+    shelfDir: '',
     readChars: 4000,
     ownerOnlyInQq: true,
-    ownerQq: '2220392742',
+    ownerQq: '',
   };
 }
 
@@ -25,14 +50,30 @@ function writeSharedConfig(cfg = {}) {
   const cur = readSharedConfig();
   const next = {
     ...cur,
-    ...(cfg.shelfDir ? { shelfDir: String(cfg.shelfDir).trim() } : {}),
+    ...(cfg.shelfDir !== undefined ? { shelfDir: String(cfg.shelfDir || '').trim() } : {}),
     ...(Number.isFinite(Number(cfg.readChars)) ? { readChars: Math.min(20000, Math.max(100, Math.round(Number(cfg.readChars)))) } : {}),
     ...(typeof cfg.ownerOnlyInQq === 'boolean' ? { ownerOnlyInQq: cfg.ownerOnlyInQq } : {}),
-    ...(cfg.ownerQq ? { ownerQq: String(cfg.ownerQq).trim() } : {}),
+    ...(cfg.ownerQq !== undefined ? { ownerQq: String(cfg.ownerQq || '').trim() } : {}),
   };
   fs.mkdirSync(SHARED_DATA_ROOT, { recursive: true });
   fs.writeFileSync(SHARED_CONFIG_PATH, JSON.stringify(next, null, 2) + '\n', 'utf8');
   return next;
+}
+
+function copyDirRecursive(srcDir, dstDir) {
+  fs.mkdirSync(dstDir, { recursive: true });
+  let count = 0;
+  for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, ent.name);
+    const dstPath = path.join(dstDir, ent.name);
+    if (ent.isDirectory()) {
+      count += copyDirRecursive(srcPath, dstPath);
+    } else if (ent.isFile()) {
+      fs.copyFileSync(srcPath, dstPath);
+      count += 1;
+    }
+  }
+  return count;
 }
 
 function scanShelfSummary(shelfDir) {
@@ -77,8 +118,8 @@ export default {
       key: 'shelfDir',
       label: '猫猫书架文件夹路径',
       type: 'text',
-      default: 'D:\\books\\猫猫书架',
-      placeholder: 'D:\\books\\猫猫书架',
+      default: '',
+      placeholder: '例如 D:\\books\\猫猫书架',
       description: '放入 .epub / .txt / .md 电子书的目录（仅扫描第一层），与 Antigravity 桌面端共享。',
     },
     {
@@ -97,6 +138,14 @@ export default {
       type: 'boolean',
       default: true,
       description: '开启后仅主人私聊允许访问书架；群聊始终禁用。',
+    },
+    {
+      key: 'ownerQq',
+      label: '可选：锁定主人 QQ 号',
+      type: 'text',
+      default: '',
+      placeholder: '留空则由控制台自动识别主人私聊',
+      description: '填写后在 MCP 工具侧进一步锁定仅该 QQ 号可读；留空按默认主人识别。',
     },
   ],
 
@@ -119,7 +168,7 @@ export default {
       const books = scanShelfSummary(shelfDir);
       const bookLine = books.length > 0
         ? books.slice(0, 12).map((b) => `《${b.title}》(${b.format},${b.progress})`).join('、')
-        : '（当前为空，主人可把 epub/txt 放进书架目录）';
+        : (shelfDir ? '（当前书架为空，主人可把 epub/txt 放进书架目录）' : '（尚未设置书架路径，请主人先在控制台填写）');
 
       const extraPrompt = [
         `【猫猫共读书房 · 主人私聊专属】MCP 服务 book-companion_books 提供 book_list / book_read / book_remember / book_jump（调用时请传入 sessionKey="${key}"）。`,
@@ -132,6 +181,26 @@ export default {
   },
 
   actions: {
+    installAgyPlugin: {
+      label: '一键安装配套 AGY 插件 (book-companion)',
+      description: '将随包附带的 AGY MCP 插件安装到 ~/.gemini/config/plugins/book-companion 并同步当前书架配置。',
+      run: async ({ config, getConfig }) => {
+        if (!fs.existsSync(BUNDLED_AGY_PLUGIN_DIR)) {
+          return { ok: false, error: '未找到随包附带的 agy-plugin 目录，请手动下载完整包。' };
+        }
+        const cfg = (typeof getConfig === 'function' ? getConfig() : config) || {};
+        const filesCopied = copyDirRecursive(BUNDLED_AGY_PLUGIN_DIR, TARGET_AGY_PLUGIN_DIR);
+        const shared = writeSharedConfig(cfg);
+        return {
+          ok: true,
+          installedTo: TARGET_AGY_PLUGIN_DIR,
+          filesCopied,
+          sharedConfig: shared,
+          nextStep: '请在控制台 config.json 的 security.allowedExternalMcpServers 中加入 "book-companion_books"，并重启或重载 Antigravity 使 MCP 工具生效。',
+        };
+      },
+    },
+
     viewShelf: {
       label: '查看当前书架与共读进度',
       description: '扫描书架目录中的 .epub / .txt / .md 电子书并展示各自阅读进度。',
@@ -142,7 +211,8 @@ export default {
         const books = scanShelfSummary(shelfDir);
         return {
           ok: true,
-          shelfDir,
+          agyPluginInstalled: fs.existsSync(path.join(TARGET_AGY_PLUGIN_DIR, 'plugin.json')),
+          shelfDir: shelfDir || '（未设置）',
           readChars: cfg.readChars || shared.readChars,
           count: books.length,
           books,
