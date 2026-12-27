@@ -183,6 +183,7 @@ const loadedBoardSnapshots = new Set();
 let warmupStarted = false;
 let warmupTimer = null;
 let cacheGeneration = 0;
+let inFlightSnapshotRefresh = null;
 
 function ensureCacheDir() {
   try {
@@ -225,6 +226,7 @@ export function clearAllCaches() {
   inFlightHeroSummaryJobs.clear();
   inFlightAugJobs.clear();
   inFlightHeroAugJobs.clear();
+  inFlightSnapshotRefresh = null;
   warmupStarted = false;
   try {
     if (fs.existsSync(RESOLVED_CACHE_DIR)) {
@@ -540,27 +542,7 @@ async function fetchJson(url, timeoutMs = SINGLE_FETCH_TIMEOUT_MS) {
   return resp.json();
 }
 
-export async function getSnapshotMeta({ forceRefresh = false } = {}) {
-  const now = Date.now();
-  const gen = cacheGeneration;
-  if (!forceRefresh && memorySnapshot && (now - memorySnapshot.fetchedAt) < SNAPSHOT_TTL_MS) {
-    return memorySnapshot;
-  }
-  const diskFile = resolveCacheFilePath('snapshot-current.json');
-  if (!forceRefresh) {
-    const disk = readJsonSafe(diskFile);
-    const diskValid = disk
-      && isSafeSegment(disk.patch)
-      && isSafeSegment(disk.snapshotId)
-      && isSafeSegment(disk.derivedId, { allowEmpty: true })
-      && isSafeSegment(disk.derivedGen, { allowEmpty: true })
-      && isSafeSegment(disk.top20Gen, { allowEmpty: true });
-    if (diskValid && (now - Number(disk.fetchedAt || 0)) < SNAPSHOT_TTL_MS) {
-      if (gen === cacheGeneration) memorySnapshot = disk;
-      return disk;
-    }
-  }
-
+async function fetchAndStoreSnapshotMeta(gen, diskFile) {
   const cur = await fetchJson(`${BASE_URL}/snapshots/current.json?schema=2`);
   const patch = assertSafeSegment(cur?.defaultPatch, 'defaultPatch');
   const patchObj = (cur?.patches || []).find((p) => p.patch === patch) || {};
@@ -571,7 +553,7 @@ export async function getSnapshotMeta({ forceRefresh = false } = {}) {
   const top20Gen = assertSafeSegment(derivedObj.samples?.top20 || snapshotId, 'top20Gen');
 
   const meta = {
-    fetchedAt: now,
+    fetchedAt: Date.now(),
     patch,
     snapshotId,
     derivedId,
@@ -583,6 +565,57 @@ export async function getSnapshotMeta({ forceRefresh = false } = {}) {
     writeJsonSafe(diskFile, meta);
   }
   return meta;
+}
+
+function triggerBackgroundSnapshotRefresh(prevSnapshotId, gen, diskFile) {
+  if (inFlightSnapshotRefresh || isExtensionDisabled('haidou-hex')) return;
+  const job = (async () => {
+    try {
+      const nextMeta = await fetchAndStoreSnapshotMeta(gen, diskFile);
+      if (gen === cacheGeneration && nextMeta.snapshotId !== prevSnapshotId) {
+        warmupStarted = false;
+        scheduleBackgroundWarmup({ delayMs: 500 });
+      }
+    } catch {
+    } finally {
+      if (inFlightSnapshotRefresh === job) {
+        inFlightSnapshotRefresh = null;
+      }
+    }
+  })();
+  inFlightSnapshotRefresh = job;
+}
+
+export async function getSnapshotMeta({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  const gen = cacheGeneration;
+  const diskFile = resolveCacheFilePath('snapshot-current.json');
+
+  if (!forceRefresh && memorySnapshot) {
+    if ((now - memorySnapshot.fetchedAt) >= SNAPSHOT_TTL_MS) {
+      triggerBackgroundSnapshotRefresh(memorySnapshot.snapshotId, gen, diskFile);
+    }
+    return memorySnapshot;
+  }
+
+  if (!forceRefresh) {
+    const disk = readJsonSafe(diskFile);
+    const diskValid = disk
+      && isSafeSegment(disk.patch)
+      && isSafeSegment(disk.snapshotId)
+      && isSafeSegment(disk.derivedId, { allowEmpty: true })
+      && isSafeSegment(disk.derivedGen, { allowEmpty: true })
+      && isSafeSegment(disk.top20Gen, { allowEmpty: true });
+    if (diskValid) {
+      if (gen === cacheGeneration) memorySnapshot = disk;
+      if ((now - Number(disk.fetchedAt || 0)) >= SNAPSHOT_TTL_MS) {
+        triggerBackgroundSnapshotRefresh(disk.snapshotId, gen, diskFile);
+      }
+      return disk;
+    }
+  }
+
+  return fetchAndStoreSnapshotMeta(gen, diskFile);
 }
 
 async function getDdragonItemMap(patch) {
@@ -1579,11 +1612,11 @@ export async function queryMultiAugmentsWithBudget(augments, { budgetMs = 950, f
 }
 
 /**
- * 后台静默限速预热当前快照：先预热海克斯总表，再分批预热全部英雄胜率概览。
+ * 后台静默限速预热当前快照：先预热海克斯总表与装备字典，再分批预热全部英雄完整推荐。
  */
 export function scheduleBackgroundWarmup({
   delayMs = 2500,
-  batchSleepMs = 200,
+  batchSleepMs = 250,
   isDisabled = () => isExtensionDisabled('haidou-hex'),
 } = {}) {
   if (warmupStarted || isDisabled()) return false;
@@ -1618,10 +1651,10 @@ export function scheduleBackgroundWarmup({
         return;
       }
 
-      const doneMarker = resolveCacheFilePath(`warmup-${meta.snapshotId}.done`);
+      const doneMarker = resolveCacheFilePath(`warmup-full-${meta.snapshotId}.done`);
       if (fs.existsSync(doneMarker)) return;
 
-      const batchSize = 4;
+      const batchSize = 3;
       for (let i = 0; i < CHAMPIONS.length; i += batchSize) {
         if (shouldAbort()) {
           if (gen === cacheGeneration) warmupStarted = false;
@@ -1629,10 +1662,10 @@ export function scheduleBackgroundWarmup({
         }
         const batch = CHAMPIONS.slice(i, i + batchSize);
         const batchRes = await Promise.all(
-          batch.map((h) => fetchHeroOverviewOnly(h).catch(() => null)),
+          batch.map((h) => fetchHeroRecommendData(h).catch(() => null)),
         );
         for (const r of batchRes) {
-          if (!r || parseValidWinRate(r.data?.winRate) === null) {
+          if (!r || parseValidWinRate(r.data?.baselineWinRate) === null) {
             allSucceeded = false;
           }
         }
