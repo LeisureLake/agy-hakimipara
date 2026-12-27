@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-27T02:56:39.718Z",
+  "generatedAt": "2026-12-27T08:28:29.048Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -859,7 +859,7 @@
     {
       "id": "owner-quiet",
       "name": "哈基米·主人特权",
-      "version": "1.5.2",
+      "version": "1.5.4",
       "description": "主人可用自然语言管理 QQ 和审批申请。群管确认、新群邀请待审、画图及名单写入需配套控制台。",
       "module": "ops",
       "capsuleId": "owner-quiet",
@@ -875,11 +875,11 @@
         "filesystem",
         "network"
       ],
-      "path": "packages/owner-quiet-v1.5.2.zip",
-      "sha256": "f9164df5f032744a229efbd53f0948715a1cb000f27b724c0359d8c60267e9f3",
-      "sizeBytes": 31899,
+      "path": "packages/owner-quiet-v1.5.4.zip",
+      "sha256": "fc5faf068ae29cd174ce408544164858bb051d059f38f16d4565c64777fc9c76",
+      "sizeBytes": 33114,
       "publishedAt": "2026-12-25",
-      "updatedAt": "2026-12-25"
+      "updatedAt": "2026-12-27"
     },
     {
       "id": "persona-fortune",
