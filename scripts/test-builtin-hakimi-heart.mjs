@@ -195,4 +195,39 @@ await test('4. 控制台 /api/hakimi-heart/* 路由闭环与 x-agent-token 403 �
   }
 });
 
+await test('5. Issue #319: 同步清单包含 mods/ 且从旧目录更新后可实际 import hakimi-heart-core.js', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const { PRE_MANIFEST_SYNC_ITEMS, REQUIRED_RUNTIME_FILES, verifyPluginRuntimeFiles } = await import('../src/install-manifest.js');
+  const { ITEMS_TO_SYNC, copyTreeSafeSync } = await import('../src/self-updater.js');
+
+  assert.equal(PRE_MANIFEST_SYNC_ITEMS.includes('mods'), true, 'PRE_MANIFEST_SYNC_ITEMS 必须包含 mods');
+  assert.equal(ITEMS_TO_SYNC.includes('mods'), true, 'ITEMS_TO_SYNC 必须包含 mods');
+  assert.equal(
+    REQUIRED_RUNTIME_FILES.some((segs) => segs.join('/') === 'mods/hakimi-heart/heart.mjs'),
+    true,
+    'REQUIRED_RUNTIME_FILES 必须校验 mods/hakimi-heart/heart.mjs',
+  );
+
+  const dst = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-sync-319-'));
+  try {
+    for (const rel of ITEMS_TO_SYNC) {
+      if (fs.existsSync(rel)) copyTreeSafeSync(rel, path.join(dst, rel));
+    }
+    const heartPath = path.join(dst, 'mods', 'hakimi-heart', 'heart.mjs');
+    assert.equal(fs.existsSync(heartPath), true, '同步后目标目录必须存在 mods/hakimi-heart/heart.mjs');
+    verifyPluginRuntimeFiles(dst, { requireFull: true, includeDeps: false });
+    const mod = await import(pathToFileURL(path.join(dst, 'src', 'memory', 'hakimi-heart-core.js')).href);
+    assert.equal(typeof mod.createBuiltinHakimiHeart, 'function');
+
+    fs.rmSync(heartPath, { force: true });
+    assert.throws(
+      () => verifyPluginRuntimeFiles(dst, { requireFull: true, includeDeps: false }),
+      /heart\.mjs|不完整/,
+      '缺失 mods/hakimi-heart/heart.mjs 时完整性校验必须拒绝放行',
+    );
+  } finally {
+    try { fs.rmSync(dst, { recursive: true, force: true }); } catch {}
+  }
+});
+
 console.log(`=== 完成：${passed} 项通过 ===`);

@@ -281,6 +281,7 @@ export const ITEMS_TO_SYNC = [
   'desktop',
   'hooks',
   'market-catalog',
+  'mods',
   'public',
   'roles',
   'scripts',

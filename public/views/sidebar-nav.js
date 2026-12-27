@@ -479,6 +479,9 @@
     state.activeDrawerModule = normalized;
     persistState();
     renderSidebar();
+    if (typeof window.syncPrimaryNavThumb === 'function') {
+      window.syncPrimaryNavThumb({ immediate: true });
+    }
     if (state.mode === 'drawer') {
       navEl.scrollTop = 0;
       var groupEl = getGroupById(normalized);

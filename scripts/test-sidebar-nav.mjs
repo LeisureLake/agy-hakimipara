@@ -227,3 +227,87 @@ test('market installs share a sidebar section without reclassifying local plugin
   assert.equal(logic.resolveDrawerModuleForView('ext:piano', { 'ext:piano': 'installed' }), 'installed');
   assert.equal(logic.resolveDrawerModuleForView('market'), 'ops');
 });
+
+test('Issue #321: drawer mode hides floating nav thumb when active item belongs to another hidden module and snaps back on return', async () => {
+  const { readConsoleViewSource } = await import('./helpers/console-view-vm.mjs');
+  const routerSrc = readConsoleViewSource('router', { includeCompanions: false });
+  const start = routerSrc.indexOf('(function mountPrimaryNavLiquidThumb()');
+  const end = routerSrc.indexOf('  // 支持按住当前激活导航项上下拖拽轻拂');
+  assert.ok(start >= 0 && end > start, '应能定位 mountPrimaryNavLiquidThumb 核心实现');
+  const snippet = `${routerSrc.slice(start, end)}\n})();`;
+
+  const makeStyle = () => {
+    const vars = new Map();
+    return {
+      opacity: '', width: '', height: '', transform: '', display: '',
+      setProperty: (k, v) => vars.set(k, v),
+      getPropertyValue: (k) => vars.get(k) || '',
+      removeProperty: (k) => vars.delete(k),
+    };
+  };
+  const thumb = { className: '', style: makeStyle(), setAttribute() {} };
+  const classes = new Set();
+  let groupHidden = false;
+  let activeBtn = {
+    hidden: false,
+    offsetLeft: 4,
+    offsetTop: 280,
+    offsetWidth: 180,
+    offsetHeight: 36,
+    offsetParent: null,
+    style: makeStyle(),
+    closest: (sel) => {
+      if (sel === '[hidden]') return groupHidden ? {} : null;
+      return null;
+    },
+  };
+  const nav = {
+    classList: {
+      contains: (c) => classes.has(c),
+      add: (c) => classes.add(c),
+      toggle: (c, f) => (f ? classes.add(c) : classes.delete(c)),
+    },
+    prepend() {},
+    contains: () => true,
+    querySelector: (sel) => (sel === '.nav-item.active' ? activeBtn : null),
+    querySelectorAll: () => [],
+  };
+  activeBtn.offsetParent = nav;
+
+  const lensCalls = [];
+  const ctx = {
+    document: {
+      getElementById: (id) => (id === 'mainNav' ? nav : null),
+      createElement: () => thumb,
+      documentElement: { classList: { contains: () => false } },
+    },
+    window: null,
+    __reducedMotionQuery: { matches: false },
+    __lgSyncDropletLens: (_el, payload) => lensCalls.push(payload),
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame() {},
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(snippet, ctx);
+
+  // 初始位于「接入与频道」第 8 项
+  ctx.syncPrimaryNavThumb({ immediate: true });
+  assert.equal(thumb.style.opacity, '');
+  assert.match(thumb.style.transform, /translate3d\(4\.00px, 280\.00px, 0\)/);
+
+  // 向左切到「聊天行为」，原分类被隐藏 -> 高亮框必须立即隐藏并关闭透镜
+  groupHidden = true;
+  ctx.syncPrimaryNavThumb({ immediate: false });
+  assert.equal(thumb.style.opacity, '0', '隐藏分组的激活滑块必须立即隐藏');
+  assert.equal(lensCalls.at(-1)?.active, false);
+
+  // 连续快速切换仍保持隐藏
+  ctx.syncPrimaryNavThumb({ immediate: false });
+  assert.equal(thumb.style.opacity, '0');
+
+  // 切回原分类 -> 立即恢复可见并精确落回第 8 项位置
+  groupHidden = false;
+  ctx.syncPrimaryNavThumb({ immediate: false });
+  assert.equal(thumb.style.opacity, '');
+  assert.match(thumb.style.transform, /translate3d\(4\.00px, 280\.00px, 0\)/);
+});

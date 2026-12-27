@@ -746,11 +746,29 @@ window.setConsolePage = setConsolePage;
     const collapsedGroup = rawBtn?.closest?.('.nav-module-group.is-collapsed');
     const collapsedLabel = collapsedGroup && collapsedGroup.querySelector?.(':scope > .nav-label');
     const btn = collapsedLabel || rawBtn;
-    if (!btn) {
-      if (st.ready && thumb.style.opacity !== '0') thumb.style.opacity = '0';
+    const isHidden = !btn
+      || Boolean(btn.hidden)
+      || Boolean(btn.closest?.('[hidden]'))
+      || btn.offsetWidth <= 0
+      || btn.offsetHeight <= 0;
+    if (isHidden) {
+      if (st.raf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(st.raf); st.raf = 0; }
+      st.lastTs = 0;
+      clearNavOverlapVars();
+      cachedNavBtns = null;
+      if (thumb.style.opacity !== '0') thumb.style.opacity = '0';
+      st.hiddenWhileInactive = true;
+      if (lastNavLive) {
+        lastNavLive = false;
+        nav.classList?.toggle?.('is-nav-live', false);
+      }
+      if (typeof window.__lgSyncDropletLens === 'function') {
+        window.__lgSyncDropletLens(nav, { active: false, items: null });
+      }
       return;
     }
-    if (btn.offsetWidth <= 0 || btn.offsetHeight <= 0) return;
+    const wasHidden = Boolean(st.hiddenWhileInactive);
+    st.hiddenWhileInactive = false;
     if (thumb.style.opacity === '0') thumb.style.opacity = '';
     const pos = getNavOffset(btn);
     if (collapsedLabel) {
@@ -773,7 +791,7 @@ window.setConsolePage = setConsolePage;
       st.ty2 = pos.y + btn.offsetHeight;
     }
     const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion'));
-    if (!st.ready || immediate || reduced) {
+    if (!st.ready || immediate || wasHidden || reduced) {
       st.x = st.tx; st.y = st.ty; st.y2 = st.ty2; st.w = st.tw; st.h = st.th;
       st.vx = 0; st.vy = 0; st.vy2 = 0; st.vw = 0;
       st.liftP = 0; st.vLift = 0;
