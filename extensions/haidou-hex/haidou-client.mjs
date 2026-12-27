@@ -10,6 +10,7 @@ const __dirname = path.dirname(__filename);
 
 const BASE_URL = 'https://haidoubang.com';
 const SNAPSHOT_TTL_MS = 30 * 60 * 1000;
+const PARTIAL_CACHE_TTL_MS = 3 * 60 * 1000;
 const SINGLE_FETCH_TIMEOUT_MS = 4500;
 
 const SANDBOX_HOME = process.env.HOME || process.env.USERPROFILE || os.homedir();
@@ -113,17 +114,45 @@ for (const h of CHAMPIONS) {
 const STRICT_AUG_MAP = new Map();
 const LOOSE_AUG_MAP = new Map();
 const AUG_BY_ID = new Map();
+const AUG_WINRATE_BY_SNAPSHOT = new Map();
 const AUG_LIST = [];
 
 function cleanAugSymbol(s) {
   return String(s || '').replace(/[\s！!，,。.\-—:：？?、()（）]/g, '').toLowerCase();
 }
 
-export function registerAugmentEntry(entry) {
+export function getSnapshotAugmentWinRate(snapshotId, augId) {
+  const sid = String(snapshotId || '').trim();
+  const aid = String(augId || '').trim();
+  if (!sid || !aid) return null;
+  const snapMap = AUG_WINRATE_BY_SNAPSHOT.get(sid);
+  if (!snapMap) return null;
+  const rec = snapMap.get(aid);
+  return parseValidWinRate(rec?.winRate);
+}
+
+export function registerAugmentEntry(entry, { snapshotId = '' } = {}) {
   if (!entry || !entry.id || !entry.name) return;
   const id = String(entry.id);
   const nextName = String(entry.name);
   const parsedWinRate = parseValidWinRate(entry.winRate);
+  const sid = String(snapshotId || '').trim();
+
+  if (sid) {
+    let snapMap = AUG_WINRATE_BY_SNAPSHOT.get(sid);
+    if (!snapMap) {
+      snapMap = new Map();
+      AUG_WINRATE_BY_SNAPSHOT.set(sid, snapMap);
+    }
+    snapMap.set(id, {
+      winRate: parsedWinRate,
+      games: Number(entry.games || 0),
+      rarity: String(entry.rarity || ''),
+      column: String(entry.column || ''),
+      name: nextName,
+    });
+  }
+
   const existing = AUG_BY_ID.get(id);
   if (existing) {
     existing.name = nextName || existing.name;
@@ -138,7 +167,7 @@ export function registerAugmentEntry(entry) {
     }
     if (entry.rarity) existing.rarity = String(entry.rarity);
     if (entry.column) existing.column = String(entry.column);
-    if (parsedWinRate !== null) existing.winRate = parsedWinRate;
+    if (!sid && parsedWinRate !== null) existing.winRate = parsedWinRate;
     return;
   }
   const rec = {
@@ -146,7 +175,7 @@ export function registerAugmentEntry(entry) {
     name: nextName,
     rarity: String(entry.rarity || ''),
     column: String(entry.column || ''),
-    winRate: parsedWinRate,
+    winRate: sid ? null : parsedWinRate,
     games: Number(entry.games || 0),
     strict: Array.isArray(entry.strict) ? [...entry.strict] : [nextName.toLowerCase()],
     loose: Array.isArray(entry.loose) ? [...entry.loose] : [],
@@ -183,7 +212,15 @@ const loadedBoardSnapshots = new Set();
 let warmupStarted = false;
 let warmupTimer = null;
 let cacheGeneration = 0;
+let snapshotRequestSeq = 0;
 let inFlightSnapshotRefresh = null;
+
+function isCacheEntryFresh(entry, partialTtlMs = PARTIAL_CACHE_TTL_MS) {
+  if (!entry || typeof entry !== 'object') return false;
+  if (!entry.partial) return true;
+  const cachedAt = Number(entry.cachedAt || 0);
+  return cachedAt > 0 && (Date.now() - cachedAt) < partialTtlMs;
+}
 
 function ensureCacheDir() {
   try {
@@ -211,6 +248,7 @@ function writeJsonSafe(filePath, data) {
 
 export function clearAllCaches() {
   cacheGeneration += 1;
+  snapshotRequestSeq += 1;
   if (warmupTimer) {
     clearTimeout(warmupTimer);
     warmupTimer = null;
@@ -221,6 +259,7 @@ export function clearAllCaches() {
   memoryHeroSummaryCache.clear();
   memoryAugCache.clear();
   memoryHeroAugCache.clear();
+  AUG_WINRATE_BY_SNAPSHOT.clear();
   loadedBoardSnapshots.clear();
   inFlightHeroJobs.clear();
   inFlightHeroSummaryJobs.clear();
@@ -356,15 +395,16 @@ async function ensureAugmentBoardForSnapshot(meta, { forceRefresh = false } = {}
   const patch = assertSafeSegment(meta?.patch, 'patch');
   const gen = cacheGeneration;
   const key = `${snapshotId}:${patch}`;
-  if (!forceRefresh && loadedBoardSnapshots.has(key)) return;
+  if (!forceRefresh && loadedBoardSnapshots.has(key)) return { loaded: true };
 
   const diskFile = resolveCacheFilePath(`augment-board-${snapshotId}.json`);
   if (!forceRefresh) {
     const disk = readJsonSafe(diskFile);
     if (Array.isArray(disk) && disk.length > 50) {
-      for (const e of disk) registerAugmentEntry(e);
-      if (gen === cacheGeneration) loadedBoardSnapshots.add(key);
-      return;
+      if (gen !== cacheGeneration) return { loaded: false };
+      for (const e of disk) registerAugmentEntry(e, { snapshotId });
+      loadedBoardSnapshots.add(key);
+      return { loaded: true };
     }
   }
 
@@ -378,12 +418,13 @@ async function ensureAugmentBoardForSnapshot(meta, { forceRefresh = false } = {}
     games: Number(e.games || 0),
   }));
   if (slim.length > 50) {
-    for (const e of slim) registerAugmentEntry(e);
-    if (gen === cacheGeneration) {
-      loadedBoardSnapshots.add(key);
-      writeJsonSafe(diskFile, slim);
-    }
+    if (gen !== cacheGeneration) return { loaded: false };
+    for (const e of slim) registerAugmentEntry(e, { snapshotId });
+    loadedBoardSnapshots.add(key);
+    writeJsonSafe(diskFile, slim);
+    return { loaded: true };
   }
+  return { loaded: false };
 }
 
 export function resolveHeroAugmentCombo(rawText, { strict = true } = {}) {
@@ -542,7 +583,7 @@ async function fetchJson(url, timeoutMs = SINGLE_FETCH_TIMEOUT_MS) {
   return resp.json();
 }
 
-async function fetchAndStoreSnapshotMeta(gen, diskFile) {
+async function fetchAndStoreSnapshotMeta(gen, diskFile, seq) {
   const cur = await fetchJson(`${BASE_URL}/snapshots/current.json?schema=2`);
   const patch = assertSafeSegment(cur?.defaultPatch, 'defaultPatch');
   const patchObj = (cur?.patches || []).find((p) => p.patch === patch) || {};
@@ -560,7 +601,7 @@ async function fetchAndStoreSnapshotMeta(gen, diskFile) {
     derivedGen,
     top20Gen,
   };
-  if (gen === cacheGeneration) {
+  if (gen === cacheGeneration && seq === snapshotRequestSeq) {
     memorySnapshot = meta;
     writeJsonSafe(diskFile, meta);
   }
@@ -569,10 +610,11 @@ async function fetchAndStoreSnapshotMeta(gen, diskFile) {
 
 function triggerBackgroundSnapshotRefresh(prevSnapshotId, gen, diskFile) {
   if (inFlightSnapshotRefresh || isExtensionDisabled('haidou-hex')) return;
+  const seq = ++snapshotRequestSeq;
   const job = (async () => {
     try {
-      const nextMeta = await fetchAndStoreSnapshotMeta(gen, diskFile);
-      if (gen === cacheGeneration && nextMeta.snapshotId !== prevSnapshotId) {
+      const nextMeta = await fetchAndStoreSnapshotMeta(gen, diskFile, seq);
+      if (gen === cacheGeneration && seq === snapshotRequestSeq && nextMeta.snapshotId !== prevSnapshotId) {
         warmupStarted = false;
         scheduleBackgroundWarmup({ delayMs: 500 });
       }
@@ -615,7 +657,8 @@ export async function getSnapshotMeta({ forceRefresh = false } = {}) {
     }
   }
 
-  return fetchAndStoreSnapshotMeta(gen, diskFile);
+  const seq = ++snapshotRequestSeq;
+  return fetchAndStoreSnapshotMeta(gen, diskFile, seq);
 }
 
 async function getDdragonItemMap(patch) {
@@ -917,13 +960,21 @@ export async function fetchHeroRecommendData(heroInput, { forceRefresh = false }
   const gen = cacheGeneration;
   const memKey = `${meta.snapshotId}:${safeHeroId}`;
   if (!forceRefresh && memoryHeroCache.has(memKey)) {
-    return { data: memoryHeroCache.get(memKey), cached: true };
+    const memHit = memoryHeroCache.get(memKey);
+    if (isCacheEntryFresh(memHit)) {
+      return { data: memHit, cached: true };
+    }
   }
 
   const heroCacheFile = resolveCacheFilePath(`hero-${meta.snapshotId}-${safeHeroId}.json`);
   if (!forceRefresh) {
     const disk = readJsonSafe(heroCacheFile);
-    if (disk && disk.heroId === hero.id && disk.snapshotId === meta.snapshotId && parseValidWinRate(disk.baselineWinRate) !== null) {
+    const diskValid = disk
+      && disk.heroId === hero.id
+      && disk.snapshotId === meta.snapshotId
+      && isCacheEntryFresh(disk)
+      && (disk.partial || parseValidWinRate(disk.baselineWinRate) !== null);
+    if (diskValid) {
       if (gen === cacheGeneration) memoryHeroCache.set(memKey, disk);
       return { data: disk, cached: true };
     }
@@ -1006,9 +1057,11 @@ export async function fetchHeroRecommendData(heroInput, { forceRefresh = false }
       bootsName: boots?.name || '',
     };
 
-    if (!partialFailure && gen === cacheGeneration) {
-      memoryHeroCache.set(memKey, result);
-      writeJsonSafe(heroCacheFile, result);
+    if (gen === cacheGeneration) {
+      const toStore = partialFailure ? { ...result, partial: true, cachedAt: Date.now() } : result;
+      memoryHeroCache.set(memKey, toStore);
+      writeJsonSafe(heroCacheFile, toStore);
+      return toStore;
     }
     return result;
   })();
@@ -1111,13 +1164,16 @@ export async function fetchAugmentTopHeroesData(augInput, { forceRefresh = false
   const gen = cacheGeneration;
   const memKey = `${meta.snapshotId}:${safeAugId}`;
   if (!forceRefresh && memoryAugCache.has(memKey)) {
-    return { data: memoryAugCache.get(memKey), cached: true };
+    const memHit = memoryAugCache.get(memKey);
+    if (isCacheEntryFresh(memHit)) {
+      return { data: memHit, cached: true };
+    }
   }
 
   const diskFile = resolveCacheFilePath(`augment-${meta.snapshotId}-${safeAugId}.json`);
   if (!forceRefresh) {
     const disk = readJsonSafe(diskFile);
-    if (disk && disk.augId === aug.id && disk.snapshotId === meta.snapshotId) {
+    if (disk && disk.augId === aug.id && disk.snapshotId === meta.snapshotId && isCacheEntryFresh(disk)) {
       if (gen === cacheGeneration) memoryAugCache.set(memKey, disk);
       return { data: disk, cached: true };
     }
@@ -1130,13 +1186,14 @@ export async function fetchAugmentTopHeroesData(augInput, { forceRefresh = false
 
   const job = (async () => {
     const url = `${BASE_URL}/snapshots/${meta.snapshotId}/${meta.patch}/rune-heroes/${safeAugId}.json`;
-    let boardOk = true;
-    const [runeHeroes] = await Promise.all([
+    const [runeHeroes, boardRes] = await Promise.all([
       fetchJson(url),
-      ensureAugmentBoardForSnapshot(meta, { forceRefresh }).catch(() => { boardOk = false; }),
+      ensureAugmentBoardForSnapshot(meta, { forceRefresh }).catch(() => ({ loaded: false })),
     ]);
+    const boardOk = Boolean(boardRes?.loaded);
 
     const latestAug = AUG_BY_ID.get(String(aug.id)) || aug;
+    const snapWinRate = boardOk ? getSnapshotAugmentWinRate(meta.snapshotId, aug.id) : null;
     const entries = Array.isArray(runeHeroes?.entries) ? runeHeroes.entries : [];
     const sortFn = (a, b) => (b.winRate - a.winRate) || ((b.games || 0) - (a.games || 0));
     const valid = entries.filter((x) => !x?.lowSample && parseValidWinRate(x?.winRate) !== null).sort(sortFn);
@@ -1154,15 +1211,17 @@ export async function fetchAugmentTopHeroesData(augInput, { forceRefresh = false
       augName: latestAug.name,
       column: latestAug.column || '',
       rarity: latestAug.rarity || '',
-      overallWinRate: parseValidWinRate(latestAug.winRate),
+      overallWinRate: snapWinRate,
       patch: meta.patch,
       snapshotId: meta.snapshotId,
       topHeroes,
     };
 
-    if (boardOk && gen === cacheGeneration) {
-      memoryAugCache.set(memKey, result);
-      writeJsonSafe(diskFile, result);
+    if (gen === cacheGeneration) {
+      const toStore = !boardOk ? { ...result, partial: true, cachedAt: Date.now() } : result;
+      memoryAugCache.set(memKey, toStore);
+      writeJsonSafe(diskFile, toStore);
+      return toStore;
     }
     return result;
   })();
@@ -1218,7 +1277,10 @@ export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh =
   const gen = cacheGeneration;
   const memKey = `${meta.snapshotId}:${safeHeroId}:${safeAugId}`;
   if (!forceRefresh && memoryHeroAugCache.has(memKey)) {
-    return { data: memoryHeroAugCache.get(memKey), cached: true };
+    const memHit = memoryHeroAugCache.get(memKey);
+    if (isCacheEntryFresh(memHit)) {
+      return { data: memHit, cached: true };
+    }
   }
 
   const diskFile = resolveCacheFilePath(`hero-aug-${meta.snapshotId}-${safeHeroId}-${safeAugId}.json`);
@@ -1229,7 +1291,8 @@ export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh =
       && disk.heroId === hero.id
       && disk.augId === aug.id
       && disk.snapshotId === meta.snapshotId
-      && (!disk.found || (parseValidWinRate(disk.winRate) !== null && parseValidWinRate(disk.baselineWinRate) !== null))
+      && isCacheEntryFresh(disk)
+      && (!disk.found || disk.partial || (parseValidWinRate(disk.winRate) !== null && parseValidWinRate(disk.baselineWinRate) !== null))
     ) {
       if (gen === cacheGeneration) memoryHeroAugCache.set(memKey, disk);
       return { data: disk, cached: true };
@@ -1299,9 +1362,12 @@ export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh =
         snapshotId,
       };
       const hasValidGroups = heroAll?.detail?.groups && typeof heroAll.detail.groups === 'object';
-      if (hasValidGroups && baselineWinRate !== null && gen === cacheGeneration) {
-        memoryHeroAugCache.set(memKey, notFoundRes);
-        writeJsonSafe(diskFile, notFoundRes);
+      if (gen === cacheGeneration) {
+        const isCompleteNotFound = hasValidGroups && baselineWinRate !== null;
+        const toStore = isCompleteNotFound ? notFoundRes : { ...notFoundRes, partial: true, cachedAt: Date.now() };
+        memoryHeroAugCache.set(memKey, toStore);
+        writeJsonSafe(diskFile, toStore);
+        return toStore;
       }
       return notFoundRes;
     }
@@ -1339,9 +1405,11 @@ export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh =
       bootsName: boots?.name || '',
     };
 
-    if (!partialFailure && gen === cacheGeneration) {
-      memoryHeroAugCache.set(memKey, result);
-      writeJsonSafe(diskFile, result);
+    if (gen === cacheGeneration) {
+      const toStore = partialFailure ? { ...result, partial: true, cachedAt: Date.now() } : result;
+      memoryHeroAugCache.set(memKey, toStore);
+      writeJsonSafe(diskFile, toStore);
+      return toStore;
     }
     return result;
   })();
@@ -1452,19 +1520,22 @@ export async function fetchHeroOverviewOnly(heroInput, { forceRefresh = false } 
   // 优先复用完整英雄缓存
   if (!forceRefresh && memoryHeroCache.has(memKey)) {
     const full = memoryHeroCache.get(memKey);
-    return {
-      data: {
-        heroId: full.heroId,
-        heroName: full.heroName,
-        patch: full.patch,
-        snapshotId: full.snapshotId,
-        winRate: parseValidWinRate(full.baselineWinRate),
-        topPrismatic: full.prismatic?.[0] || null,
-        topGold: full.gold?.[0] || null,
-        topSilver: full.silver?.[0] || null,
-      },
-      cached: true,
-    };
+    const fullWr = parseValidWinRate(full?.baselineWinRate);
+    if (full && isCacheEntryFresh(full) && fullWr !== null) {
+      return {
+        data: {
+          heroId: full.heroId,
+          heroName: full.heroName,
+          patch: full.patch,
+          snapshotId: full.snapshotId,
+          winRate: fullWr,
+          topPrismatic: full.prismatic?.[0] || null,
+          topGold: full.gold?.[0] || null,
+          topSilver: full.silver?.[0] || null,
+        },
+        cached: true,
+      };
+    }
   }
 
   if (!forceRefresh && memoryHeroSummaryCache.has(memKey)) {
@@ -1477,6 +1548,26 @@ export async function fetchHeroOverviewOnly(heroInput, { forceRefresh = false } 
     if (disk && disk.heroId === hero.id && disk.snapshotId === meta.snapshotId && parseValidWinRate(disk.winRate) !== null) {
       if (gen === cacheGeneration) memoryHeroSummaryCache.set(memKey, disk);
       return { data: disk, cached: true };
+    }
+    // 回退复用完整英雄预热磁盘缓存，避免重载后多英雄查询重复联网
+    const fullDiskFile = resolveCacheFilePath(`hero-${meta.snapshotId}-${safeHeroId}.json`);
+    const fullDisk = readJsonSafe(fullDiskFile);
+    const fullDiskWr = parseValidWinRate(fullDisk?.baselineWinRate);
+    if (fullDisk && fullDisk.heroId === hero.id && fullDisk.snapshotId === meta.snapshotId && isCacheEntryFresh(fullDisk) && fullDiskWr !== null) {
+      if (gen === cacheGeneration) memoryHeroCache.set(memKey, fullDisk);
+      return {
+        data: {
+          heroId: fullDisk.heroId,
+          heroName: fullDisk.heroName,
+          patch: fullDisk.patch,
+          snapshotId: fullDisk.snapshotId,
+          winRate: fullDiskWr,
+          topPrismatic: fullDisk.prismatic?.[0] || null,
+          topGold: fullDisk.gold?.[0] || null,
+          topSilver: fullDisk.silver?.[0] || null,
+        },
+        cached: true,
+      };
     }
   }
 
@@ -1587,7 +1678,8 @@ export async function queryMultiAugmentsWithBudget(augments, { budgetMs = 950, f
   const jobPromise = (async () => {
     const meta = await getSnapshotMeta({ forceRefresh });
     const alreadyLoaded = loadedBoardSnapshots.has(`${meta.snapshotId}:${meta.patch}`);
-    await ensureAugmentBoardForSnapshot(meta, { forceRefresh });
+    const boardRes = await ensureAugmentBoardForSnapshot(meta, { forceRefresh }).catch(() => ({ loaded: false }));
+    const boardLoaded = Boolean(boardRes?.loaded);
     const items = augments.map((a) => {
       const latest = AUG_BY_ID.get(String(a.id)) || a;
       return {
@@ -1595,7 +1687,7 @@ export async function queryMultiAugmentsWithBudget(augments, { budgetMs = 950, f
         name: latest.name,
         column: latest.column || '',
         rarity: latest.rarity || '',
-        winRate: parseValidWinRate(latest.winRate),
+        winRate: boardLoaded ? getSnapshotAugmentWinRate(meta.snapshotId, latest.id) : null,
       };
     });
     return {
@@ -1638,7 +1730,8 @@ export function scheduleBackgroundWarmup({
       }
 
       let allSucceeded = true;
-      await ensureAugmentBoardForSnapshot(meta).catch(() => { allSucceeded = false; });
+      const boardRes = await ensureAugmentBoardForSnapshot(meta).catch(() => ({ loaded: false }));
+      if (!boardRes?.loaded) allSucceeded = false;
       if (shouldAbort()) {
         if (gen === cacheGeneration) warmupStarted = false;
         return;
@@ -1665,7 +1758,7 @@ export function scheduleBackgroundWarmup({
           batch.map((h) => fetchHeroRecommendData(h).catch(() => null)),
         );
         for (const r of batchRes) {
-          if (!r || parseValidWinRate(r.data?.baselineWinRate) === null) {
+          if (!r || r.data?.partial || parseValidWinRate(r.data?.baselineWinRate) === null) {
             allSucceeded = false;
           }
         }
