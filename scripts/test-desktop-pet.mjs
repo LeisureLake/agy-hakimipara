@@ -704,7 +704,11 @@ test('floating-hagemi-pet: 主包零立绘精简校验、CrossPet 立绘按需�
   };
 
   const prevDataDir = process.env.QQ_CAT_DATA_DIR;
+  const prevHagemiDataDir = process.env.HAGEMI_DATA_DIR;
+  const prevGeminiDir = process.env.ANTIGRAVITY_GEMINI_DIR;
   process.env.QQ_CAT_DATA_DIR = sandboxRoot;
+  process.env.HAGEMI_DATA_DIR = path.join(sandboxRoot, 'pet-data');
+  process.env.ANTIGRAVITY_GEMINI_DIR = path.join(sandboxRoot, '.gemini');
 
   const handler = createDesktopPetRoutes({
     STATE_DIR: stateDir,
@@ -802,6 +806,11 @@ test('floating-hagemi-pet: 主包零立绘精简校验、CrossPet 立绘按需�
     assert.match(recallRes.payload.lines.join('\n'), /章鱼烧/);
 
     // 5. 真实拉起 sidecars/pet/main.mjs 守护进程并验证换大小 (XS~XL) 与压缩上下文坐行李箱动作
+    fs.writeFileSync(
+      path.join(stateDir, 'pet-host.json'),
+      JSON.stringify({ schema: 'hakimi-pet-host/v1', enabled: true, port: 3120 }),
+      'utf8',
+    );
     const ensureRes = await callJson('POST', '/api/pet/float-action', { action: 'ensure' });
     assert.equal(ensureRes.code, 200);
     assert.equal(ensureRes.payload.ok, true);
@@ -838,6 +847,10 @@ test('floating-hagemi-pet: 主包零立绘精简校验、CrossPet 立绘按需�
     await new Promise((r) => setTimeout(r, 150));
     if (prevDataDir === undefined) delete process.env.QQ_CAT_DATA_DIR;
     else process.env.QQ_CAT_DATA_DIR = prevDataDir;
+    if (prevHagemiDataDir === undefined) delete process.env.HAGEMI_DATA_DIR;
+    else process.env.HAGEMI_DATA_DIR = prevHagemiDataDir;
+    if (prevGeminiDir === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
+    else process.env.ANTIGRAVITY_GEMINI_DIR = prevGeminiDir;
     runtime.close();
     mem.close();
     cleanSandboxDir(sandboxRoot);

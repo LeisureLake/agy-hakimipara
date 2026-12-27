@@ -1026,6 +1026,7 @@ export function startConsoleServerRuntime(deps) {
     scheduleReplyCheckV2,
     seedContactsCacheFromDisk,
     get seenForwardIds() { return seenForwardIds; },
+    getSelfDisplayName,
     get selfDisplayName() { return getSelfDisplayName(); },
     set selfDisplayName(v) { setSelfDisplayName(v); },
     selfIdentityTextV2,
@@ -1882,6 +1883,8 @@ export function startConsoleServerRuntime(deps) {
         botPermissions,
         autoHealWatchdog,
         semanticAux,
+        resolveSessionRole,
+        getSelfDisplayName,
         drainSlowRuntimeQueue,
       })) {
         return;

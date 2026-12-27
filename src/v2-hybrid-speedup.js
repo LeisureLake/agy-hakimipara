@@ -1071,7 +1071,7 @@ export function evaluateScopedMcpAccess({
         allowed: false,
         status: 403,
         code: 'scoped_mcp_intent_locked',
-        reason: `当前回合未检测到群友请求「${cat}」相关动作，已按最小权限原则锁定 ${cleanTool}；请直接通过 <cat-reply> 或 <cat-silent/> 收尾`,
+        reason: `当前回合未检测到对方请求「${cat}」相关动作，已按最小权限原则锁定 ${cleanTool}；请直接通过 <cat-reply> 或 <cat-silent/> 收尾`,
       };
     }
   }
@@ -1104,7 +1104,7 @@ export function executeHostLookup({
     if (sqliteMemory && typeof sqliteMemory.searchHistory === 'function') {
       const res = sqliteMemory.searchHistory({ scope: cleanKey, query, limit: 6 });
       for (const item of (Array.isArray(res?.items) ? res.items : []).slice(0, 6)) {
-        const who = sanitize(String(item.nickname || item.userId || '群友')).slice(0, 20);
+        const who = sanitize(String(item.nickname || item.userId || (isPriv ? '对方' : '群友'))).slice(0, 20);
         const txt = sanitize(String(item.text || '')).replace(/\s+/g, ' ').trim().slice(0, 110);
         const tsStr = item.createdAt ? new Date(item.createdAt).toLocaleString('zh-CN', { hour12: false }) : '';
         if (txt) lines.push(`- [${tsStr}] ${who}: ${txt}`);
@@ -1479,10 +1479,10 @@ export function buildLocalVideoTurnPromptLine({
     selfNames,
   });
   if (!explicitWatch) {
-    return '【本地视频克制】本轮群内出现了群友发送的本地视频，但群友并未明确 @ 你或要求你看视频：**严禁主动调用 `qq_get_message_video` 拉取或用 `read_file` 看视频**，也不要强行抢答评片；随口搭话或直接潜水即可。\n\n';
+    return '【本地视频克制】本轮出现了本地视频，但对方并未明确 @ 你或要求你看视频：**严禁主动调用 `qq_get_message_video` 拉取或用 `read_file` 看视频**，也不要强行抢答评片；随口搭话或直接潜水即可。\n\n';
   }
   const tokArg = cliBound ? '' : `, token="${agentToken}"`;
-  return `【看本地视频（已确认明确指向意图）】对方已明确让你看本轮本地视频：先调用 \`qq_get_message_video(key="${key}", messageId="对应消息ID"${tokArg})\` 落盘受控本地视频（群友 10 分钟内完整看、超长自动拼头尾各 5 分钟，主人 30 分钟内完整看、超长自动拼头尾各 15 分钟；原片 ≤14MB 零转码直存，超限自动压至 ≤14MB）；若返回 \`filePath\` 则立即调 \`read_file(Path=filePath)\` 原生看画面听声音，看完后顺手调 \`qq_get_message_video(key="${key}", messageId="对应消息ID", saveNote="关键画面/台词/梗点与观感"${tokArg})\` 写入 3 天看片笔记再自然发表评论（本地视频仅缓存 1 天，3 天内再次聊到命中 \`alreadyWatched=true\` 时直接用看片笔记回复，切勿重复观看消耗 token）。\n\n`;
+  return `【看本地视频（已确认明确指向意图）】对方已明确让你看本轮本地视频：先调用 \`qq_get_message_video(key="${key}", messageId="对应消息ID"${tokArg})\` 落盘受控本地视频（普通用户 10 分钟内完整看、超长自动拼头尾各 5 分钟，主人 30 分钟内完整看、超长自动拼头尾各 15 分钟；原片 ≤14MB 零转码直存，超限自动压至 ≤14MB）；若返回 \`filePath\` 则立即调 \`read_file(Path=filePath)\` 原生看画面听声音，看完后顺手调 \`qq_get_message_video(key="${key}", messageId="对应消息ID", saveNote="关键画面/台词/梗点与观感"${tokArg})\` 写入 3 天看片笔记再自然发表评论（本地视频仅缓存 1 天，3 天内再次聊到命中 \`alreadyWatched=true\` 时直接用看片笔记回复，切勿重复观看消耗 token）。\n\n`;
 }
 
 const IMAGE_GEN_INTENT_RE = /(?<![动插漫])画(?:一?[张幅个套篇部组下点]\s*(?:(?:四格|多格|条漫|连环画)?(?:漫画|插画)|四格|条漫|图|画|表情包?|海报|梗图)?|图|画(?!面|风|质)|你|自己|本人|自画像|头像|猫猫|小猫|猫咪|哈基米|基米|立绘|壁纸|表情|(?:四格|多格|条漫|连环画)?(?:漫画|插画)|四格|条漫|海报|梗图)|绘制(?:一?[张幅个套篇部组]\s*)?(?:图|图片|画|(?:四格|多格|条漫|连环画)?(?:漫画|插画)|四格|海报|立绘|头像|表情包?)|(?:把|将)[^\n]{1,40}?(?:画成|绘成|做成(?:表情包|梗图|四格|漫画|海报))|(?:把|给)(?:你自己|自己|你|本人|猫猫|哈基米|基米)画|给我画(?:一?[张幅个套篇部组下点]|图|画|你|自己|头像|自拍|照片|猫|哈基米|四格|漫画|插画)|生(?:图|成一?[张幅个套]?(?:图|图片|画|四格|漫画|插画)|一?[张幅个](?:图|画))|(?:来|发|拍|整|搞|出)一?[张幅个套](?:图|画|照|照片|自拍|写真|立绘|合照|四格|漫画|插画)|改图|二创|重绘|换装|自拍|自画像|看看你|发张照|发个照|拍张照|拍个照|穿搭|照片|写真|codex|generate_image/i;
@@ -1624,7 +1624,7 @@ export function sniffWakePromptIntents({
   if (!needsVoice) omittedLabels.push('发语音(qq_speak)');
 
   const compactLazyHint = omittedLabels.length > 0
-    ? `【按需扩展工具】本轮未检出重型媒体意图，已折叠说明省流；若需要翻查旧账或群友记忆，可直接输出 \`<lookup type="memory|history|wiki|slang" query="关键词"/>\` 由宿主零工具代查。\n\n`
+    ? `【按需扩展工具】本轮未检出重型媒体意图，已折叠说明省流；若需要翻查旧账或相关记忆，可直接输出 \`<lookup type="memory|history|wiki|slang" query="关键词"/>\` 由宿主零工具代查。\n\n`
     : '';
 
   return {
@@ -1699,7 +1699,7 @@ export function buildLocalPreWashSummary(st, { maxChars = 260, sanitize = (s) =>
       if (!lastBotLine) lastBotLine = txt.slice(0, 48);
       continue;
     }
-    const who = sanitize(String(m.sender || m.userId || '群友').trim()).slice(0, 16);
+    const who = sanitize(String(m.sender || m.userId || '对方').trim()).slice(0, 16);
     if (who && !seenSpeakers.has(who) && speakers.length < 4) {
       seenSpeakers.add(who);
       speakers.push(who);

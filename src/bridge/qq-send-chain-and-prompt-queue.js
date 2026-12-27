@@ -515,6 +515,7 @@ export function createSendChainAndPromptQueue(deps) {
     const aiCount = recent.filter((m) => m && m.isSelf && now - (Number(m.time) || 0) < hour).length;
     const otherCount = recent.filter((m) => m && !m.isSelf && now - (Number(m.time) || 0) < hour).length;
     if (!aiCount && !otherCount) return '';
+    if (isPrivateSessionKey(targetKey)) return `【参与度参考】你最近 1 小时发言 ${aiCount} 次，对方发言 ${otherCount} 条。`;
     const fiveMinOthers = recent.filter((m) => m && !m.isSelf && now - (Number(m.time) || 0) < fiveMin);
     const activeSenders = new Set(fiveMinOthers.map((m) => m && (m.sender || m.user_id || '?'))).size;
     const directUnread = Array.isArray(st.unread) ? st.unread.filter((m) => m && isDirectedAtAi(String(m.plain || m.text || ''))).length : 0;

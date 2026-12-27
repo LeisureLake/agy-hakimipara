@@ -225,7 +225,7 @@ export function classifyMood(valence = 12, arousal = 48) {
     label: '平静自然',
     icon: '😌',
     color: '#0ea5e9',
-    toneHint: '心态平稳自在，按普通群友节奏自然搭话',
+    toneHint: '心态平稳自在，按聊天节奏自然搭话',
   };
 }
 

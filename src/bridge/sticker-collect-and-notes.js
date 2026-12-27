@@ -165,7 +165,7 @@ export function createStickerCollectAndNotesRuntime({
       if (!messageRef) throw new Error('必须提供 messageId 或 imageUrl 之一');
       const found = (st.recentMessages || []).find((m) => m && (String(m.seq) === messageRef || (m.messageId && String(m.messageId) === messageRef)));
       if (!found) throw new Error('找不到这条消息，请确认 messageId/seq 有效且属于当前会话');
-      if (found.isSelf) throw new Error('不能收藏自己发的表情，只能收藏群友发的');
+      if (found.isSelf) throw new Error('不能收藏自己发的表情，只能收藏对方发的');
       const mediaList = Array.isArray(found.media) ? found.media : [];
       if (!mediaList.length) throw new Error('这条消息没有可收藏的图片/表情');
       if (imageIndex >= mediaList.length) {

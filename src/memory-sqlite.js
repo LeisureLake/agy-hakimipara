@@ -521,6 +521,7 @@ export function createSqliteMemoryEngine({
     db,
     isClosed: () => closed,
     getRoleText,
+    getRoleName,
     wordGraphCache,
     isPrivateMemoryScope: (...a) => isPrivateMemoryScope(...a),
     buildOwnerInteropPlan: (...a) => buildOwnerInteropPlan(...a),
@@ -605,7 +606,7 @@ export function createSqliteMemoryEngine({
         if (peerUidForSelf || isDesktopPet) {
           applyRoleBondTagsForSession(sc, cleanText, { userId: peerUidForSelf, nowMs: now });
         }
-        recordSelfFactsFromReply(cleanText, { scope: 'global', nowMs: now });
+        recordSelfFactsFromReply(cleanText, { scope: sc, nowMs: now });
         if (hasPromiseCompletionCue(cleanText)) {
           const botOpenList = listPromises({ scope: sc, ownerUid: peerUidForSelf, status: 'open', limit: 15 });
           for (const pid of matchCompletedPromises(cleanText, botOpenList, { includeBot: true })) {
@@ -898,12 +899,6 @@ export function createSqliteMemoryEngine({
           WHERE scope IN (${compatScopes.map(() => '?').join(', ')}) AND archived = 0
           ORDER BY updated_at DESC LIMIT 150
         `).all(...compatScopes);
-    if (cleanKey && confEval.level === 'joke') {
-      const hasSameKeyConfirmed = existingRows.some((r) => String(r.fact_key || '') === cleanKey && Number(r.superseded_by || 0) === 0);
-      if (hasSameKeyConfirmed) {
-        return { ok: false, reason: 'joke_cannot_override_confirmed' };
-      }
-    }
     const activeOwnerQq = resolveOwnerQq();
     const activeOwnerWx = resolveOwnerWechatId();
     const seedOwner = activeOwnerQq || activeOwnerWx;
@@ -924,6 +919,10 @@ export function createSqliteMemoryEngine({
       (r) => !isReviewOnlyHabit(r.kind, r.category, r.fact_key)
         && (r.visibility || 'public') === vis && String(r.owner_uid || '').trim() === cleanOwner,
     );
+    if (cleanKey && !confEval.canOverrideConfirmed
+      && existing.some((r) => r.fact_key === cleanKey && !Number(r.superseded_by))) {
+      return { ok: false, reason: `${confEval.level}_cannot_override_confirmed` };
+    }
     for (const row of existing) {
       if (row.content === clean || jaccardBigram(row.content, clean) >= 0.78) {
         stmtBumpFact.run(imp, cleanIntrinsic, noInj, firstEraFlag, cleanHooks, cleanHooks, cleanQuote, cleanQuote, nowMs, row.id);
@@ -962,7 +961,7 @@ export function createSqliteMemoryEngine({
       )
     );
     const supersededIds = [];
-    if (shouldAutoSupersede && cleanKey && !noInj) {
+    if (shouldAutoSupersede && confEval.canOverrideConfirmed && cleanKey && !noInj) {
       for (const oldRow of existing) {
         if (Number(oldRow.no_inject) === 1) continue;
         if (oldRow.fact_key === cleanKey && oldRow.content !== clean && imp >= (Number(oldRow.importance) || 3) - 1) {

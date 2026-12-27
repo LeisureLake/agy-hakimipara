@@ -199,6 +199,24 @@ export function isCleanTagToken(raw) {
   return true;
 }
 
+const MEMORY_DEBUG_PATTERNS = [
+  /(?:切换|更换|换|调试)(?:了|一下|个|新的|当前|大|聊天|对话|AI){0,3}模型(?!玩具|手办)/i,
+  /测(?:试)?(?:了|一下|响应|回复|模型|接口){0,3}延迟|调试(?:了|一下|聊天)?插件/,
+  /(?:查看|看|检查|翻)(?:了|一下|插件|后台|运行|系统){0,3}日志|(?:修改|更改|改|调整)(?:了|一下|插件|模型|系统){0,3}配置/,
+  /(?:系统|插件|API|接口|模型)(?:调用|请求|返回)?(?:报错|错误|异常|失败|超时)/i,
+  /(?:调试|修改|调整|改|泄露|查看|测试|输入|更换)(?:了|系统){0,2}(?:prompt|提示词)|(?:系统提示词|systemprompt|prompt)(?:报错|泄露|注入|调试|配置|修改)|^prompt$/i,
+];
+
+export function isMemoryDebugText(value) {
+  const text = String(value || '').replace(/\s+/g, '');
+  return MEMORY_DEBUG_PATTERNS.some((re) => re.test(text));
+}
+
+function withoutDebugClauses(text) {
+  if (!isMemoryDebugText(text)) return text;
+  return text.split(/[，。；！？,;!?]/).filter((part) => !isMemoryDebugText(part)).join('，');
+}
+
 export function extractInterestTagsFromTexts(texts = [], limit = 6) {
   const freq = new Map();
   const countToken = (token) => {
@@ -207,7 +225,7 @@ export function extractInterestTagsFromTexts(texts = [], limit = 6) {
     freq.set(w, (freq.get(w) || 0) + 1);
   };
   for (const raw of texts) {
-    const s = stripChatMarkupForAnalysis(raw);
+    const s = withoutDebugClauses(stripChatMarkupForAnalysis(raw));
     // 按标点与常见虚词切块，绝不跨「的/和/了」等边界拼词
     const chunks = s.split(/[的了着过和与跟在把被给让吗呢吧啊呀哦嗯，。！？、,.!?;；:："'“”‘’（）()【】《》<>\/\\|+\s]+/);
     for (const chunk of chunks) {
@@ -360,7 +378,7 @@ export function extractMemberFactsFromTexts(texts = [], limit = 5) {
     out.push({ content: c, category, factKey, kind });
   };
   for (const raw of texts) {
-    const s = stripChatMarkupForAnalysis(raw).replace(/\s+/g, ' ').trim();
+    const s = withoutDebugClauses(stripChatMarkupForAnalysis(raw)).replace(/\s+/g, ' ').trim();
     if (!s || s.length > 160) continue;
     let m = s.match(/我(?:很|超|特别|蛮|比较|挺|最)?喜欢([^\n，。！？,.!?；;]{2,20})/);
     if (m && m[1] && !/^(?:你|他|她|它|这|那|什么|哪个)/.test(m[1].trim())) {

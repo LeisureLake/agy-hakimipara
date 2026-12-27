@@ -31,17 +31,29 @@ export function createSelfPromisesAndHistoryMethods({
   db,
   isClosed = () => false,
   getRoleText = null,
+  getRoleName = null,
   wordGraphCache = new Map(),
   isPrivateMemoryScope,
   buildOwnerInteropPlan,
 }) {
+  // 自述按会话和角色卡分开，保留无角色调用方的原始 scope 和显式 global 查询。
+  function selfFactScopes(scope) {
+    const role = scope !== 'global' && typeof getRoleName === 'function'
+      ? String(getRoleName(scope) || '').trim() : '';
+    const scopes = expandQqCompatibleScopes(scope);
+    // 同一 QQ 会话可能带或不带平台前缀，改口时也应命中同一行。
+    if (scopes.length === 2 && scope.startsWith('qq:')) scopes.reverse();
+    return role ? scopes.map((key) => JSON.stringify([key, role])) : scopes;
+  }
+
   function recordSelfFactsFromReply(replyText = '', { scope = 'global', roleText = '', nowMs = Date.now() } = {}) {
     if (isClosed()) return { ok: false, added: 0, updated: 0, items: [] };
-    const sc = String(scope || 'global').trim() || 'global';
-    const effRole = roleText || (typeof getRoleText === 'function' ? String(getRoleText(sc) || '') : '');
+    const session = String(scope || 'global').trim() || 'global';
+    const effRole = roleText || (typeof getRoleText === 'function' ? String(getRoleText(session) || '') : '');
     const extracted = extractSelfFactsFromReply(replyText, { roleText: effRole });
     if (!extracted.length) return { ok: true, added: 0, updated: 0, items: [] };
     const ts = Number(nowMs) || Date.now();
+    const [sc] = selfFactScopes(session);
     let added = 0;
     let updated = 0;
     const savedItems = [];
@@ -91,13 +103,26 @@ export function createSelfPromisesAndHistoryMethods({
     return { ok: true, added, updated, items: savedItems };
   }
 
-  function listSelfFacts({ scope = 'global', category = '', limit = 30 } = {}) {
+  function listSelfFacts({ scope = 'global', category = '', limit = 30, includeAll = false } = {}) {
     if (isClosed()) return [];
-    const sc = String(scope || 'global').trim() || 'global';
-    const scopes = sc === 'global' ? ['global'] : [...new Set([...expandQqCompatibleScopes(sc), 'global'])];
-    const holders = scopes.map(() => '?').join(', ');
     const lim = Math.min(80, Math.max(1, Math.round(Number(limit) || 30)));
     const cat = String(category || '').trim();
+    if (includeAll) {
+      if (cat) {
+        return db.prepareCached(`
+          SELECT * FROM cat_self_facts
+          WHERE category = ?
+          ORDER BY hits DESC, updated_at DESC LIMIT ?
+        `).all(cat, lim);
+      }
+      return db.prepareCached(`
+        SELECT * FROM cat_self_facts
+        ORDER BY hits DESC, updated_at DESC LIMIT ?
+      `).all(lim);
+    }
+    const sc = String(scope || 'global').trim() || 'global';
+    const scopes = selfFactScopes(sc);
+    const holders = scopes.map(() => '?').join(', ');
     if (cat) {
       return db.prepareCached(`
         SELECT * FROM cat_self_facts

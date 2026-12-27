@@ -894,7 +894,7 @@ export function evaluateStickerTurnGate(
 //   ① 回表情是互惠动作，不是装饰：别人用表情回你时大概率回一张；
 //   ② 「斗图」是真实存在的连续互动，允许表情作为唯一内容（旧文案写死了「别把表情当唯一回复」，正好压住它）；
 //   ③ 频率分档：普通闲聊稀疏、斗图可连续，但都别刷屏。
-export function buildStickerStrategyHint(sendProbability = 1) {
+export function buildStickerStrategyHint(sendProbability = 1, { isPrivate = false } = {}) {
   const prob = normalizeStickerSendProbability(sendProbability, 1);
   const lines = [
     '【表情包策略：像真人一样用，别当装饰】',
@@ -904,7 +904,8 @@ export function buildStickerStrategyHint(sendProbability = 1) {
     '- 频率：普通闲聊约 3~5 轮一张就够，热闹/玩梗可以更密；斗图时可以连续发，但不要每条都只发表情，也不要一轮连发多张。',
     '- 选择：优先用备注（desc）和你的记忆（localNote/tags）能对上语境的；没备注/不确定的先用 qq_get_sticker_image 看图，别瞎发；别总用同一张。',
     '- 发送：qq_send_sticker 一条只能一张，不能在同一气泡里附带文字；想说的话先用 qq_send_message / qq_reply 单独发一句，再单独发表情；需要引用/点名时传 replyToMessageId / atUserId。',
-    '- 偷图与学习：看到群友发了搞笑/魔性/好用的表情或梗图（先 qq_get_message_images 看图确认，普通截图/二维码/广告不偷），非常鼓励顺手调用 qq_collect_sticker 偷进表情库（写上短备注/标签，每轮最多偷 1 张）；以后聊天或斗图时优先拿 `[偷来的图]` 用 qq_send_sticker 反杀，会特别有群友活人感！对没备注的已有表情可先 qq_get_sticker_image 看图再 qq_sticker_note 记含义。',
+    // 私聊由本轮图片提示和 privateStealHint 开关统一控制。
+    ...(isPrivate ? [] : ['- 偷图与学习：看到群友发了搞笑/魔性/好用的表情或梗图（先 qq_get_message_images 看图确认，普通截图/二维码/广告不偷），非常鼓励顺手调用 qq_collect_sticker 偷进表情库（写上短备注/标签，每轮最多偷 1 张）；以后聊天或斗图时优先拿 `[偷来的图]` 用 qq_send_sticker 反杀，会特别有群友活人感！对没备注的已有表情可先 qq_get_sticker_image 看图再 qq_sticker_note 记含义。']),
     '- 不要：严肃话题硬塞、一轮连发好几张、把表情当唯一回复（斗图/纯表情回应除外）、文字和表情混在同一个气泡里。',
   ];
   if (prob > 0 && prob < 1) {

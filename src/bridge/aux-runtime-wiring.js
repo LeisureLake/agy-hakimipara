@@ -261,7 +261,7 @@ export function createSemanticAndRolloverRuntime({
       ).trim().slice(0, 24) || '当前角色';
       const ownerTag = String(cfg?.ownerTitle || '').trim() || '管理员';
       const lines = readHist.map((m) => {
-        const who = m.isSelf ? selfRoleName : (m.isOwner ? ownerTag : sanitizeUntrustedText(m.sender || '群友'));
+        const who = m.isSelf ? selfRoleName : (m.isOwner ? ownerTag : sanitizeUntrustedText(m.sender || '对方'));
         const txt = truncateText(sanitizeUntrustedText(String(m.plain || m.text || '')), 140);
         return txt ? `${who}: ${txt}` : '';
       }).filter(Boolean);

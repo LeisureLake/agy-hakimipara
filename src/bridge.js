@@ -672,7 +672,9 @@ async function main() {
     resolveWechatUid: (raw) => resolveWechatUid(raw),
     lookupFriendRemark: lookupCachedFriendRemark,
     lookupGroupCard: lookupCachedGroupCard,
-    getMoodState: () => (typeof companionState !== 'undefined' ? companionState?.getState?.() : null), getRoleText: (sc) => roleHintForMode(sc), getRoleName: (sc) => resolveSessionRole(sc),
+    getMoodState: () => (typeof companionState !== 'undefined' ? companionState?.getState?.() : null),
+    getRoleText: (sc) => roleHintForMode('v2', resolveSessionRole(sc), sc),
+    getRoleName: (sc) => resolveSessionRole(sc),
     log,
   });
   const botLoopGuard = createBotLoopGuard();

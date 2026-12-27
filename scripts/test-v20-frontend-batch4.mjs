@@ -82,8 +82,9 @@ async function run() {
 
   // 2. /api/memory-v2/v20-hub 与增删核销构建接口全链路验证
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cat-v20-fe-b4-'));
+  let mem = null;
   try {
-    const mem = createSqliteMemoryEngine({ stateDir: tmpDir, getOwnerQq: () => '10001' });
+    mem = createSqliteMemoryEngine({ stateDir: tmpDir, getOwnerQq: () => '10001' });
     const nowBase = Date.now();
     const d1 = nowBase - 2 * 86_400_000;
     const d2 = nowBase - 86_400_000;
@@ -193,7 +194,9 @@ async function run() {
     const ov = mem.getOverview();
     assert.equal(ov.counts.v20Total, 0, '全部删除/核销后 v20Total 计数应归零');
     mem.close();
+    mem = null;
   } finally {
+    try { mem?.close(); } catch {}
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 });
   }
   console.log('  ✅ Suite 2 通过：v20-hub 农历重要日子、未了约定、猫猫自述与词图二跳实测接口全闭环');

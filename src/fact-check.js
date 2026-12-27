@@ -259,7 +259,7 @@ export function buildFactCheckDirective({
     const imgTargetNote = targetImgId
       ? `（调用 qq_get_message_images 传入 messageId="${targetImgId}"；若返回 [Resource offloaded to .../media_*]，必须再调 read_file 读该 media_* 路径真正看图；若快照已带 preCachedImages 且非 client-ls 模式也可直接 read_file）`
       : '（调用 qq_get_message_images 查看；若返回 [Resource offloaded to .../media_*]，必须再调 read_file 读该 media_* 路径真正看图）';
-    unpackHints.push(`先真实查看目标图片${imgTargetNote}，读取图片/新闻长图里的核心文字、发布账号与时间落款，严禁未看清像素就凭群友历史记忆/共同梗盲猜`);
+    unpackHints.push(`先真实查看目标图片${imgTargetNote}，读取图片/新闻长图里的核心文字、发布账号与时间落款，严禁未看清像素就凭历史记忆/共同梗盲猜`);
   }
 
   const quoteLockLines = [];
@@ -279,7 +279,7 @@ export function buildFactCheckDirective({
   }
 
   const steps = [
-    `🔍【基米求真任务触发】（模式：${isAuto ? '自动静默嗅探' : '群友主动求真'}，触发人：${sender || '群友'}）`,
+    `🔍【基米求真任务触发】（模式：${isAuto ? '自动静默嗅探' : '主动求真'}，触发人：${sender || '对方'}）`,
     ...quoteLockLines,
     unpackHints.length > 0
       ? `1. 多模态拆包：${unpackHints.join('；并')}，提炼出 1~3 个可核验的核心事实主张（谁/何时/何地/发生了什么）。`

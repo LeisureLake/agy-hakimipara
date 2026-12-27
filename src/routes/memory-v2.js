@@ -1,6 +1,7 @@
 /**
  * SQLite 分层记忆、三维权限矩阵与沉默判官 HTTP 路由模块 (src/routes/memory-v2.js)
  */
+import { consolidationCallbacks } from '../memory/consolidation-callbacks.js';
 import { createHmac, randomBytes } from 'node:crypto';
 import { normalizeSilenceJudgeConfig } from '../silence-judge.js';
 import {
@@ -1033,7 +1034,7 @@ export function createMemoryV2Routes(ctx) {
               groupId: p.groupId,
               userId: p.userId,
               requireLlmEvents: true,
-              llmConsolidate: (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: (typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(args?.groupId || p.groupId) : '') || (typeof ctx.getSelfDisplayName === 'function' ? ctx.getSelfDisplayName() : '') || '' }),
+              llmConsolidate: consolidationCallbacks(ctx).llmMemberConsolidate,
             });
             if (cr?.insufficientEvents) {
               putBoundedMap(flushNoEventsState, key, { attemptedAt: Date.now(), lastSeenAt: Number(p.lastSeenAt) || 0 });
@@ -1323,7 +1324,7 @@ export function createMemoryV2Routes(ctx) {
         userId: targetUserId,
         forceOverwrite: body?.forceOverwrite === true,
         allowBootstrapPrivate: true,
-        llmConsolidate: useSemantic ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: (typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(args?.groupId || targetGroupId) : '') || (typeof ctx.getSelfDisplayName === 'function' ? ctx.getSelfDisplayName() : '') || '' }) : null,
+        llmConsolidate: useSemantic ? consolidationCallbacks(ctx).llmMemberConsolidate : null,
       });
       if (res?.ok && res.factsAdded > 0) {
         embedRecentMemberFacts(targetGroupId, targetUserId, res.addedFacts);
@@ -1445,15 +1446,8 @@ export function createMemoryV2Routes(ctx) {
 
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/dlq-replay') {
       const body = await readBody();
-      const resolveRoleFor = (sc = '') => (typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(sc) : '') || (typeof ctx.getSelfDisplayName === 'function' ? ctx.getSelfDisplayName() : '') || '';
-      const llmScopeFn = typeof semanticAux?.consolidateEventsWithLlm === 'function'
-        ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: resolveRoleFor(args?.scope) })
-        : (typeof semanticAux?.consolidateSleepWithLlm === 'function'
-            ? (args) => semanticAux.consolidateSleepWithLlm(args)
-            : null);
-      const llmMemberFn = typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-        ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: resolveRoleFor(args?.groupId) })
-        : null;
+      // 控制台显式重放，与后台自动重试分开。
+      const { llmConsolidate: llmScopeFn, llmMemberConsolidate: llmMemberFn } = consolidationCallbacks(ctx);
       if (body?.all === true) {
         const res = await sqliteMemory.replayAllPendingDlq({
           llmConsolidate: llmScopeFn,
@@ -1730,7 +1724,7 @@ export function createMemoryV2Routes(ctx) {
         : '';
       const fest = getUpcomingMajorFestival(now, 7);
       const selfFacts = typeof sqliteMemory.listSelfFacts === 'function'
-        ? sqliteMemory.listSelfFacts({ scope: scope || 'global', limit: 40 })
+        ? sqliteMemory.listSelfFacts(scope ? { scope, limit: 40 } : { includeAll: true, limit: 40 })
         : [];
       const promises = typeof sqliteMemory.listPromises === 'function'
         ? sqliteMemory.listPromises({ scope, status: promiseStatus || 'all', limit: 40 })

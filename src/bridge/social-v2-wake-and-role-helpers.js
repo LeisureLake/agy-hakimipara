@@ -557,7 +557,7 @@ export function createWakeAndRoleHelpers({
         isPinned: (it) => it.activeNow,
         getTime: (it) => it.updatedAt,
       });
-      lines.push('【对群友的印象】');
+      lines.push('【对聊天对象的印象】');
       let inactiveCount = 0;
       const currentUid = shortHistory ? String(st.unread?.[0]?.userId || '') : '';
       for (const it of pickedImps) {
@@ -596,7 +596,7 @@ export function createWakeAndRoleHelpers({
 
   function resolveRoleMacroVars(sessionKey = null, targetRole = '', rawContent = '') {
     const meta = extractRoleMetadata(rawContent, targetRole);
-    const charName = meta.name || targetRole || '猫猫';
+    const charName = meta.name || targetRole || '当前角色';
     const cfgObj = typeof getCfg === 'function' ? getCfg() : {};
     const explicitUser = String(cfgObj?.role?.userName || '').trim();
     if (explicitUser) return { charName, userName: explicitUser, meta };

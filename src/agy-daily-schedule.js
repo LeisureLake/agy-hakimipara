@@ -74,7 +74,7 @@ const WEEKDAYS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五',
 
 function cleanText(raw, maxLen = 120) {
   const s = String(raw ?? '').replace(/[\0\r\n\u0001-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
-  return s.slice(0, maxLen);
+  return s.slice(0, maxLen).replace(/[\uD800-\uDBFF]$/, '');
 }
 
 function defaultAtomicWriteJson(filePath, data) {
@@ -166,22 +166,23 @@ export function normalizeAgyScheduleConfig(raw = {}, prev = DEFAULT_AGY_SCHEDULE
   };
 }
 
-function normalizeSlot(raw) {
+// 生成日程的七个文本字段合计最多 160 字。手动编辑和旧档沿用原上限。
+function normalizeSlot(raw, { generated = false } = {}) {
   if (!raw || typeof raw !== 'object') return null;
   const start = normalizeTimeStr(raw.start, '09:00');
   const end = normalizeTimeStr(raw.end, '12:00');
-  const activity = cleanText(raw.activity, 140);
+  const activity = cleanText(raw.activity, generated ? 40 : 140);
   if (!activity) return null;
   return {
     start,
     end,
     activity,
-    scene: cleanText(raw.scene, 60),
-    outfit: cleanText(raw.outfit, 60),
-    outfitNote: cleanText(raw.outfitNote, 100),
-    props: cleanText(raw.props, 80),
-    withWhom: cleanText(raw.withWhom, 60),
-    mood: cleanText(raw.mood, 40),
+    scene: cleanText(raw.scene, generated ? 20 : 60),
+    outfit: cleanText(raw.outfit, generated ? 20 : 60),
+    outfitNote: cleanText(raw.outfitNote, generated ? 30 : 100),
+    props: cleanText(raw.props, generated ? 20 : 80),
+    withWhom: cleanText(raw.withWhom, generated ? 20 : 60),
+    mood: cleanText(raw.mood, generated ? 10 : 40),
     adjusted: Boolean(raw.adjusted),
   };
 }
@@ -441,12 +442,12 @@ export function createAgyDailySchedule({
     }
   }
 
-  function saveDay(dateStr, dayObj) {
+  function saveDay(dateStr, dayObj, { generated = false } = {}) {
     const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || '').trim())
       ? String(dateStr).trim()
       : getBeijingParts().dateStr;
     const slots = (Array.isArray(dayObj?.slots) ? dayObj.slots : [])
-      .map(normalizeSlot)
+      .map((slot) => normalizeSlot(slot, { generated }))
       .filter(Boolean)
       .sort((a, b) => toMinutes(a.start) - toMinutes(b.start));
     const finalObj = {
@@ -581,9 +582,10 @@ export function createAgyDailySchedule({
       if (buckets.otherChars.length) studioParts.push(`认识的人：${buckets.otherChars.map((x) => x.name).join('、')}`);
 
       const systemPrompt = [
-        `你是陪伴角色「${roleName}」的日程规划引擎。请严格以她的口吻与真实人设，为 ${cleanDate}（${dateInfo.weekdayLabel}）生成一份自然生活化的全天日程。`,
+        `你是陪伴角色「${roleName}」的日程规划引擎。请严格以该角色的口吻与真实人设，为 ${cleanDate}（${dateInfo.weekdayLabel}）生成一份自然生活化的全天日程。`,
         '返回严格 JSON 对象，格式：{"slots":[{"start":"00:00","end":"08:00","activity":"...","scene":"...","outfit":"...","outfitNote":"...","props":"...","withWhom":"","mood":"..."}]}。',
-        '要求：6~8 段连续覆盖 00:00 到 23:59；尽量贴合她的人设、近几天不重复；如果有可选服饰/场景/道具，优先直接复用其中的精确名字；不要写空泛口号。',
+        '每段文本合计不超过 160 字，activity 最多 40 字，scene、outfit、props、withWhom 各最多 20 字，outfitNote 最多 30 字，mood 最多 10 字。',
+        '要求：6~8 段连续覆盖 00:00 到 23:59；尽量贴合角色人设、近几天不重复；如果有可选服饰/场景/道具，优先直接复用其中的精确名字；不要写空泛口号。',
       ].join('\n');
 
       const userPrompt = [
@@ -633,7 +635,7 @@ export function createAgyDailySchedule({
       ...(!llmSlots && dayType._lastFallbackReason ? { llmFallbackReason: dayType._lastFallbackReason } : {}),
       generatedAt: Date.now(),
       slots: finalSlots,
-    });
+    }, { generated: Boolean(llmSlots) });
     log(`[agy-schedule] 已生成 ${cleanDate} (${dayType.name}, source=${saved.source}, ${saved.slots.length} 段)`);
     return saved;
   }

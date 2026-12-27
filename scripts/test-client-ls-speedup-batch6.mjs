@@ -733,13 +733,15 @@ test('Batch6-2: 完句终结标点 220ms 极速防抖（群聊直呼 + 私聊）
   assert.ok(queued.pendingWakeDeadlineAt <= Date.now(), '繁忙期间已等过窗口，下一拍直接唤醒');
   clearTimeout(queued.pendingWakeTimer);
 
+  let fixedNow = Date.now();
+  t.mock.method(Date, 'now', () => fixedNow);
   const follow = getSt('private:77005');
   follow.unread[0].time = Date.now() - 2000;
   follow.unread.push({ seq: 2, time: Date.now() - 100, text: '补充一下' });
   follow.pendingWakeReasons = [{ reason: 'private', seq: 1 }];
   scheduler.replayPendingWakeReasonsV2('private:77005');
-  const totalWait = follow.pendingWakeDeadlineAt - follow.unread.at(-1).time;
-  assert.ok(totalWait >= 370 && totalWait <= 390, '根据最后的补充消息只等剩余窗口');
+  assert.equal(follow.pendingWakeDeadlineAt - fixedNow, 370, '补充消息尚未安静满窗，保底不超过自定义短窗口');
+  Date.now.mock.restore();
   clearTimeout(follow.pendingWakeTimer);
 
   const chat = getSt('group:77006');
@@ -810,9 +812,9 @@ test('Batch6-2: 完句终结标点 220ms 极速防抖（群聊直呼 + 私聊）
   assert.ok(multiple.pendingWakeDeadlineAt - Date.now() > 500, '后续点名者的半句话仍可继续合并');
   clearTimeout(multiple.pendingWakeTimer);
 
-  let fixedNow = Date.now();
+  fixedNow = Date.now();
   t.mock.method(Date, 'now', () => fixedNow);
-  function busyReplay(key, reason, elapsed, merge = true) {
+  function busyReplay(key, reason, elapsed, merge = true, quiet = 0) {
     cfg.socialV2.wake.messageMergeEnabled = merge;
     const st = getSt(key);
     st.lastUnreadSeq = 1;
@@ -822,7 +824,7 @@ test('Batch6-2: 完句终结标点 220ms 极速防抖（群聊直呼 + 私聊）
     assert.equal(st.pendingWakeReasons[0].queuedAt, fixedNow);
     busyKeys.delete(key);
     fixedNow += elapsed;
-    st.unread.push({ seq: 2, text: '对了，还有', time: fixedNow });
+    st.unread.push({ seq: 2, text: '对了，还有', time: fixedNow - quiet });
     scheduler.replayPendingWakeReasonsV2(key);
     clearTimeout(st.pendingWakeTimer);
     return st.pendingWakeDeadlineAt - fixedNow;
@@ -830,6 +832,12 @@ test('Batch6-2: 完句终结标点 220ms 极速防抖（群聊直呼 + 私聊）
   assert.equal(busyReplay('private:781', 'private', 4300), 200, '排队计入最长合并窗口');
   assert.equal(busyReplay('private:782', 'private', 4700), 0, '已到上限的补发无需再等');
   assert.equal(busyReplay('private:783', 'private', 300), 600, '未到上限时保留半句等待');
+  cfg.socialV2.wake.privateMessageMergeWaitMs = 5000;
+  assert.equal(busyReplay('private:790', 'private', 4100, true, 4000), 3500, '私聊剩 1 秒时保留 3.5 秒');
+  assert.equal(busyReplay('private:791', 'private', 5100, true, 5000), 0, '已安静满窗直接唤醒');
+  assert.equal(busyReplay('private:792', 'private', 9800, true, 4900), 200, '保底仍受最长等待限制');
+  cfg.socialV2.wake.privateMessageMergeWaitMs = 600;
+  assert.equal(busyReplay('group:793', 'keyword', 1800, true, 1700), 2000, '群聊剩 300ms 时保留 2 秒');
   assert.equal(busyReplay('group:784', 'keyword', 2300, false), 500, '固定批次只等剩余时间');
   assert.equal(busyReplay('group:785', 'atMention', 800, false), 0);
   assert.equal(busyReplay('group:786', 'admin', 800, false), 500, '管理操作保留原窗口');

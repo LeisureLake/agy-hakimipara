@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createGenericChannelAdapter, normalizeGenericChannelConfig } from '../generic-adapter.js';
 import { DEFAULT_NCM_CONFIG, createNcmTogetherManager, normalizeNcmConfig } from '../ncm-together.js';
 import { createCompanionStateManager, normalizeCompanionConfig } from '../companion-state.js';
+import { consolidationCallbacks, replaySleepDlq } from '../memory/consolidation-callbacks.js';
 import { createAgyDailySchedule } from '../agy-daily-schedule.js';
 import { createGroupStyleManager, normalizeGroupStyleConfig } from '../group-style.js';
 import { createDouyinCdpController } from '../douyin-cdp.js';
@@ -321,16 +322,18 @@ export function createCompanionAndSlowRuntime({
     log,
   });
 
+  // 日程按日期共享，不能借用任意私聊的角色覆盖。
+  function scheduleRole() {
+    return String(readRoleState()?.role || '').trim();
+  }
+
   const agyDailySchedule = createAgyDailySchedule({
     rootDir: ROOT,
     getRoleText: () => {
-      const r = readRoleState();
-      return r?.role ? readRoleContent(r.role) : '';
+      const role = scheduleRole();
+      return role ? readRoleContent(role) : '';
     },
-    getRoleName: () => {
-      const r = readRoleState();
-      return String(r?.role || getSelfDisplayName() || '猫猫').trim() || '猫猫';
-    },
+    getRoleName: () => scheduleRole() || String(getSelfDisplayName?.() || '').trim() || '当前角色',
     getStudioItems: () => refImageStore.list(),
     chatJsonFn: ({ systemPrompt, userPrompt, timeoutMs }) => {
       const sc = getCfg().semanticAux || {};
@@ -378,20 +381,9 @@ export function createCompanionAndSlowRuntime({
     if (!sc.enabled || !semanticAux) {
       return sqliteMemory.runSleepConsolidation();
     }
-    const resolveActiveRoleName = (scopeKey = '') => {
-      try {
-        const rn = typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '';
-        if (rn && String(rn).trim()) return String(rn).trim();
-      } catch {}
-      try {
-        const dn = typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '';
-        if (dn && String(dn).trim()) return String(dn).trim();
-      } catch {}
-      return '当前角色';
-    };
     return sqliteMemory.runSleepConsolidationAsync({
       llmConsolidate: sc.sleepLlmEnabled
-        ? ({ scope, events }) => semanticAux.consolidateEventsWithLlm({ scope, events, roleName: resolveActiveRoleName(scope) })
+        ? consolidationCallbacks({ semanticAux, resolveSessionRole, getSelfDisplayName }).llmConsolidate
         : null,
       embedFn: sc.embeddingEnabled
         ? (txt) => semanticAux.embedText(txt)
@@ -421,24 +413,14 @@ export function createCompanionAndSlowRuntime({
             out = sqliteMemory.rebuildWikiPages?.() ?? null;
           } else if (task.taskType === 'dlq_replay') {
             const sc = cfg.semanticAux || {};
-            const canUseBuiltinMemberLlm = sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim());
-            const activeRoleFor = (scopeKey = '') => String((typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '当前角色').trim();
-            out = await sqliteMemory.replayAllPendingDlq({
-              llmConsolidate: (sc.enabled || canUseBuiltinMemberLlm) && typeof semanticAux?.consolidateEventsWithLlm === 'function'
-                ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRoleFor(args?.scope) })
-                : null,
-              llmMemberConsolidate: (sc.enabled || canUseBuiltinMemberLlm) && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-                ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(args?.groupId) })
-                : null,
-            });
+            out = await replaySleepDlq(sc, { sqliteMemory, semanticAux, resolveSessionRole, getSelfDisplayName });
           } else if (task.taskType === 'member_consolidate') {
             const sc = cfg.semanticAux || {};
-            const activeRoleFor = (scopeKey = '') => String((typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '当前角色').trim();
             out = await sqliteMemory.consolidateMemberAsync({
               groupId: String(task.payload?.groupId || '').trim(),
               userId: String(task.payload?.userId || '').trim(),
-              llmConsolidate: sc.enabled && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-                ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(args?.groupId || task.payload?.groupId) })
+              llmConsolidate: sc.enabled && sc.sleepLlmEnabled
+                ? consolidationCallbacks({ semanticAux, resolveSessionRole, getSelfDisplayName }).llmMemberConsolidate
                 : null,
               offThreadSanitizeFn: (evs) => slowWorkerPool.sanitizeEventsOffThread(evs),
             });
@@ -520,20 +502,9 @@ export function createCompanionAndSlowRuntime({
     runtimeDb,
     drainSlowQueueFn: drainSlowRuntimeQueue,
     sqliteMemory,
-    replayDlqFn: () => {
-      const sc = getCfg().semanticAux || {};
-      const semanticAux = getSemanticAux();
-      const canUseBuiltinMemberLlm = sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim());
-      const activeRoleFor = (scopeKey = '') => String((typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '当前角色').trim();
-      return sqliteMemory.replayAllPendingDlq({
-        llmConsolidate: (sc.enabled || canUseBuiltinMemberLlm) && typeof semanticAux?.consolidateEventsWithLlm === 'function'
-          ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRoleFor(args?.scope) })
-          : null,
-        llmMemberConsolidate: (sc.enabled || canUseBuiltinMemberLlm) && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-          ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(args?.groupId) })
-          : null,
-      });
-    },
+    replayDlqFn: () => replaySleepDlq(getCfg().semanticAux, {
+      sqliteMemory, semanticAux: getSemanticAux(), resolveSessionRole, getSelfDisplayName,
+    }),
     onHealed: (items) => {
       try { appendActivity(`[后台静默自愈] ${items.join('；')}`); } catch {}
     },

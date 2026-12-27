@@ -102,7 +102,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
   ['public', 'views', 'studio-and-shared-ops.js'], ['public', 'views', 'liquid-segmented.js'], ['public', 'views', 'social-v2-proactive-and-groups.js'],
   ['public', 'views', 'liquid-glass-enhancers.js'], ['public', 'views', 'liquid-glass-optics.js'],
   ['src', 'onebot', 'presets-and-local-discovery.js'], ['src', 'onebot', 'group-send-recovery.js'], ['src', 'onebot-mcp', 'read-and-history-tools.js'],
-  ['src', 'memory', 'sleep-consolidation.js'], ['src', 'memory', 'recall-explainer.js'],
+  ['src', 'memory', 'sleep-consolidation.js'], ['src', 'memory', 'consolidation-callbacks.js'], ['src', 'memory', 'recall-explainer.js'],
   ['src', 'routes', 'social-v2-wait-and-inspect.js'], ['src', 'routes', 'social-v2-route-helpers.js'],
   ['public', 'partials', '08-access-ops-market.html'], ['public', 'partials', '07-social-engine.html'],
   ['public', 'partials', '06-cat-memory.html'], ['public', 'partials', '05-persona-studio.html'],

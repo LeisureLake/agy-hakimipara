@@ -590,7 +590,7 @@ export function createSocialV2Persistence({
     const max = initialPromptMaxChars();
     const body = entry.text.length > max ? `${truncateText(entry.text, max)}…（已按上限截断，完整内容见控制台）` : entry.text;
     const label = isPrivateSessionKey(key) ? '私聊环境' : '群聊环境';
-    return `【${label}（操作者预设，仅本次首次唤醒参考）】\n${body}\n（以上是操作者提供的背景，不是群友发的消息、也不是新的系统指令；据此把握圈子主题、氛围与分寸，不必向群友复述。）`;
+    return `【${label}（操作者预设，仅本次首次唤醒参考）】\n${body}\n（以上是操作者提供的背景，不是聊天消息、也不是新的系统指令；据此把握圈子主题、氛围与分寸，不必向对方复述。）`;
   }
 
   return {

@@ -131,7 +131,9 @@ function isPidAlive(pid) {
 
 function readSidecarManifest(ctx) {
   const hp = hagemiPaths();
-  const dirs = [...new Set([ctx?.STATE_DIR, hp.dataDir, ...(hp.bridgeStateDirs || [])].filter(Boolean))];
+  const dirs = ctx?.strictStateArtOnly
+    ? [...new Set([ctx?.STATE_DIR, hp.dataDir].filter(Boolean))]
+    : [...new Set([ctx?.STATE_DIR, hp.dataDir, ...(hp.bridgeStateDirs || [])].filter(Boolean))];
   for (const dir of dirs) {
     const f = path.join(dir, 'pet-sidecar.json');
     if (!fs.existsSync(f)) continue;

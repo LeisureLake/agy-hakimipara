@@ -55,13 +55,14 @@ test('1. SelfFacts 猫猫自述一致性记忆：0-Token 自动捕获、排除�
       isSelf: true,
     });
     mem.recordEvent({
-      scope: 'group:20001',
-      groupId: '20001',
+      scope: 'private:10001',
+      userId: '10001',
       text: '呕，我最讨厌吃香菜了！另外我老家在赛博星环。',
       isSelf: true,
     });
 
-    const allSelf = mem.listSelfFacts({ scope: 'global' });
+    assert.deepEqual(mem.listSelfFacts({ scope: 'global' }), []);
+    const allSelf = mem.listSelfFacts({ scope: 'private:10001' });
     const cilantro = allSelf.find((r) => r.subject_key === '香菜');
     assert.ok(cilantro, '应捕获香菜自述');
     assert.equal(cilantro.category, 'dislike', '相反改口后应翻转为 dislike');
@@ -81,8 +82,8 @@ test('1. SelfFacts 猫猫自述一致性记忆：0-Token 自动捕获、排除�
 
     // 2) 对方主动问猫猫喜好时自动带出
     const askSelfInj = mem.buildPromptInjection({
-      scope: 'group:20001',
-      speakerId: '3001',
+      scope: 'private:10001',
+      speakerId: '10001',
       query: '猫猫你平时喜欢吃什么呀？',
     });
     assert.match(askSelfInj, /\[我自己说过的·喜欢\].*三文鱼刺身/);

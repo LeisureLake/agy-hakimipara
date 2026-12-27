@@ -515,6 +515,24 @@ async function run() {
     const builtWxGroupPrompt = wakeModule.buildWakePromptV2('wechat:group:700001', 'at');
     assert.ok(!builtWxGroupPrompt.includes('同一好友在'), '群聊唤醒绝不可注入任何跨平台私聊近期摘要');
 
+    // #317 私聊的常规策略也必须服从偷图开关，群聊不受影响。
+    const prevSticker = cfg.socialV2.sticker;
+    cfg.socialV2.sticker = { enabled: true, privateStealHint: true, sendProbability: 1 };
+    const dmKey = 'wechat:private:800000099';
+    const dm = getSocialV2State(dmKey);
+    const photo = { seq: 100, messageId: 'pic317', text: '[图片]', isSelf: false };
+    dm.unread.push(photo);
+    wxGroupSt.unread.push(photo);
+    const privatePrompt = wakeModule.buildWakePromptV2(dmKey, 'private');
+    assert.match(privatePrompt, /对方发了图片.*pic317.*收进表情库/);
+    assert.doesNotMatch(privatePrompt, /群友|本群/);
+    cfg.socialV2.sticker.privateStealHint = false;
+    assert.doesNotMatch(wakeModule.buildWakePromptV2(dmKey, 'private'), /偷图小提醒|qq_collect_sticker/);
+    assert.match(wakeModule.buildWakePromptV2('wechat:group:700001', 'at'), /群友发了图片.*pic317.*本群表情库/);
+    dm.unread.pop();
+    wxGroupSt.unread.pop();
+    cfg.socialV2.sticker = prevSticker;
+
     // 5a. last_active：微信最近刚聊过 -> 自动投递到微信私聊
     const qqOwnerSt = getSocialV2State('qq:private:359179515');
     const wxOwnerSt = getSocialV2State('wechat:private:800000001');

@@ -87,7 +87,7 @@ export function createPromptInjectionMethods({
           nick,
           aliases.length ? `称呼:${aliases.slice(0, 4).join('/')}` : '',
           rel ? `关系:${rel}` : '',
-          affLine,
+          affLine.replace('初识群友', '初识好友').replace('普通群友/初识', '普通朋友/初识'),
           tags.length ? `兴趣:${tags.slice(0, 3).join('/')}` : '',
           sum || '',
         ].filter(Boolean).join(' · ');
@@ -254,8 +254,8 @@ export function createPromptInjectionMethods({
       });
     }
     const qTrim = String(query || '').trim();
-    if (qTrim) {
-      const selfRows = listSelfFacts({ scope: sc || 'global', limit: 24 });
+    if (qTrim && sc.trim() && sc.trim() !== 'global') {
+      const selfRows = listSelfFacts({ scope: sc, limit: 24 });
       if (selfRows.length > 0) {
         const askingSelf = isAskingAboutCatSelf(qTrim);
         const qLow = qTrim.toLowerCase();

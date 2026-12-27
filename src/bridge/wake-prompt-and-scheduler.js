@@ -270,13 +270,13 @@ export function createWakePromptAndScheduler(deps) {
         const rawBody = String(m.plain || m.text || '');
         if (m.isSelf && typeof detectModelRefusalOutput === 'function' && detectModelRefusalOutput(rawBody)) continue;
         const ownerTag = (typeof cfg !== 'undefined' ? String(cfg?.ownerTitle || '').trim() : '') || '管理员';
-        const who = m.isSelf ? '【你】' : `${m.isOwner ? `[${ownerTag}]` : ''}${sanitizeUntrustedText(m.sender || '群友')}`;
+        const who = m.isSelf ? '【你】' : `${m.isOwner ? `[${ownerTag}]` : ''}${sanitizeUntrustedText(m.sender || '对方')}`;
         const body = truncateText(sanitizeUntrustedText(rawBody), 140);
         if (m.isSelf && body) selfToneSamples.push(truncateText(body, 90));
         const shown = included.get(m.seq);
         if (shown && String(shown.messageId ?? '') === String(m.messageId ?? '')
           && Boolean(shown.isSelf) === Boolean(m.isSelf) && Boolean(shown.isOwner) === Boolean(m.isOwner)
-          && shown.sender === sanitizeUntrustedText(m.sender || '群友')
+          && shown.sender === sanitizeUntrustedText(m.sender || '对方')
           && (shown.plain || shown.text || '') === sanitizeUntrustedText(String(m.plain || m.text || ''))) continue;
         if (body) lines.push(`- ${who}：${body}`);
       }
@@ -537,7 +537,7 @@ export function createWakePromptAndScheduler(deps) {
                 ? specBundle.stickerCtxText
                 : buildStickerContext(getVisibleStickerEntries(liveStickers, key), stickerCfg.promptMaxStickers ?? 8, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [], shareCollectedAcrossGroups, vectorScores: stickerVectorIndex?.getStickerVectorScoresSync?.(contextQuery) || null });
               if (useDiet || onDemandActive) return ctxText ? `${ctxText}\n\n` : '';
-              return `${buildStickerStrategyHint(stickerGate.probability)}\n${ctxText}\n\n`;
+              return `${buildStickerStrategyHint(stickerGate.probability, { isPrivate: isPrivWakeNow })}\n${ctxText}\n\n`;
             })()
           : ''));
     const kaomojiGate = evaluateKaomojiTurnGate(st, cfg.socialV2?.kaomoji, { forceNew: true });
@@ -625,9 +625,11 @@ export function createWakePromptAndScheduler(deps) {
             .map((m) => String(m.messageId)),
         )].slice(-2)
       : [];
-    const allowStealHint = !(isPrivateSessionKey(key) && cfg.socialV2?.sticker?.privateStealHint === false);
+    const allowStealHint = !(isPrivWakeNow && stickerCfg.privateStealHint === false);
     const collectStickerHintLine = (allowStealHint && unreadImgIds.length > 0)
-      ? `【偷图小提醒】本轮群友发了图片/表情（messageId=${unreadImgIds.join(', ')}）：用 qq_get_message_images 看完后，如果觉得搞笑、魔性或有梗，非常鼓励顺手调一次 qq_collect_sticker(key, messageId, token, remark, tags) 偷进本群表情库，以后聊天直接拿群友的图用 qq_send_sticker 反杀/玩梗会超像活人（挑真正好玩的偷，普通截图/二维码/广告不偷，单轮最多偷 1 张）。\n\n`
+      ? isPrivWakeNow
+        ? `【偷图小提醒】对方发了图片/表情（messageId=${unreadImgIds.join(', ')}），先用 qq_get_message_images 看图，遇到有趣的梗图可以用 qq_collect_sticker(key, messageId, token, remark, tags) 收进表情库。普通截图、二维码和广告不收，每轮最多 1 张。\n\n`
+        : `【偷图小提醒】本轮群友发了图片/表情（messageId=${unreadImgIds.join(', ')}）：用 qq_get_message_images 看完后，如果觉得搞笑、魔性或有梗，非常鼓励顺手调一次 qq_collect_sticker(key, messageId, token, remark, tags) 偷进本群表情库，以后聊天直接拿群友的图用 qq_send_sticker 反杀/玩梗会超像活人（挑真正好玩的偷，普通截图/二维码/广告不偷，单轮最多偷 1 张）。\n\n`
       : '';
     const ttsSpontaneous = Boolean(!String(key || '').toLowerCase().startsWith('wechat:') && cfg.socialV2?.voice?.tts?.enabled === true && v2ToolEnabled('sendVoice') && cfg.socialV2?.voice?.tts?.spontaneousSpeak === true);
     const ttsLine = buildTurnTtsPromptAndAutoVoicePlan({ key, st, cfg, reason, intentSniff, fastTagEnabled: cfg.socialV2?.fastPath?.enabled !== false, preSleepEnabled: cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key), v2ToolEnabled, resolveSessionRole, botPermissions, autoVoiceRng });
@@ -661,19 +663,19 @@ export function createWakePromptAndScheduler(deps) {
       ? (explicitBiliWatch
         ? (explicitBiliDigest
           ? `【省流打包合并转发（极速文本优先）】对方已明确要求省流/打包总结 B 站视频：\n1) **先调 \`bili_read_video(target, visual="none"${biliTokArg})\`**（1~2 秒拉取标题/UP/时长/字幕/热评，**不要一开始就下载或转码完整视频**）；\n2) 若字幕或简介已足够总结，直接进入第 3 步；仅当无字幕且必须看画面才能省流时，再补调 \`bili_read_video(target, visual="native"${biliTokArg})\` + \`read_file\`（或 \`visual="grid"\`）；\n3) 立即调用 \`qq_send_bili_digest_forward(key="${key}", target="BV号或链接", summary="结构化省流总结", title="视频标题", author="UP主", durationText="时长如03:45", throughSeq=快照readThroughSeq${biliTokArg})\` 一步打包发出${biliDigestCapNote}，发完仅输出「。」切勿再重复发文字总结。\n\n`
-          : `【看 B 站视频（已确认明确指向意图）】对方已明确让你看 B 站视频/卡片：先调用 \`bili_read_video(target${biliTokArg})\` 解析信息并落盘本地 mp4（优先 720P；群友 10 分钟内完整看、超长自动拼头尾各 5 分钟，主人 30 分钟内完整看、超长自动拼头尾各 15 分钟）；若返回 \`video.filePath\` 则立即调 \`read_file(Path=video.filePath)\` 原生看画面听声音，看完后顺手调 \`bili_read_video(target, saveNote="关键画面/台词/梗点与观感"${biliTokArg})\` 写入 3 天看片笔记再在群里自然发表评论（本地视频仅缓存 1 天，3 天内再次聊到命中 \`alreadyWatched=true\` 时直接用看片笔记回复，切勿重复观看消耗 token）。\n\n${biliDigestEnabled ? '（提示：若群友要求省流或打包聊天记录，可直接调 `qq_send_bili_digest_forward` 打包链接+视频+总结发出。）\n\n' : ''}`)
-        : '【B 站链接克制】本轮群内出现了 B 站链接或小程序卡片，但群友并未明确 @ 你或要求你看视频：**严禁主动调用 `bili_read_video` 下载或用 `read_file` 看视频**，也不要强行抢答评片；仅凭已有标题随口搭话或直接潜水即可。\n\n')
+          : `【看 B 站视频（已确认明确指向意图）】对方已明确让你看 B 站视频/卡片：先调用 \`bili_read_video(target${biliTokArg})\` 解析信息并落盘本地 mp4（优先 720P；普通用户 10 分钟内完整看、超长自动拼头尾各 5 分钟，主人 30 分钟内完整看、超长自动拼头尾各 15 分钟）；若返回 \`video.filePath\` 则立即调 \`read_file(Path=video.filePath)\` 原生看画面听声音，看完后顺手调 \`bili_read_video(target, saveNote="关键画面/台词/梗点与观感"${biliTokArg})\` 写入 3 天看片笔记再自然发表评论（本地视频仅缓存 1 天，3 天内再次聊到命中 \`alreadyWatched=true\` 时直接用看片笔记回复，切勿重复观看消耗 token）。\n\n${biliDigestEnabled ? '（提示：若对方要求省流或打包聊天记录，可直接调 `qq_send_bili_digest_forward` 打包链接+视频+总结发出。）\n\n' : ''}`)
+        : '【B 站链接克制】本轮出现了 B 站链接或小程序卡片，但对方并未明确 @ 你或要求你看视频：**严禁主动调用 `bili_read_video` 下载或用 `read_file` 看视频**，也不要强行抢答评片；仅凭已有标题随口搭话或直接潜水即可。\n\n')
       : '');
     const localVideoLine = buildLocalVideoTurnPromptLine({ unreadMessages: st.unread, recentMessages: scopedSt.recentMessages, wakeReason: reason, key, isPrivate: isPrivateSessionKey(key), isOwner: checkOwnerChat(key), directedWake: isDirectedWakeReason(reason), selfNames: selfNameCandidates, getImagesEnabled: v2ToolEnabled('getImages'), cliBound: isCliProcessIdentityBound(), agentToken: st.agentToken });
     const videoExtractLine = (intentSniff.needsVideoExtract && v2ToolEnabled('sendExtractedVideo'))
-      ? `【外链视频提取发群】本轮检出微博/小红书/抖音/X 等外链视频或提取请求：若对方表示打不开外链、或请你把视频提取/搬运发到群里，直接调用 \`qq_extract_and_send_video(key="${key}", url="外链URL"${biliTokArg}, caption="简短回复", throughSeq)\` 一步提取 MP4 直发群聊并收尾；若对方明确 @ 你仅让你看该外链视频内容而无需发视频到群里，传 \`sendToChat=false\` 落盘后再调 \`read_file(Path=filePath)\` 观看；若群友仅随手分享链接且未点名也未说打不开，切勿主动提取刷屏。
+      ? `【外链视频提取】本轮检出微博/小红书/抖音/X 等外链视频或提取请求：若对方表示打不开外链、或请你把视频提取/搬运到当前会话，直接调用 \`qq_extract_and_send_video(key="${key}", url="外链URL"${biliTokArg}, caption="简短回复", throughSeq)\` 一步提取 MP4 发到当前会话并收尾；若对方明确 @ 你仅让你看该外链视频内容而无需发送视频，传 \`sendToChat=false\` 落盘后再调 \`read_file(Path=filePath)\` 观看；若对方仅随手分享链接且未点名也未说打不开，切勿主动提取刷屏。
 
 `
       : '';
     const lazyToolHintLine = providerActive ? '' : intentSniff.compactLazyHint || '';
     const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key);
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
-    const proactiveLine = promptHints.proactiveHintEnabled
+    const proactiveLine = !isPrivWakeNow && promptHints.proactiveHintEnabled
       ? (thinShellActive ? '' : '【积极性】群里有你能接的话题就自然接一句；群友互聊、没你插嘴余地或没话可说时直接标已读潜水。\n\n')
       : '';
     const lastMsg = [...(Array.isArray(scopedSt.recentMessages) ? scopedSt.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
@@ -971,7 +973,7 @@ export function createWakePromptAndScheduler(deps) {
       const isFcAuto = reason === 'fact_check_auto';
       let directiveText = pendingFc?.directive || buildFactCheckDirective({
         mode: isFcAuto ? 'auto' : 'manual',
-        sender: '群友',
+        sender: isPrivWakeNow ? '对方' : '群友',
         hasForward: recentFwdIds.length > 0,
         forwardIds: recentFwdIds,
         hasMedia: recentHasMedia,

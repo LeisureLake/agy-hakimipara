@@ -134,8 +134,12 @@ export function createWakeSchedulerRuntime({
     const unreadSeqs = new Set((Array.isArray(st.unread) ? st.unread : []).map((u) => u?.seq).filter(Boolean));
     const readHistory = (Array.isArray(st.recentMessages) ? st.recentMessages : []).filter((m) => m && !unreadSeqs.has(m.seq)).slice(-36);
     if (readHistory.length < 4) return '';
+    let selfRole = '当前角色';
+    try {
+      selfRole = String(resolveSessionRole?.(key) || '').trim().slice(0, 24) || selfRole;
+    } catch {}
     const dialogLines = readHistory.map((m) => {
-      const who = m.isSelf ? '猫猫' : (m.isOwner ? '管理员' : sanitizeUntrustedText(m.sender || '对方'));
+      const who = m.isSelf ? selfRole : (m.isOwner ? '管理员' : sanitizeUntrustedText(m.sender || '对方'));
       const txt = truncateText(sanitizeUntrustedText(String(m.plain || m.text || '')), 180);
       return txt ? `${who}: ${txt}` : '';
     }).filter(Boolean);
@@ -783,7 +787,7 @@ export function createWakeSchedulerRuntime({
     const remainQuietMs = Math.max(0, effectiveWaitMs - quietMs);
     const remainMaxMs = Math.max(0, effectiveMaxWaitMs - queuedMs);
     const replayMinWaitMs = (Boolean(replay) && useMerge && remainQuietMs > 0 && remainMaxMs > 0)
-      ? Math.min(remainQuietMs, remainMaxMs, isPrivWake ? 3500 : 2000)
+      ? Math.min(effectiveWaitMs, remainMaxMs, isPrivWake ? 3500 : 2000)
       : 0;
     const targetBatchMs = useMerge
       ? Math.max(replayMinWaitMs, Math.min(remainQuietMs, remainMaxMs))

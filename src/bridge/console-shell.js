@@ -5,6 +5,7 @@
  * - Liquid Glass 控制台未授权登录页 HTML 渲染
  * - GET /api/doctor 与 POST /api/doctor/fix 一键诊断自愈处理器
  */
+import { replaySleepDlq } from '../memory/consolidation-callbacks.js';
 import { runSystemDoctor } from '../doctor.js';
 import {
   discoverClientLanguageServer,
@@ -129,6 +130,8 @@ export async function handleConsoleDoctorRoutes(req, url, {
   botPermissions,
   autoHealWatchdog,
   semanticAux,
+  resolveSessionRole,
+  getSelfDisplayName,
   drainSlowRuntimeQueue,
 }) {
   if (req.method === 'GET' && url.pathname === '/api/doctor') {
@@ -218,16 +221,9 @@ export async function handleConsoleDoctorRoutes(req, url, {
         const pendingCnt = Number(sqliteMemory?.getDlqStats?.()?.pending) || 0;
         if (pendingCnt > 0 || act === 'replay_dlq') {
           const sc = cfg.semanticAux || {};
-          const activeRole = (sc = '') => (typeof resolveSessionRole === 'function' ? resolveSessionRole(sc) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '';
-          const rep = await sqliteMemory.replayAllPendingDlq({
-            llmConsolidate: sc.enabled && typeof semanticAux?.consolidateEventsWithLlm === 'function'
-              ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRole(args?.scope) })
-              : null,
-            llmMemberConsolidate: sc.enabled && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-              ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRole(args?.groupId) })
-              : null,
-          });
-          healed.push(`记忆死信队列已重放 ${rep.replayed || 0} 条${rep.failed ? `（仍有 ${rep.failed} 条失败）` : ''}`);
+          const rep = await replaySleepDlq(sc, { sqliteMemory, semanticAux, resolveSessionRole, getSelfDisplayName });
+          if (rep.skipped) healed.push('夜间模型归纳未开启，已跳过死信重放');
+          else healed.push(`记忆死信队列已重放 ${rep.replayed || 0} 条${rep.failed ? `（仍有 ${rep.failed} 条失败）` : ''}`);
         }
       } catch (err) {
         if (act === 'replay_dlq') {

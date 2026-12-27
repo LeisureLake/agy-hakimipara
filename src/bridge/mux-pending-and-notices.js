@@ -763,7 +763,7 @@ export function createMuxPendingAndNoticeHelpers({
               const rescuePrompt = [
                 `【防卡死极速接梗救援】上一轮你在内部思考拆解「${cleanMemeQuery}」耗时过长已被宿主中断。严禁在 thinking 中反复拆字硬猜！宿主已自动为你检索该词条/梗的背景：`,
                 lkp.continuationPrompt,
-                '请勿长考（思考控制在 2 句以内），若看懂了梗就自然俏皮接一句，若仍不确定也可坦率装傻或反问群友是什么新梗（绝不要说“CPU烧了”或“硬核证明”）！',
+                '请勿长考（思考控制在 2 句以内），若看懂了梗就自然俏皮接一句，若仍不确定也可坦率装傻或反问对方是什么新梗（绝不要说“CPU烧了”或“硬核证明”）！',
               ].join('\n\n');
               pendingWakeKeys.add(key);
               armPendingWakeLease(key);

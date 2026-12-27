@@ -1,3 +1,4 @@
+import { classifyMemoryConfidence } from './memory-v3-intelligence.js';
 import { blockedProfileText, memoryTextDigest } from './erasure-guards.js';
 /**
  * 猫的记忆 — 夜间 4 阶段记忆巩固、立体画像异步归纳与积压消化子模块 (src/memory/sleep-consolidation.js)
@@ -294,6 +295,7 @@ export function createSleepConsolidationMethods({
       // 阶段 3：陈旧挂起冲突自动消解（新事实比旧事实晚 >=7 天且重要性不低于旧事实，自动采纳新事实并记录 superseded_by）
       const pendingConflicts = db.prepareCached(`
         SELECT c.id, c.scope, c.left_fact_id, c.right_fact_id,
+               l.content AS l_content, l.quote AS l_quote, r.content AS r_content, r.quote AS r_quote,
                l.importance AS l_imp, l.hits AS l_hits, l.updated_at AS l_ts,
                r.importance AS r_imp, r.hits AS r_hits, r.updated_at AS r_ts
         FROM memory_conflicts c
@@ -307,6 +309,9 @@ export function createSleepConsolidationMethods({
         const rNewer = (Number(cf.r_ts) - Number(cf.l_ts)) >= MIN_SUPERSEDE_GAP_MS && Number(cf.r_imp) >= Number(cf.l_imp);
         const lNewer = (Number(cf.l_ts) - Number(cf.r_ts)) >= MIN_SUPERSEDE_GAP_MS && Number(cf.l_imp) >= Number(cf.r_imp);
         if (rNewer || lNewer) {
+          const newer = rNewer ? classifyMemoryConfidence(cf.r_content, cf.r_quote)
+            : classifyMemoryConfidence(cf.l_content, cf.l_quote);
+          if (!newer.canOverrideConfirmed) continue;
           const dropId = rNewer ? cf.left_fact_id : cf.right_fact_id;
           const keepId = rNewer ? cf.right_fact_id : cf.left_fact_id;
           const resLabel = rNewer ? 'auto_keep_right' : 'auto_keep_left';
@@ -1676,6 +1681,7 @@ export function createSleepConsolidationMethods({
                   ORDER BY importance DESC, updated_at DESC LIMIT 20
                 `).all(uid, ...compatScopes);
             const rawLlm = await llmConsolidate({
+              scope: scopeKey,
               groupId: gid,
               userId: uid,
               nickname: sanitizeDisplayName(cur.nickname, 40) || uid,

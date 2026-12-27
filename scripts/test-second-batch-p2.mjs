@@ -308,7 +308,7 @@ test('socialV2 prompt hints: global & per-session participationHintEnabled / pro
   const wakeSlice = bridgeSrc.slice(wakeIdx, wakeEnd);
   assert.match(wakeSlice, /const promptHints = resolveSessionPromptHintsV2\(key\)/);
   assert.match(wakeSlice, /promptHints\.participationHintEnabled \? formatParticipationV2\(scopedSt, key\) : ''/);
-  assert.match(wakeSlice, /const proactiveLine = promptHints\.proactiveHintEnabled/);
+  assert.match(wakeSlice, /const proactiveLine = !isPrivWakeNow && promptHints\.proactiveHintEnabled/);
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-session-hints-'));
   try {
@@ -326,6 +326,7 @@ test('socialV2 prompt hints: global & per-session participationHintEnabled / pro
       'cfg',
       'canonicalV2Key',
       'isDirectedAtAi',
+      'isPrivateSessionKey',
       `${helperSrc}\nreturn { resolveSessionPromptHintsV2, formatParticipationV2 };`,
     );
     const { resolveSessionPromptHintsV2, formatParticipationV2 } = buildHelpers(
@@ -335,6 +336,7 @@ test('socialV2 prompt hints: global & per-session participationHintEnabled / pro
         return m ? `${m[1]}:${Number(m[2])}` : null;
       },
       () => false,
+      (k) => /^(?:(?:qq|wechat):)?private:/i.test(String(k ?? '').trim()),
     );
 
     const handle = createSocialV2CoreRoutes({
