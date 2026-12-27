@@ -271,3 +271,60 @@ test('wake timing ignores late arrivals and retries use only their original trig
   assert.deepEqual(await waiting, []);
   assert.deepEqual(await waitForWakeInputs(pending, null, controller.signal), []);
 });
+test('page timers sleep off-page and obsolete handles cannot mutate replacements', async () => {
+  const timers = new Set();
+  const ctx = {
+    document: { hidden:false }, currentConsolePage:'overview',
+    setInterval(fn) { timers.add(fn); return fn; },
+    clearInterval(fn) { timers.delete(fn); },
+  };
+  ctx.window = ctx;
+  evalConsoleViewInVm('poll-scheduler', ctx);
+  const scheduler = ctx.HakimiPollScheduler;
+  const old = scheduler.register('chat', () => {}, { pages:['live'] });
+  assert.equal(timers.size, 0);
+  scheduler.notifyPageChange('live');
+  assert.equal(timers.size, 1);
+  const next = scheduler.register('chat', () => {}, { pages:['live'] });
+  old.pause();
+  old.stop();
+  assert.equal(await old.triggerNow(), false);
+  assert.equal(timers.size, 1);
+  scheduler.notifyPageChange('overview');
+  assert.equal(timers.size, 0);
+  scheduler.register('live-turn', () => {}, { pages:['live'], activePredicate: () => true });
+  assert.equal(timers.size, 1);
+  ctx.document.hidden = true;
+  scheduler.notifyVisibilityChange();
+  scheduler.notifyPageChange('live');
+  assert.equal(timers.size, 0);
+  ctx.document.hidden = false;
+  scheduler.notifyVisibilityChange();
+  assert.equal(timers.size, 2);
+  next.stop();
+  assert.equal(timers.size, 1);
+});
+
+test('avatar requests share pending work, limit concurrency, evict and retry', async () => {
+  let active = 0, peak = 0, calls = 0, now = 1;
+  const ctx = { Date:{ now: () => now }, api: async () => {
+    calls++;
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return { ok:true, dataUri:'data:image/png;base64,abc' };
+  }};
+  evalConsoleViewInVm('memory-avatars', ctx);
+  const fetch = ctx.fetchMemAvatarDataUriMcp;
+  await Promise.all(Array.from({ length: 300 }, (_, i) => fetch(String(10000 + (i % 150)))));
+  assert.equal(calls, 150);
+  assert.equal(peak, 6);
+  assert.equal(ctx.readMemAvatar('10000'), undefined);
+  assert.ok(ctx.readMemAvatar('10149'));
+  ctx.cacheMemAvatar('err', 'ERR');
+  assert.equal(await fetch('err'), 'ERR');
+  now += 30001;
+  assert.notEqual(await fetch('err'), 'ERR');
+  ctx.cacheMemAvatar('large', 'a'.repeat(4 * 1024 * 1024));
+  assert.equal(ctx.readMemAvatar('10149'), undefined);
+});

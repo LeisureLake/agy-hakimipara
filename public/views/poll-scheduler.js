@@ -11,8 +11,10 @@
   let skippedPageMismatch = 0;
   let skippedInFlight = 0;
   let backgroundThrottled = 0;
+  let notifiedPage = '';
 
   function getActivePage() {
+    if (notifiedPage) return notifiedPage;
     if (typeof globalScope.currentConsolePage === 'string' && globalScope.currentConsolePage) {
       return globalScope.currentConsolePage;
     }
@@ -76,8 +78,11 @@
   }
 
   function startTimer(task) {
-    if (task.timer || !task.enabled) return;
+    if (task.timer !== null || !task.enabled) return;
     if (!task.allowWhenHidden && isDocHidden()) return;
+    // Predicate-driven tasks can become active without another navigation.
+    const page = getActivePage();
+    if (page && task.pages?.length && !task.pages.includes(page) && !task.activePredicate) return;
     const ms = effectiveIntervalMs(task);
     task.activeIntervalMs = ms;
     task.timer = setInterval(() => {
@@ -91,7 +96,7 @@
   }
 
   function stopTimer(task) {
-    if (!task.timer) return;
+    if (task.timer === null) return;
     clearInterval(task.timer);
     task.timer = null;
     task.activeIntervalMs = 0;
@@ -130,9 +135,9 @@
       }
     }
     return {
-      stop: () => unregister(cleanId),
-      pause: () => setEnabled(cleanId, false),
-      resume: () => setEnabled(cleanId, true),
+      stop: () => tasks.get(cleanId) === task && unregister(cleanId),
+      pause: () => tasks.get(cleanId) === task && setEnabled(cleanId, false),
+      resume: () => tasks.get(cleanId) === task && setEnabled(cleanId, true),
       triggerNow: () => invokeTask(task, { ignorePage: true }),
     };
   }
@@ -140,6 +145,7 @@
   function unregister(id) {
     const task = tasks.get(String(id || '').trim());
     if (!task) return false;
+    task.enabled = false;
     stopTimer(task);
     tasks.delete(task.id);
     return true;
@@ -161,7 +167,7 @@
       if (!task.enabled) continue;
       if (task.allowWhenHidden) {
         const nextMs = effectiveIntervalMs(task);
-        if (task.timer && task.activeIntervalMs !== nextMs) {
+        if (task.timer !== null && task.activeIntervalMs !== nextMs) {
           if (hidden) backgroundThrottled += 1;
           stopTimer(task);
           startTimer(task);
@@ -219,13 +225,16 @@
 
   function notifyPageChange(nextPage) {
     const page = String(nextPage || '').trim();
-    if (!page || isDocHidden()) return;
+    if (!page) return;
+    notifiedPage = page;
     const now = Date.now();
     for (const task of tasks.values()) {
       if (!task.enabled) continue;
-      if (Array.isArray(task.pages) && task.pages.includes(page)) {
+      if (task.pages?.length && !task.pages.includes(page) && !task.activePredicate) {
+        stopTimer(task);
+      } else if (task.pages?.includes(page)) {
         startTimer(task);
-        if (task.immediateOnShow && now - task.lastRunAt >= Math.min(task.intervalMs, 1500)) {
+        if (!isDocHidden() && task.immediateOnShow && now - task.lastRunAt >= Math.min(task.intervalMs, 1500)) {
           void invokeTask(task);
         }
       }

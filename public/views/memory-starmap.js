@@ -153,7 +153,7 @@ function ensureStarmapAvatarImage(uid) {
   if (cur === 'LOADING' || cur === 'ERR') return null;
   if (cur && cur.complete && cur.naturalWidth > 0) return cur;
 
-  const dataUri = memAvatarDataUriCache.get(rawUid);
+  const dataUri = readMemAvatar(rawUid);
   if (dataUri === 'ERR') {
     memStarmapState.avatarImgs.set(rawUid, 'ERR');
     return null;
@@ -2325,6 +2325,10 @@ async function loadMemStarmapTab({ softRefresh = false } = {}) {
     }
 
     memStarmapState.nodes = rawNodes.map((nd) => initializedById.get(nd.id));
+    const visibleAvatars = new Set(rawNodes.map(nd => memAvatarUid(nd.userId, nd)));
+    for (const [uid, image] of memStarmapState.avatarImgs) {
+      if (image === 'ERR' || !visibleAvatars.has(uid)) memStarmapState.avatarImgs.delete(uid);
+    }
     memStarmapState.edges = rawEdges;
     memStarmapState.nodeById = new Map(memStarmapState.nodes.map((n) => [n.id, n]));
     const nbMap = new Map();
