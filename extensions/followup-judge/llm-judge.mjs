@@ -69,7 +69,7 @@ export function buildJudgeMessages({
   ].join('\n');
 
   const lines = [`机器人常见称呼：${aliasText}`];
-  const histSlice = Array.isArray(history) ? history.slice(-10) : [];
+  const histSlice = Array.isArray(history) ? history.slice(-16) : [];
   if (histSlice.length > 0) {
     lines.push('【最近群聊上下文】');
     for (const item of histSlice) {
@@ -104,11 +104,25 @@ export function parseJudgeVerdict(raw) {
     } catch {}
   }
   const upper = s.toUpperCase();
-  if (/^\s*YES\b/.test(upper) || /\bYES\b/.test(upper) && !/\bNO\b/.test(upper)) return true;
-  if (/^\s*NO\b/.test(upper) || /\bNO\b/.test(upper) && !/\bYES\b/.test(upper)) return false;
-  if (/^(?:是|有关|延续|保留|true)$/i.test(s)) return true;
-  if (/^(?:否|无关|转移|拦截|false)$/i.test(s)) return false;
+  if (/^YES[.!。！]?$/.test(upper)) return true;
+  if (/^NO[.!。！]?$/.test(upper)) return false;
+  if (/^(?:是|有关|延续|保留|true)[.!。！]?$/i.test(s)) return true;
+  if (/^(?:否|无关|转移|拦截|false)[.!。！]?$/i.test(s)) return false;
   return null;
+}
+
+function redactSecret(text, secret) {
+  let out = String(text ?? '');
+  const s = String(secret || '').trim();
+  if (!s) return out;
+  out = out.split(s).join('[REDACTED]');
+  try {
+    const encoded = encodeURIComponent(s);
+    if (encoded && encoded !== s) {
+      out = out.split(encoded).join('[REDACTED]');
+    }
+  } catch {}
+  return out;
 }
 
 /**
@@ -178,28 +192,30 @@ export async function callLlmJudge({
       signal: buildMergedAbortSignal(signal, timeoutMs),
     });
 
-    const elapsedMs = Date.now() - startedAt;
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
+      const safeErr = redactSecret(errText, apiKey).slice(0, 120);
       return {
         ok: false,
         keep: null,
         raw: '',
-        elapsedMs,
-        error: `HTTP ${resp.status}${errText ? `: ${errText.slice(0, 120)}` : ''}`,
+        elapsedMs: Date.now() - startedAt,
+        error: `HTTP ${resp.status}${safeErr ? `: ${safeErr}` : ''}`,
       };
     }
 
     const data = await resp.json();
+    const elapsedMs = Date.now() - startedAt;
     const content = data?.choices?.[0]?.message?.content ?? '';
     const keep = parseJudgeVerdict(content);
     if (keep === null) {
+      const safeContent = redactSecret(content, apiKey);
       return {
         ok: false,
         keep: null,
-        raw: String(content).slice(0, 80),
+        raw: safeContent.slice(0, 80),
         elapsedMs,
-        error: `无法解析判官输出: ${String(content).slice(0, 40)}`,
+        error: `无法解析判官输出: ${safeContent.slice(0, 40)}`,
       };
     }
     return {
@@ -210,12 +226,13 @@ export async function callLlmJudge({
       error: '',
     };
   } catch (err) {
+    const rawErr = err?.name === 'TimeoutError' ? `请求超时(${timeoutMs}ms)` : (err?.message || err);
     return {
       ok: false,
       keep: null,
       raw: '',
       elapsedMs: Date.now() - startedAt,
-      error: String(err?.name === 'TimeoutError' ? `请求超时(${timeoutMs}ms)` : (err?.message || err)).slice(0, 120),
+      error: redactSecret(rawErr, apiKey).slice(0, 120),
     };
   }
 }

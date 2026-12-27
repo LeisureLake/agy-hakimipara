@@ -2,7 +2,7 @@
 
 - 插件 ID：`followup-judge`
 - 版本：`1.0.0`
-- 所属模块：`daily`（日常工作台）
+- 所属模块：`behavior`（聊天行为）
 - 声明权限：`network`
 
 ## 功能简介

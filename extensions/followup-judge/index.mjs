@@ -328,9 +328,7 @@ export function createFollowupJudgeExtension(deps = {}) {
         let senderName = lastUserMsg?.senderName || '';
         if (rawRecentUserText && (!candidateText || !rawRecentUserText.includes(candidateText))) {
           candidateText = rawRecentUserText;
-          if (!lastUserMsg || candidateText !== lastUserMsg.text) {
-            senderName = senderName || '群友';
-          }
+          senderName = String(ctx?.senderName || '').trim() || '群友';
         }
 
         if (!candidateText) {
