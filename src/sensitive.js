@@ -128,3 +128,15 @@ export const SENSITIVE_RE = new class StructuredSensitiveRegExp extends RegExp {
 
 /** 供需要"原始正则"的调用方使用（例如做替换时）。 */
 export const SENSITIVE_PATTERN = BASE_SENSITIVE_RE;
+
+// 诊断标签允许供应商/模型和本地模型的 :tag，但不展示地址、凭据或任意响应文本。
+const MODEL_LABEL_RE = /^[\p{L}\d_][\p{L}\d._+-]*(?:\/[\p{L}\d_][\p{L}\d._+-]*)*(?::[\w.-]+)?$/u;
+const MODEL_HOST_RE = /(?:^|\/)(?:localhost\b|(?:\d{1,3}\.){3}\d{1,3}\b)|\.(?:internal|local|lan)\b|:\d+$/i;
+
+export function safeModelLabel(value, keys = []) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (!name || name.length > 100 || !MODEL_LABEL_RE.test(name) || MODEL_HOST_RE.test(name)) return '';
+  if (SENSITIVE_RE.test(name) || /(?:^|[/:])(?:sk-|gh[pousr]_|github_pat_|AIza)/i.test(name)) return '';
+  if (keys.some(key => key && (key.length >= 6 ? name.includes(key) : name.split(/[/:]/).includes(key)))) return '';
+  return name;
+}

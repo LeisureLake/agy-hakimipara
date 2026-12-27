@@ -1,4 +1,5 @@
 import { analyzeAddresseeTarget, detectTopicClosure } from './group-intelligence.js';
+import { safeModelLabel } from './sensitive.js';
 /**
  * 沉默轮旁路判官 (src/silence-judge.js)
  *
@@ -273,7 +274,10 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
       const llmRes = await llmJudge({ key, text, recentMessages });
       const conf = Number(llmRes?.confidence);
       if (typeof llmRes?.speak === 'boolean' && (!Number.isFinite(conf) || conf >= 0.6)) {
-        decision = { skip: !llmRes.speak, reason: llmRes.reason || (llmRes.speak ? '建议接话' : '建议略过') };
+        decision = {
+          skip: !llmRes.speak, reason: llmRes.reason || (llmRes.speak ? '建议接话' : '建议略过'),
+          model: safeModelLabel(llmRes.model),
+        };
       }
     } catch { /* 异常与低置信度统一回退到规则判断。 */ }
 
@@ -300,10 +304,12 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
     if (trace) {
       trace.verdict = blocked ? 'blocked' : (wouldSkip ? 'shadow_skip' : 'pass');
       trace.reason = reason;
+      if (decision?.model) trace.llmModel = decision.model;
     }
     return {
       ...base, speak: !blocked, blocked, wouldSkip, reason,
       ...(decision ? { llmUsed: true, llmOverride: changed } : { llmFallback: true }),
+      ...(decision?.model ? { llmModel: decision.model } : {}),
     };
   }
 

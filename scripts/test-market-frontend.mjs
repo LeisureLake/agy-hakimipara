@@ -123,6 +123,25 @@ test('商店详情：仅精简用法后缀，显示和复制保留触发词及�
   }
 });
 
+test('商店详情：枚举参数内的分隔符不截断指令，过长或括号残缺时显示与复制都安全回退', () => {
+  const render = detailHarness();
+  for (const [usage, expected] of [
+    ['拼酒 [微醺|狂饮|地狱] [赌注] / 拼酒 @某人 [赌注]', '拼酒'],
+    ['拼酒 [微醺|地狱] | 别名', '拼酒 [微醺|地狱]'],
+    ['拼酒 [甲｜乙/丙]（说明）', '拼酒 [甲｜乙/丙]'],
+    ['拼酒 [甲（乙|丙）/丁]｜别名', '拼酒 [甲（乙|丙）/丁]'],
+    ['拼酒 [甲(乙 / 丙)]/别名', '拼酒 [甲(乙 / 丙)]'],
+    ['拼酒 @玩家 [甲|[乙|丙]] [很长的可选参数]', '拼酒 @玩家'],
+    ['拼酒 [甲|乙', '拼酒'],
+    ['拼酒 [甲(乙] | 别名', '拼酒'],
+    ['拼酒 [甲]乙] / 别名', '拼酒'],
+  ]) {
+    const html = render({ menuCommands: [{ cmd: '拼酒', usage }] });
+    assert.ok(html.includes(`data-mkt-copy-cmd="${expected}" title="${usage}"`), usage);
+    assert.ok(html.includes(`>${expected}</strong>`), usage);
+  }
+});
+
 test('商店详情：纯图与图文气泡、独立截图和指令共存，拒绝非法图片并转义所有字段', () => {
   const render = detailHarness();
   const unsafe = ['javascript:alert(1)', 'data:image/png;base64,AAAA', 'http://cdn.invalid/p.jpg', '../p.png', 'https://cdn.invalid/" onerror="oops'];

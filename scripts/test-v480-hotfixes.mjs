@@ -106,6 +106,57 @@ await test('2. #313 零 Token 回戳仅移除当前 poke 条目，保留此前�
   assert.deepEqual(st.unread.map((m) => m.seq), [10, 12], '普通消息未读队列不得被回戳顺带清空');
 });
 
+await test('受控回戳使用实际入队的 kind 与目标，保留群友互戳、其他未读及发送期间的新消息', async () => {
+  for (const platform of ['qq', 'wechat']) {
+    const key = `${platform}:group:12001`;
+    const st = { unread: [], recentMessages: [] };
+    const { appendSocialV2PokeImpl: append } = createSnapshotAndNoticesRuntime({
+      getCfg: () => ({}), getSocialV2State: () => st, saveSocialV2State() {}, isOwnerChatSessionKey: () => false,
+    });
+    const poke = (userId, targetIsSelf) => append(key, { sender: '小梨', userId, groupId: '12001', targetIsSelf });
+    const first = poke('12002', true);
+    const latest = poke('12003', true);
+    assert.equal(latest.kind, 'poke');
+    assert.ok(!Object.hasOwn(latest, 'isPoke'));
+    const other = poke('12004', false);
+    const sent = [], saves = [];
+    const send = (...args) => {
+      sent.push(args);
+      // 模拟发送期间状态经序列化重载，必须按序号清理，不能按对象引用或队尾删除。
+      st.unread = structuredClone(st.unread);
+      poke('12005', true);
+    };
+    const ok = await executeControlledPokeBackV2({
+      key, st, v2ToolEnabled: name => name === 'sendPoke',
+      getBotForKey: () => ({ send, enqueuePatAction: send }),
+      saveSocialV2State: args => saves.push(args),
+    });
+    assert.equal(ok, true);
+    assert.deepEqual(sent, [platform === 'qq' ? ['group_poke', { group_id: 12001, user_id: 12003 }] : ['12001', '12003']]);
+    assert.deepEqual(st.unread.map(m => m.seq), [first.seq, other.seq, 4]);
+    assert.equal(st.recentMessages.at(-1).isSelf, true);
+    assert.match(st.recentMessages.at(-1).plain, /回戳了 小梨/);
+    assert.deepEqual(saves, [{ key }]);
+  }
+});
+
+await test('受控回戳不回应自己或群友互戳，发送失败也保留原未读', async () => {
+  const other = { seq: 1, kind: 'poke', userId: '12101', isSelf: false, poke: { targetIsSelf: false } };
+  const st = { unread: [other, { ...other, isPoke: true }, { ...other, isSelf: true, poke: { targetIsSelf: true } }], recentMessages: [] };
+  let sent = 0;
+  const args = {
+    key: 'qq:group:12102', st, v2ToolEnabled: () => true,
+    getBotForKey: () => ({ send() { sent++; throw new Error('offline'); } }),
+  };
+  assert.equal(await executeControlledPokeBackV2(args), false);
+  assert.equal(sent, 0);
+  st.unread.push({ ...other, seq: 2, poke: { targetIsSelf: true } });
+  const before = structuredClone(st);
+  assert.equal(await executeControlledPokeBackV2(args), false);
+  assert.equal(sent, 1);
+  assert.deepEqual(st, before);
+});
+
 await test('3. #296 L0 原始流裁剪按 scope 独立水位线保护，不被死水群全局最小水位线拖死', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-296-wm-'));
   try {

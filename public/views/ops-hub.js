@@ -573,22 +573,32 @@
       : [];
   }
 
+  // 只解析用法后缀。指令本身可能含 /、竖线或括号，方括号内也可以嵌套枚举和说明。
+  function marketTriggerText(cmd, suffix) {
+    const pairs = { '[': ']', '(': ')', '（': '）' };
+    const closers = [];
+    let full = '', required = '';
+    for (const ch of suffix) {
+      if (!closers.length && '/|｜(（'.includes(ch)) break;
+      if (pairs[ch]) closers.push(pairs[ch]);
+      else if ('])）'.includes(ch)) {
+        if (closers.pop() !== ch) return cmd;
+      } else if (!closers.length) required += ch;
+      full += ch;
+    }
+    if (closers.length) return cmd;
+    const first = cmd + full.trimEnd();
+    if (first.length <= 16) return first;
+    const short = cmd + required.replace(/\s+/g, ' ').trimEnd();
+    return short.length <= 18 ? short : cmd;
+  }
+
   function extractMarketTriggerInfo(item, commands = marketMenuCommands(item)) {
     const entry = commands.find((c) => !c.ownerOnly) || commands[0];
     if (entry) {
       const cmd = entry.cmd.trim();
       const usage = typeof entry.usage === 'string' ? entry.usage.trim() : '';
-      let display = cmd;
-      if (usage.startsWith(cmd)) {
-        // 只精简参数。保留指令本身的括号、竖线等，以及「人品 / jrrp」分隔符前的空格。
-        const suffix = usage.slice(cmd.length).split(/\s+\/\s+|[｜|（(]/, 1)[0];
-        const first = cmd + suffix.trimEnd();
-        if (first.length <= 16) display = first;
-        else {
-          const short = cmd + suffix.replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trimEnd();
-          if (short.length <= 18) display = short;
-        }
-      }
+      const display = usage.startsWith(cmd) ? marketTriggerText(cmd, usage.slice(cmd.length)) : cmd;
       return { cmd: display, usage, mode: 'chat', ownerOnly: Boolean(entry.ownerOnly), isSlash: /^[/!]/.test(cmd) };
     }
     const desc = String(item?.description || '');

@@ -166,8 +166,11 @@ export async function executeControlledPokeBackV2({
   if (!parsed || parsed.kind !== 'group' || !parsed.id) return false;
   const now = Date.now();
   if ((now - (pokeBackCooldownByKey.get(key) || 0)) < 10_000) return false;
+  // 实际入队使用 kind，兼容旧版 isPoke 标记。只消费发给自己的那一次戳一戳。
+  const isPokeEntry = m => (m?.kind === 'poke' || m?.isPoke === true)
+    && !m.isSelf && m.poke?.targetIsSelf !== false && Boolean(m.userId);
   const lastPoke = Array.isArray(st.unread)
-    ? [...st.unread].reverse().find((m) => m && !m.isSelf && m.isPoke && m.userId)
+    ? st.unread.findLast(isPokeEntry)
     : null;
   if (!lastPoke?.userId) return false;
   const targetUid = String(lastPoke.userId).trim();
@@ -184,7 +187,7 @@ export async function executeControlledPokeBackV2({
     }
     const seq = Number(lastPoke.seq) || 0;
     if (Array.isArray(st.unread)) {
-      st.unread = st.unread.filter((m) => m !== lastPoke && !(seq > 0 && m?.isPoke && Number(m?.seq) === seq));
+      st.unread = st.unread.filter(m => m !== lastPoke && !(seq > 0 && isPokeEntry(m) && Number(m.seq) === seq));
     }
     const label = sanitizeDisplayName(lastPoke.sender || targetUid) || targetUid;
     if (Array.isArray(st.recentMessages)) {
