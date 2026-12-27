@@ -61,12 +61,16 @@ import {
   tryHandleWhaleOwnerAdminCommand,
 } from './whale/extension-and-admin-dispatch.js';
 import {
+  collectWechatSelfAliases,
+  evaluateWechatGroupFollowup,
   extractAndStageWhaleInboundRichMedia,
   extractWhaleInboundArticle,
   handleWhaleInboundRecallNotice,
   isRawWxidLike,
   ingestWhaleInboundForward,
   mergeWhaleSyncedContactsIntoHost,
+  primaryWechatSelfName,
+  recordWechatCatchReply,
   resolveWhaleMentionsToWxids,
   stageWhaleLazyImagesToMediaCache,
   syncWhaleContactsBatch,
@@ -98,6 +102,7 @@ export function createWhaleWeChatAdapter({
   sharedMemory = null,
   companionState = null,
   agyDailySchedule = null,
+  groupStyleManager = null,
   silenceJudge = null,
   semanticAux = null,
   reminderStore = null,
@@ -736,7 +741,7 @@ export function createWhaleWeChatAdapter({
             isGroup,
             groupNumId,
             senderNumId: 'self',
-            senderName: cfg.wechat?.selfName || '我',
+            senderName: primaryWechatSelfName(cfg.wechat?.selfName) || '我',
             text: pubText,
             isOwner: false,
             isDirectToBot: false,
@@ -839,7 +844,7 @@ export function createWhaleWeChatAdapter({
               isGroup,
               groupNumId,
               senderNumId: 'self',
-              senderName: cfg.wechat?.selfName || '我',
+              senderName: primaryWechatSelfName(cfg.wechat?.selfName) || '我',
               text: pubText,
               isOwner: false,
               isDirectToBot: false,
@@ -868,24 +873,14 @@ export function createWhaleWeChatAdapter({
     }
 
     const activeRoleName = resolveSessionRole(sessionKey) || rs.role || '';
-    const selfNames = new Set(
-      [
-        cfg.wechat?.selfName,
-        activeRoleName,
-        ...(Array.isArray(body.self_names) ? body.self_names : []),
-      ]
-        .map((x) => String(x || '').trim().toLowerCase())
-        .filter((x) => x.length >= 2),
-    );
+    const displaySelfName = primaryWechatSelfName(cfg.wechat?.selfName) || '我';
+    const selfNames = collectWechatSelfAliases({ selfName: cfg.wechat?.selfName, activeRoleName, bodySelfNames: body.self_names, wakeKeywords: cfg.socialV2?.wake?.triggers?.keywords });
     const lowerText = effectiveText.toLowerCase();
     const nameCalled = [...selfNames].some((n) => lowerText.includes(n));
-    const isAddressed = !isGroup
-      || Boolean(tabletopAiDirective)
-      || explicitAtSelf
-      || body.reply_to_bot === true
-      || body.replyToBot === true
-      || isPat
-      || nameCalled;
+    const isAddressed = !isGroup || Boolean(tabletopAiDirective) || explicitAtSelf || body.reply_to_bot === true || body.replyToBot === true || isPat || nameCalled;
+    const wxSpeakerKey = String(senderNumId || rawSenderId || senderName || '').trim();
+    const followupRes = (isGroup && !isAddressed) ? evaluateWechatGroupFollowup(getSocialV2State(sessionKey), wxSpeakerKey, { text: effectiveText, explicitAtSelf }) : { isFollowup: false };
+    const isFollowup = Boolean(followupRes?.isFollowup);
 
     if (isGroup && !isAddressed) {
       const rcCfg = normalizeRepeatChainConfig(cfg.socialV2?.repeatChain);
@@ -924,7 +919,7 @@ export function createWhaleWeChatAdapter({
             isGroup,
             groupNumId,
             senderNumId: 'self',
-            senderName: cfg.wechat?.selfName || '我',
+            senderName: displaySelfName,
             text: hit.text,
             isOwner: false,
             isDirectToBot: false,
@@ -947,7 +942,7 @@ export function createWhaleWeChatAdapter({
         }
       }
       let ignoreReason = '';
-      if (wCfg.groupRequireAt !== false) {
+      if (wCfg.groupRequireAt !== false && !isFollowup) {
         if (!(wCfg.freeChatChance > 0 && Math.random() < wCfg.freeChatChance)) {
           ignoreReason = 'group_require_at';
         }
@@ -1180,8 +1175,9 @@ export function createWhaleWeChatAdapter({
         const quoteNote = body.reply_to_name
           ? `（引用了 ${sanitizeUntrustedText(String(body.reply_to_name))} 的消息）`
           : '';
+        const groupStyleBlock = (isGroup && typeof groupStyleManager?.buildPromptInjection === 'function') ? String(groupStyleManager.buildPromptInjection(sessionKey) || '').trim() : '';
         const sceneTitle = isGroup
-          ? `微信群聊「${sanitizeUntrustedText(chatTitle)}」${isAddressed ? '（对方正在直接找你说话）' : '（群友日常聊天，可自然插一句或输出 [SILENT] 潜水）'}`
+          ? `微信群聊「${sanitizeUntrustedText(chatTitle)}」${isAddressed ? '（对方正在直接找你说话）' : (isFollowup ? '（你刚和对方聊过，可能是在继续追问你；若对方已转去跟别人聊天或话题结束请只输出 [SILENT] 潜水）' : '（群友日常聊天，可自然插一句或输出 [SILENT] 潜水）')}`
           : (isOwnerPrivate ? '微信私聊（对方是你的主人，与 QQ 和桌面桌宠共享同一份猫的记忆）' : `微信私聊（好友：${sanitizeUntrustedText(senderName)}）`);
 
         const liveRootCfg = typeof getCfg === 'function' ? (getCfg() || {}) : {};
@@ -1234,6 +1230,7 @@ export function createWhaleWeChatAdapter({
           dietOut.actionSyntaxNote,
           dietOut.sharedBlock,
           dietOut.sqliteBlock,
+          groupStyleBlock,
           historyLines ? `【近期对话上下文】\n${historyLines}` : '',
           [compLine, schedLine].filter(Boolean).join('\n'),
           tabletopAiDirective,
@@ -1352,7 +1349,7 @@ export function createWhaleWeChatAdapter({
               if (trpgStore?.logs?.getActiveLog?.(sessionKey)) {
                 try {
                   trpgStore.logs.appendLine(sessionKey, {
-                    senderName: cfg.wechat?.selfName || '我',
+                    senderName: displaySelfName,
                     userId: 'self',
                     text: summaryParts,
                     isSelf: true,
@@ -1509,7 +1506,7 @@ export function createWhaleWeChatAdapter({
             isGroup,
             groupNumId,
             senderNumId: 'self',
-            senderName: cfg.wechat?.selfName || '我',
+            senderName: displaySelfName,
             text: historySummary,
             isOwner: false,
             isDirectToBot: false,
@@ -1518,7 +1515,7 @@ export function createWhaleWeChatAdapter({
           if (trpgStore?.logs?.getActiveLog?.(sessionKey)) {
             try {
               trpgStore.logs.appendLine(sessionKey, {
-                senderName: cfg.wechat?.selfName || '我',
+                senderName: displaySelfName,
                 userId: 'self',
                 text: historySummary,
                 isSelf: true,
@@ -1530,6 +1527,7 @@ export function createWhaleWeChatAdapter({
           }
         }
         if (msgId) rememberMsgId(msgId);
+        if (isGroup && wxSpeakerKey) recordWechatCatchReply(st, wxSpeakerKey);
         runtimeState.totalReplied += 1;
         if (wantPat) runtimeState.totalPatsSent += 1;
         appendActivity(`[微信4.x] ${chatTitle} · ${senderName} -> ${historySummary.slice(0, 50)}`);

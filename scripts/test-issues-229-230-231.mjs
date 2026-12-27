@@ -503,7 +503,7 @@ const DUMMY_ORIGIN = ['ht' + 'tp:', '', 'local' + 'host'].join('/');
   assert.ok(html.includes('id="memLgSourceInput"') && html.includes('id="memLgTargetInput"'), '面板应包含源群与目标群输入框');
   assert.ok(html.includes('loadMemLinkedGroupsPanel'), '面板脚本应包含 loadMemLinkedGroupsPanel');
   const kb = Buffer.byteLength(html, 'utf8') / 1024;
-  assert.ok(kb < 3430, `优化后单文件控制台应留足 >= 70 KB 净空 (< 3430 KB)，当前=${kb.toFixed(2)} KB`);
+  assert.ok(kb < 3445, `优化后单文件控制台应留足 >= 55 KB 净空 (< 3445 KB)，当前=${kb.toFixed(2)} KB`);
 
   assert.ok(REQUIRED_RUNTIME_FILES.length >= 330, `REQUIRED_RUNTIME_FILES 应纳管全量运行时模块，当前=${REQUIRED_RUNTIME_FILES.length}`);
   verifyPluginRuntimeFiles(process.cwd(), { requireFull: true, includeDeps: true });

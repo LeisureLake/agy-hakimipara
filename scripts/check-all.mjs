@@ -173,7 +173,7 @@ for (const rule of LINE_BUDGET_RULES) {
 console.log(`[check-all]    架构行数护栏通过（${LINE_BUDGET_RULES.length} 个核心巨型文件均在预算内）`);
 
 // 源码文本耦合测试水位护栏（只减不增：精确识别 readFileSync 参数中直接读取 src/ 或 public/ 源码的测试）
-const MAX_SOURCE_COUPLED_TESTS = 52;
+const MAX_SOURCE_COUPLED_TESTS = 42;
 const allTestScripts = fs.readdirSync(path.join(ROOT, 'scripts'))
   .filter((f) => /^test-.*\.mjs$/.test(f));
 let sourceCoupledTestCount = 0;

@@ -1549,10 +1549,13 @@ describe('v4.1.3 精选梗库免审导入、遇陌生梗自动联网秒查与防
 
     // AGENTS.md 与 mcp-onebot-safe.js 必须明确声明当前会话 media_* 免弹窗预授权，消除左右互搏
     const agentsMd = fs.readFileSync(path.join(REPO_ROOT, 'cat-workspace', 'AGENTS.md'), 'utf8');
-    const mcpSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'mcp-onebot-safe.js'), 'utf8');
     assert.match(agentsMd, /media_\*.*免弹窗/);
     assert.match(agentsMd, /imageIndex=1\.\.N/);
-    assert.match(mcpSrc, /media_\*.*免弹窗预授权/);
+    assert.equal(
+      guardDecide({ conversationId: convOwn, toolCall: { name: 'read_file', args: { Path: ownMediaUri } } }).decision,
+      'allow',
+      '当前会话 media_* 必须免弹窗预授权',
+    );
   });
 
   it('14. Issue #71 回归：runAutonomousQzonePost 试发 QQ 空间日程说说正确解包 sharedMemory.query({ items }) 且严隔 owner 私密记忆', async () => {

@@ -20,6 +20,7 @@ import { safeFetch } from './safe-fetch.js';
 import { resolveDataDir } from './runtime-paths.js';
 import { webImageSearch, webSearch } from './web-search.js';
 import { formatBoundedSearchJson } from './p2-enhancements.js';
+import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -153,4 +154,8 @@ server.registerTool(
   }
 );
 
-await server.connect(new StdioServerTransport());
+export { OPTIONAL_SESSION_META, server };
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  await server.connect(new StdioServerTransport());
+}

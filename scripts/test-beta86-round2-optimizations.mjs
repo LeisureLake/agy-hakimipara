@@ -448,20 +448,15 @@ try {
   });
 
   await test('6. [P1] 前端背景轮询合并与 document.hidden / 路由感知节流护栏校验', async () => {
-    const biliSrc = fs.readFileSync(path.join(ROOT, 'public/views/bilibili.js'), 'utf8');
+    const { readConsoleViewSource } = await import('./helpers/console-view-vm.mjs');
+    const biliSrc = readConsoleViewSource('bilibili', { includeCompanions: false });
     assert.ok(biliSrc.includes('runUnifiedPeriodicTick'), 'Expected merged periodic tick in bilibili.js');
     assert.ok(biliSrc.includes('__catPeriodicConsolePollBusy'), 'Expected single-flight lock in bilibili.js');
     assert.equal(/let\s+usagePollTimer\b/.test(biliSrc), false, 'Duplicate usagePollTimer must be removed');
 
-    for (const viewRel of [
-      'public/views/bilibili.js',
-      'public/views/live.js',
-      'public/views/social-v2.js',
-      'public/views/persona.js',
-      'public/views/ncm.js',
-    ]) {
-      const src = fs.readFileSync(path.join(ROOT, viewRel), 'utf8');
-      assert.ok(src.includes('document.hidden'), `Expected document.hidden visibility guard in ${viewRel}`);
+    for (const viewName of ['bilibili', 'live', 'social-v2', 'persona', 'ncm']) {
+      const src = readConsoleViewSource(viewName, { includeCompanions: false });
+      assert.ok(src.includes('document.hidden'), `Expected document.hidden visibility guard in ${viewName}.js`);
     }
   });
 

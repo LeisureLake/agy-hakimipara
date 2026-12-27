@@ -18,6 +18,15 @@ import { createBackupAndRunStartupMigrations, initSqliteMemorySchema } from './m
 import { createWikiDlqAndRelationMethods } from './memory/wiki-dlq-and-relations.js';
 import { createRoleBondDiaryMethods } from './memory/role-bond-diary.js';
 import { appendLinkedGroupInjections } from './memory/linked-groups.js';
+import {
+  buildClusterWhereSql,
+  createDeleteEpochTracker,
+  createIdentityLinkHelpers,
+  formatProfileScope,
+  isNumericUserUid,
+  isPrivateProfileGroupId,
+  isWechatGroupId,
+} from './memory/sqlite-identity-and-epochs.js';
 /**
  * SQLite 分层长期记忆 + 群友立体画像 + 夜间 Sleep 离线整理 (src/memory-sqlite.js)
  *
@@ -177,110 +186,19 @@ export function createSqliteMemoryEngine({
       return '';
     }
   }
-  function isNumericUserUid(uid) {
-    const s = String(uid || '').trim();
-    return /^\d+$/.test(s) && s !== '0';
-  }
-  function isWechatGroupId(gid) {
-    return String(gid || '').trim().toLowerCase().startsWith('wechat:');
-  }
-  function isPrivateProfileGroupId(gid) {
-    return gid === 'private' || gid === 'wechat:private';
-  }
-  function formatProfileScope(gid, uid) {
-    if (gid === 'wechat:private') return `wechat:private:${uid}`;
-    if (gid === 'private') return `private:${uid}`;
-    if (isWechatGroupId(gid)) return `wechat:group:${String(gid).slice('wechat:'.length)}`;
-    return `group:${gid}`;
-  }
-  function resolveActiveIdentityLinks() {
-    const ownerQq = resolveOwnerQq();
-    const ownerWx = resolveOwnerWechatId();
-    const out = [];
-    const usedQq = new Set();
-    const usedWx = new Set();
-    if (ownerQq && ownerWx) {
-      out.push({ id: '__owner__', label: '主人', qq: ownerQq, wechat: ownerWx, isOwner: true });
-      usedQq.add(ownerQq);
-      usedWx.add(ownerWx);
-    }
-    let rawList = [];
-    try {
-      const v = typeof getIdentityLinks === 'function' ? getIdentityLinks() : getIdentityLinks;
-      if (Array.isArray(v)) rawList = v;
-    } catch {}
-    for (const item of rawList) {
-      if (!item || typeof item !== 'object' || item.enabled === false) continue;
-      const qq = String(item.qq ?? '').trim().replace(/^qq:(?:private:)?/i, '').replace(/\D/g, '');
-      const wx = String(item.wechatResolved ?? item.wechat ?? '').trim().replace(/^wechat:(?:private:)?/i, '').replace(/\D/g, '');
-      if (!isNumericUserUid(qq) || !isNumericUserUid(wx)) continue;
-      if (!item.isOwner && ((ownerQq && qq === ownerQq) || (ownerWx && wx === ownerWx))) continue;
-      if (usedQq.has(qq) || usedWx.has(wx)) continue;
-      usedQq.add(qq);
-      usedWx.add(wx);
-      out.push({
-        id: String(item.id || `link_${qq}_${wx}`).slice(0, 64),
-        label: sanitizeDisplayName(String(item.label || ''), 32),
-        qq,
-        wechat: wx,
-        isOwner: Boolean(item.isOwner),
-      });
-    }
-    return out;
-  }
-  function findIdentityLink(uid, isWechat = false) {
-    const clean = String(uid || '').trim();
-    if (!isNumericUserUid(clean)) return null;
-    const links = resolveActiveIdentityLinks();
-    return links.find((l) => (isWechat ? l.wechat === clean : l.qq === clean)) || null;
-  }
-  function getIdentityCluster(uid, isWechat = false) {
-    const clean = String(uid || '').trim();
-    const wcFlag = isWechat ? 1 : 0;
-    if (!clean) return { members: [], link: null };
-    const link = findIdentityLink(clean, isWechat);
-    const members = [{ uid: clean, wcFlag }];
-    if (link) {
-      const peerUid = isWechat ? link.qq : link.wechat;
-      const peerWcFlag = isWechat ? 0 : 1;
-      if (peerUid && !(peerUid === clean && peerWcFlag === wcFlag)) {
-        members.push({ uid: peerUid, wcFlag: peerWcFlag });
-      }
-    }
-    return { members, link };
-  }
-  function buildClusterWhereSql(members, uidCol = 'user_id', gidCol = 'group_id') {
-    if (!Array.isArray(members) || !members.length) return { sql: '1 = 0', args: [] };
-    const clauses = [];
-    const args = [];
-    for (const m of members) {
-      clauses.push(
-        m.wcFlag === 1
-          ? `(${uidCol} = ? AND LOWER(${gidCol}) LIKE 'wechat:%')`
-          : `(${uidCol} = ? AND LOWER(${gidCol}) NOT LIKE 'wechat:%')`,
-      );
-      args.push(m.uid);
-    }
-    return { sql: clauses.length === 1 ? clauses[0] : `(${clauses.join(' OR ')})`, args };
-  }
-  function isMergedOwner(uid, isWechat = false) {
-    if (affCfg.mergeOwnerAffection === false) return false;
-    const clean = String(uid || '').trim();
-    if (!clean) return false;
-    if (isWechat) {
-      const ownerWx = resolveOwnerWechatId();
-      return Boolean(ownerWx && clean === ownerWx);
-    }
-    const ownerQq = resolveOwnerQq();
-    return Boolean(ownerQq && clean === ownerQq);
-  }
-  function isMergedUser(uid, isWechat = false) {
-    const clean = String(uid || '').trim();
-    if (!isNumericUserUid(clean)) return false;
-    if (affCfg.mergeAllUserAffection !== false) return true;
-    if (isMergedOwner(clean, isWechat)) return true;
-    return Boolean(findIdentityLink(clean, isWechat));
-  }
+  const {
+    resolveActiveIdentityLinks,
+    findIdentityLink,
+    getIdentityCluster,
+    isMergedOwner,
+    isMergedUser,
+  } = createIdentityLinkHelpers({
+    resolveOwnerQq,
+    resolveOwnerWechatId,
+    getIdentityLinks,
+    sanitizeDisplayName,
+    getAffCfg: () => affCfg,
+  });
   function getAffectionConfig() {
     return { ...affCfg };
   }
@@ -1343,52 +1261,12 @@ export function createSqliteMemoryEngine({
     isClosed: () => closed,
     invalidateVector: (fid) => vectorRecall.invalidate(fid),
   });
-  let profileDeleteSeq = 0;
-  const profileDeleteEpoch = new Map();
-  const profileDeleteEpochPins = new Map();
-  function normalizeDeleteEpochKey(groupId = '', userId = '') {
-    const gid = normalizeProfileGroupId(groupId);
-    const rawUid = String(userId || '').trim();
-    const digitUid = rawUid.replace(/\D/g, '');
-    const uid = rawUid.startsWith('name:') ? rawUid : (digitUid || rawUid);
-    return (gid && uid) ? `${gid}:${uid}` : '';
-  }
-  function evictUnpinnedDeleteEpochs() {
-    if (profileDeleteEpoch.size <= 1000) return;
-    for (const k of profileDeleteEpoch.keys()) {
-      if (profileDeleteEpoch.size <= 1000) break;
-      if ((profileDeleteEpochPins.get(k) || 0) > 0) continue;
-      profileDeleteEpoch.delete(k);
-    }
-  }
-  function pinProfileDeleteEpoch(groupId = '', userId = '') {
-    const key = normalizeDeleteEpochKey(groupId, userId);
-    if (!key) return 0;
-    profileDeleteEpochPins.set(key, (profileDeleteEpochPins.get(key) || 0) + 1);
-    if (!profileDeleteEpoch.has(key)) profileDeleteEpoch.set(key, 0);
-    return profileDeleteEpoch.get(key) || 0;
-  }
-  function unpinProfileDeleteEpoch(groupId = '', userId = '') {
-    const key = normalizeDeleteEpochKey(groupId, userId);
-    if (!key) return;
-    const next = (profileDeleteEpochPins.get(key) || 0) - 1;
-    if (next > 0) profileDeleteEpochPins.set(key, next);
-    else profileDeleteEpochPins.delete(key);
-    evictUnpinnedDeleteEpochs();
-  }
-  function markProfileDeleted(groupId = '', userId = '') {
-    const key = normalizeDeleteEpochKey(groupId, userId);
-    if (!key) return 0;
-    profileDeleteSeq += 1;
-    profileDeleteEpoch.delete(key);
-    profileDeleteEpoch.set(key, profileDeleteSeq);
-    evictUnpinnedDeleteEpochs();
-    return profileDeleteSeq;
-  }
-  function getProfileDeleteEpoch(groupId = '', userId = '') {
-    const key = normalizeDeleteEpochKey(groupId, userId);
-    return key ? (profileDeleteEpoch.get(key) || 0) : 0;
-  }
+  const {
+    pinProfileDeleteEpoch,
+    unpinProfileDeleteEpoch,
+    markProfileDeleted,
+    getProfileDeleteEpoch,
+  } = createDeleteEpochTracker(normalizeProfileGroupId);
 
   const {
     upsertProfile,

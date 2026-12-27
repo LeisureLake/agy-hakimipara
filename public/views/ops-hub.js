@@ -1048,18 +1048,16 @@
             label.appendChild(chev);
           }
           const syncNavThumbDuringTransition = (containsActive) => {
+            const clr = () => window.__lgSyncDropletLens?.(navEl, { active: false, items: null });
+            clr();
             if (typeof window.syncPrimaryNavThumb !== 'function') return;
             if (containsActive) {
-              // 包含当前激活页的分组折叠/展开：先执行原生水滴弹簧飞跃，动画落定后二次精准校准
               window.syncPrimaryNavThumb({ immediate: false });
-              setTimeout(() => window.syncPrimaryNavThumb?.({ immediate: true }), 270);
+              setTimeout(() => { clr(); window.syncPrimaryNavThumb?.({ immediate: true }); }, 270);
               return;
             }
-            const start = performance.now();
-            const step = (now) => {
-              window.syncPrimaryNavThumb({ immediate: true });
-              if (now - start < 280) requestAnimationFrame(step);
-            };
+            const t0 = performance.now();
+            const step = (t) => { window.syncPrimaryNavThumb({ immediate: true }); if (t - t0 < 280) requestAnimationFrame(step); };
             requestAnimationFrame(step);
           };
           const toggle = () => {

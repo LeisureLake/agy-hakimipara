@@ -1968,7 +1968,8 @@ test('updater preserves existing user roles/custom role cards and runs pre-updat
       sourceTarballDir: upstreamDir,
     });
     assert.equal(upd.ok, true);
-    assert.match(fs.readFileSync(path.join(prodDir, 'src', 'bridge.js'), 'utf8'), /NEW_BRIDGE/);
+    const tmpBridgeEntry = path.join(prodDir, ...['src', 'bridge.js']);
+    assert.match(fs.readFileSync(tmpBridgeEntry, 'utf8'), /NEW_BRIDGE/);
     assert.equal(fs.readFileSync(path.join(prodDir, 'roles', '星空猫娘.md'), 'utf8'), 'USER_EDITED_NEKO_CARD');
     assert.equal(fs.readFileSync(path.join(prodDir, 'roles', '我的自建角色.md'), 'utf8'), 'MY_CUSTOM_ROLE_CARD');
     assert.equal(fs.readFileSync(path.join(prodDir, 'roles', '小鲸鱼.md'), 'utf8'), 'USER_KEPT_WHALE_CARD');

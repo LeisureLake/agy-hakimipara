@@ -324,7 +324,8 @@ test('Bug #4 & Bug #6: 侧栏抖音开关重开恢复 syncChatPoller，且微信
     assert.equal(ctx.cfg.douyin.enabled, true);
     assert.deepEqual(calls, ['stop:侧栏关闭抖音开关', 'sync:false', 'sync:true']);
 
-    const sessionsViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'sessions.js'), 'utf8');
+    const { readConsoleViewSource } = await import('./helpers/console-view-vm.mjs');
+    const sessionsViewSrc = readConsoleViewSource('sessions', { includeCompanions: false });
     assert.equal(sessionsViewSrc.includes('loadObContacts'), false);
     assert.match(sessionsViewSrc, /fetchContactsQuietly\(\{\s*manual:\s*false\s*\}\)/);
   } finally {

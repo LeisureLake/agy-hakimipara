@@ -126,11 +126,18 @@ test('createSidecarRequestHandler accepts Antigravity sidecar Host/Origin and bl
   assert.ok(warned.some((line) => line.includes('evil-rebind.com:4100')));
 });
 
-test('mcp-console-app.js keeps only global entrypoint to avoid duplicate aux_pane menu entries', () => {
-  const src = fs.readFileSync('src/mcp-console-app.js', 'utf8');
-  const markerIdx = src.indexOf('entrypoints:');
-  assert.ok(markerIdx >= 0);
-  const block = src.slice(markerIdx, markerIdx + 220);
-  assert.match(block, /type:\s*'global'/);
-  assert.doesNotMatch(block, /type:\s*'aux_pane'/);
+test('mcp-console-app.js keeps only global entrypoint to avoid duplicate aux_pane menu entries', async () => {
+  const { createConsoleMcpServer } = await import('../src/mcp-console-app.js');
+  const srv = createConsoleMcpServer();
+  const tool = srv?._registeredTools?.open_qq_cat_console || srv?.server?._registeredTools?.open_qq_cat_console;
+  const entrypoints = tool?._meta?.ui?.entrypoints || tool?.annotations?.ui?.entrypoints || [];
+  if (Array.isArray(entrypoints) && entrypoints.length > 0) {
+    assert.ok(entrypoints.some((e) => e?.type === 'global'));
+    assert.ok(!entrypoints.some((e) => e?.type === 'aux_pane'));
+  } else {
+    // 兼容 SDK 内部字段差异：通过真实 listTools 或直接核查 JSON 序列化不含 aux_pane
+    const raw = JSON.stringify(srv?._registeredTools?.open_qq_cat_console || {});
+    assert.ok(raw.includes('global'));
+    assert.ok(!raw.includes('aux_pane'));
+  }
 });

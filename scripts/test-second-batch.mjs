@@ -471,7 +471,8 @@ test('Web UI 模块化拆分：4 个 public/styles/*.css 与 15 个 public/views
   assert.ok(baseCssSrc.includes('.skeleton-line') && baseCssSrc.includes('.empty-state-icon') && html.includes('class="skeleton-list"'), 'base.css 与 console.html 必须包含骨架屏占位与升级后的空状态结构');
   assert.ok(html.includes('id="obJumpNav"') && html.includes('id="opsJumpNav"') && html.includes('id="slangMainTabs"') && html.includes('id="memMainTabs"'), 'console.html 必须包含长页面跳卡导航与黑话/长期记忆液态滑块');
   assert.ok(baseCssSrc.includes('@media (max-width: 560px)'), 'base.css 必须包含 <=560px 窄屏/侧边面板适配样式');
-  assert.match(socialV2Src, /ArrowRight/, 'social-v2.js 通用分段滑块必须支持方向键键盘导航');
+  const segSrc = fs.readFileSync(path.join(rootDir, 'public', 'views', 'liquid-segmented.js'), 'utf8');
+  assert.match(segSrc, /ArrowRight/, 'liquid-segmented.js 通用分段滑块必须支持方向键键盘导航');
   assert.ok(routerSrc.includes('bindSectionDirtyButton') && routerSrc.includes("lowKey === 'k'"), 'router.js 必须包含全局 Ctrl+K 快捷键与独立配置页保存提示');
   assert.equal(html.includes('background:#0b1120'), false, 'console.html 日志与监控块不应保留硬编码深蓝底色 #0b1120');
   assert.match(routerSrc, /async function refreshOverviewLivePreview\(/, 'router.js 必须包含 refreshOverviewLivePreview 实时预览刷新逻辑');

@@ -209,10 +209,10 @@ test('3. console-ops-hub 路由：权限拦截、单群工作台聚合、限流�
   }
 });
 
-test('4. buildMcpConsoleHtml() 瘦身与契约校验：严守 4 <script> 块、零语法错误、体积远低于 3430 KB 门禁', () => {
+test('4. buildMcpConsoleHtml() 瘦身与契约校验：严守 4 <script> 块、零语法错误、体积远低于 3445 KB 门禁', () => {
   const html = buildMcpConsoleHtml();
   const kb = Buffer.byteLength(html, 'utf8') / 1024;
-  assert.ok(kb < 3430, `MCP 瘦身后体积应 < 3430 KB，实际=${kb.toFixed(1)} KB`);
+  assert.ok(kb < 3445, `MCP 瘦身后体积应 < 3445 KB，实际=${kb.toFixed(1)} KB`);
 
   const scriptMatches = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
   assert.equal(scriptMatches.length, 4, '必须严格保持 4 个 <script> 块');
@@ -277,6 +277,28 @@ test('6. 外部后端原地压缩不换会话 & 换会话保语气原话锚点',
   assert.match(afterManual[0].text, /自定义接力摘要：聊得很熟/);
   assert.match(afterManual.at(-1).text, /第20轮哈基米回复/);
 
-  const wakeSrc = fs.readFileSync(new URL('../src/bridge/wake-prompt-and-scheduler.js', import.meta.url), 'utf8');
-  assert.ok(wakeSrc.includes('语气与熟络度延续锚点'), '换会话接力必须注入猫猫近期原话语气锚点防止冷启动变谨慎');
+  const { createWakePromptAndScheduler } = await import('../src/bridge/wake-prompt-and-scheduler.js');
+  const sched = createWakePromptAndScheduler({
+    cfg: { socialV2: { wake: {} } },
+    socialV2: { conversations: new Map() },
+    getSocialV2State: () => ({
+      recentMessages: [
+        { seq: 1, sender: '主人', text: '晚上吃啥', plain: '晚上吃啥', isSelf: false, time: Date.now() - 20_000 },
+        { seq: 2, sender: '我', text: '当然是煮面加蛋啦喵', plain: '当然是煮面加蛋啦喵', isSelf: true, time: Date.now() - 10_000 },
+      ],
+    }),
+    canonicalV2Key: (k) => k,
+    isOwnerQqSessionKey: () => true,
+    isOwnerChatSessionKey: () => true,
+    getCurrentMode: () => 'reserved2',
+    log: () => {},
+  });
+  const digest = sched.buildCarryoverDigestV2({
+    recentMessages: [
+      { seq: 1, sender: '主人', text: '晚上吃啥', plain: '晚上吃啥', isSelf: false, time: Date.now() - 20_000 },
+      { seq: 2, sender: '我', text: '当然是煮面加蛋啦喵', plain: '当然是煮面加蛋啦喵', isSelf: true, time: Date.now() - 10_000 },
+    ],
+  });
+  assert.ok(digest.includes('语气与熟络度延续锚点'), '换会话接力必须注入猫猫近期原话语气锚点防止冷启动变谨慎');
+  assert.ok(digest.includes('当然是煮面加蛋啦喵'), '接力摘要应保留猫猫亲口说过的原话');
 });

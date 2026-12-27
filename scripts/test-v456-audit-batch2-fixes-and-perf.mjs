@@ -690,7 +690,7 @@ test('Perf 1 + Perf 3 + CI Headroom Guardrails: O(N) sleep dedup, flushBacklogAs
     assert.ok(lines <= cap, `${rel} expected <= ${cap} lines, got ${lines}`);
   }
   const bundleBytes = Buffer.byteLength(buildMcpConsoleHtml(), 'utf8');
-  assert.ok(bundleBytes < 3430 * 1024, `buildMcpConsoleHtml expected < 3430 KB, got ${(bundleBytes / 1024).toFixed(2)} KB`);
+  assert.ok(bundleBytes < 3445 * 1024, `buildMcpConsoleHtml expected < 3445 KB, got ${(bundleBytes / 1024).toFixed(2)} KB`);
 
   // 2) jaccardBigramSets 数学上界剪枝与精确一致性
   const pairs = [

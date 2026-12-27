@@ -302,7 +302,8 @@ test('Workstream D: OneBot get_group_info 包解包、微信无前缀群号名�
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 
-  const modelsJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'models.js'), 'utf8');
+  const { readConsoleViewSource } = await import('./helpers/console-view-vm.mjs');
+  const modelsJs = readConsoleViewSource('models', { includeCompanions: false });
   assert.match(modelsJs, /function getModelFamilyShortType\(/);
   assert.match(modelsJs, /if \(!isOrch && id\.includes\('helium'\)\) return 15;/);
   assert.match(modelsJs, /grpGrid\.style\.setProperty\('--ms-grid-cols',\s*String\(maxGroupCols\)\)/);

@@ -546,6 +546,7 @@ window.setConsolePage = setConsolePage;
   function getNavTrackItems() {
     return Array.from(nav.querySelectorAll?.('.nav-item, .nav-label') || []).filter(
       (el) => el && !el.hidden && el.style?.display !== 'none' && Number(el.offsetHeight) > 0
+        && !(el.classList?.contains?.('nav-item') && el.closest?.('.nav-module-group.is-collapsed'))
     );
   }
 
@@ -795,6 +796,7 @@ window.setConsolePage = setConsolePage;
       st.x = st.tx; st.y = st.ty; st.y2 = st.ty2; st.w = st.tw; st.h = st.th;
       st.vx = 0; st.vy = 0; st.vy2 = 0; st.vw = 0;
       st.liftP = 0; st.vLift = 0;
+      st.pressing = false; st.dragging = false;
       st.fromDrag = false;
       st.ready = true;
       if (st.raf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(st.raf); st.raf = 0; }
@@ -802,6 +804,9 @@ window.setConsolePage = setConsolePage;
       clearNavOverlapVars();
       cachedNavBtns = null;
       renderThumb();
+      if (typeof window.__lgSyncDropletLens === 'function') {
+        window.__lgSyncDropletLens(nav, { active: false, items: null });
+      }
       return;
     }
     const deltaY = st.ty - st.y;

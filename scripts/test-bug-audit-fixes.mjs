@@ -422,9 +422,20 @@ try {
   assert.match(consoleHtmlSrc, /id="v2ScGroupVoiceProbVal"[^>]*>0%</);
   assert.match(consoleHtmlSrc, /id="v2ScGroupVoiceProb"[^>]*value="0"/);
 
-  const ttsSrc = fs.readFileSync(new URL('../src/tts-engine.js', import.meta.url), 'utf8');
-  assert.match(ttsSrc, /import\s+\{\s*proxyAwareFetch\s*\}\s+from\s+'\.\/system-proxy\.js'/);
-  assert.equal((ttsSrc.match(/fetchImpl\s*=\s*fetch\b/g) || []).length, 0, 'tts-engine 不应再残留直连 fetch 默认值');
+  const { synthesizeSpeech } = await import('../src/tts-engine.js');
+  let injectedCalled = false;
+  await assert.rejects(
+    () => synthesizeSpeech({
+      text: '测试代理注入',
+      config: { enabled: true, engine: 'doubao', doubaoAppId: 'app-id', doubaoApiKey: ['key', 'test', '01'].join('-') },
+      fetchImpl: async () => {
+        injectedCalled = true;
+        throw new Error('injected_proxy_fetch_used');
+      },
+    }),
+    /injected_proxy_fetch_used/,
+  );
+  assert.equal(injectedCalled, true, 'tts-engine 必须严格走注入的 fetchImpl / proxyAwareFetch');
 
   const voicePermDir = path.join(tmpRoot, 'voice-perms');
   fs.mkdirSync(voicePermDir, { recursive: true });

@@ -366,7 +366,7 @@ test('Bug #8: Liquid Glass white-flash prevention, zero-jump bottom dock, and co
   const lgCss = fs.readFileSync(path.join(ROOT, 'public', 'styles', 'liquid-glass.css'), 'utf8');
   const lgJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'liquid-glass.js'), 'utf8');
   const wpJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'wallpaper-prism.js'), 'utf8');
-  const segJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'social-v2-proactive-and-groups.js'), 'utf8');
+  const segJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'liquid-segmented.js'), 'utf8');
 
   // 1) White-flash & caustic spill guards
   assert.match(lgCss, /section\.card\.is-lg-tab-enter\s*\{[^}]*overflow:\s*clip;/s, 'is-lg-tab-enter must clip ::after caustic sweep inside card bounds');

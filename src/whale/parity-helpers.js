@@ -593,3 +593,72 @@ export function mergeWhaleSyncedContactsIntoHost({
     persist: true,
   });
 }
+
+// ── Issue #328: 微信群聊多别名唤醒与 180s 连续对话接续（零循环依赖纯函数） ──────────
+const WX_FOLLOWUP_WINDOW_MS = 180_000;
+const WX_FOLLOWUP_SHORT_MS = 60_000;
+const WX_FOLLOWUP_MAX_TURNS = 5;
+const WX_FOLLOWUP_MAX_INTERVENING = 5;
+const WX_FOLLOWUP_CUE_RE = /(?:你|刚才|刚刚|上面|然后呢|后来呢|具体|再说说|为啥|怎么弄|什么意思|这个|那个)/;
+const WX_FOLLOWUP_GROUP_ADDR_RE = /大家|各位|群友|所有人|你们|谁去|谁想/;
+
+/** 从多别名配置字符串中提取首选显示名（用于历史 sender 落盘）。 */
+export function primaryWechatSelfName(selfName = '') {
+  const parts = String(selfName || '').split(/[,，、/|]+/).map((s) => s.trim()).filter(Boolean);
+  return parts[0] || '';
+}
+
+/** 聚合微信多别名、当前角色名、上游 self_names 与唤醒关键词。 */
+export function collectWechatSelfAliases({ selfName = '', activeRoleName = '', bodySelfNames = [], wakeKeywords = [] } = {}) {
+  const raw = [
+    ...String(selfName || '').split(/[,，、/|]+/),
+    String(activeRoleName || ''),
+    ...(Array.isArray(bodySelfNames) ? bodySelfNames : []),
+    ...(Array.isArray(wakeKeywords) ? wakeKeywords : []),
+  ];
+  return new Set(raw.map((x) => String(x || '').trim().toLowerCase()).filter((x) => x.length >= 2));
+}
+
+/** 仅在机器人实际发出回复后刷新发言人的 180s 续聊窗口。 */
+export function recordWechatCatchReply(st, speakerKey, nowMs = Date.now()) {
+  if (!st || !speakerKey) return;
+  const uid = String(speakerKey).trim();
+  if (!uid) return;
+  if (!(st._catchReplyMap instanceof Map)) st._catchReplyMap = new Map();
+  const prev = st._catchReplyMap.get(uid);
+  const alive = prev && (nowMs - prev.lastAt) <= WX_FOLLOWUP_WINDOW_MS;
+  st._catchReplyMap.set(uid, {
+    lastAt: nowMs,
+    turns: alive ? (prev.turns + 1) : 1,
+    intervening: 0,
+  });
+}
+
+/** 评估群聊未直呼消息是否属于连续对话追问（同时递增他人 intervening 并清理过期项）。 */
+export function evaluateWechatGroupFollowup(st, speakerKey, { text = '', explicitAtSelf = false, nowMs = Date.now() } = {}) {
+  if (!st) return { isFollowup: false };
+  const uid = String(speakerKey || '').trim();
+  const map = st._catchReplyMap instanceof Map ? st._catchReplyMap : null;
+  if (map) {
+    for (const [k, rec] of map) {
+      if (!rec || (nowMs - rec.lastAt) > WX_FOLLOWUP_WINDOW_MS) {
+        map.delete(k);
+      } else if (k !== uid) {
+        rec.intervening = (rec.intervening || 0) + 1;
+      }
+    }
+  }
+  const cleanText = String(text || '').trim();
+  if (/@[^\s\u2005]+/.test(cleanText) && !explicitAtSelf) {
+    return { isFollowup: false, reason: 'at_other' };
+  }
+  const rec = (map && uid) ? map.get(uid) : null;
+  if (rec && (nowMs - rec.lastAt) <= WX_FOLLOWUP_WINDOW_MS && rec.turns < WX_FOLLOWUP_MAX_TURNS && (rec.intervening || 0) <= WX_FOLLOWUP_MAX_INTERVENING) {
+    return { isFollowup: true, reason: 'catch_reply_window' };
+  }
+  const lastAiAt = Number(st.lastAiReplyAt) || 0;
+  if (lastAiAt > 0 && (nowMs - lastAiAt) <= WX_FOLLOWUP_SHORT_MS && cleanText.length > 0 && cleanText.length <= 40 && WX_FOLLOWUP_CUE_RE.test(cleanText) && !WX_FOLLOWUP_GROUP_ADDR_RE.test(cleanText)) {
+    return { isFollowup: true, reason: 'short_followup_cue' };
+  }
+  return { isFollowup: false };
+}

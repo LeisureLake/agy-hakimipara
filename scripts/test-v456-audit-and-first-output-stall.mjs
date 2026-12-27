@@ -414,11 +414,16 @@ test('4. Audit BUG-P1-1 / P1-2 / P1-3：跳板重定向 SSRF 即使开启 allowY
 });
 
 test('5. Audit BUG-P2-1 & BUG-P2-2 & OPT-1：web-search-safe 容忍多余 key/token、media-pipeline 热更新生效、buildMcpConsoleHtml 留足 >95KB 净空', async () => {
-  const mcpSearchSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'mcp-web-search-safe.js'), 'utf8');
-  assert.match(mcpSearchSrc, /key:\s*z\.string\(\)\.optional\(\)/);
-  assert.match(mcpSearchSrc, /token:\s*z\.string\(\)\.optional\(\)/);
-  const spreadMatches = mcpSearchSrc.match(/\.\.\.OPTIONAL_SESSION_META/g) || [];
-  assert.equal(spreadMatches.length, 3, '3 个联网工具的 strict schema 均应挂载 OPTIONAL_SESSION_META 容忍可选 key/token');
+  const { OPTIONAL_SESSION_META, server: webSearchSrv } = await import('../src/mcp-web-search-safe.js');
+  assert.equal(OPTIONAL_SESSION_META.key.safeParse('qq:group:1').success, true);
+  assert.equal(OPTIONAL_SESSION_META.token.safeParse('tok').success, true);
+  const tools = webSearchSrv._registeredTools || {};
+  for (const name of ['web_search', 'web_fetch', 'web_image_search']) {
+    const schema = tools[name]?.inputSchema;
+    assert.ok(schema, `应注册工具 ${name}`);
+    const base = name === 'web_fetch' ? { url: 'https://example.com' } : { query: '测试' };
+    assert.equal(schema.safeParse({ ...base, key: 'qq:group:1', token: 'tok' }).success, true, `${name} 必须容忍可选 key/token`);
+  }
 
   const liveCfg = { socialV2: { media: { maxBytes: 4 * 1024 * 1024, maxCount: 2, maxPixels: 16_000_000 } } };
   const pipeline = createMediaPipeline({

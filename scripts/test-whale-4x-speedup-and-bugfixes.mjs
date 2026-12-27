@@ -1409,3 +1409,41 @@ test('合并转发消息视频端到端可见性: formatForwardResponse 提取 v
     cleanTmpDir(tmpDir);
   }
 });
+
+test('Issue #328: 微信群聊多别名与唤醒词、180s 连续对话接续窗口与 @他人 拦截及 groupStyleManager 注入', async () => {
+  const {
+    collectWechatSelfAliases,
+    evaluateWechatGroupFollowup,
+    primaryWechatSelfName,
+    recordWechatCatchReply,
+  } = await import('../src/whale/parity-helpers.js');
+
+  assert.equal(primaryWechatSelfName('星璃猫, 小猫、璃宝/X'), '星璃猫');
+  const aliases = collectWechatSelfAliases({
+    selfName: '星璃猫, 小猫、璃宝/X',
+    activeRoleName: '傲娇猫娘',
+    bodySelfNames: ['哈基米'],
+    wakeKeywords: ['点歌', 'a'],
+  });
+  assert.equal(aliases.has('星璃猫'), true);
+  assert.equal(aliases.has('小猫'), true);
+  assert.equal(aliases.has('璃宝'), true);
+  assert.equal(aliases.has('傲娇猫娘'), true);
+  assert.equal(aliases.has('哈基米'), true);
+  assert.equal(aliases.has('点歌'), true);
+  assert.equal(aliases.has('x'), false, '单字符别名不应触发误点名');
+  assert.equal(aliases.has('a'), false, '单字符关键词不应触发误点名');
+
+  const st = { lastAiReplyAt: 100_000 };
+  recordWechatCatchReply(st, 'u1', 100_000);
+  assert.equal(evaluateWechatGroupFollowup(st, 'u1', { text: '然后呢？', nowMs: 110_000 }).isFollowup, true);
+  assert.equal(evaluateWechatGroupFollowup(st, 'u1', { text: '@小明 吃了吗', explicitAtSelf: false, nowMs: 115_000 }).isFollowup, false);
+  for (let i = 0; i < 6; i += 1) {
+    evaluateWechatGroupFollowup(st, `other_${i}`, { text: '路人聊天', nowMs: 120_000 + i * 1000 });
+  }
+  assert.equal(evaluateWechatGroupFollowup(st, 'u1', { text: '继续说', nowMs: 130_000 }).reason, undefined);
+  assert.equal(evaluateWechatGroupFollowup(st, 'u1', { text: '好久不见', nowMs: 320_000 }).isFollowup, false);
+  assert.equal(st._catchReplyMap.size, 0);
+  assert.equal(evaluateWechatGroupFollowup({ lastAiReplyAt: 500_000 }, 'u2', { text: '这个怎么弄？', nowMs: 520_000 }).isFollowup, true);
+  assert.equal(evaluateWechatGroupFollowup({ lastAiReplyAt: 500_000 }, 'u2', { text: '早上好', nowMs: 520_000 }).isFollowup, false);
+});
