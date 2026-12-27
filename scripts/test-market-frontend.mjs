@@ -429,6 +429,33 @@ test('商店详情：气泡图与独立截图支持悬停提示和点击查看�
   resolveSlow({ ok: true, dataUrl });
   await flush();
   assert.equal(lightbox.hidden, true);
+
+  // 失败的本地预览图恢复 data-mkt-preview，再次点击可重试打开；离开市场页时取消在途打开
+  let retryCalls = 0;
+  ctx.__catFetchChunkedImageDataUrl = async () => (++retryCalls === 1 ? { ok: false } : { ok: true, dataUrl });
+  ctx.__catOpenMarketDetailDrawer('demo');
+  const retryImg = { tagName: 'IMG', dataset: { mktPreview: localUrl }, alt: '可重试图', isConnected: true };
+  retryImg.closest = (sel) => (sel === '[data-mkt-zoomable]' ? retryImg : null);
+  drawerListeners.get('click')({ target: retryImg });
+  await flush();
+  assert.equal(lightbox.hidden, true);
+  assert.equal(retryImg.dataset.mktPreview, localUrl);
+  drawerListeners.get('click')({ target: retryImg });
+  await flush();
+  assert.equal(lightbox.hidden, false);
+  assert.equal(lightbox._img.src, dataUrl);
+  ctx.__catCloseMarketLightbox();
+  assert.equal(lightbox.hidden, true);
+
+  let resolveNav;
+  ctx.__catFetchChunkedImageDataUrl = () => new Promise((r) => { resolveNav = r; });
+  const navImg = { tagName: 'IMG', dataset: { mktPreview: localUrl }, alt: '切页图', isConnected: true };
+  navImg.closest = (sel) => (sel === '[data-mkt-zoomable]' ? navImg : null);
+  drawerListeners.get('click')({ target: navImg });
+  ctx.__catCloseMarketLightbox();
+  resolveNav({ ok: true, dataUrl });
+  await flush();
+  assert.equal(lightbox.hidden, true);
 });
 
 test('并发打开、启动同步只读一次；强制刷新后旧结果与过期错误均不覆盖新视图', async () => {

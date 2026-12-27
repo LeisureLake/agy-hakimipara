@@ -512,6 +512,7 @@
           return;
         }
       } catch {}
+      if (img.isConnected) img.dataset.mktPreview = url;
       if (img.classList?.contains?.('market-custom-icon-img')) img.remove();
     })().finally(() => marketImageLoading.delete(img));
     marketImageLoading.set(img, task);
@@ -584,6 +585,7 @@
     mktLightboxReturnFocus = null;
     if (prev && prev.isConnected) prev.focus?.();
   }
+  window.__catCloseMarketLightbox = closeMarketImageLightbox;
 
   async function openMarketImageLightbox(zoomEl) {
     if (!zoomEl) return;
@@ -596,7 +598,8 @@
     } else if (!img.getAttribute?.('src') && !img.src && img.dataset?.mktPreview) {
       await loadMarketImage(img);
     }
-    if (seq !== mktLightboxOpenSeq || img.isConnected === false) return;
+    const marketSection = document.getElementById('section-market');
+    if (seq !== mktLightboxOpenSeq || img.isConnected === false || (marketSection?.hidden && !activeMktDetailId)) return;
     const src = String(img.currentSrc || img.getAttribute?.('src') || img.src || '').trim();
     if (!MARKET_ZOOMABLE_SRC.test(src)) return;
     const box = ensureMktImageLightboxDom();

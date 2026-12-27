@@ -296,6 +296,9 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     el.hidden = isExtPage ? el.id !== 'extCapsulePage' : el.dataset.page !== page;
   });
   // 紧跟在全局 [data-page] 切换后同步二级单焦点分栏与已连接自动收起状态，杜绝跨页泄漏与整页长墙堆叠
+  if (page !== 'market' && typeof window.__catCloseMarketLightbox === 'function') {
+    window.__catCloseMarketLightbox();
+  }
   if (typeof window.syncOnboardingSectionVisibility === 'function') {
     window.syncOnboardingSectionVisibility();
   }
