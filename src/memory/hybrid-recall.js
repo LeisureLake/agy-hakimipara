@@ -9,6 +9,11 @@ export function createHybridRecall({
 }) {
   // Cover both writes on this connection and commits made by other connections.
   const revision = db.prepare('SELECT total_changes() AS localWrites, data_version AS externalVersion FROM pragma_data_version');
+  function getRecallRevision() {
+    if (isClosed()) return null;
+    const { localWrites, externalVersion } = revision.get();
+    return localWrites + ':' + externalVersion;
+  }
   const embedders = new WeakMap();
   let nextEmbedder = 0;
   const recallCoalescer = createRecallCoalescer({ ttlMs: 4000, maxEntries: 128 });
@@ -95,7 +100,7 @@ export function createHybridRecall({
           includeDm: Boolean(includeDm),
           includeNoInject: Boolean(includeNoInject),
           ownerUid: String(ownerUid || '').trim(),
-          revision: revision.get(),
+          revision: getRecallRevision(),
           interopKey: ownerInterop ? [ownerInterop.ownerQq ?? ownerInterop.ownerQQ, ownerInterop.ownerWechatId] : null,
           embedder: hasEmbedFn ? embedders.get(embedFn) : 0,
           embedTimeoutMs, historyBudgetMs,
@@ -301,6 +306,7 @@ export function createHybridRecall({
   }
   return {
     recallHybrid,
+    getRecallRevision,
     stopHistoryScan,
     getCoalescerStats: () => recallCoalescer.getStats(),
     invalidateRecallCache: (scope) => recallCoalescer.invalidateScope(scope),

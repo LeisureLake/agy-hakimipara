@@ -328,3 +328,22 @@ test('avatar requests share pending work, limit concurrency, evict and retry', a
   ctx.cacheMemAvatar('large', 'a'.repeat(4 * 1024 * 1024));
   assert.equal(ctx.readMemAvatar('10149'), undefined);
 });
+test('failures in a single background hook do not disable siblings or admission hooks', () => {
+  const plugin = { id:'mixed' };
+  const registry = new Map([[plugin.id, plugin]]);
+  const allowed = name => filterEligibleHookIds(registry, name, [plugin.id], 5000).has(plugin.id);
+  for (let n = 0; n < 5; n++) {
+    recordHookExecution(plugin, 'onTick', 10, { failed:true, now:1000+n });
+    recordHookExecution(plugin, 'onAfterReply', 10, { now:1100+n });
+  }
+  assert.equal(allowed('onTick'), false);
+  for (const name of ['onAfterReply', 'onMessageSummary', 'onBeforeWake', 'onMessage']) {
+    assert.equal(allowed(name), true);
+  }
+  for (let n = 0; n < 3; n++) recordHookExecution(plugin, 'onAfterReply', 1200, { now:2000+n });
+  assert.equal(allowed('onAfterReply'), false);
+  assert.equal(allowed('onMessageSummary'), true);
+  assert.deepEqual(hookBudgetHealth(plugin, 5000).cooldowns.map(c => [c.name, c.cause]),
+    [['onTick', 'error'], ['onAfterReply', 'slow']]);
+  assert.deepEqual(hookBudgetHealth(plugin, 200000).cooldowns, []);
+});

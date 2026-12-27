@@ -41,3 +41,32 @@ export function allowsDirectAt({
     && event.message[1]?.type === 'text' && typeof event.message[1].data?.text === 'string'
     && !quoteTargetIsSelf && !mediaList.length && !allForwardIds.length);
 }
+
+// Keep admission separate from media I/O, activity reporting and timer mutation.
+export async function planIncomingWake(input, deps) {
+  const { key, kind, reason, event, cfg, ticket, sender, plainContent, recentMessages,
+    explicitAtSelfForRepeat, quoteTargetIsSelf, replyTargetUserId, selfName, selfUserId } = input;
+  const { isPrivateSessionKey, isDirectedWakeReason, botLoopGuard, silenceJudge, semanticAux } = deps;
+  if (ticket.recalled || ticket.staleQuote) return { action: 'cancel' };
+  const isDirect = isPrivateSessionKey(key) || explicitAtSelfForRepeat
+    || Boolean(quoteTargetIsSelf) || isDirectedWakeReason(reason);
+  if (!isDirect && kind === 'group') {
+    const result = botLoopGuard.evaluateIncoming(key, { userId: event?.user_id, senderName: sender });
+    if (result.blocked) return { action: 'cooldown', reason: result.reason, count: result.pingPongCount };
+  }
+  const mentionedUserIds = [];
+  if (Array.isArray(event?.message)) {
+    for (const seg of event.message) {
+      if (seg?.type === 'at' && seg.data?.qq != null) mentionedUserIds.push(String(seg.data.qq));
+    }
+  }
+  const judge = await evaluateSilence({
+    cfg, silenceJudge, semanticAux, key, reason, plainContent, recentMessages, isDirect,
+    senderId: String(event?.user_id ?? ''), mentionedUserIds,
+    replyToUserId: String(replyTargetUserId ?? ''),
+    selfUserId: String(event?.self_id ?? selfUserId ?? ''), selfNames: selfName ? [selfName] : [],
+  });
+  if (ticket.recalled || ticket.staleQuote) return { action: 'cancel' };
+  if (judge.blocked) return { action: 'silent', judge };
+  return { action: 'wake', direct: allowsDirectAt(input) };
+}

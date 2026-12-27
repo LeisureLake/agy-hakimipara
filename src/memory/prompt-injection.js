@@ -128,6 +128,11 @@ export function createPromptInjectionMethods({
   let traceTimer;
   const proactiveRecallCooldowns = new Map();
   const conflictHintCooldowns = new Map();
+  function markHintDelivered(cache, key, nowMs) {
+    cache.delete(key);
+    if (cache.size >= 2048) cache.delete(cache.keys().next().value);
+    cache.set(key, nowMs);
+  }
   function enqueueTrace(row) {
     if (traces.length >= 128) { traces.shift(); metrics.traceDrops++; }
     traces.push(row);
@@ -440,6 +445,7 @@ export function createPromptInjectionMethods({
       }
     }
     const onlyRelBond = promptProfile === 'on_demand' || promptProfile === 'thin_shell';
+    let proactiveLine = '', conflictLine = '';
     let diaryReminderLine = '';
     for (const bl of buildRoleBondPromptLines({ roleName, scope: sc, userId: isPrivate ? resolvedOwnerUid : cleanSpeaker, isPrivate, ownerInterop, query, onlyRelevant: onlyRelBond, thinShell: promptProfile === 'thin_shell' })) {
       if (bl.startsWith('- [手账小提醒]')) diaryReminderLine = bl;
@@ -471,34 +477,31 @@ export function createPromptInjectionMethods({
           nowMs,
         });
         if (proactive?.hint && proactive.phase === 'future_plan') {
-          lines.push(`- ${proactive.hint}`);
-          proactiveRecallCooldowns.set(sc, nowMs);
+          proactiveLine = `- ${proactive.hint}`;
+          lines.push(proactiveLine);
         }
       }
     }
-    if (sc && (nowMs - (conflictHintCooldowns.get(sc) || 0)) >= 12 * 3600_000) {
-      try {
-        const conflictRow = db.prepareCached(`
-          SELECT c.id, l.content AS old_content, r.content AS new_content, r.quote AS new_quote
-          FROM memory_conflicts c
-          JOIN memory_facts l ON l.id = c.left_fact_id
-          JOIN memory_facts r ON r.id = c.right_fact_id
-          WHERE c.scope = ? AND c.status = 'pending'
-          ORDER BY c.created_at DESC, c.id DESC
-          LIMIT 1
-        `).get(sc);
-        if (conflictRow?.old_content && conflictRow?.new_content) {
-          const confHint = buildConflictConfirmationHint({
-            oldContent: conflictRow.old_content,
-            newContent: conflictRow.new_content,
-            newQuote: conflictRow.new_quote || '',
+    const conflictKey = JSON.stringify([sc, resolvedOwnerUid]);
+    if (sc && resolvedOwnerUid && nowMs - (conflictHintCooldowns.get(conflictKey) || 0) >= 12 * 3600_000) {
+      const pair = db.prepareCached(`
+        SELECT left_fact_id, right_fact_id FROM memory_conflicts
+        WHERE scope = ? AND owner_uid = ? AND status = 'pending'
+        ORDER BY created_at DESC, id DESC LIMIT 1
+      `).get(sc, resolvedOwnerUid);
+      if (pair) {
+        const ids = [{ id: pair.left_fact_id }, { id: pair.right_fact_id }];
+        const visible = recheckFacts(ids, sc, isPrivate, resolvedOwnerUid, isWechatScope, ownerInterop, nowMs);
+        if (visible.length === 2 && visible.every(row => row.scope === sc && row.owner_uid === resolvedOwnerUid)) {
+          const hint = buildConflictConfirmationHint({
+            oldContent: visible[0].content, newContent: visible[1].content, newQuote: visible[1].quote || '',
           });
-          if (confHint) {
-            lines.push(`- ${confHint}`);
-            conflictHintCooldowns.set(sc, nowMs);
+          if (hint) {
+            conflictLine = '- ' + hint;
+            lines.push(conflictLine);
           }
         }
-      } catch {}
+      }
     }
     if (!lines.length && !diaryReminderLine) return '';
     const header = isPrivate ? '【L1/L2 私聊与跨场景记忆召回】' : '【L1/L2 分层长期记忆召回】';
@@ -510,6 +513,8 @@ export function createPromptInjectionMethods({
     const confirm = (prompt) => {
       if (isClosed() || confirmed || !prompt?.includes(finalText)) return;
       confirmed = true;
+      if (proactiveLine && finalText.includes(proactiveLine)) markHintDelivered(proactiveRecallCooldowns, sc, nowMs);
+      if (conflictLine && finalText.includes(conflictLine)) markHintDelivered(conflictHintCooldowns, conflictKey, nowMs);
       const shown = renderedFacts.filter((row) => finalText.includes(row.line));
       metrics.delivered += shown.length;
       metrics.quoted += shown.filter((row) => row.quoted).length;

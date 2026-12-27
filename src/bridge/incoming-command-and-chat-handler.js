@@ -1,5 +1,5 @@
 import { createIncomingExtensions } from './incoming-extensions.js';
-import { allowsDirectAt, evaluateSilence } from './wake-policy.js';
+import { planIncomingWake } from './wake-policy.js';
 import { createPriorityCommands } from './priority-commands.js';
 import { createMessageIntake, cancelPendingRowsByCorrection } from './message-intake.js';
 import { createBotLoopGuard } from '../group-intelligence.js';
@@ -1049,45 +1049,31 @@ export function createIncomingCommandAndChatHandler({
       } else {
         const reason = evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf);
         if (reason) {
-          if (mediaList.length > 0 && typeof warmIncomingMediaForWake === 'function') {
-            try { warmIncomingMediaForWake(key, messageRef ?? incoming?.seq, mediaList); } catch {}
-          }
           if (!st.bootstrapSent) {
             st.bootstrapSent = true;
             saveSocialV2State({ key });
           }
-          const isDirect = isPrivateSessionKey(key)
-            || explicitAtSelfForRepeat
-            || Boolean(quoteTargetIsSelf)
-            || isDirectedWakeReason(reason);
-          if (!isDirect && kind === 'group') {
-            const loopVerdict = botLoopGuard.evaluateIncoming(key, { userId: event?.user_id, senderName: sender });
-            if (loopVerdict.blocked) {
-              log(`[bot-loop-guard] ${key} 触发多机器人互聊熔断 (${loopVerdict.reason}, count=${loopVerdict.pingPongCount})`);
-              return;
-            }
+          const plan = await planIncomingWake({
+            key, kind, reason, event, cfg, sender, plainContent, recentMessages: st.recentMessages,
+            replyTargetUserId: prep?.replyTargetUserId, selfName: getSelfDisplayName?.(),
+            incoming, ticket, incomingChannel, receivedAt, explicitAtSelfForRepeat, selfUserId,
+            quoteTargetIsSelf, mediaList, allForwardIds,
+          }, { isPrivateSessionKey, isDirectedWakeReason, botLoopGuard, silenceJudge, semanticAux });
+          if (plan.action === 'cancel') return;
+          if (plan.action === 'cooldown') {
+            log(`[bot-loop-guard] ${key} 触发多机器人互聊熔断 (${plan.reason}, count=${plan.count})`);
+            return;
           }
-          const mentionedUserIds = Array.isArray(event?.message)
-            ? event.message.filter((seg) => seg?.type === 'at' && seg?.data?.qq != null).map((seg) => String(seg.data.qq))
-            : [];
-          const judge = await evaluateSilence({
-            cfg, silenceJudge, semanticAux, key, reason, plainContent, recentMessages: st.recentMessages, isDirect,
-            senderId: event?.user_id != null ? String(event.user_id) : '',
-            mentionedUserIds,
-            replyToUserId: prep?.replyTargetUserId != null ? String(prep.replyTargetUserId) : '',
-            selfUserId: String(event?.self_id ?? selfUserId ?? ''),
-            selfNames: [getSelfDisplayName?.()].filter(Boolean),
-          });
-          if (judge.blocked) {
+          if (plan.action === 'silent') {
+            const { judge } = plan;
             globalThis.__hakimiDecisionTrace?.record?.({ key, category: 'wake', outcome: 'blocked', stage: 'silence_judge', reason: `旁路判官拦截（score=${judge.score}）：${judge.reason}`, detail: plainContent.slice(0, 80), actionHint: { label: '调整发言模式与阈值', view: 'social-v2', targetId: 'section-social-v2' } });
             appendActivity(`${key} [silence_judge] 旁路拦截低价值唤醒 (score=${judge.score}, ${judge.reason})`);
             log(`[silence_judge] ${key} 0 Token 拦截唤醒 (${reason}, score=${judge.score}, ${judge.reason})`);
           } else {
-            const direct = allowsDirectAt({
-              cfg, reason, incoming, ticket, incomingChannel, kind, event, receivedAt,
-              explicitAtSelfForRepeat, selfUserId, quoteTargetIsSelf, mediaList, allForwardIds,
-            });
-            if (direct) {
+            if (mediaList.length > 0 && typeof warmIncomingMediaForWake === 'function') {
+              try { warmIncomingMediaForWake(key, messageRef ?? incoming?.seq, mediaList); } catch {}
+            }
+            if (plan.direct) {
               scheduleWakeV2(key, reason, null, {
                 msg: incoming, text: event.message[1].data.text.trim(),
                 intakeClear: () => isClear(key) && getSelfUserId() === selfUserId,

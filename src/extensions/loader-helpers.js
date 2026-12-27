@@ -1057,7 +1057,11 @@ export async function dispatchExtensionHook({
 
     if (useSandbox) {
       try {
-        const tickRecords = ticking ? new Map([...selected].map(id => [id, registry.get(id)])) : null;
+        // A reload during IPC must not charge the new plugin for the previous version's work.
+        const dispatched = new Map();
+        for (const id of rawCandidates) {
+          if (!selected || selected.has(id)) dispatched.set(id, registry.get(id));
+        }
         const res = await sandboxHost.runHook(hookName, {
           ctx,
           configs: getMatchingConfigs('hooks', hookName, selected),
@@ -1070,7 +1074,7 @@ export async function dispatchExtensionHook({
         });
         if (Array.isArray(res?.timings)) {
           for (const t of res.timings) {
-            const rec = registry.get(t?.pluginId);
+            const rec = dispatched.get(t?.pluginId);
             if (rec) {
               recordHookExecution(rec, hookName, t.ms, {
                 failed: t.failed === true,
@@ -1083,17 +1087,17 @@ export async function dispatchExtensionHook({
         // A host failure is not evidence against every plugin in the batch.
         if (ticking) {
           const failed = new Set((res?.errors || []).map(e => e.pluginId));
-          for (const [id, rec] of tickRecords) {
+          for (const [id, rec] of dispatched) {
             if (failed.has(id)) recordTick(rec, false);
             else if (res?.hits?.includes(id)) recordTick(rec, true);
           }
         }
         for (const pid of res?.hits || []) {
-          const rec = registry.get(pid);
+          const rec = dispatched.get(pid);
           if (rec) rec.hitCount = (rec.hitCount || 0) + 1;
         }
         for (const e of res?.errors || []) {
-          const rec = registry.get(e.pluginId);
+          const rec = dispatched.get(e.pluginId);
           if (rec) {
             rec.errorCount = (rec.errorCount || 0) + 1;
             rec.lastError = hookName === 'onReplyDelivered' ? REPLY_DELIVERY_ERROR : String(e.error || '').slice(0, 200);

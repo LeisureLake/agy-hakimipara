@@ -406,6 +406,7 @@ export function createWakePromptAndScheduler(deps) {
       : null;
     if (specBundle && dietMeta && typeof dietMeta === 'object') {
       dietMeta.speculativePrebuildHit = true;
+      if (specBundle.confirmMemory) dietMeta.confirmMemory = specBundle.confirmMemory;
     }
     const sqliteMemText = providerActive ? '' : (cfg.socialV2?.memoryV2?.enabled !== false)
       ? (specBundle && typeof specBundle.sqliteMemText === 'string'

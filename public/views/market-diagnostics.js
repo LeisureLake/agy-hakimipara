@@ -3,11 +3,14 @@ function renderHookDiagnostics(items) {
   const names = { onMessage:'消息', onBeforeWake:'唤醒前', onAfterReply:'回复后', onTick:'后台任务', onMessageSummary:'消息摘要' };
   const now = Date.now();
   const rows = items.map(({id, hookHealth:h, tickHealth:t}) => {
-    const until = Math.max(h?.slowRetryAt || 0, t?.retryAt || 0);
+    const until = Math.max(h?.slowRetryAt || 0, h?.circuitOpenUntil || 0, t?.retryAt || 0);
+    const cooldowns = (h?.cooldowns || []).filter(c => c.until > now).map(c =>
+      esc(names[c.name] || '其他') + (c.cause === 'error' ? '异常' : '慢调用') + '冷却剩余 ' + Math.ceil((c.until-now)/1000) + ' 秒');
+    if (t?.retryAt > now) cooldowns.push('后台任务重试还需 ' + Math.ceil((t.retryAt-now)/1000) + ' 秒');
     const stages = (h?.stages || []).map(s => esc(names[s.name] || '其他') + ' ' + Number(s.p50) + ' / ' + Number(s.p95) + '（' + Number(s.count) + ' 次）');
     return '<tr><td>' + esc(id) + '</td><td>' + (stages.join('<br>') || '—') + '</td><td>'
       + (Number(h?.slowCount) || 0) + ' / ' + (Number(h?.timeouts) || 0) + '</td><td>'
-      + (until > now ? '后台冷却剩余 ' + Math.ceil((until-now)/1000) + ' 秒' : '无冷却') + '</td></tr>';
+      + (cooldowns.join('<br>') || (until > now ? '后台冷却剩余 ' + Math.ceil((until-now)/1000) + ' 秒' : '无冷却')) + '</td></tr>';
   });
   return '<details><summary>逐插件钩子耗时与冷却状态</summary><div style="overflow:auto"><table><thead><tr><th>插件</th><th>最近 128 次内 P50 / P95（ms）</th><th>累计慢调用 / 超时</th><th>刷新时状态</th></tr></thead><tbody>'
     + rows.join('') + '</tbody></table></div></details>';

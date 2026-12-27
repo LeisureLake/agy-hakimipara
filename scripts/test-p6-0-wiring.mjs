@@ -114,7 +114,23 @@ await test('3. P6-0.3 记忆冲突确认真实注入：pending 冲突触发 [记
       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
     `).run('qq:private:10001', '10001', 'food.berry', f1.id, f2.id, 'taste_opposite', now);
 
-    const inj1 = mem.buildPromptInjection({ scope: 'qq:private:10001', query: '吃草莓', speakerId: '10001', maxChars: 900, nowMs: now });
+    const query = { scope:'qq:private:10001', query:'吃草莓', speakerId:'10001', maxChars:900, nowMs:now };
+    const queryPlan = rawDb.prepare(`EXPLAIN QUERY PLAN SELECT left_fact_id, right_fact_id FROM memory_conflicts
+      WHERE scope = ? AND owner_uid = ? AND status = 'pending' ORDER BY created_at DESC, id DESC LIMIT 1`)
+      .all(query.scope, query.speakerId);
+    assert.ok(queryPlan.some(row => row.detail.includes('idx_conflicts_pending_owner')));
+    assert.doesNotMatch(mem.buildPromptInjection({ ...query, speakerId:'10002' }), /记忆核实提示/);
+    const before = mem.getRecallRevision();
+    rawDb.prepare('UPDATE memory_facts SET no_inject=1 WHERE id=?').run(f2.id);
+    assert.notEqual(mem.getRecallRevision(), before);
+    assert.doesNotMatch(mem.buildPromptInjection(query), /记忆核实提示|我从来不吃草莓/);
+    rawDb.prepare('UPDATE memory_facts SET no_inject=0, archived=1 WHERE id=?').run(f2.id);
+    assert.doesNotMatch(mem.buildPromptInjection(query), /记忆核实提示/);
+    rawDb.prepare('UPDATE memory_facts SET archived=0 WHERE id=?').run(f2.id);
+    const delivery = {};
+    assert.match(mem.buildPromptInjection({ ...query, delivery }), /记忆核实提示/);
+    delivery.confirmMemory('not delivered');
+    const inj1 = mem.buildPromptInjection(query);
     assert.match(inj1, /记忆核实提示/);
     assert.match(inj1, /我最喜欢吃草莓/);
 

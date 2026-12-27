@@ -741,6 +741,8 @@ export function createWakeSchedulerRuntime({
       cfg.semanticAux?.enabled && cfg.semanticAux?.embeddingEnabled
       && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.recallAsync === 'function',
     );
+    const delivery = {};
+    const revision = wantAsyncEmbed ? null : sqliteMemory?.getRecallRevision?.();
     const sqliteMemText = (!wantAsyncEmbed && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.buildPromptInjection === 'function')
       ? sqliteMemory.buildPromptInjection({
           scope: key,
@@ -749,7 +751,7 @@ export function createWakeSchedulerRuntime({
           ownerInterop: activeOwnerInterop,
           maxChars: Number(cfg.socialV2?.memoryV2?.injectMaxChars) || 420,
           linkedGroups: cfg.socialV2?.memoryV2?.linkedGroups || [],
-          recordTrace: false,
+          recordTrace: false, delivery,
           promptProfile: useDietGuess ? 'on_demand' : 'full',
           recentContext: recentHumanLines,
           suppressRecentRepeats: Boolean(useDietGuess && cfg.socialV2?.memoryV2?.suppressRecentRepeats !== false),
@@ -797,7 +799,7 @@ export function createWakeSchedulerRuntime({
       const oldestKey = speculativePromptBundles.keys().next().value;
       if (oldestKey !== undefined) speculativePromptBundles.delete(oldestKey);
     }
-    bundleSources.set(bundle, { state: new WeakRef(st), context: bundleContext(st, activeOwnerInterop), asyncRecall: wantAsyncEmbed });
+    bundleSources.set(bundle, { state: new WeakRef(st), context: bundleContext(st, activeOwnerInterop), asyncRecall: wantAsyncEmbed, revision, delivery });
     speculativePromptBundles.set(key, bundle);
     speculativePrebuildBuilds += 1;
     return bundle;
@@ -814,7 +816,11 @@ export function createWakeSchedulerRuntime({
     const source = bundleSources.get(bundle);
     if (!source || source.state.deref() !== st || source.context !== bundleContext(st, owner)) return null;
     // Async prebuild never contains authoritative SQLite text, even on timeout.
-    if (source.asyncRecall || hasFacts) bundle.sqliteMemText = null;
+    if (source.asyncRecall || hasFacts || source.revision !== sqliteMemory?.getRecallRevision?.()) {
+      bundle.sqliteMemText = null;
+    } else {
+      bundle.confirmMemory = source.delivery.confirmMemory;
+    }
     speculativePrebuildHits += 1;
     return bundle;
   }
