@@ -307,6 +307,7 @@ function emptyStore(dateKey = getBeijingDateKey()) {
     updatedAt: Date.now(),
     users: Object.create(null),  // `${platform}:${userId}` -> { score, tier, comment, yi, ji, drawnAt }
     groups: Object.create(null), // sessionKey -> { entries: { [userId]: { id, name, score, joinedAt } }, kingId, kingScore }
+    settledDuels: Object.create(null), // group-duel 同日幂等结算凭据（读写必须完整保留）
   };
 }
 
@@ -348,6 +349,14 @@ function loadStore(todayKey = getBeijingDateKey()) {
       };
     }
   }
+  if (raw.settledDuels && typeof raw.settledDuels === 'object' && !Array.isArray(raw.settledDuels)) {
+    for (const [sid, rec] of Object.entries(raw.settledDuels)) {
+      if (!sid || sid === '__proto__' || sid === 'constructor' || sid === 'prototype') continue;
+      if (rec && typeof rec === 'object' && !Array.isArray(rec)) {
+        store.settledDuels[sid] = { ...rec };
+      }
+    }
+  }
   return { ok: true, store };
 }
 
@@ -358,6 +367,9 @@ function saveStore(store) {
     updatedAt: Date.now(),
     users: store.users,
     groups: store.groups,
+    ...(store.settledDuels && typeof store.settledDuels === 'object' && Object.keys(store.settledDuels).length > 0
+      ? { settledDuels: store.settledDuels }
+      : {}),
   };
   fs.mkdirSync(path.dirname(STORE_FILE), { recursive: true });
   const tmp = `${STORE_FILE}.${process.pid}.${Date.now()}.tmp`;

@@ -524,7 +524,25 @@ function isBotSelfTarget({ targetRaw = '', targetId = '', targetName = '', menti
         return true;
       }
     }
+    // 若用户实际 @ 了机器人（存在 isSelf 提及且无指向 tid 的非 self 提及），且输入文本匹配机器人提及名，仍判为机器人自身
+    if (selfMentions.length > 0 && rawClean) {
+      const hasExplicitNonSelfTarget = Array.isArray(mentions) && mentions.some(
+        (m) => m && !m.isSelf && [m.userId, m.qq, m.id].some((v) => v != null && String(v).trim() === tid),
+      );
+      if (!hasExplicitNonSelfTarget) {
+        const rawLower = rawClean.toLowerCase();
+        for (const m of selfMentions) {
+          for (const v of [m.userId, m.qq, m.id, m.name, m.card, m.nickname]) {
+            const s = String(v ?? '').trim().toLowerCase();
+            if (s && s === rawLower) return true;
+          }
+        }
+      }
+    }
+    // 已可靠解析出真实群友 ID，跳过 nameHints 兜底，避免群名片含「猫猫/小猫/哈基米」的群友被误判
+    return false;
   }
+
   const lowerCandidates = new Set([rawClean, tName].map((s) => s.toLowerCase()).filter(Boolean));
   for (const c of lowerCandidates) {
     if (meta.selfIds.has(c)) return true;
@@ -557,11 +575,16 @@ function resolveLuckAccountKey(sessionKey, userId, luck, config = null) {
   return canonKey;
 }
 
+function resolveEffectiveLuckKey(sessionKey, userId, luck, config = null, preferredKey = '') {
+  if (preferredKey && luck?.users?.[preferredKey]) return preferredKey;
+  return resolveLuckAccountKey(sessionKey, userId, luck, config);
+}
+
 function getTodayLuckScore(sessionKey, userId, config = null, preferredKey = '') {
   const today = getBeijingDateKey();
   const luck = readJsonSafe(LUCK_STORE_FILE);
   if (!luck || luck.date !== today) return null;
-  const key = preferredKey || resolveLuckAccountKey(sessionKey, userId, luck, config);
+  const key = resolveEffectiveLuckKey(sessionKey, userId, luck, config, preferredKey);
   const rec = luck.users?.[key];
   if (!rec || !Number.isFinite(Number(rec.score))) return null;
   return Number(rec.score);
@@ -571,7 +594,7 @@ function getTodayLuckEntry(sessionKey, userId, config = null, preferredKey = '',
   const targetDate = expectedDate || getBeijingDateKey();
   const luck = readJsonSafe(LUCK_STORE_FILE);
   if (!luck || luck.date !== targetDate) return null;
-  const key = preferredKey || resolveLuckAccountKey(sessionKey, userId, luck, config);
+  const key = resolveEffectiveLuckKey(sessionKey, userId, luck, config, preferredKey);
   const rec = luck.users?.[key];
   if (!rec || !Number.isFinite(Number(rec.score))) return null;
   return { key, score: Number(rec.score) };
@@ -620,8 +643,8 @@ function transferLuckPoints(sessionKey, winner, loser, stake, {
   if (!luck || luck.date !== requiredDate) {
     return { applied: false, reason: '今日人品数据已跨日刷新' };
   }
-  const wKey = winner.luckKey || resolveLuckAccountKey(sessionKey, winner.id, luck, config);
-  const lKey = loser.luckKey || resolveLuckAccountKey(sessionKey, loser.id, luck, config);
+  const wKey = resolveEffectiveLuckKey(sessionKey, winner.id, luck, config, winner.luckKey || '');
+  const lKey = resolveEffectiveLuckKey(sessionKey, loser.id, luck, config, loser.luckKey || '');
   if (wKey === lKey) {
     return { applied: false, reason: '双方绑定至同一积分账户，不进行积分转移' };
   }
@@ -868,8 +891,11 @@ function scheduleMatchTimer(sessionKey, matchSnapshot, log) {
     let notice = '';
     const allowLanHttp = isLanHttpOneBotAllowedNow();
     try {
-      if (cur.status === 'settling' || cur.pendingVerdict) {
-        notice = finalizePendingVerdict(store, sessionKey, cur).reply;
+      const committedSettlement = (cur.status === 'settling' || cur.pendingVerdict)
+        ? null
+        : findCommittedLuckSettlement(cur);
+      if (cur.status === 'settling' || cur.pendingVerdict || committedSettlement) {
+        notice = finalizePendingVerdict(store, sessionKey, cur, null, committedSettlement).reply;
       } else if (cur.status !== expectedStatus || cur.updatedAt !== expectedUpdatedAt) {
         return;
       } else if (cur.status === 'waiting') {
@@ -912,9 +938,12 @@ function restoreActiveTimers(log = null) {
   const store = loadStore();
   for (const [sessionKey, match] of Object.entries(store.active)) {
     if (!match) continue;
-    if (match.status === 'settling' || match.pendingVerdict) {
+    const committedSettlement = (match.status === 'settling' || match.pendingVerdict)
+      ? null
+      : findCommittedLuckSettlement(match);
+    if (match.status === 'settling' || match.pendingVerdict || committedSettlement) {
       try {
-        finalizePendingVerdict(store, sessionKey, match);
+        finalizePendingVerdict(store, sessionKey, match, null, committedSettlement);
       } catch (err) {
         log?.(`[group-duel] 恢复待结算对局失败 (${sessionKey}): ${err?.message || err}`);
       }
@@ -1264,6 +1293,37 @@ function dispatchBattleCardAsync(sessionKey, matchSnapshot, log, fallbackText = 
   })();
 }
 
+async function trySendBattleCardForQuery(sessionKey, matchSnapshot, log, { allowLanHttp = false } = {}) {
+  const groupId = extractQqGroupId(sessionKey);
+  if (!groupId) return false;
+  const sig = computeBattleCardSignature(matchSnapshot);
+  const expectedSettlementId = matchSnapshot?.settlementId || '';
+  const cloned = JSON.parse(JSON.stringify(matchSnapshot));
+
+  await acquireRenderSlot();
+  let b64 = '';
+  try {
+    if (!isMatchStillValidForCard(sessionKey, expectedSettlementId, sig)) return false;
+    b64 = await renderBattleCardBase64(cloned);
+  } catch (err) {
+    log?.(`[group-duel] 战局查询渲染战况图失败，回退宿主纯文字: ${err?.message || err}`);
+    return false;
+  } finally {
+    releaseRenderSlot();
+  }
+  if (!b64 || !isMatchStillValidForCard(sessionKey, expectedSettlementId, sig)) return false;
+  try {
+    const liveAllowLanHttp = allowLanHttp && isLanHttpOneBotAllowedNow();
+    await postOneBotGroupMessage(groupId, [
+      { type: 'image', data: { file: `base64://${b64}` } },
+    ], { allowLanHttp: liveAllowLanHttp });
+    return true;
+  } catch (err) {
+    log?.(`[group-duel] 战局查询发送战况图失败，回退宿主纯文字: ${err?.message || err}`);
+    return false;
+  }
+}
+
 function formatStatusPanel(match) {
   const [p0, p1] = match.players;
   const cur = match.players[match.turnIdx];
@@ -1371,22 +1431,29 @@ function finishMatch(store, sessionKey, match, winnerIdx, reasonLine, { stakeOve
       keepSettlementIds,
     });
 
-  if (transfer?.replayed && transfer.verdict) {
-    const rv = transfer.verdict;
-    let rvIdx = Number.isInteger(rv.winnerIdx) ? rv.winnerIdx : resolvedWinnerIdx;
-    if (rv.winnerId) {
-      const idxById = match.players.findIndex((p) => p.id === rv.winnerId);
+  if (transfer?.replayed) {
+    const rv = transfer.verdict && typeof transfer.verdict === 'object' ? transfer.verdict : null;
+    const replayedWinnerId = rv?.winnerId || transfer.winnerId || '';
+    const replayedLoserId = rv?.loserId || transfer.loserId || '';
+    let rvIdx = (rv && Number.isInteger(rv.winnerIdx)) ? rv.winnerIdx : resolvedWinnerIdx;
+    if (replayedWinnerId) {
+      const idxById = match.players.findIndex((p) => p.id === replayedWinnerId);
       if (idxById !== -1) rvIdx = idxById;
+    } else if (replayedLoserId) {
+      const loserIdxById = match.players.findIndex((p) => p.id === replayedLoserId);
+      if (loserIdxById !== -1) rvIdx = 1 - loserIdxById;
     }
     resolvedWinnerIdx = rvIdx;
     winner = match.players[resolvedWinnerIdx];
     loser = match.players[1 - resolvedWinnerIdx];
-    if (Number.isFinite(Number(rv.effectiveStake)) && Number(rv.effectiveStake) > 0) {
-      effectiveStake = Number(rv.effectiveStake);
+    if (rv) {
+      if (Number.isFinite(Number(rv.effectiveStake)) && Number(rv.effectiveStake) > 0) {
+        effectiveStake = Number(rv.effectiveStake);
+      }
+      if (typeof rv.timeoutHalf === 'boolean') effectiveTimeoutHalf = rv.timeoutHalf;
+      if (typeof rv.summaryTag === 'string') effectiveSummaryTag = rv.summaryTag;
+      if (typeof rv.reasonLine === 'string' && rv.reasonLine) effectiveReasonLine = rv.reasonLine;
     }
-    if (typeof rv.timeoutHalf === 'boolean') effectiveTimeoutHalf = rv.timeoutHalf;
-    if (typeof rv.summaryTag === 'string') effectiveSummaryTag = rv.summaryTag;
-    if (typeof rv.reasonLine === 'string' && rv.reasonLine) effectiveReasonLine = rv.reasonLine;
   }
 
   recordStats(store, sessionKey, winner, loser, transfer.applied ? transfer.actualLost : 0);
@@ -1448,15 +1515,33 @@ function finishMatch(store, sessionKey, match, winnerIdx, reasonLine, { stakeOve
   };
 }
 
-function finalizePendingVerdict(store, sessionKey, match, config = null) {
-  const pv = match?.pendingVerdict || {};
-  const fallbackIdx = Number.isInteger(pv.winnerIdx) ? pv.winnerIdx : 0;
+function findCommittedLuckSettlement(match) {
+  if (!match || match.scoreMode === 'standalone' || !match.settlementId) return null;
+  const luck = readJsonSafe(LUCK_STORE_FILE);
+  if (!luck || !luck.settledDuels || typeof luck.settledDuels !== 'object') return null;
+  if (match.luckDate && luck.date !== match.luckDate) return null;
+  const committed = luck.settledDuels[match.settlementId];
+  return (committed && typeof committed === 'object') ? committed : null;
+}
+
+function finalizePendingVerdict(store, sessionKey, match, config = null, committedSettlement = null) {
+  const pv = match?.pendingVerdict || committedSettlement?.verdict || {};
+  let fallbackIdx = Number.isInteger(pv.winnerIdx) ? pv.winnerIdx : 0;
+  const committedWinnerId = pv.winnerId || committedSettlement?.winnerId || '';
+  const committedLoserId = pv.loserId || committedSettlement?.loserId || '';
+  if (committedWinnerId) {
+    const idxById = match.players.findIndex((p) => p.id === committedWinnerId);
+    if (idxById !== -1) fallbackIdx = idxById;
+  } else if (committedLoserId) {
+    const loserIdx = match.players.findIndex((p) => p.id === committedLoserId);
+    if (loserIdx !== -1) fallbackIdx = 1 - loserIdx;
+  }
   return finishMatch(
     store,
     sessionKey,
     match,
     fallbackIdx,
-    pv.reasonLine || '⚖️ 恢复并完成先前已确定的决斗裁决',
+    pv.reasonLine || '⚖️ 恢复并完成先前已提交的决斗结算',
     {
       stakeOverride: pv.effectiveStake ?? null,
       timeoutHalf: Boolean(pv.timeoutHalf),
@@ -1469,9 +1554,12 @@ function finalizePendingVerdict(store, sessionKey, match, config = null) {
 function cleanupStaleMatch(store, sessionKey, now = Date.now(), config = null) {
   const match = store.active[sessionKey];
   if (!match) return null;
-  if (match.status === 'settling' || match.pendingVerdict) {
+  const committedSettlement = (match.status === 'settling' || match.pendingVerdict)
+    ? null
+    : findCommittedLuckSettlement(match);
+  if (match.status === 'settling' || match.pendingVerdict || committedSettlement) {
     try {
-      const finished = finalizePendingVerdict(store, sessionKey, match, config);
+      const finished = finalizePendingVerdict(store, sessionKey, match, config, committedSettlement);
       return {
         reply: finished.reply,
         summary: finished.summary,
@@ -1668,8 +1756,11 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
     if (!activeMatch) {
       return { block: true, reply: '当前本群没有正在进行的恶魔轮盘对局哦' };
     }
-    if (activeMatch.status === 'settling' || activeMatch.pendingVerdict) {
-      const finished = finalizePendingVerdict(freshStore, sessionKey, activeMatch, config);
+    const committedSettlement = (activeMatch.status === 'settling' || activeMatch.pendingVerdict)
+      ? null
+      : findCommittedLuckSettlement(activeMatch);
+    if (activeMatch.status === 'settling' || activeMatch.pendingVerdict || committedSettlement) {
+      const finished = finalizePendingVerdict(freshStore, sessionKey, activeMatch, config, committedSettlement);
       return {
         block: true,
         reply: finished.reply,
@@ -1709,11 +1800,11 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
       return { block: true, reply: staleNotice ? `${staleNotice}\n\n${msg}` : msg };
     }
 
-    if (isBotSelfTarget({ targetRaw: challenge.targetRaw, mentions })) {
-      return { block: true, reply: '哼，想跟本小姐拔枪？先赢过群里其他人再说吧' };
-    }
     const target = resolveMemberTarget(challenge.targetRaw, sessionKey, config, liveMembers);
     if (!target.ok) {
+      if (isBotSelfTarget({ targetRaw: challenge.targetRaw, mentions })) {
+        return { block: true, reply: '哼，想跟本小姐拔枪？先赢过群里其他人再说吧' };
+      }
       return { block: true, reply: staleNotice ? `${staleNotice}\n\n${target.error}` : target.error };
     }
     if (target.id === uid) {
@@ -2026,11 +2117,10 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
   // 3. 对战进行阶段
   if (/^战局$/i.test(clean)) {
     if (canUseBattleCard(sessionKey, config)) {
-      dispatchBattleCardAsync(sessionKey, match, log, formatStatusPanel(match), {
+      const sent = await trySendBattleCardForQuery(sessionKey, match, log, {
         allowLanHttp: Boolean(config?.allowLanHttpOneBot),
-        isQuery: true,
       });
-      return { block: true, reply: '' };
+      if (sent) return { block: true, reply: '' };
     }
     return { block: true, reply: formatStatusPanel(match) };
   }
@@ -2481,13 +2571,16 @@ export default {
         const normalKeys = [];
         for (const sk of Object.keys(store.active)) {
           const m = store.active[sk];
-          if (m && (m.status === 'settling' || m.pendingVerdict)) settlingKeys.push(sk);
+          const committed = m && !(m.status === 'settling' || m.pendingVerdict)
+            ? findCommittedLuckSettlement(m)
+            : null;
+          if (m && (m.status === 'settling' || m.pendingVerdict || committed)) settlingKeys.push({ sk, committed });
           else normalKeys.push(sk);
         }
-        for (const sk of settlingKeys) {
+        for (const { sk, committed } of settlingKeys) {
           const m = store.active[sk];
           try {
-            finalizePendingVerdict(store, sk, m);
+            finalizePendingVerdict(store, sk, m, null, committed);
             finalized += 1;
           } catch {
             failed += 1;
