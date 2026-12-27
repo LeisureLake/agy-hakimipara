@@ -222,13 +222,27 @@ window.setPluginCapsuleHidden = function setPluginCapsuleHidden(extId, hidden, o
 };
 
 const EXT_SCHED_API='/api/extensions/scheduler';
-const getExtSched=()=>window.__extSchedulerState||{enabled:false,allowedExtensions:[],maxAllowed:8};
-const setExtSched=(s)=>{if(s&&typeof s==='object'){window.__extSchedulerState={enabled:s.enabled===true,allowedExtensions:Array.isArray(s.allowedExtensions)?[...s.allowedExtensions]:[],maxAllowed:Number(s.maxAllowed)||8};window.__extSchedulerLoaded=1;}};
-const loadExtSched=(cb)=>{
-  if(window.__extSchedulerLoaded||typeof api!=='function')return;
-  if(!window.__extSchedulerLoading)window.__extSchedulerLoading=Promise.resolve(api(EXT_SCHED_API)).then((r)=>{if(r?.ok&&r.scheduler){setExtSched(r.scheduler);return true;}return false;}).catch(()=>false).finally(()=>{window.__extSchedulerLoading=null;});
-  if(typeof cb==='function')window.__extSchedulerLoading.then((ok)=>{if(ok)cb();});
-};
+const getExtSched = () => window.__extSchedulerState || { enabled: false, allowedExtensions: [], maxAllowed: 8 };
+function setExtSched(s) {
+  if (!s || typeof s !== 'object') return;
+  window.__extSchedulerState = {
+    enabled: s.enabled === true,
+    allowedExtensions: Array.isArray(s.allowedExtensions) ? [...s.allowedExtensions] : [],
+    maxAllowed: Number(s.maxAllowed) || 8,
+  };
+  getMarketView().schedulerLoaded = true;
+}
+function loadExtSched(cb) {
+  const view = getMarketView();
+  if (view.schedulerLoaded || typeof api !== 'function') return;
+  view.schedulerLoading ??= Promise.resolve().then(() => api(EXT_SCHED_API)).then(r => {
+    // A save or a newer extensions payload may have populated the state during GET.
+    if (view.schedulerLoaded || !r?.ok || !r.scheduler) return false;
+    setExtSched(r.scheduler);
+    return true;
+  }).catch(() => false).finally(() => { view.schedulerLoading = null; });
+  return view.schedulerLoading.then(ok => { if (ok && typeof cb === 'function') cb(); });
+}
 
 async function saveExtSched(el,body,ok,msg,err){
   el.disabled=true;

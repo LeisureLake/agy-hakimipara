@@ -79,6 +79,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
   ['src', 'bridge', 'incoming-extensions.js'], ['src', 'memory', 'lexical-recall.js'], ['src', 'memory', 'recall-scope.js'],
   ['src', 'bridge', 'priority-commands.js'], ['src', 'bridge', 'wake-policy.js'],
   ['src', 'memory', 'vector-recall.js'], ['src', 'memory', 'embedding-sync.js'], ['src', 'memory', 'prompt-injection.js'],
+  ['src', 'memory', 'recall-traces.js'],
   ['src', 'bridge', 'message-intake.js'], ['src', 'bridge', 'incoming-preprocess.js'], ['src', 'bridge', 'admin-legacy-and-poke.js'], ['src', 'bridge', 'quota-brake.js'], ['src', 'bridge', 'session-slot-router.js'], ['src', 'bridge', 'media-wake-prewarmer.js'],
   ['src', 'memory', 'wiki-dlq-and-relations.js'], ['src', 'client-ls', 'model-catalog-and-bootstrap.js'],
   ['src', 'client-ls', 'transcript-and-trajectory.js'], ['src', 'client-ls', 'conversation-archiver.js'],

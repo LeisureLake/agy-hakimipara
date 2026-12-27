@@ -189,6 +189,7 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
       ? '首条确认 · 前 20 条 → 最近 20 条 · P50 ' + compare('p50') + ' · P95 ' + compare('p95')
       : '累计 40 条有完整时间记录的成功回复后显示耗时趋势。');
     const segments = [];
+    const receipts = [];
     for (const [axis, key, label] of [
       ['chat','private','私聊'], ['chat','group','群聊'], ['content','text','文字'],
       ['content','image','图片'], ['conversation','first','新会话'], ['conversation','continued','续聊'],
@@ -196,11 +197,16 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
       ['backend','client-ls','Client LS'], ['backend','agy-cli','AGY CLI'],
     ]) {
       const sample = perf?.groups?.[axis]?.[key]?.stages?.inboundToTextMs;
+      const ack = perf?.groups?.[axis]?.[key]?.stages?.endToEndMs;
+      if (ack?.n) receipts.push(label + ' ' + ack.p50 + ' / ' + ack.p95 + '（' + ack.n + ' 条）');
       if (sample?.n) segments.push(label + ' ' + sample.p50 + ' / ' + sample.p95 + '（' + sample.n + ' 条）');
     }
     setChip('ovFirstText', segments.length
       ? '收到消息至模型首段文字 P50 / P95（ms） · ' + segments.join(' · ')
       : '等待记录模型首段文字时间。');
+    setChip('ovFirstReceipt', receipts.length
+      ? '收到消息至首泡确认 P50 / P95（ms） · ' + receipts.join(' · ')
+      : '等待首条消息发送确认。');
     setChip('ovChainCounts', [
       ['回合', perf?.n], ['失败', c.failed], ['缺回执', c.missingReceipt], ['静默', c.silent],
       ['预热复用', c.prewarmReused], ['查询向量命中', c.embedCacheHit], ['合并请求', c.embedJoined],

@@ -388,6 +388,7 @@ export function createSandboxedPluginHost({
   allowChildProcess = false,
   extraReadDirs = [],
   extraWriteDirs = [],
+  maxOldSpaceMiB = 512,
   nodeExecPath = process.execPath,
   baseEnv = process.env,
   fetchImpl = globalThis.fetch,
@@ -550,6 +551,9 @@ export function createSandboxedPluginHost({
           allowChildProcess,
         })
       : [...PLUGIN_HOST_SPAWN_ARGS];
+    // Bound V8 old space in both permission modes. Native buffers remain outside this budget.
+    const budget = Number.isSafeInteger(maxOldSpaceMiB) ? Math.max(64, Math.min(4096, maxOldSpaceMiB)) : 512;
+    spawnArgs.unshift('--max-old-space-size=' + budget);
     const proc = spawn(nodeExecPath, spawnArgs, {
       cwd: safeCwd,
       env: cleanEnv,

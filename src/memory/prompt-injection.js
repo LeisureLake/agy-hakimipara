@@ -6,6 +6,7 @@
  * - recheckFacts：预热到正式发送之间的二次可见性与归档状态核验；
  * - enqueueTrace / flushTraces / listRecentRecalls：异步微批落盘最近 300 条召回追踪记录。
  */
+import { createRecallTraces } from './recall-traces.js';
 import { computeMemoryDecayFactor, isShortTermStateFact, formatFactByClarity, tokenizeMultilingual } from '../bm25-search.js';
 import { buildProactiveMemoryRecallHint, buildConflictConfirmationHint } from './memory-v3-intelligence.js';
 import {
@@ -124,8 +125,7 @@ export function createPromptInjectionMethods({
       }) > 0);
   }
 
-  const traces = [];
-  let traceTimer;
+  const { enqueueTrace, flushTraces, listRecentRecalls } = createRecallTraces({ db, metrics, isClosed });
   const proactiveRecallCooldowns = new Map();
   const conflictHintCooldowns = new Map();
   function markHintDelivered(cache, key, nowMs) {
@@ -133,48 +133,6 @@ export function createPromptInjectionMethods({
     if (cache.size >= 2048) cache.delete(cache.keys().next().value);
     cache.set(key, nowMs);
   }
-  function enqueueTrace(row) {
-    if (traces.length >= 128) { traces.shift(); metrics.traceDrops++; }
-    traces.push(row);
-    traceTimer ??= setImmediate(flushTraces);
-  }
-
-  function flushTraces() {
-    if (traceTimer) clearImmediate(traceTimer);
-    traceTimer = null;
-    if (!traces.length) return;
-    try {
-      db.exec('SAVEPOINT recall_trace');
-      const insert = db.prepareCached('INSERT INTO memory_recalls(scope,speaker_id,query,hit_count,preview,created_at) VALUES (?,?,?,?,?,?)');
-      for (const row of traces) insert.run(...row);
-      db.exec('DELETE FROM memory_recalls WHERE id < (SELECT id FROM memory_recalls ORDER BY id DESC LIMIT 1 OFFSET 299)');
-      db.exec('RELEASE recall_trace');
-    } catch {
-      try { db.exec('ROLLBACK TO recall_trace; RELEASE recall_trace'); } catch {}
-      metrics.traceDrops += traces.length;
-    }
-    traces.length = 0;
-  }
-
-  function listRecentRecalls({ scope = '', limit = 40 } = {}) {
-    if (isClosed()) return [];
-    const lim = Math.min(100, Math.max(1, Number(limit) || 40));
-    const sc = String(scope ?? '').trim();
-    flushTraces();
-    const rows = sc
-      ? db.prepareCached(`SELECT * FROM memory_recalls WHERE scope = ? ORDER BY id DESC LIMIT ?`).all(sc, lim)
-      : db.prepareCached(`SELECT * FROM memory_recalls ORDER BY id DESC LIMIT ?`).all(lim);
-    return rows.map((r) => ({
-      id: r.id,
-      scope: r.scope || '',
-      speakerId: r.speaker_id || '',
-      query: r.query || '',
-      hitCount: Number(r.hit_count) || 0,
-      preview: r.preview || '',
-      createdAt: Number(r.created_at) || 0,
-    }));
-  }
-
   function buildPromptInjection({
     scope = '',
     query = '',

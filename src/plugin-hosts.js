@@ -13,6 +13,7 @@ export function createPluginHosts(options) {
     ? { ...options, ...(options.enforceStrictPermissions === true ? { enforceFsPermission: true } : {}) }
     : {
       ...options,
+      maxOldSpaceMiB: 1024,
       sandboxHomeDir: path.join(options.sandboxHomeDir, COMPOSER),
     });
   let shared = createHost('shared');
