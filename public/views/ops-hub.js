@@ -573,22 +573,55 @@
       : [];
   }
 
+  // 只解析用法后缀。指令本身可能含 /、竖线或括号，方括号内也可以嵌套枚举和说明。
+  function marketTriggerText(cmd, suffix) {
+    const pairs = { '[': ']', '(': ')', '（': '）', '<': '>' };
+    const closers = [];
+    let requiredStart = -1;
+    let full = '', required = '';
+    const shortTrigger = () => {
+      const short = cmd + required.replace(/\s+/g, ' ').trimEnd();
+      return short.length <= 18 ? short : cmd;
+    };
+    for (let i = 0; i < suffix.length; i++) {
+      const ch = suffix[i];
+      if (!closers.length && '|｜(（'.includes(ch)) break;
+      if (!closers.length && ch === '-' && /\s/.test(suffix[i - 1]) && /\s/.test(suffix[i + 1])) break;
+      if (!closers.length && ch === '/') {
+        // 「 / 」和「[选项]/别名」分隔用法，<成功>/<失败>、1/2 等参数要原样保留。
+        const prev = suffix[i - 1] || '', next = suffix[i + 1] || '';
+        if (/\s/.test(prev) && /\s/.test(next)) break;
+        if ((i === 0 || prev === ']') && /[\p{L}\p{N}_]/u.test(next)) break;
+        // 缩短 [甲]/[乙] 时，连接符也随可选参数一起移除。
+        if (prev === ']' || next === '[') {
+          full += ch;
+          continue;
+        }
+      }
+      if (pairs[ch]) {
+        if (!closers.length && ch === '<') requiredStart = i;
+        closers.push(pairs[ch]);
+      } else if ('])）>'.includes(ch)) {
+        if (!closers.length) return cmd;
+        if (closers.pop() !== ch) return shortTrigger();
+        // 只把完整闭合的顶层尖括号参数计入短形式，内部枚举整体保留。
+        if (!closers.length && requiredStart >= 0) {
+          required += suffix.slice(requiredStart, i + 1);
+          requiredStart = -1;
+        }
+      } else if (!closers.length) required += ch;
+      full += ch;
+    }
+    const first = cmd + full.trimEnd();
+    return !closers.length && first.length <= 16 ? first : shortTrigger();
+  }
+
   function extractMarketTriggerInfo(item, commands = marketMenuCommands(item)) {
     const entry = commands.find((c) => !c.ownerOnly) || commands[0];
     if (entry) {
       const cmd = entry.cmd.trim();
       const usage = typeof entry.usage === 'string' ? entry.usage.trim() : '';
-      let display = cmd;
-      if (usage.startsWith(cmd)) {
-        // 只精简参数。保留指令本身的括号、竖线等，以及「人品 / jrrp」分隔符前的空格。
-        const suffix = usage.slice(cmd.length).split(/\s+\/\s+|[｜|（(]/, 1)[0];
-        const first = cmd + suffix.trimEnd();
-        if (first.length <= 16) display = first;
-        else {
-          const short = cmd + suffix.replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trimEnd();
-          if (short.length <= 18) display = short;
-        }
-      }
+      const display = usage.startsWith(cmd) ? marketTriggerText(cmd, usage.slice(cmd.length)) : cmd;
       return { cmd: display, usage, mode: 'chat', ownerOnly: Boolean(entry.ownerOnly), isSlash: /^[/!]/.test(cmd) };
     }
     const desc = String(item?.description || '');

@@ -14,6 +14,9 @@ import {
   detectImageFormatFromBytes,
 } from './id-store-and-config.js';
 
+// 受控回戳只允许领取一次。30 秒内未开始则撤销，已开始的动作仅保留到出站队列的 TTL 以接收迟到回执。
+const CONTROLLED_PAT_TIMEOUT_MS = 30_000;
+
 export function createWhaleOutboxAndTransport({
   idStore,
   launcher,
@@ -74,7 +77,40 @@ export function createWhaleOutboxAndTransport({
     }
   }
 
+  function cancelControlledPat(act, error) {
+    if (!act.canClaim || !bridgeActionQueue.delete(act.id)) return;
+    for (const finish of act.waiters) finish({ ok: false, error, unconfirmed: Boolean(act.startedAt) });
+  }
+
+  function checkControlledPat(act) {
+    try {
+      if (Date.now() < act.expiresAt && act.canClaim() === true) return true;
+    } catch {}
+    cancelControlledPat(act, 'cancelled');
+    return false;
+  }
+
+  function waitForControlledPat(item) {
+    item.expiresAt = item.createdAt + CONTROLLED_PAT_TIMEOUT_MS;
+    const receipt = Promise.withResolvers();
+    let lateAck;
+    let timer = setTimeout(() => {
+      if (!item.startedAt) return cancelControlledPat(item, 'expired');
+      lateAck = Promise.withResolvers();
+      receipt.resolve({ ok: false, unconfirmed: true, lateAck: lateAck.promise });
+      timer = setTimeout(() => cancelControlledPat(item, 'expired'), Math.max(0, item.expiresAt - Date.now()));
+      timer.unref?.();
+    }, CONTROLLED_PAT_TIMEOUT_MS);
+    timer.unref?.();
+    item.waiters.push(outcome => {
+      clearTimeout(timer);
+      (lateAck || receipt).resolve(outcome);
+    });
+    return receipt.promise;
+  }
+
   function closeOutboxWaiters() {
+    for (const act of bridgeActionQueue.values()) cancelControlledPat(act, 'closed');
     notifyOutboxPollWaiters(bridgeActionPollWaiters);
     notifyOutboxPollWaiters(reminderPollWaiters);
   }
@@ -180,6 +216,10 @@ export function createWhaleOutboxAndTransport({
       }
     }
     for (const [id, item] of bridgeActionQueue.entries()) {
+      if (item.canClaim && nowMs >= item.expiresAt) {
+        cancelControlledPat(item, 'expired');
+        continue;
+      }
       if (nowMs - item.createdAt > OUTBOX_ITEM_TTL_MS) {
         if (item.cleanupOnFinish) unlinkQuietly(item.stagedFilePath);
         item.waiters?.forEach((w) => w({ ok: false, error: 'expired' }));
@@ -343,8 +383,15 @@ export function createWhaleOutboxAndTransport({
       stagedFilePath: '',
       waiters: [],
     };
+    // 仅受控动作需要执行器明确回执。普通拍一拍仍沿用原有入队/短等语义。
+    let receipt;
+    if (typeof opts.canClaim === 'function') {
+      item.canClaim = opts.canClaim;
+      receipt = waitForControlledPat(item);
+    }
     bridgeActionQueue.set(id, item);
     notifyOutboxPollWaiters(bridgeActionPollWaiters);
+    if (receipt) return receipt;
     const baseRes = { ok: true, queued: true, id, actionId: id, patId };
     if (waitMs > 0) {
       return new Promise((resolve) => {
@@ -592,7 +639,7 @@ export function createWhaleOutboxAndTransport({
     async setInputStatus() {
       return null;
     },
-    async call(action, params = {}) {
+    async call(action, params = {}, options = {}) {
       const cleanAct = String(action || '').replace(/^\/+/, '').trim();
       if (cleanAct === 'get_login_info') {
         return {
@@ -717,14 +764,21 @@ export function createWhaleOutboxAndTransport({
       if (cleanAct === 'group_poke' || cleanAct === 'send_poke' || cleanAct === 'friend_poke') {
         const gid = Number(params?.group_id);
         const uid = Number(params?.user_id);
-        const targetRec = Number.isSafeInteger(gid) && gid > 0
-          ? idStore.getByNumericId(gid)
-          : idStore.getByNumericId(uid);
-        if (!targetRec) {
+        const isGroup = Number.isSafeInteger(gid) && gid > 0;
+        if ((cleanAct === 'group_poke' && !isGroup) || (isGroup && (!Number.isSafeInteger(uid) || uid <= 0))) {
+          throw new Error('微信 4.x 群拍一拍需要有效的群号和成员号');
+        }
+        const targetRec = idStore.getByNumericId(isGroup ? gid : uid);
+        if (!targetRec || (isGroup && targetRec.is_group === false)) {
           throw new Error('未找到对应的微信 4.x 会话映射，无法发送拍一拍');
         }
-        await enqueuePatAction({ target: targetRec, waitMs: 0 });
-        return { ok: true };
+        // 群映射只确定会话，拍一拍还需指定群内成员。私聊沿用会话目标。
+        const targetUid = isGroup ? String(uid) : '';
+        const member = targetUid && groupMembersByGroupId.get(gid)?.get(targetUid);
+        const targetName = member?.card || member?.nickname || '';
+        const canClaim = cleanAct === 'group_poke' ? options?.canClaim : null;
+        const result = await enqueuePatAction({ target: targetRec, targetUid, targetName, canClaim });
+        return typeof canClaim === 'function' ? result : { ok: true };
       }
       if (cleanAct === 'send_private_msg' || cleanAct === 'send_group_msg') {
         const isGroup = cleanAct === 'send_group_msg';
@@ -1309,12 +1363,15 @@ export function createWhaleOutboxAndTransport({
     }
 
     if (req.method === 'GET' && pathname === '/api/wechat/whale/bridge-actions/due') {
+      // 旧消费者没有执行前复核，回环宽限会话也没有 ACK 权限。两者都不能取走受控动作。
+      const supportsControlledPat = !auxAuth.viaLoopbackSession && urlObj?.searchParams?.get('controlledPat') === '1';
       const claimDueActions = () => {
         pruneExpiredOutboxItems();
         const now = Date.now();
         const list = [];
         for (const act of bridgeActionQueue.values()) {
-          if (act.claimedAt > 0 && now - act.claimedAt < 45_000) continue;
+          if (act.claimedAt > 0 && (act.canClaim || now - act.claimedAt < 45_000)) continue;
+          if (act.canClaim && (!supportsControlledPat || !checkControlledPat(act))) continue;
           act.claimedAt = now;
           const meta = act.path ? inferWhaleMediaMeta(act.fileName || act.path, act.mime || '') : null;
           list.push({
@@ -1322,6 +1379,7 @@ export function createWhaleOutboxAndTransport({
             kind: act.kind,
             ...(act.path ? { path: act.path, fileName: act.fileName, mime: meta.mime, mediaKind: meta.mediaKind } : {}),
             ...(act.patId ? { patId: act.patId } : {}),
+            ...(act.canClaim ? { controlledPat: true } : {}),
             ...(act.targetUid ? { targetUid: act.targetUid } : {}),
             ...(act.targetName ? { targetName: act.targetName } : {}),
             ...(act.targetMsgId ? { targetMsgId: act.targetMsgId, msg_id: act.targetMsgId } : {}),
@@ -1363,11 +1421,30 @@ export function createWhaleOutboxAndTransport({
     if (req.method === 'POST' && pathname === '/api/wechat/whale/bridge-actions/ack') {
       const body = await readBody().catch(() => ({}));
       const id = String(body?.id ?? '').trim();
-      const ok = body?.ok !== false;
       const errStr = String(body?.error || '').trim().slice(0, 180);
       const sentMsgId = String(body?.sent_msg_id ?? body?.sentMsgId ?? body?.msg_id ?? '').trim().slice(0, 180);
       const act = id ? bridgeActionQueue.get(id) : null;
+      if (act?.canClaim && Date.now() >= act.expiresAt) {
+        cancelControlledPat(act, 'expired');
+      }
+      if (body?.phase === 'begin') {
+        // 领取和执行可以间隔很久。只有已领取、目标相同、仍有效的动作能获准一次。
+        const approved = Boolean(act?.canClaim && act.claimedAt && !act.startedAt && act.targetUid === body.targetUid
+          && bridgeActionQueue.has(id) && checkControlledPat(act));
+        if (approved) {
+          act.startedAt = Date.now();
+          act.expiresAt = act.createdAt + OUTBOX_ITEM_TTL_MS;
+        }
+        sendJson({ ok: approved, approved }, 200);
+        return true;
+      }
+      // 旧版 send_pat 无法指定成员时，允许执行器在开始前报告明确失败。
+      if (!bridgeActionQueue.has(id) || (act.canClaim && (!act.claimedAt || (!act.startedAt && body?.ok !== false)))) {
+        sendJson({ ok: false, accepted: false }, 200);
+        return true;
+      }
       if (act) {
+        const ok = act.canClaim ? body?.ok === true : body?.ok !== false;
         if (ok) {
           if (act.kind === 'send_file') runtimeState.totalFilesSent += 1;
           if (act.kind === 'pat') runtimeState.totalPatsSent += 1;
@@ -1385,7 +1462,7 @@ export function createWhaleOutboxAndTransport({
         }
         bridgeActionQueue.delete(id);
       }
-      sendJson({ ok: true, ...(sentMsgId ? { sentMsgId } : {}) }, 200);
+      sendJson({ ok: true, accepted: true, ...(sentMsgId ? { sentMsgId } : {}) }, 200);
       return true;
     }
 

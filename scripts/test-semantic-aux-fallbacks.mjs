@@ -6,6 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
+import { createSilenceJudge } from '../src/silence-judge.js';
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import { atomicWriteJson } from '../src/bridge/bootstrap-fs-and-lock.js';
 import {
   createSemanticAuxClient, DEFAULT_SEMANTIC_AUX_CONFIG, maskSemanticAuxConfig, normalizeSemanticAuxConfig,
@@ -19,6 +21,7 @@ const config = {
     { baseUrl: 'http://localhost:11434/v1', model: 'third' },
   ],
 };
+const allTasks = { ...config, disableThinkingScope: 'all' };
 const reply = (content = '{"pong":true}') => new Response(JSON.stringify({ choices: [{ message: { content } }] }));
 const fail = (status) => new Response('rejected test-key-a test-key-b', { status });
 
@@ -40,6 +43,7 @@ test('semanticAux 主通道优先，原单模型配置与 Antigravity 路径兼�
   assert.deepEqual(await client.chatJson(), { pong: true });
   assert.deepEqual(calls.map((c) => c.model), ['main']);
   assert.equal(DEFAULT_SEMANTIC_AUX_CONFIG.disableThinking, false);
+  assert.equal(DEFAULT_SEMANTIC_AUX_CONFIG.disableThinkingScope, 'silence_only');
   assert.equal(normalizeSemanticAuxConfig(config).disableThinking, false);
   assert.ok(maskSemanticAuxConfig(config).openaiFallbacks.every(row => row.disableThinking === false));
   assert.ok(!('thinking' in calls[0]) && !('enable_thinking' in calls[0]));
@@ -54,6 +58,129 @@ test('semanticAux 主通道优先，原单模型配置与 Antigravity 路径兼�
   assert.deepEqual(await local.chatJson(), { local: true });
 });
 
+test('semanticAux 旧配置默认只在唤醒精判关思考，显式 all 同时覆盖后台文本、画像和视觉', async () => {
+  for (const scope of [undefined, 'silence_only', 'invalid', 'all']) {
+    const cfg = { ...config, disableThinking: true, disableThinkingScope: scope };
+    const { client, calls } = mockClient(() => reply('{"speak":true,"confidence":0.8,"caption":"雨天"}'), cfg);
+    const background = scope === 'all' ? false : undefined;
+    assert.equal(client.getConfig().disableThinkingScope, scope === 'all' ? 'all' : 'silence_only');
+    assert.equal((await client.judgeSilenceWithLlm({ text: '你觉得呢' })).model, 'main');
+    await client.consolidateEventsWithLlm({ events: [{ text: '周末下雨' }] });
+    await client.consolidateMemberProfileWithLlm({ messages: [{ text: '周末下雨' }] });
+    await client.chat();
+    await client.chatJson();
+    await client.chatJsonWithMeta();
+    await client.describeImageWithLlm({ base64Data: 'AA==' });
+    await client.testConnectivity();
+    assert.deepEqual(calls.map(c => c.enable_thinking), [false, ...Array(6).fill(background), false]);
+    assert.ok(calls.every(c => !('thinking' in c) && !('taskKind' in c) && !('disableThinkingScope' in c)));
+  }
+});
+
+test('semanticAux 主备切换同时检查任务范围与各自开关，测速仍探测已勾选的备用', async () => {
+  const cfg = structuredClone(config);
+  Object.assign(cfg.openaiFallbacks[0], { model: 'glm-4.7-flash', disableThinking: true });
+  const { client, calls } = mockClient(n => n % 2 ? fail(502) : reply('{"speak":true}'), cfg);
+  await client.chatJsonWithMeta();
+  await client.chat({ taskKind: 'silence_judge' });
+  await client.chatJson({ configOverride: { disableThinkingScope: 'all' } });
+  await client.judgeSilenceWithLlm();
+  const { request } = testRoutes({ semanticAux: client });
+  assert.equal((await request('semantic-aux/test', {})).chat.position, 2);
+  cfg.disableThinkingScope = 'all';
+  await client.chatJson({ configOverride: { disableThinkingScope: 'silence_only' } });
+  assert.deepEqual(calls.filter(c => c.model === 'main').map(c => c.enable_thinking), Array(6).fill(undefined));
+  assert.deepEqual(calls.filter(c => c.model === 'glm-4.7-flash').map(c => c.thinking?.type),
+    [undefined, 'disabled', 'disabled', 'disabled', 'disabled', undefined]);
+});
+
+test('semanticAux 等待主通道期间收紧范围，备用不沿用旧策略，400 后配置变化不再重发', async () => {
+  for (const step of ['switch', 'primary', 'fallback']) {
+    const cfg = structuredClone(allTasks);
+    cfg.disableThinking = cfg.openaiFallbacks[0].disableThinking = true;
+    const { client, calls } = mockClient(n => {
+      if (n === 1 && step === 'fallback') return fail(429);
+      cfg.disableThinkingScope = 'silence_only';
+      if (step === 'switch') return n === 1 ? fail(502) : reply();
+      return new Response('unknown parameter: enable_thinking', { status: 400 });
+    }, cfg);
+    if (step === 'switch') await client.chatJson();
+    else await assert.rejects(client.chatJson(), { status: 400 });
+    assert.deepEqual(calls.map(c => c.enable_thinking),
+      step === 'primary' ? [false] : [false, step === 'switch' ? undefined : false]);
+  }
+});
+
+test('唤醒精判只记录实际成功通道，规则回退和低置信度不标记模型，接口可读', async () => {
+  const cfg = structuredClone(config);
+  cfg.openaiChatModel = 'glm-4.7-flash';
+  cfg.openaiFallbacks[0].model = 'deepseek-ai/DeepSeek-V4.1-Flash';
+  for (const [hit, expected] of [[1, cfg.openaiChatModel], [2, cfg.openaiFallbacks[0].model], [3, 'third'], [0], ['low'], ['invalid']]) {
+    const { client } = mockClient(n => {
+      if (hit === 'low') return reply('{"speak":true,"confidence":0.2}');
+      if (hit === 'invalid') return reply('invalid JSON');
+      return n === hit ? reply('{"speak":false,"confidence":0.9,"model":"忽略正文伪造的模型"}') : fail(429);
+    }, cfg);
+    const silenceJudge = createSilenceJudge({ mode: 'active', judgeDriver: 'llm-all' });
+    const result = await silenceJudge.evaluateAsync({ key: 'qq:group:1', text: '聊点什么', llmJudge: client.judgeSilenceWithLlm });
+    assert.equal(expected ? result.llmUsed : result.llmFallback, true);
+    const stats = await testRoutes({ silenceJudge }).request('silence-judge');
+    for (const row of [result, silenceJudge.getStats().recentDecisions[0], stats.recentDecisions[0]]) {
+      assert.equal(row.llmModel, expected);
+      assert.equal(Object.hasOwn(row, 'llmModel'), Boolean(expected));
+    }
+  }
+});
+
+test('异步精判乱序返回时模型只标在各自轨迹，重置统计后不写回旧结果', async () => {
+  const judge = createSilenceJudge({ mode: 'shadow', judgeDriver: 'llm-all' });
+  const first = Promise.withResolvers();
+  const immediate = await judge.evaluateAsync({ text: '先到', llmJudge: () => first.promise, backgroundShadow: true });
+  assert.ok(!Object.hasOwn(immediate, 'llmModel'));
+  await judge.evaluateAsync({ text: '后到', llmJudge: () => ({ speak: true, model: 'second' }) });
+  first.resolve({ speak: false, model: 'first' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(judge.getStats().recentDecisions.map(t => [t.text, t.llmModel]), [['后到', 'second'], ['先到', 'first']]);
+  const pending = Promise.withResolvers();
+  const late = judge.evaluateAsync({ text: '重置前', llmJudge: () => pending.promise });
+  judge.resetStats();
+  pending.resolve({ speak: true, model: 'late' });
+  assert.ok(!Object.hasOwn(await late, 'llmModel'));
+  assert.deepEqual(judge.getStats().recentDecisions, []);
+});
+
+test('唤醒精判兼容 Antigravity 的实际模型、旧文本适配器和无模型名的回调', async () => {
+  const actual = 'gemini-4-hydrogen-low';
+  for (const legacy of [true, false]) {
+    const client = createSemanticAuxClient({
+      getConfig: () => ({ antigravityModel: 'legacy' }),
+      antigravityChatFn: async () => legacy ? '{"speak":true}' : { response: '{"speak":true}', model: ' ' + actual + ' ' },
+    });
+    assert.equal((await client.judgeSilenceWithLlm()).model, legacy ? 'legacy' : actual);
+  }
+  const judge = createSilenceJudge({ mode: 'active', judgeDriver: 'llm-all' });
+  for (const model of [undefined, '   ', 'http://localhost:7000', '  qwen3:8b  ']) {
+    const out = await judge.evaluateAsync({ text: '接话吗', llmJudge: () => ({ speak: true, model }) });
+    assert.equal(out.llmUsed, true);
+    for (const row of [out, judge.getStats().recentDecisions[0]]) {
+      if (model?.includes('qwen')) assert.equal(row.llmModel, 'qwen3:8b');
+      else assert.ok(!Object.hasOwn(row, 'llmModel'));
+    }
+  }
+});
+
+test('唤醒精判的模型标签与通道日志不回显误填的地址、凭据和控制字符', async () => {
+  for (const openaiChatModel of ['http://10.0.0.1:9000/v1', 'localhost:9000/v1', '192.168.1.2:8080',
+    'main\nprivate', config.openaiApiKey, 'vendor/' + config.openaiFallbacks[0].apiKey, 'sk-' + 'x'.repeat(25)]) {
+    const { client, logs, calls } = mockClient(() => reply('{"speak":true}'), { ...config, openaiChatModel });
+    const result = await client.judgeSilenceWithLlm();
+    assert.equal(calls[0].model, openaiChatModel, '脱敏不能改写实际请求的模型');
+    assert.equal(result.speak, true);
+    assert.ok(!result.model);
+    assert.doesNotMatch(logs.join(' '), /10\.0|localhost|192\.168|private|test-key-|sk-xxx/);
+  }
+});
+
 test('semanticAux 只为开启开关的模型传入对应的关思考参数', async () => {
   for (const [openaiChatModel, expected] of [
     ['glm-4.7-flash', { thinking: { type: 'disabled' } }],
@@ -63,7 +190,7 @@ test('semanticAux 只为开启开关的模型传入对应的关思考参数', as
     ['deepseek-chat', { enable_thinking: false }],
     ['custom', { enable_thinking: false }],
   ]) {
-    const { client, calls } = mockClient(() => reply(), { ...config, openaiChatModel, disableThinking: true });
+    const { client, calls } = mockClient(() => reply(), { ...allTasks, openaiChatModel, disableThinking: true });
     await client.chat({ userPrompt: 'fixture' });
     await client.chat({ userPrompt: 'fixture', configOverride: { disableThinking: false } });
     const params = call => Object.fromEntries(Object.entries(call).filter(([key]) => key === 'thinking' || key === 'enable_thinking'));
@@ -74,7 +201,7 @@ test('semanticAux 只为开启开关的模型传入对应的关思考参数', as
 });
 
 test('semanticAux 主备开关相互独立，按实际命中的模型选择参数，未开启的备用不继承', async () => {
-  const cfg = structuredClone(config);
+  const cfg = structuredClone(allTasks);
   cfg.openaiChatModel = 'glm-4.7-flash';
   cfg.disableThinking = true;
   Object.assign(cfg.openaiFallbacks[1], { model: 'qwen3-8b', disableThinking: true });
@@ -107,7 +234,7 @@ test('semanticAux 仅因不支持思考参数的 400 去参重试，同一预算
   ]) {
     const { client, calls, logs } = mockClient(i => i === 1
       ? new Response(typeof error === 'string' ? error : JSON.stringify(error), { status: 400 }) : reply(),
-    { ...config, openaiChatModel, disableThinking: true });
+    { ...allTasks, openaiChatModel, disableThinking: true });
     assert.deepEqual(await client.chatJson({ userPrompt: 'private-fixture' }), { pong: true });
     assert.equal(calls.length, 2);
     const { thinking, enable_thinking, ...stripped } = calls[0];
@@ -120,7 +247,7 @@ test('semanticAux 仅因不支持思考参数的 400 去参重试，同一预算
 });
 
 test('semanticAux 无关 400 不重试，第二次 400 立即停止，去参后 5xx 仍按顺位切换', async () => {
-  const cfg = { ...config, openaiChatModel: 'qwen3', disableThinking: true };
+  const cfg = { ...allTasks, openaiChatModel: 'qwen3', disableThinking: true };
   const unsupported = () => new Response('unknown parameter: enable_thinking', { status: 400 });
   for (const [message, enabled] of [
     ['Unknown parameter', true], ['Unrecognized argument.', true], ['未知参数', true],
@@ -159,7 +286,7 @@ test('semanticAux 无关 400 不重试，第二次 400 立即停止，去参后 
 test('semanticAux 备用去参重试保留顺位和禁重定向，已撤销的主备密钥不再发送', async () => {
   const unsupported = () => new Response('unsupported parameter: thinking', { status: 400 });
   for (const revoke of ['none', 'primary', 'fallback']) {
-    const cfg = structuredClone(config);
+    const cfg = structuredClone(allTasks);
     cfg.openaiChatModel = 'glm-4.7-flash';
     cfg.disableThinking = true;
     Object.assign(cfg.openaiFallbacks[0], { model: 'glm-4.7', disableThinking: true });
@@ -189,7 +316,7 @@ test('semanticAux 备用去参重试保留顺位和禁重定向，已撤销的�
 });
 
 test('semanticAux 已收到 400，诊断超时、迟到、读失败或超长均不重发或切备用', async () => {
-  const cfg = { ...config, disableThinking: true };
+  const cfg = { ...allTasks, disableThinking: true };
   const late = Promise.withResolvers();
   const { client, calls, logs } = mockClient(i => i === 1
     ? { status: 400, ok: false, text: () => late.promise } : reply(), cfg);
@@ -212,7 +339,7 @@ test('semanticAux 明确拒绝思考参数后，去参请求自身超时仍可�
     if (i === 1) return new Response('unsupported parameter: enable_thinking', { status: 400 });
     if (i === 2) return new Promise(() => {});
     return reply();
-  }, { ...config, disableThinking: true });
+  }, { ...allTasks, disableThinking: true });
   assert.deepEqual(await client.chatJson(), { pong: true });
   assert.deepEqual(calls.map(c => c.model), ['main', 'main', 'second']);
   assert.equal(calls[1].signal, calls[0].signal);
@@ -221,7 +348,7 @@ test('semanticAux 明确拒绝思考参数后，去参请求自身超时仍可�
 });
 
 test('semanticAux 关思考仅作用于聊天，图片仍只发给主模型，向量请求不加字段', async () => {
-  const cfg = { ...config, disableThinking: true, embeddingBackend: 'openai-compatible' };
+  const cfg = { ...allTasks, disableThinking: true, embeddingBackend: 'openai-compatible' };
   const { client, calls } = mockClient(i => {
     if (i === 1) return new Response('unsupported parameter: enable_thinking', { status: 400 });
     if (i === 2) return reply('{"caption":"风景"}');
@@ -365,7 +492,7 @@ test('semanticAux 发送前重新检查通道授权，跳过停用、删除、�
 
 test('semanticAux 切备用时采纳最新思考开关，发送后策略改变不再去参重发', async () => {
   for (const current of [true, false]) {
-    const cfg = structuredClone(config);
+    const cfg = structuredClone(allTasks);
     cfg.openaiFallbacks[0].disableThinking = !current;
     const { client, calls } = mockClient(i => {
       if (i === 1) {
@@ -378,7 +505,7 @@ test('semanticAux 切备用时采纳最新思考开关，发送后策略改变�
     assert.deepEqual(calls.map(c => c.model), ['main', 'second']);
     assert.equal(calls[1].enable_thinking, current ? false : undefined);
   }
-  const cfg = normalizeSemanticAuxConfig(config);
+  const cfg = normalizeSemanticAuxConfig(allTasks);
   cfg.openaiFallbacks[0].disableThinking = true;
   const { client, calls } = mockClient(i => {
     if (i === 1) return fail(502);
@@ -429,6 +556,7 @@ function testRoutes(extra = {}) {
       { readBody: async () => body, sendJson: (r, status = 200) => { assert.equal(status, expectedStatus); result = r; } });
     assert.equal(result.ok, expectedStatus === 200);
     assert.doesNotMatch(JSON.stringify(result), /test-key-/);
+    if (path === 'silence-judge') return result.stats;
     return result.config || result.semanticAux || result;
   }
   return { request, cfg, protectedKeys, disk, failWrites: () => { failWrite = true; } };
@@ -493,6 +621,20 @@ test('semanticAux 配置替换失败时两入口均保留原文件并清理临�
     assert.deepEqual(fs.readdirSync(root), ['config.json']);
     assert.equal(cfg.semanticAux.openaiChatModel, 'main');
   }
+});
+
+test('小模型中枢与语义接口读写同一范围，旧表单保留范围，非法值不扩大范围', async () => {
+  const { request, cfg, disk } = testRoutes();
+  delete cfg.semanticAux.disableThinkingScope;
+  assert.equal((await request('small-model-hub')).disableThinkingScope, 'silence_only');
+  await request('small-model-hub', { semanticAux: { disableThinking: true, disableThinkingScope: 'all' } });
+  assert.equal((await request('semantic-aux')).disableThinkingScope, 'all');
+  await request('semantic-aux', { embeddingEnabled: true });
+  assert.equal(disk.semanticAux.disableThinkingScope, 'all');
+  await request('semantic-aux', { disableThinkingScope: 'invalid' });
+  assert.equal((await request('small-model-hub')).disableThinkingScope, 'silence_only');
+  assert.equal(disk.semanticAux.disableThinking, true);
+  assert.equal(disk.semanticAux.openaiFallbacks[0].apiKey, 'test-key-b');
 });
 
 test('semanticAux 关思考随通道保存、回显及排序，旧表单省略开关时保留，换模型默认关闭', async () => {
@@ -608,7 +750,7 @@ async function setupSmallModelHub(customApi) {
   const elements = {};
   const field = () => ({ dataset: {}, value: '', parentElement: {}, focus() {}, addEventListener(k, fn) { this[k] = fn; } });
   for (const id of ['smallModelHubPanel', 'smhModelSelect', 'smhTaskSleepChk', 'smhFallbacks', 'smhSaveStatus',
-    'smhOpenaiUrl', 'smhOpenaiModel', 'smhResetStatsBtn',
+    'smhOpenaiUrl', 'smhOpenaiModel', 'smhResetStatsBtn', 'smhDisableThinkingScope',
     'smhAddFallback', 'smhReloadFallbacks', 'smhTestBtn', 'smhOpenaiSaveBtn', 'smhDisableThinking']) elements[id] = field();
   const list = elements.smhFallbacks;
   list.replaceChildren = () => { list.children = []; };
@@ -643,6 +785,30 @@ async function setupSmallModelHub(customApi) {
     confirmReload() { confirmed = true; },
   };
 }
+
+test('小模型中枢回显关闭思考范围，刷新不丢草稿，保存后可还原仅精判', async () => {
+  const html = assembleConsoleTemplate(new URL('../public/console.html', import.meta.url));
+  const options = html.match(/<select id="smhDisableThinkingScope"[^>]*>(.*?)<\/select>/s)?.[1] || '';
+  assert.deepEqual([...options.matchAll(/value="([^"]+)"/g)].map(m => m[1]), ['silence_only', 'all']);
+  const channel = { enabled: true, backend: 'openai-compatible', disableThinking: false };
+  const { window, elements, tick } = await setupSmallModelHub(async (_path, _method, body) => {
+    Object.assign(channel, body?.semanticAux);
+    return { ok: true, semanticAux: { ...channel } };
+  });
+  const scope = elements.smhDisableThinkingScope;
+  assert.equal(scope.value, 'silence_only');
+  for (const value of ['all', 'silence_only']) {
+    scope.value = value;
+    scope.change();
+    await window.refreshSmallModelHub();
+    assert.equal(scope.value, value);
+    elements.smhOpenaiSaveBtn.click();
+    await tick();
+    assert.equal(channel.disableThinkingScope, value);
+    assert.equal(channel.disableThinking, false, '切换范围不会帮主通道打勾');
+    assert.equal(scope.value, value);
+  }
+});
 
 test('小模型面板保存和刷新不覆盖在途期间的新思考开关编辑，保存最新值后才恢复同步', async () => {
   const pending = Promise.withResolvers(), saved = [];

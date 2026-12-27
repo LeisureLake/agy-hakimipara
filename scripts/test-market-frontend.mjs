@@ -116,8 +116,62 @@ test('商店详情：仅精简用法后缀，显示和复制保留触发词及�
     ['接战 / 拒绝', '接战 / 拒绝 / 取消', '接战 / 拒绝'],
     ['!查', '!查:城市 | 别名', '!查:城市'],
     ['人品', '人品 / jrrp', '人品'],
+    ['查', '查 1/2 / 别名', '查 1/2'],
+    ['查', '查 a/b', '查 a/b'],
+    ['查', '查 [甲]/[乙]', '查 [甲]/[乙]'],
+    ['查', '查 [很长的可选参数]/[另一个可选参数]', '查'],
   ]) {
     const html = render({ menuCommands: [{ cmd, usage }] });
+    assert.ok(html.includes(`data-mkt-copy-cmd="${expected}" title="${usage}"`), usage);
+    assert.ok(html.includes(`>${expected}</strong>`), usage);
+  }
+});
+
+test('商店详情：显示和复制保留斜杠连接的两个必填参数', () => {
+  const render = detailHarness();
+  const expected = '.sc &lt;成功损耗&gt;/&lt;失败损耗&gt;';
+  for (const suffix of ['', ' [备注)', ' [备注', ' [备注（可选]']) {
+    const usage = '.sc <成功损耗>/<失败损耗>' + suffix;
+    const html = render({ menuCommands: [{ cmd: '.sc', usage }] });
+    assert.ok(html.includes(`data-mkt-copy-cmd="${expected}" title="${expected}${suffix}"`), usage);
+    assert.ok(html.includes(`>${expected}</strong>`), usage);
+  }
+});
+
+test('商店详情：必填尖括号枚举保持完整，过长用法只缩去可选部分', () => {
+  const render = detailHarness();
+  for (const [usage, expected] of [
+    ['/cmd <甲|乙> - desc', '/cmd <甲|乙>'],
+    ['/cmd <甲｜乙> [很长的可选说明]', '/cmd <甲｜乙>'],
+    ['/cmd <甲|乙> / 别名', '/cmd <甲|乙>'],
+    ['/cmd <甲/乙> [<可选|枚举>] [详情]', '/cmd <甲/乙>'],
+    ['/cmd <甲|乙> [缺损)', '/cmd <甲|乙>'],
+    ['/cmd <甲|乙', '/cmd'],
+    ['/cmd [<甲]乙>', '/cmd'],
+  ]) {
+    const html = render({ menuCommands: [{ cmd: '/cmd', usage }] });
+    const escaped = expected.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    assert.ok(html.includes(`data-mkt-copy-cmd="${escaped}"`), usage);
+    assert.ok(html.includes(`>${escaped}</strong>`), usage);
+  }
+});
+
+test('商店详情：枚举参数内的分隔符不截断指令，过长或括号残缺时显示与复制都安全回退', () => {
+  const render = detailHarness();
+  for (const [usage, expected] of [
+    ['拼酒 [微醺|狂饮|地狱] [赌注] / 拼酒 @某人 [赌注]', '拼酒'],
+    ['拼酒 [微醺|地狱] | 别名', '拼酒 [微醺|地狱]'],
+    ['拼酒 [甲｜乙/丙]（说明）', '拼酒 [甲｜乙/丙]'],
+    ['拼酒 [甲（乙|丙）/丁]｜别名', '拼酒 [甲（乙|丙）/丁]'],
+    ['拼酒 [甲(乙 / 丙)]/别名', '拼酒 [甲(乙 / 丙)]'],
+    ['拼酒 @玩家 [甲|[乙|丙]] [很长的可选参数]', '拼酒 @玩家'],
+    ['拼酒 [甲|乙', '拼酒'],
+    ['拼酒 @玩家 [甲|乙', '拼酒 @玩家'],
+    ['拼酒 @玩家 [甲（乙]', '拼酒 @玩家'],
+    ['拼酒 [甲(乙] | 别名', '拼酒'],
+    ['拼酒 [甲]乙] / 别名', '拼酒'],
+  ]) {
+    const html = render({ menuCommands: [{ cmd: '拼酒', usage }] });
     assert.ok(html.includes(`data-mkt-copy-cmd="${expected}" title="${usage}"`), usage);
     assert.ok(html.includes(`>${expected}</strong>`), usage);
   }

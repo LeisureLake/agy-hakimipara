@@ -38,7 +38,7 @@ import { buildRefImagePromptHint } from '../ref-image-lib.js';
 import { createLorebookManager } from '../lorebook.js';
 import { buildTailPersonaAnchor, evaluateTurnMicroTactic } from '../turn-micro-tactics.js';
 import { boundedTimerDelay, convKey, sanitizeMediaSummary } from './bootstrap-fs-and-lock.js';
-import { WAKE_PRIORITY, wakePriorityV2, isDirectedWakeReason, isTimerWakeReason, executeControlledPokeBackV2, buildWakeCrossSessionMemoryBlock, buildOwnerProactiveOrAlarmPromptV2, trimOverBudgetWakePromptV2, createWakeSchedulerRuntime, createWakeTriggerAndDigestHelpers } from './wake-scheduler-runtime.js';
+import { WAKE_PRIORITY, wakePriorityV2, isDirectedWakeReason, isTimerWakeReason, capturePokeTrigger, executeControlledPokeBackV2, buildWakeCrossSessionMemoryBlock, buildOwnerProactiveOrAlarmPromptV2, trimOverBudgetWakePromptV2, createWakeSchedulerRuntime, createWakeTriggerAndDigestHelpers } from './wake-scheduler-runtime.js';
 
 export function createWakePromptAndScheduler(deps) {
   const {
@@ -48,7 +48,7 @@ export function createWakePromptAndScheduler(deps) {
     activeWaits = null, ACTIVE_WAIT_LEASE_MS = 900_000, pendingFactCheckByKey, pendingIdiomByKey, pendingNcmEventByKey,
     pendingWakeKeys, wakeConfigUpdatedKeys, markReadCalledKeys, wakeConfigMissCount, messageMediaStore, promptQueues,
     v2TurnStartAt, collectors, turnLeaseNoted, botPermissions = null, autoVoiceRng = Math.random, getState,
-    getCurrentMode, getSelfUserId, getStickerEntries, getBotForKey = null, canonicalV2Key, allowed, isOwnerQqSessionKey,
+    getCurrentMode, getSelfUserId, getStickerEntries, getBotForKey = null, captureSendGuard = null, canonicalV2Key, allowed, isOwnerQqSessionKey,
     isOwnerChatSessionKey = null, isOwnerPrivateSessionKey = null, isOwnerUser = null, resolveLinkedPeer = null,
     getOwnerInteropContext = null, getSocialV2State, saveSocialV2State, rememberSeenForwardIds, onOwnerPrivateIncomingV2,
     onOwnerCrossChannelBubble = null, appendSocialV2PokeImpl, isGroupMutedNow, hasAtAllWithoutExplicitSelf,
@@ -1112,12 +1112,9 @@ export function createWakePromptAndScheduler(deps) {
 
   async function sendWakePromptV2(key, reason, scheduledAt = 0, retry = null, prepTicket = null, triggerSeqArg = 0) {
     const wakeAt = Date.now();
-    if (cfg.socialV2?.enabled === false) {
-      rollbackFactCheckAutoCooldown(key, reason);
-      return;
-    }
-    const curMode = typeof getCurrentMode === 'function' ? getCurrentMode() : (typeof currentMode !== 'undefined' ? currentMode : 'chat');
-    if (curMode !== 'reserved2' || socialV2.paused) {
+    const canWake = () => cfg.socialV2?.enabled !== false && !socialV2.paused
+      && (typeof getCurrentMode === 'function' ? getCurrentMode() : (typeof currentMode !== 'undefined' ? currentMode : 'chat')) === 'reserved2';
+    if (!canWake()) {
       rollbackFactCheckAutoCooldown(key, reason);
       return;
     }
@@ -1154,6 +1151,7 @@ export function createWakePromptAndScheduler(deps) {
     st.pendingExtExtraPrompt = null;
     let replyDelivery;
     if (extensionManager) {
+      const trigger = reason === 'poke' ? capturePokeTrigger(st, retry?.triggerSeq || triggerSeqArg) : null;
       const recentUserText = (Array.isArray(st.unread) ? st.unread : [])
         .filter((m) => m && !m.isSelf)
         .slice(-3)
@@ -1195,9 +1193,14 @@ export function createWakePromptAndScheduler(deps) {
         replyDelivery = { source: replySource, deliver: wakeHook.replyDelivery };
       }
       if (wakeHook?.skip) {
-        if (reason === 'poke' && wakeHook?.pokeBack === true) await executeControlledPokeBackV2({ key, st, v2ToolEnabled, getBotForKey, saveSocialV2State, log });
+        // 跳过模型唤醒和执行扩展动作是两个结果。失败保留未读，不自动重发或转交大模型。
+        const requested = reason === 'poke' && wakeHook?.pokeBack === true;
+        const canPokeBack = () => canWake() && isSessionAllowedInCurrentMode(key) && !isGroupMutedNow(key) && getSocialV2State(key) === st;
+        const poked = requested && await executeControlledPokeBackV2({
+          key, st, trigger, cfg, canPokeBack, v2ToolEnabled, getBotForKey, captureSendGuard, botPermissions, saveSocialV2State, log,
+        });
         rollbackFactCheckAutoCooldown(key, reason);
-        log(`[extensions] 扩展钩子跳过唤醒 ${key}（${reason}）`);
+        log(`[extensions] 扩展钩子跳过唤醒 ${key}（${reason}）${requested && !poked ? '，回戳未完成' : ''}`);
         return;
       }
       const mergedExtra = mergeBuiltinHeartExtraPrompts({ stateDir: STATE_DIR, log, key, ownerWake, isPrivate: isPrivateSessionKey(key), isTargetKey: Boolean(ownerContext?.isTargetKey?.(key)), reason, unreadCount: Array.isArray(st.unread) ? st.unread.length : 0, recentUserText, heartSnapshot, extraPrompts: wakeHook?.extraPrompts });
@@ -1260,12 +1263,8 @@ export function createWakePromptAndScheduler(deps) {
     try {
       pendingWakeKeys.add(key);
       armPendingWakeLease(key);
-      const effectiveTriggerSeq = Number(
-        retry?.triggerSeq
-        || triggerSeqArg
-        || (typeof wakeReasonSeq === 'function' ? wakeReasonSeq(reason) : 0)
-        || 0,
-      ) || 0;
+      const effectiveTriggerSeq = Number(retry?.triggerSeq || triggerSeqArg
+        || (typeof wakeReasonSeq === 'function' ? wakeReasonSeq(reason) : 0)) || 0;
       const result = await deliverPrompt(key, promptText, {
         wakeReason: reason,
         ...(replyDelivery ? { replyDelivery } : {}),

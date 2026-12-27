@@ -132,6 +132,8 @@
   }
 
   var primaryEdits = 0;
+  var thinkingScope = byId('smhDisableThinkingScope');
+  thinkingScope?.addEventListener('change', () => { primaryEdits++; });
   var primary = bindChannel(byId('smhOpenaiUrl'), byId('smhOpenaiModel'),
     byId('smhDisableThinking'), () => { primaryEdits++; });
   var fallbackList = byId('smhFallbacks');
@@ -266,6 +268,7 @@
     if (!primaryEdits) {
       const sem = hubState.semanticAux;
       primary.load(sem.openaiBaseUrl, sem.openaiChatModel, sem.disableThinking);
+      if (thinkingScope) thinkingScope.value = sem.disableThinkingScope === 'all' ? 'all' : 'silence_only';
     }
     var keyEl = byId('smhOpenaiKey');
     if (keyEl) {
@@ -370,6 +373,7 @@
       semPatch.openaiBaseUrl = channel.baseUrl;
       semPatch.openaiChatModel = channel.model;
       if (channel.disableThinking !== undefined) semPatch.disableThinking = channel.disableThinking;
+      if (thinkingScope) semPatch.disableThinkingScope = thinkingScope.value;
       var k = byId('smhOpenaiKey')?.value?.trim() || '';
       if (k) semPatch.openaiApiKey = k;
     }
