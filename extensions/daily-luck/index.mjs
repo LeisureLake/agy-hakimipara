@@ -360,6 +360,15 @@ function loadStore(todayKey = getBeijingDateKey()) {
   return { ok: true, store };
 }
 
+function buildResetStorePreservingSettlements(todayKey = getBeijingDateKey()) {
+  const next = emptyStore(todayKey);
+  const loaded = loadStore(todayKey);
+  if (loaded.ok && loaded.store?.settledDuels && Object.keys(loaded.store.settledDuels).length > 0) {
+    next.settledDuels = loaded.store.settledDuels;
+  }
+  return { store: next, rebuiltFromCorrupt: !loaded.ok };
+}
+
 function saveStore(store) {
   const payload = {
     version: 1,
@@ -1172,8 +1181,14 @@ export default {
       const target = tokens[1] || '';
 
       if (/^(?:all|全部)$/i.test(target)) {
-        saveStore(emptyStore(today));
-        return { handled: true, reply: `✅ 已重置今日（${today}）全部人品与榜单记录` };
+        const { store: nextStore, rebuiltFromCorrupt } = buildResetStorePreservingSettlements(today);
+        saveStore(nextStore);
+        return {
+          handled: true,
+          reply: rebuiltFromCorrupt
+            ? `✅ 已强制重建今日（${today}）人品与榜单存档`
+            : `✅ 已重置今日（${today}）全部人品与榜单记录`,
+        };
       }
 
       const loaded = loadStore(today);
@@ -1326,8 +1341,9 @@ export default {
       description: '清空今日所有成员人品锁定与各群排行榜',
       run: async () => {
         const today = getBeijingDateKey();
-        saveStore(emptyStore(today));
-        return { reset: true, date: today };
+        const { store: nextStore, rebuiltFromCorrupt } = buildResetStorePreservingSettlements(today);
+        saveStore(nextStore);
+        return { reset: true, date: today, rebuiltFromCorrupt };
       },
     },
   },

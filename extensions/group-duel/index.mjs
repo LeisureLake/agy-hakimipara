@@ -935,15 +935,18 @@ function scheduleMatchTimer(sessionKey, matchSnapshot, log) {
 }
 
 function restoreActiveTimers(log = null) {
-  const store = loadStore();
-  for (const [sessionKey, match] of Object.entries(store.active)) {
+  const initialStore = loadStore();
+  const sessionKeys = Object.keys(initialStore.active);
+  for (const sessionKey of sessionKeys) {
+    const freshStore = loadStore();
+    const match = freshStore.active[sessionKey];
     if (!match) continue;
     const committedSettlement = (match.status === 'settling' || match.pendingVerdict)
       ? null
       : findCommittedLuckSettlement(match);
     if (match.status === 'settling' || match.pendingVerdict || committedSettlement) {
       try {
-        finalizePendingVerdict(store, sessionKey, match, null, committedSettlement);
+        finalizePendingVerdict(freshStore, sessionKey, match, null, committedSettlement);
       } catch (err) {
         log?.(`[group-duel] 恢复待结算对局失败 (${sessionKey}): ${err?.message || err}`);
       }
@@ -1760,14 +1763,21 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
       ? null
       : findCommittedLuckSettlement(activeMatch);
     if (activeMatch.status === 'settling' || activeMatch.pendingVerdict || committedSettlement) {
-      const finished = finalizePendingVerdict(freshStore, sessionKey, activeMatch, config, committedSettlement);
-      return {
-        block: true,
-        reply: finished.reply,
-        recordToHistory: true,
-        recordUserMessage: false,
-        historySummary: finished.summary,
-      };
+      try {
+        const finished = finalizePendingVerdict(freshStore, sessionKey, activeMatch, config, committedSettlement);
+        return {
+          block: true,
+          reply: finished.reply,
+          recordToHistory: true,
+          recordUserMessage: false,
+          historySummary: finished.summary,
+        };
+      } catch {
+        return {
+          block: true,
+          reply: '⚠️ 当前对局已确定胜负裁决，但结算写盘暂时失败（可能是人品存档暂不可读），已保留原裁决结果，请检查后重试',
+        };
+      }
     }
     clearMatchTimer(sessionKey);
     invalidateBattleCard(sessionKey);
@@ -2563,38 +2573,50 @@ export default {
       label: '清空卡住的活跃对局',
       description: '强制结束所有进行中的对局（对已确定裁决的待结算对局会优先补完结算，其余不扣分，保留历史战绩）',
       run: async () => {
-        const store = loadStore();
+        const initialStore = loadStore();
+        const allKeys = Object.keys(initialStore.active);
         let cleared = 0;
         let finalized = 0;
         let failed = 0;
-        const settlingKeys = [];
-        const normalKeys = [];
-        for (const sk of Object.keys(store.active)) {
-          const m = store.active[sk];
-          const committed = m && !(m.status === 'settling' || m.pendingVerdict)
+        const normalCandidates = [];
+        for (const sk of allKeys) {
+          const freshStore = loadStore();
+          const m = freshStore.active[sk];
+          if (!m) continue;
+          const committed = !(m.status === 'settling' || m.pendingVerdict)
             ? findCommittedLuckSettlement(m)
             : null;
-          if (m && (m.status === 'settling' || m.pendingVerdict || committed)) settlingKeys.push({ sk, committed });
-          else normalKeys.push(sk);
-        }
-        for (const { sk, committed } of settlingKeys) {
-          const m = store.active[sk];
-          try {
-            finalizePendingVerdict(store, sk, m, null, committed);
-            finalized += 1;
-          } catch {
-            failed += 1;
+          if (m.status === 'settling' || m.pendingVerdict || committed) {
+            try {
+              finalizePendingVerdict(freshStore, sk, m, null, committed);
+              finalized += 1;
+            } catch {
+              failed += 1;
+            }
+          } else {
+            normalCandidates.push(sk);
           }
         }
-        if (normalKeys.length > 0) {
-          for (const sk of normalKeys) {
-            delete store.active[sk];
+        if (normalCandidates.length > 0) {
+          const cleanStore = loadStore();
+          const removedKeys = [];
+          for (const sk of normalCandidates) {
+            const m = cleanStore.active[sk];
+            if (!m) continue;
+            const committed = !(m.status === 'settling' || m.pendingVerdict)
+              ? findCommittedLuckSettlement(m)
+              : null;
+            if (m.status === 'settling' || m.pendingVerdict || committed) continue;
+            delete cleanStore.active[sk];
+            removedKeys.push(sk);
           }
-          saveStore(store);
-          for (const sk of normalKeys) {
-            clearMatchTimer(sk);
-            invalidateBattleCard(sk);
-            cleared += 1;
+          if (removedKeys.length > 0) {
+            saveStore(cleanStore);
+            for (const sk of removedKeys) {
+              clearMatchTimer(sk);
+              invalidateBattleCard(sk);
+              cleared += 1;
+            }
           }
         }
         return { cleared, finalized, failed };
