@@ -38,7 +38,7 @@ import { buildRefImagePromptHint } from '../ref-image-lib.js';
 import { createLorebookManager } from '../lorebook.js';
 import { buildTailPersonaAnchor, evaluateTurnMicroTactic } from '../turn-micro-tactics.js';
 import { boundedTimerDelay, convKey, sanitizeMediaSummary } from './bootstrap-fs-and-lock.js';
-import { WAKE_PRIORITY, wakePriorityV2, isDirectedWakeReason, isTimerWakeReason, executeControlledPokeBackV2, buildWakeCrossSessionMemoryBlock, buildOwnerProactiveOrAlarmPromptV2, trimOverBudgetWakePromptV2, createWakeSchedulerRuntime, createWakeTriggerAndDigestHelpers } from './wake-scheduler-runtime.js';
+import { WAKE_PRIORITY, wakePriorityV2, isDirectedWakeReason, isTimerWakeReason, capturePokeTrigger, executeControlledPokeBackV2, buildWakeCrossSessionMemoryBlock, buildOwnerProactiveOrAlarmPromptV2, trimOverBudgetWakePromptV2, createWakeSchedulerRuntime, createWakeTriggerAndDigestHelpers } from './wake-scheduler-runtime.js';
 
 export function createWakePromptAndScheduler(deps) {
   const {
@@ -1151,6 +1151,7 @@ export function createWakePromptAndScheduler(deps) {
     st.pendingExtExtraPrompt = null;
     let replyDelivery;
     if (extensionManager) {
+      const trigger = reason === 'poke' ? capturePokeTrigger(st, retry?.triggerSeq || triggerSeqArg) : null;
       const recentUserText = (Array.isArray(st.unread) ? st.unread : [])
         .filter((m) => m && !m.isSelf)
         .slice(-3)
@@ -1196,7 +1197,7 @@ export function createWakePromptAndScheduler(deps) {
         const requested = reason === 'poke' && wakeHook?.pokeBack === true;
         const canPokeBack = () => canWake() && isSessionAllowedInCurrentMode(key) && !isGroupMutedNow(key) && getSocialV2State(key) === st;
         const poked = requested && await executeControlledPokeBackV2({
-          key, st, cfg, canPokeBack, v2ToolEnabled, getBotForKey, captureSendGuard, botPermissions, saveSocialV2State, log,
+          key, st, trigger, cfg, canPokeBack, v2ToolEnabled, getBotForKey, captureSendGuard, botPermissions, saveSocialV2State, log,
         });
         rollbackFactCheckAutoCooldown(key, reason);
         log(`[extensions] 扩展钩子跳过唤醒 ${key}（${reason}）${requested && !poked ? '，回戳未完成' : ''}`);
@@ -1262,12 +1263,8 @@ export function createWakePromptAndScheduler(deps) {
     try {
       pendingWakeKeys.add(key);
       armPendingWakeLease(key);
-      const effectiveTriggerSeq = Number(
-        retry?.triggerSeq
-        || triggerSeqArg
-        || (typeof wakeReasonSeq === 'function' ? wakeReasonSeq(reason) : 0)
-        || 0,
-      ) || 0;
+      const effectiveTriggerSeq = Number(retry?.triggerSeq || triggerSeqArg
+        || (typeof wakeReasonSeq === 'function' ? wakeReasonSeq(reason) : 0)) || 0;
       const result = await deliverPrompt(key, promptText, {
         wakeReason: reason,
         ...(replyDelivery ? { replyDelivery } : {}),

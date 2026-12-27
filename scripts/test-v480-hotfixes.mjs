@@ -271,21 +271,27 @@ function whalePokeHarness() {
   const records = new Map();
   const whale = createWhaleOutboxAndTransport({
     idStore: { getByNumericId: id => records.get(id) },
-    verifyAuth: () => ({ ok: true }), runtimeState: { totalPatsSent: 0 },
+    verifyAuth: req => ({ ok: true, viaLoopbackSession: req.viaLoopbackSession }), runtimeState: { totalPatsSent: 0 },
   });
-  async function route(name, body) {
+  async function route(name, body, { viaLoopbackSession = false, legacy = false } = {}) {
     const path = '/api/wechat/whale/bridge-actions/' + name;
     let payload;
-    await whale.handleOutboxHttpRoutes({ method: body ? 'POST' : 'GET' }, new URL(path, 'http://localhost'), path, {}, {
+    const url = new URL(path, 'http://localhost');
+    if (!legacy) url.searchParams.set('controlledPat', '1');
+    await whale.handleOutboxHttpRoutes({ method: body ? 'POST' : 'GET', viaLoopbackSession }, url, path, {}, {
       readBody: async () => body, sendJson: result => { payload = result; },
     });
     return payload;
   }
-  return { whale, records, due: async () => (await route('due')).items, ack: (id, ok) => route('ack', { id, ok }) };
+  return {
+    whale, records, due: async options => (await route('due', null, options)).items,
+    begin: ({ id, targetUid }) => route('ack', { id, phase: 'begin', targetUid }),
+    ack: (id, ok) => route('ack', { id, ok }),
+  };
 }
 
 await test('Whale 回戳等执行器确认后才清未读，明确失败可立即重试，普通动作仍可直接入队', async () => {
-  const { whale, records, due, ack } = whalePokeHarness();
+  const { whale, records, due, begin, ack } = whalePokeHarness();
   const bot = whale.virtualOneBotTransport;
   const st = { unread: [{ kind: 'poke', userId: '12301', seq: 1 }], recentMessages: [] };
   const args = { key: 'wechat:group:12302', st, v2ToolEnabled: () => true, getBotForKey: () => bot };
@@ -296,24 +302,32 @@ await test('Whale 回戳等执行器确认后才清未读，明确失败可立�
   whale.noteObservedGroupMember(12302, '12301', '小梨', '本群名片');
   whale.noteObservedGroupMember(12303, '12301', '小梨', '其他群名片');
   const failed = executeControlledPokeBackV2(args);
+  assert.deepEqual(await due({ viaLoopbackSession: true }), []);
+  assert.deepEqual(await due({ legacy: true }), []);
   const [first] = await due();
+  assert.equal(first.controlledPat, true);
   assert.equal(first.targetUid, '12301');
   assert.equal(first.targetName, '本群名片');
   assert.deepEqual(await due(), []);
+  assert.equal((await begin(first)).approved, true);
   await ack(first.id, false);
   assert.equal(await failed, false);
   assert.equal(st.unread.length, 1);
   assert.deepEqual(st.recentMessages, []);
   const retry = executeControlledPokeBackV2(args);
   const [id] = whale.bridgeActionQueue.keys();
-  await ack(id, true); // 未领取前的 ACK 不能提前完成动作。
+  assert.equal((await ack(id, true)).accepted, false);
   const [next] = await due();
   assert.equal(next.id, id);
   assert.notEqual(first.id, next.id);
-  await ack(first.id, true);
+  assert.equal((await ack(first.id, true)).accepted, false);
+  assert.equal((await ack(next.id, true)).accepted, false, '仅领取、未开始时不接受成功回执');
+  assert.equal((await begin({ ...next, targetUid: '12304' })).approved, false);
+  assert.equal((await begin(next)).approved, true);
+  assert.equal((await begin(next)).approved, false);
   assert.equal(st.unread.length, 1);
   st.unread.push({ kind: 'poke', userId: '12304', seq: 2 });
-  await ack(next.id, true);
+  assert.equal((await ack(next.id, true)).accepted, true);
   assert.equal(await retry, true);
   assert.deepEqual(st.unread.map(m => m.seq), [2]);
   assert.equal(st.sendTimes.length, 1);
@@ -329,8 +343,8 @@ await test('Whale 回戳等执行器确认后才清未读，明确失败可立�
   ]);
 });
 
-await test('Whale 未领取时可取消，超时或关闭后不再下发，迟到的确认不清理未读', async () => {
-  const { whale, records, due, ack } = whalePokeHarness();
+await test('Whale 领取前和开始前均检查暂停，过期未执行的动作不得凭迟到回执清未读', async () => {
+  const { whale, records, due, begin, ack } = whalePokeHarness();
   const key = 'wechat:group:12702';
   records.set(12702, { wxid: 'test@chatroom', sessionKey: key, is_group: true });
   const st = { unread: [{ seq: 1, kind: 'poke', userId: '12701' }], recentMessages: [], sendTimes: [] };
@@ -352,6 +366,14 @@ await test('Whale 未领取时可取消，超时或关闭后不再下发，迟�
   assert.deepEqual(st.sendTimes, []);
   socialV2.paused = false;
   assert.deepEqual(await due(), []);
+  const stopped = scheduler.sendWakePromptV2(key, 'poke');
+  await Promise.resolve();
+  const [claimed] = await due();
+  socialV2.paused = true;
+  assert.equal((await begin(claimed)).approved, false);
+  await stopped;
+  assert.deepEqual(st.sendTimes, []);
+  socialV2.paused = false;
   mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   try {
     const expired = executeControlledPokeBackV2(args);
@@ -365,21 +387,50 @@ await test('Whale 未领取时可取消，超时或关闭后不再下发，迟�
     whale.closeOutboxWaiters();
     assert.equal(await closed, false);
     assert.equal(whale.bridgeActionQueue.size, 0);
-    const unconfirmed = executeControlledPokeBackV2(args);
+    const unstarted = executeControlledPokeBackV2(args);
     const [act] = await due();
     mock.timers.tick(60_000);
-    assert.equal(await unconfirmed, false);
-    await ack(act.id, true);
+    assert.equal(await unstarted, false);
+    assert.equal((await begin(act)).approved, false);
+    assert.equal((await ack(act.id, true)).accepted, false);
     assert.deepEqual(await due(), []);
-    assert.equal(st.sendTimes.length, 1);
-    assert.equal(await executeControlledPokeBackV2(args), false, '已领取但结果未知，不立即重复拍一拍');
-    mock.timers.tick(60_000);
+    assert.deepEqual(st.sendTimes, []);
   } finally {
     mock.timers.reset();
   }
   assert.equal(whale.bridgeActionQueue.size, 0);
   assert.equal(st.unread.length, 1);
   assert.deepEqual(st.recentMessages, []);
+});
+
+await test('Whale 已开始执行的动作超时不重发，迟到成功只核销原事件一次', async () => {
+  const { whale, records, due, begin, ack } = whalePokeHarness();
+  const key = 'wechat:group:12703';
+  records.set(12703, { wxid: 'late@chatroom', sessionKey: key, is_group: true });
+  const st = { unread: [{ seq: 1, kind: 'poke', userId: '12704' }], recentMessages: [], sendTimes: [], lastUnreadSeq: 1 };
+  const args = { key, st, botPermissions: createBotPermissionsManager(), v2ToolEnabled: () => true,
+    getBotForKey: () => whale.virtualOneBotTransport };
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  try {
+    const request = executeControlledPokeBackV2(args);
+    const [act] = await due();
+    assert.equal((await begin(act)).approved, true);
+    mock.timers.tick(31_000);
+    assert.equal(await request, false);
+    assert.equal(st.unread.length, 1);
+    assert.equal(st.sendTimes.length, 1);
+    mock.timers.tick(61_000);
+    assert.deepEqual(await due(), []);
+    assert.equal(await executeControlledPokeBackV2(args), false, '冷却过去后仍不能重复执行同一事件');
+    st.unread.push({ seq: ++st.lastUnreadSeq, kind: 'poke', userId: '12705' });
+    assert.equal((await ack(act.id, true)).accepted, true);
+    assert.equal((await ack(act.id, true)).accepted, false);
+    assert.deepEqual(st.unread.map(m => m.seq), [2]);
+    assert.equal(st.recentMessages.length, 1);
+    assert.equal(whale.bridgeActionQueue.size, 0);
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 await test('扩展等待期间切换模式或暂停，保留原来的跳过唤醒决定且不回戳', async () => {
@@ -402,6 +453,31 @@ await test('扩展等待期间切换模式或暂停，保留原来的跳过唤�
     assert.equal(calls, 0, change);
     assert.equal(st.unread.length, 1);
   }
+});
+
+await test('受控回戳绑定钩子开始时的触发事件，新到的拍一拍不替换原目标', async () => {
+  const st = { unread: [], recentMessages: [] };
+  const sent = [];
+  const hook = Promise.withResolvers();
+  const scheduler = createWakePromptAndScheduler({
+    cfg: {}, socialV2: {}, getCurrentMode: () => 'reserved2',
+    getSocialV2State: () => st, isGroupMutedNow: () => false, isSessionAllowedInCurrentMode: () => true,
+    extensionManager: { runHook: () => hook.promise }, v2ToolEnabled: () => true,
+    getBotForKey: () => ({ raw: (action, params) => sent.push(params.user_id) }),
+    rollbackFactCheckAutoCooldown() {}, log() {},
+  });
+  const poke = seq => ({ kind: 'poke', seq, userId: String(12900 + seq) });
+  st.unread = [poke(1), poke(2)];
+  const original = scheduler.sendWakePromptV2('qq:group:12911', 'poke', 0, null, null, 1);
+  st.unread.push(poke(3));
+  hook.resolve({ skip: true, pokeBack: true });
+  await original;
+  assert.deepEqual(sent, [12901]);
+  assert.deepEqual(st.unread.map(m => m.seq), [2, 3]);
+  const removed = scheduler.sendWakePromptV2('qq:group:12912', 'poke');
+  st.unread.pop();
+  await removed;
+  assert.deepEqual(sent, [12901], '原事件已被移除时不能换人');
 });
 
 await test('扩展跳过唤醒与回戳结果分别处理，回戳失败保留未读且不调用大模型', async () => {

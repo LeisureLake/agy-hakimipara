@@ -138,6 +138,24 @@ test('商店详情：显示和复制保留斜杠连接的两个必填参数', ()
   }
 });
 
+test('商店详情：必填尖括号枚举保持完整，过长用法只缩去可选部分', () => {
+  const render = detailHarness();
+  for (const [usage, expected] of [
+    ['/cmd <甲|乙> - desc', '/cmd <甲|乙>'],
+    ['/cmd <甲｜乙> [很长的可选说明]', '/cmd <甲｜乙>'],
+    ['/cmd <甲|乙> / 别名', '/cmd <甲|乙>'],
+    ['/cmd <甲/乙> [<可选|枚举>] [详情]', '/cmd <甲/乙>'],
+    ['/cmd <甲|乙> [缺损)', '/cmd <甲|乙>'],
+    ['/cmd <甲|乙', '/cmd'],
+    ['/cmd [<甲]乙>', '/cmd'],
+  ]) {
+    const html = render({ menuCommands: [{ cmd: '/cmd', usage }] });
+    const escaped = expected.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    assert.ok(html.includes(`data-mkt-copy-cmd="${escaped}"`), usage);
+    assert.ok(html.includes(`>${escaped}</strong>`), usage);
+  }
+});
+
 test('商店详情：枚举参数内的分隔符不截断指令，过长或括号残缺时显示与复制都安全回退', () => {
   const render = detailHarness();
   for (const [usage, expected] of [

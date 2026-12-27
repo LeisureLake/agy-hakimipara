@@ -928,8 +928,40 @@ def _http_json(url, token, payload=None, timeout=22):
         raw = resp.read().decode("utf-8", errors="replace")
         return json.loads(raw) if raw.strip() else {}
 
+def _send_bridge_pat(rt, item, ack_url, token):
+    send = getattr(rt, "send_pat", None)
+    if not callable(send):
+        raise RuntimeError("send_pat_unavailable")
+    wxid = str(item.get("chatUsername") or "").strip()
+    chat = str(item.get("chat") or "").strip()
+    args = (chat or wxid, wxid, str(item.get("patId") or item["id"]).strip())
+    if not item.get("controlledPat"):
+        return bool(send(*args))
+
+    # A three-argument send_pat or a catch-all **kwargs does not prove member targeting.
+    uid = str(item.get("targetUid") or "").strip()
+    name = str(item.get("targetName") or "").strip()
+    sig = inspect.signature(send)
+    kwargs = {}
+    for keys, value in ((("target_uid", "targetUid"), uid), (("target_name", "targetName"), name)):
+        for key in keys:
+            param = sig.parameters.get(key)
+            if value and param and param.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY):
+                kwargs[key] = value
+                break
+    if not uid or not kwargs:
+        raise RuntimeError("send_pat_member_unsupported")
+    sig.bind(*args, **kwargs)
+    # Revalidate just before executing, including when a preceding item held up this batch.
+    begin = {"id": item["id"], "phase": "begin", "targetUid": uid}
+    grant = _http_json(ack_url, token, begin, timeout=5)
+    if not isinstance(grant, dict) or grant.get("approved") is not True:
+        raise RuntimeError("send_pat_cancelled")
+    result = send(*args, **kwargs)
+    return result is True or (isinstance(result, dict) and result.get("ok") is True)
+
 def _aux_action_poller(base_api, token, bengine):
-    due_url = base_api + "/api/wechat/whale/bridge-actions/due?waitMs=10000"
+    due_url = base_api + "/api/wechat/whale/bridge-actions/due?waitMs=10000&controlledPat=1"
     ack_url = base_api + "/api/wechat/whale/bridge-actions/ack"
     active_until = time.monotonic() + 30.0
     while True:
@@ -977,13 +1009,9 @@ def _aux_action_poller(base_api, token, bengine):
                         if not ok:
                             err_msg = "send_file_returned_false"
                     elif kind == "pat":
-                        pat_id = str(item.get("patId") or act_id).strip()
-                        if hasattr(rt, "send_pat"):
-                            ok = bool(rt.send_pat(chat or wxid, wxid, pat_id))
-                            if not ok:
-                                err_msg = "send_pat_returned_false"
-                        else:
-                            err_msg = "send_pat_unavailable"
+                        ok = _send_bridge_pat(rt, item, ack_url, token)
+                        if not ok:
+                            err_msg = "send_pat_returned_false"
                     else:
                         err_msg = "unknown_action_kind"
                 except Exception as exc:

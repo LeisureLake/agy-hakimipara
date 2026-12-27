@@ -177,11 +177,28 @@ function reservePokeBack(st, cfg, parsed, botPermissions) {
   };
 }
 
+const isPokeEntry = m => (m?.kind === 'poke' || m?.isPoke === true)
+  && !m.isSelf && m.poke?.targetIsSelf !== false && Boolean(m.userId);
+
+// onBeforeWake 是异步的。记录钩子实际看到的目标，不在返回后换成另一条最新未读。
+export function capturePokeTrigger(st, triggerSeq = 0) {
+  if (!Array.isArray(st?.unread)) return null;
+  const entry = st.unread.findLast(m => isPokeEntry(m) && (!triggerSeq || Number(m.seq) === Number(triggerSeq)));
+  if (!entry) return null;
+  const userId = String(entry.userId).trim();
+  const seq = Number(entry.seq) || 0;
+  const matches = m => isPokeEntry(m) && String(m.userId).trim() === userId
+    && (seq > 0 ? Number(m.seq) === seq : m === entry);
+  return { userId, seq, sender: entry.sender, matches };
+}
+
 // 同一会话只允许一个在途动作，平台接受后再冷却 10 秒。
 const pokeBackBusy = new Set();
+const pendingPokeReceipts = new Set(); // 已开始但未及时确认的原始事件，不能因会话冷却结束而重发
 export async function executeControlledPokeBackV2({
   key = '',
   st = null,
+  trigger = capturePokeTrigger(st),
   cfg = {},
   canPokeBack = () => true,
   v2ToolEnabled = null,
@@ -194,18 +211,12 @@ export async function executeControlledPokeBackV2({
   if (!key || !st || typeof v2ToolEnabled !== 'function' || !v2ToolEnabled('sendPoke')) return false;
   const parsed = parsePlatformKey(key);
   if (!parsed?.explicit || parsed.kind !== 'group' || pokeBackBusy.has(parsed.key)) return false;
-  // 实际入队使用 kind，兼容旧版 isPoke 标记。只消费发给自己的那一次戳一戳。
-  const isPokeEntry = m => (m?.kind === 'poke' || m?.isPoke === true)
-    && !m.isSelf && m.poke?.targetIsSelf !== false && Boolean(m.userId);
-  const lastPoke = Array.isArray(st.unread)
-    ? st.unread.findLast(isPokeEntry)
-    : null;
-  if (!lastPoke?.userId) return false;
-  const targetUid = String(lastPoke.userId).trim();
+  if (!trigger || !st.unread?.some(trigger.matches)) return false;
+  const { userId: targetUid, matches: samePoke } = trigger;
   if (!/^[1-9]\d*$/.test(targetUid) || !Number.isSafeInteger(Number(targetUid))) return false;
-  const seq = Number(lastPoke.seq) || 0;
-  const samePoke = m => isPokeEntry(m) && String(m.userId).trim() === targetUid
-    && (m === lastPoke || (seq > 0 && Number(m.seq) === seq));
+  const eventKey = `${parsed.key}:${targetUid}:${trigger.seq}`;
+  if (pendingPokeReceipts.has(eventKey)) return false;
+  const record = () => recordConfirmedPokeBack({ key, st, trigger, saveSocialV2State, log });
   let finish, charged = false;
   try {
     if (!canPokeBack()) return false;
@@ -229,8 +240,15 @@ export async function executeControlledPokeBackV2({
       ? await activeBot.raw('group_poke', params, { canClaim })
       : await activeBot.raw('group_poke', params);
     if (whale ? result?.ok !== true : result === false || result?.ok === false) {
-      // 已领取但丢失回执时，保留未读和冷却，避免把一次不确定的动作立即重发。
+      // 已开始但丢失回执时保留未读。迟到成功只核销原事件，不影响后来的拍一拍。
       charged = result?.unconfirmed === true;
+      if (result?.lateAck) {
+        pendingPokeReceipts.add(eventKey);
+        void result.lateAck.then(outcome => {
+          pendingPokeReceipts.delete(eventKey);
+          if (outcome.ok && st.unread?.some(samePoke)) return record();
+        });
+      }
       throw new Error(charged ? '执行器未确认结果' : '动作未执行');
     }
     charged = true;
@@ -244,12 +262,17 @@ export async function executeControlledPokeBackV2({
       else pokeBackBusy.delete(parsed.key);
     }
   }
-  // 平台已接受动作，状态保存失败也不能当作发送失败重试。
+  await record();
+  return true;
+}
+
+// 平台已接受动作，状态保存失败也不能当作发送失败重试。
+async function recordConfirmedPokeBack({ key, st, trigger, saveSocialV2State, log }) {
   try {
     if (Array.isArray(st.unread)) {
-      st.unread = st.unread.filter(m => !samePoke(m));
+      st.unread = st.unread.filter(m => !trigger.matches(m));
     }
-    const label = sanitizeDisplayName(lastPoke.sender || targetUid) || targetUid;
+    const label = sanitizeDisplayName(trigger.sender || trigger.userId) || trigger.userId;
     if (Array.isArray(st.recentMessages)) {
       st.lastUnreadSeq = (Number(st.lastUnreadSeq) || 0) + 1;
       st.recentMessages.push({
@@ -266,7 +289,6 @@ export async function executeControlledPokeBackV2({
   } catch (err) {
     log(`[extensions] 0-Token 受控回戳已受理，但状态更新失败 ${key}: ${err?.message ?? err}`);
   }
-  return true;
 }
 
 export function buildWakeCrossSessionMemoryBlock({

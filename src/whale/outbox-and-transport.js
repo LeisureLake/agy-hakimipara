@@ -14,7 +14,7 @@ import {
   detectImageFormatFromBytes,
 } from './id-store-and-config.js';
 
-// 受控回戳只允许领取一次，在通用动作的 45 秒重领窗口前结束等待。
+// 受控回戳只允许领取一次。30 秒内未开始则撤销，已开始的动作仅保留到出站队列的 TTL 以接收迟到回执。
 const CONTROLLED_PAT_TIMEOUT_MS = 30_000;
 
 export function createWhaleOutboxAndTransport({
@@ -79,7 +79,34 @@ export function createWhaleOutboxAndTransport({
 
   function cancelControlledPat(act, error) {
     if (!act.canClaim || !bridgeActionQueue.delete(act.id)) return;
-    for (const finish of act.waiters) finish({ ok: false, error, unconfirmed: act.claimedAt > 0 });
+    for (const finish of act.waiters) finish({ ok: false, error, unconfirmed: Boolean(act.startedAt) });
+  }
+
+  function checkControlledPat(act) {
+    try {
+      if (Date.now() < act.expiresAt && act.canClaim() === true) return true;
+    } catch {}
+    cancelControlledPat(act, 'cancelled');
+    return false;
+  }
+
+  function waitForControlledPat(item) {
+    item.expiresAt = item.createdAt + CONTROLLED_PAT_TIMEOUT_MS;
+    const receipt = Promise.withResolvers();
+    let lateAck;
+    let timer = setTimeout(() => {
+      if (!item.startedAt) return cancelControlledPat(item, 'expired');
+      lateAck = Promise.withResolvers();
+      receipt.resolve({ ok: false, unconfirmed: true, lateAck: lateAck.promise });
+      timer = setTimeout(() => cancelControlledPat(item, 'expired'), Math.max(0, item.expiresAt - Date.now()));
+      timer.unref?.();
+    }, CONTROLLED_PAT_TIMEOUT_MS);
+    timer.unref?.();
+    item.waiters.push(outcome => {
+      clearTimeout(timer);
+      (lateAck || receipt).resolve(outcome);
+    });
+    return receipt.promise;
   }
 
   function closeOutboxWaiters() {
@@ -360,12 +387,7 @@ export function createWhaleOutboxAndTransport({
     let receipt;
     if (typeof opts.canClaim === 'function') {
       item.canClaim = opts.canClaim;
-      item.expiresAt = item.createdAt + CONTROLLED_PAT_TIMEOUT_MS;
-      receipt = new Promise(resolve => {
-        const timer = setTimeout(() => cancelControlledPat(item, 'expired'), CONTROLLED_PAT_TIMEOUT_MS);
-        timer.unref?.();
-        item.waiters.push(outcome => { clearTimeout(timer); resolve(outcome); });
-      });
+      receipt = waitForControlledPat(item);
     }
     bridgeActionQueue.set(id, item);
     notifyOutboxPollWaiters(bridgeActionPollWaiters);
@@ -1341,20 +1363,15 @@ export function createWhaleOutboxAndTransport({
     }
 
     if (req.method === 'GET' && pathname === '/api/wechat/whale/bridge-actions/due') {
+      // 旧消费者没有执行前复核，回环宽限会话也没有 ACK 权限。两者都不能取走受控动作。
+      const supportsControlledPat = !auxAuth.viaLoopbackSession && urlObj?.searchParams?.get('controlledPat') === '1';
       const claimDueActions = () => {
         pruneExpiredOutboxItems();
         const now = Date.now();
         const list = [];
         for (const act of bridgeActionQueue.values()) {
           if (act.claimedAt > 0 && (act.canClaim || now - act.claimedAt < 45_000)) continue;
-          if (act.canClaim) {
-            let allowed = false;
-            try { allowed = act.canClaim() === true; } catch {}
-            if (!allowed) {
-              cancelControlledPat(act, 'cancelled');
-              continue;
-            }
-          }
+          if (act.canClaim && (!supportsControlledPat || !checkControlledPat(act))) continue;
           act.claimedAt = now;
           const meta = act.path ? inferWhaleMediaMeta(act.fileName || act.path, act.mime || '') : null;
           list.push({
@@ -1362,6 +1379,7 @@ export function createWhaleOutboxAndTransport({
             kind: act.kind,
             ...(act.path ? { path: act.path, fileName: act.fileName, mime: meta.mime, mediaKind: meta.mediaKind } : {}),
             ...(act.patId ? { patId: act.patId } : {}),
+            ...(act.canClaim ? { controlledPat: true } : {}),
             ...(act.targetUid ? { targetUid: act.targetUid } : {}),
             ...(act.targetName ? { targetName: act.targetName } : {}),
             ...(act.targetMsgId ? { targetMsgId: act.targetMsgId, msg_id: act.targetMsgId } : {}),
@@ -1408,7 +1426,24 @@ export function createWhaleOutboxAndTransport({
       const act = id ? bridgeActionQueue.get(id) : null;
       if (act?.canClaim && Date.now() >= act.expiresAt) {
         cancelControlledPat(act, 'expired');
-      } else if (act && (!act.canClaim || act.claimedAt > 0)) {
+      }
+      if (body?.phase === 'begin') {
+        // 领取和执行可以间隔很久。只有已领取、目标相同、仍有效的动作能获准一次。
+        const approved = Boolean(act?.canClaim && act.claimedAt && !act.startedAt && act.targetUid === body.targetUid
+          && bridgeActionQueue.has(id) && checkControlledPat(act));
+        if (approved) {
+          act.startedAt = Date.now();
+          act.expiresAt = act.createdAt + OUTBOX_ITEM_TTL_MS;
+        }
+        sendJson({ ok: approved, approved }, 200);
+        return true;
+      }
+      // 旧版 send_pat 无法指定成员时，允许执行器在开始前报告明确失败。
+      if (!bridgeActionQueue.has(id) || (act.canClaim && (!act.claimedAt || (!act.startedAt && body?.ok !== false)))) {
+        sendJson({ ok: false, accepted: false }, 200);
+        return true;
+      }
+      if (act) {
         const ok = act.canClaim ? body?.ok === true : body?.ok !== false;
         if (ok) {
           if (act.kind === 'send_file') runtimeState.totalFilesSent += 1;
@@ -1427,7 +1462,7 @@ export function createWhaleOutboxAndTransport({
         }
         bridgeActionQueue.delete(id);
       }
-      sendJson({ ok: true, ...(sentMsgId ? { sentMsgId } : {}) }, 200);
+      sendJson({ ok: true, accepted: true, ...(sentMsgId ? { sentMsgId } : {}) }, 200);
       return true;
     }
 

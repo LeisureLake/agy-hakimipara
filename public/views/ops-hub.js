@@ -575,8 +575,9 @@
 
   // 只解析用法后缀。指令本身可能含 /、竖线或括号，方括号内也可以嵌套枚举和说明。
   function marketTriggerText(cmd, suffix) {
-    const pairs = { '[': ']', '(': ')', '（': '）' };
+    const pairs = { '[': ']', '(': ')', '（': '）', '<': '>' };
     const closers = [];
+    let requiredStart = -1;
     let full = '', required = '';
     const shortTrigger = () => {
       const short = cmd + required.replace(/\s+/g, ' ').trimEnd();
@@ -585,6 +586,7 @@
     for (let i = 0; i < suffix.length; i++) {
       const ch = suffix[i];
       if (!closers.length && '|｜(（'.includes(ch)) break;
+      if (!closers.length && ch === '-' && /\s/.test(suffix[i - 1]) && /\s/.test(suffix[i + 1])) break;
       if (!closers.length && ch === '/') {
         // 「 / 」和「[选项]/别名」分隔用法，<成功>/<失败>、1/2 等参数要原样保留。
         const prev = suffix[i - 1] || '', next = suffix[i + 1] || '';
@@ -596,10 +598,17 @@
           continue;
         }
       }
-      if (pairs[ch]) closers.push(pairs[ch]);
-      else if ('])）'.includes(ch)) {
+      if (pairs[ch]) {
+        if (!closers.length && ch === '<') requiredStart = i;
+        closers.push(pairs[ch]);
+      } else if ('])）>'.includes(ch)) {
         if (!closers.length) return cmd;
         if (closers.pop() !== ch) return shortTrigger();
+        // 只把完整闭合的顶层尖括号参数计入短形式，内部枚举整体保留。
+        if (!closers.length && requiredStart >= 0) {
+          required += suffix.slice(requiredStart, i + 1);
+          requiredStart = -1;
+        }
       } else if (!closers.length) required += ch;
       full += ch;
     }
