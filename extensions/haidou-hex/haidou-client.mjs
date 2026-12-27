@@ -1,0 +1,1363 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { CHAMPIONS, FALLBACK_ITEM_NAMES } from './champion-aliases.mjs';
+import { AUGMENTS } from './augment-aliases.mjs';
+
+const BASE_URL = 'https://haidoubang.com';
+const SNAPSHOT_TTL_MS = 30 * 60 * 1000;
+const SINGLE_FETCH_TIMEOUT_MS = 4500;
+
+const SANDBOX_HOME = process.env.HOME || process.env.USERPROFILE || os.homedir();
+const CACHE_DIR = path.join(SANDBOX_HOME, 'haidou-hex-cache');
+
+const STRICT_ALIAS_MAP = new Map();
+const LOOSE_ALIAS_MAP = new Map();
+const HERO_BY_ID = new Map();
+
+for (const h of CHAMPIONS) {
+  HERO_BY_ID.set(String(h.id), h);
+  for (const a of h.strict) {
+    if (!STRICT_ALIAS_MAP.has(a)) STRICT_ALIAS_MAP.set(a, h);
+  }
+  for (const a of h.loose) {
+    if (!LOOSE_ALIAS_MAP.has(a)) LOOSE_ALIAS_MAP.set(a, h);
+  }
+}
+
+const STRICT_AUG_MAP = new Map();
+const LOOSE_AUG_MAP = new Map();
+const AUG_BY_ID = new Map();
+const AUG_LIST = [];
+
+function cleanAugSymbol(s) {
+  return String(s || '').replace(/[\s！!，,。.\-—:：？?、()（）]/g, '').toLowerCase();
+}
+
+function registerAugmentEntry(entry) {
+  if (!entry || !entry.id || !entry.name) return;
+  const id = String(entry.id);
+  const existing = AUG_BY_ID.get(id);
+  if (existing) {
+    existing.name = String(entry.name || existing.name);
+    if (entry.rarity) existing.rarity = String(entry.rarity);
+    if (entry.column) existing.column = String(entry.column);
+    if (Number.isFinite(entry.winRate) && entry.winRate > 0) existing.winRate = Number(entry.winRate);
+    return;
+  }
+  const rec = {
+    id,
+    name: String(entry.name),
+    rarity: String(entry.rarity || ''),
+    column: String(entry.column || ''),
+    winRate: Number(entry.winRate || 0),
+    games: Number(entry.games || 0),
+    strict: Array.isArray(entry.strict) ? [...entry.strict] : [String(entry.name).toLowerCase()],
+    loose: Array.isArray(entry.loose) ? [...entry.loose] : [],
+  };
+  const cleanNm = cleanAugSymbol(rec.name);
+  if (cleanNm.length >= 2 && !rec.strict.includes(cleanNm) && !STRICT_ALIAS_MAP.has(cleanNm)) {
+    rec.strict.push(cleanNm);
+  }
+  AUG_BY_ID.set(id, rec);
+  AUG_LIST.push(rec);
+  for (const a of rec.strict) {
+    if (!STRICT_AUG_MAP.has(a) && !STRICT_ALIAS_MAP.has(a)) STRICT_AUG_MAP.set(a, rec);
+  }
+  for (const a of rec.loose) {
+    if (!LOOSE_AUG_MAP.has(a)) LOOSE_AUG_MAP.set(a, rec);
+  }
+}
+
+for (const a of AUGMENTS) {
+  registerAugmentEntry(a);
+}
+
+let memorySnapshot = null;
+const memoryItemsByPatch = new Map();
+const memoryHeroCache = new Map();
+const memoryHeroSummaryCache = new Map();
+const memoryAugCache = new Map();
+const memoryHeroAugCache = new Map();
+const inFlightHeroJobs = new Map();
+const inFlightHeroSummaryJobs = new Map();
+const inFlightAugJobs = new Map();
+const inFlightHeroAugJobs = new Map();
+const loadedBoardSnapshots = new Set();
+let warmupStarted = false;
+
+function ensureCacheDir() {
+  try {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+  } catch {}
+}
+
+function readJsonSafe(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonSafe(filePath, data) {
+  try {
+    ensureCacheDir();
+    fs.writeFileSync(filePath, JSON.stringify(data), 'utf8');
+  } catch {}
+}
+
+export function clearAllCaches() {
+  memorySnapshot = null;
+  memoryItemsByPatch.clear();
+  memoryHeroCache.clear();
+  memoryHeroSummaryCache.clear();
+  memoryAugCache.clear();
+  memoryHeroAugCache.clear();
+  loadedBoardSnapshots.clear();
+  warmupStarted = false;
+  try {
+    if (fs.existsSync(CACHE_DIR)) {
+      for (const name of fs.readdirSync(CACHE_DIR)) {
+        if (name.endsWith('.json')) {
+          try { fs.unlinkSync(path.join(CACHE_DIR, name)); } catch {}
+        }
+      }
+    }
+  } catch {}
+}
+
+function cleanHeroQuery(rawText, { allowWrapper = false } = {}) {
+  let s = String(rawText || '').trim();
+  s = s.replace(/^[\s,，。!?！？:：~～、()（）\[\]【】]+|[\s,，。!?！？:：~～、()（）\[\]【】]+$/g, '');
+  if (!s) return '';
+  if (allowWrapper) {
+    const stripped = s
+      .replace(/^(?:帮忙?查一下|查一下|帮我?查|查下|看看|问下|推荐一下|推荐|求)\s*/i, '')
+      .replace(/\s*(?:的)?(?:海克斯大乱斗|海克斯|大乱斗|出装|符文|怎么玩|怎么出|怎么选|推荐)$/i, '')
+      .trim();
+    if (stripped) s = stripped;
+  }
+  return s.toLowerCase();
+}
+
+export function resolveChampion(rawText, { strict = true } = {}) {
+  const qExact = cleanHeroQuery(rawText, { allowWrapper: false });
+  if (!qExact) return null;
+  if (STRICT_ALIAS_MAP.has(qExact)) return STRICT_ALIAS_MAP.get(qExact);
+
+  const qWrapped = cleanHeroQuery(rawText, { allowWrapper: true });
+  if (qWrapped && STRICT_ALIAS_MAP.has(qWrapped)) return STRICT_ALIAS_MAP.get(qWrapped);
+
+  if (strict) return null;
+
+  if (HERO_BY_ID.has(qExact)) return HERO_BY_ID.get(qExact);
+  if (LOOSE_ALIAS_MAP.has(qExact)) return LOOSE_ALIAS_MAP.get(qExact);
+  if (qWrapped && LOOSE_ALIAS_MAP.has(qWrapped)) return LOOSE_ALIAS_MAP.get(qWrapped);
+
+  if (qWrapped.length >= 2) {
+    const prefixHits = CHAMPIONS.filter(
+      (h) => h.name.toLowerCase().includes(qWrapped) || h.title.toLowerCase().includes(qWrapped),
+    );
+    if (prefixHits.length === 1) return prefixHits[0];
+  }
+  return null;
+}
+
+const COMBO_HERO_STOP_CHARS = new Set([
+  '这', '那', '有', '没', '拿', '选', '带', '配', '看', '给', '我', '你', '他', '她', '它',
+  '的', '了', '吗', '啊', '呀', '呢', '吧', '是', '在', '和', '与', '或', '把', '被', '让',
+  '好', '强', '弱', '用', '玩', '出', '买', '问', '查', '求',
+]);
+
+function resolveChampionUniqueInCombo(rawText) {
+  const q = cleanHeroQuery(rawText, { allowWrapper: true });
+  if (!q || COMBO_HERO_STOP_CHARS.has(q)) return null;
+  if (HERO_BY_ID.has(q)) return HERO_BY_ID.get(q);
+  if (LOOSE_ALIAS_MAP.has(q)) return LOOSE_ALIAS_MAP.get(q);
+
+  // 仅在唯一命中时放行（优先前缀，其次包含），避免歧义乱猜
+  const prefixHits = CHAMPIONS.filter(
+    (h) => h.name.toLowerCase().startsWith(q)
+      || h.title.toLowerCase().startsWith(q)
+      || (Array.isArray(h.strict) && h.strict.some((a) => a.toLowerCase().startsWith(q))),
+  );
+  if (prefixHits.length === 1) return prefixHits[0];
+
+  const subHits = CHAMPIONS.filter(
+    (h) => h.name.toLowerCase().includes(q)
+      || h.title.toLowerCase().includes(q)
+      || (Array.isArray(h.strict) && h.strict.some((a) => a.toLowerCase().includes(q))),
+  );
+  if (subHits.length === 1) return subHits[0];
+  return null;
+}
+
+function cleanAugQuery(rawText, { allowWrapper = false } = {}) {
+  let s = String(rawText || '').trim();
+  s = s.replace(/^[\s,，。!?！？:：~～、()（）\[\]【】]+|[\s,，。!?！？:：~～、()（）\[\]【】]+$/g, '');
+  if (!s) return '';
+  if (allowWrapper) {
+    const stripped = s
+      .replace(/^(?:帮忙?查一下|查一下|帮我?查|查下|看看|问下|推荐一下|推荐|求)\s*/i, '')
+      .replace(/\s*(?:适合什么英雄|适合谁用|适合谁|最强英雄|谁用好|胜率排名|排行|排名|英雄|推荐|怎么样|咋样)$/i, '')
+      .trim();
+    if (stripped) s = stripped;
+  }
+  return s.toLowerCase();
+}
+
+export function resolveAugment(rawText, { strict = true } = {}) {
+  const qExact = cleanAugQuery(rawText, { allowWrapper: false });
+  if (!qExact) return null;
+  if (STRICT_AUG_MAP.has(qExact)) return STRICT_AUG_MAP.get(qExact);
+
+  const qExactClean = cleanAugSymbol(qExact);
+  if (qExactClean && STRICT_AUG_MAP.has(qExactClean)) return STRICT_AUG_MAP.get(qExactClean);
+
+  const qWrapped = cleanAugQuery(rawText, { allowWrapper: true });
+  if (qWrapped && STRICT_AUG_MAP.has(qWrapped)) return STRICT_AUG_MAP.get(qWrapped);
+
+  const qWrappedClean = cleanAugSymbol(qWrapped);
+  if (qWrappedClean && STRICT_AUG_MAP.has(qWrappedClean)) return STRICT_AUG_MAP.get(qWrappedClean);
+
+  if (strict) return null;
+
+  if (AUG_BY_ID.has(qExact)) return AUG_BY_ID.get(qExact);
+  if (LOOSE_AUG_MAP.has(qExact)) return LOOSE_AUG_MAP.get(qExact);
+  if (qWrapped && LOOSE_AUG_MAP.has(qWrapped)) return LOOSE_AUG_MAP.get(qWrapped);
+
+  const needle = qWrappedClean || qWrapped;
+  if (needle.length >= 2) {
+    const hits = AUG_LIST.filter((a) => a.name.toLowerCase().includes(needle) || cleanAugSymbol(a.name).includes(needle));
+    if (hits.length === 1) return hits[0];
+  }
+  return null;
+}
+
+async function ensureAugmentBoardForSnapshot(meta, { forceRefresh = false } = {}) {
+  const key = `${meta.snapshotId}:${meta.patch}`;
+  if (!forceRefresh && loadedBoardSnapshots.has(key)) return;
+
+  const diskFile = path.join(CACHE_DIR, `augment-board-${meta.snapshotId}.json`);
+  if (!forceRefresh) {
+    const disk = readJsonSafe(diskFile);
+    if (Array.isArray(disk) && disk.length > 50) {
+      for (const e of disk) registerAugmentEntry(e);
+      loadedBoardSnapshots.add(key);
+      return;
+    }
+  }
+
+  const board = await fetchJson(`${BASE_URL}/snapshots/${meta.snapshotId}/${meta.patch}/augment-board.json`, 4000);
+  const slim = (Array.isArray(board?.entries) ? board.entries : []).map((e) => ({
+    id: String(e.id),
+    name: String(e.name || ''),
+    rarity: String(e.rarity || ''),
+    column: String(e.column || ''),
+    winRate: Number(e.winRate || 0),
+    games: Number(e.games || 0),
+  }));
+  if (slim.length > 50) {
+    for (const e of slim) registerAugmentEntry(e);
+    loadedBoardSnapshots.add(key);
+    writeJsonSafe(diskFile, slim);
+  }
+}
+
+export function resolveHeroAugmentCombo(rawText, { strict = true } = {}) {
+  let s = String(rawText || '').trim();
+  s = s.replace(/^[\s,，。!?！？:：~～、()（）\[\]【】]+|[\s,，。!?！？:：~～、()（）\[\]【】]+$/g, '');
+  if (!s) return null;
+
+  s = s
+    .replace(/^(?:帮忙?查一下|查一下|帮我?查|查下|看看|问下|推荐一下|推荐|求)\s*/i, '')
+    .replace(/\s*(?:怎么出装|怎么出|出什么装|出什么|出装|配什么|胜率|强不强|好不好|怎么样|咋样|行不行|能拿吗)$/i, '')
+    .trim();
+  if (!s) return null;
+
+  const tryPair = (left, right) => {
+    const a = String(left || '').trim();
+    const b = String(right || '').trim();
+    if (!a || !b) return null;
+
+    const augSecond = resolveAugment(b, { strict });
+    if (augSecond) {
+      const heroFirst = resolveChampion(a, { strict }) || resolveChampionUniqueInCombo(a);
+      if (heroFirst) return { hero: heroFirst, augment: augSecond };
+    }
+
+    const augFirst = resolveAugment(a, { strict });
+    if (augFirst) {
+      const heroSecond = resolveChampion(b, { strict }) || resolveChampionUniqueInCombo(b);
+      if (heroSecond) return { hero: heroSecond, augment: augFirst };
+    }
+    return null;
+  };
+
+  // 1. 优先尝试显式分隔符（+ / × / 配 / 带 / 搭配）
+  for (const sepRe of [/\s*[+×＋]\s*/, /\s*(?:搭配|配|带)\s*/]) {
+    const idx = s.search(sepRe);
+    if (idx > 0) {
+      const m = s.match(sepRe);
+      if (m) {
+        const left = s.slice(0, idx);
+        const right = s.slice(idx + m[0].length);
+        const hit = tryPair(left, right);
+        if (hit) return hit;
+      }
+    }
+  }
+
+  // 2. 枚举空白位置切分（兼容“鼓声暴起 低音轰鸣”等含空格的海克斯名）
+  const spaceMatches = [...s.matchAll(/\s+/g)];
+  for (const m of spaceMatches) {
+    const left = s.slice(0, m.index);
+    const right = s.slice(m.index + m[0].length);
+    const hit = tryPair(left, right);
+    if (hit) return hit;
+  }
+
+  return null;
+}
+
+function splitMultiTokens(rawText) {
+  let s = String(rawText || '').trim();
+  s = s.replace(/^[\s,，。!?！？:：~～、()（）\[\]【】]+|[\s,，。!?！？:：~～、()（）\[\]【】]+$/g, '');
+  if (!s) return [];
+  s = s
+    .replace(/^(?:帮忙?查一下|查一下|帮我?查|查下|看看|问下|对比一下|对比|比较|推荐|求)\s*/i, '')
+    .replace(/\s*(?:哪个好|选哪个|选谁|胜率|对比|排名|推荐|怎么样|咋样)$/i, '')
+    .trim();
+  if (!s) return [];
+  return s.split(/(?:\s*[,，、/|｜+＋×]\s*|\s+(?:和|与|跟)\s+|\s+)/).map((x) => x.trim()).filter(Boolean);
+}
+
+/**
+ * 解析多个英雄列表（2~6个），要求所有词元均严格命中英雄，避免普通聊天误触发。
+ */
+export function resolveChampionList(rawText, { strict = true } = {}) {
+  const tokens = splitMultiTokens(rawText);
+  if (tokens.length < 2 || tokens.length > 6) return null;
+  const result = [];
+  const seen = new Set();
+  for (const tok of tokens) {
+    const h = resolveChampion(tok, { strict });
+    if (!h) return null;
+    if (!seen.has(h.id)) {
+      seen.add(h.id);
+      result.push(h);
+    }
+  }
+  return result.length >= 2 ? result : null;
+}
+
+/**
+ * 解析多个海克斯列表（2~8个），要求所有词元均严格命中海克斯，避免普通聊天误触发。
+ */
+export function resolveAugmentList(rawText, { strict = true } = {}) {
+  const tokens = splitMultiTokens(rawText);
+  if (tokens.length < 2 || tokens.length > 8) return null;
+  const result = [];
+  const seen = new Set();
+  for (const tok of tokens) {
+    const a = resolveAugment(tok, { strict });
+    if (!a) return null;
+    if (!seen.has(a.id)) {
+      seen.add(a.id);
+      result.push(a);
+    }
+  }
+  return result.length >= 2 ? result : null;
+}
+
+async function fetchJson(url, timeoutMs = SINGLE_FETCH_TIMEOUT_MS) {
+  const resp = await fetch(url, {
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: { Accept: 'application/json' },
+  });
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status} for ${url}`);
+  }
+  return resp.json();
+}
+
+export async function getSnapshotMeta({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && memorySnapshot && (now - memorySnapshot.fetchedAt) < SNAPSHOT_TTL_MS) {
+    return memorySnapshot;
+  }
+  const diskFile = path.join(CACHE_DIR, 'snapshot-current.json');
+  if (!forceRefresh) {
+    const disk = readJsonSafe(diskFile);
+    if (disk && disk.patch && disk.snapshotId && (now - Number(disk.fetchedAt || 0)) < SNAPSHOT_TTL_MS) {
+      memorySnapshot = disk;
+      return disk;
+    }
+  }
+
+  const cur = await fetchJson(`${BASE_URL}/snapshots/current.json?schema=2`);
+  const patch = String(cur.defaultPatch || '').trim();
+  const patchObj = (cur.patches || []).find((p) => p.patch === patch) || {};
+  const snapshotId = String(patchObj.generation || cur.generation || '').trim();
+  const derivedObj = cur.derived?.[patch] || {};
+  const derivedId = String(derivedObj.id || '').trim();
+  const derivedGen = String(derivedObj.generation || snapshotId).trim();
+  const top20Gen = String(derivedObj.samples?.top20 || snapshotId).trim();
+
+  if (!patch || !snapshotId) {
+    throw new Error('海斗榜快照元数据缺少 patch 或 snapshotId');
+  }
+
+  const meta = {
+    fetchedAt: now,
+    patch,
+    snapshotId,
+    derivedId,
+    derivedGen,
+    top20Gen,
+  };
+  memorySnapshot = meta;
+  writeJsonSafe(diskFile, meta);
+  return meta;
+}
+
+async function getDdragonItemMap(patch) {
+  if (memoryItemsByPatch.has(patch)) return memoryItemsByPatch.get(patch);
+  const diskFile = path.join(CACHE_DIR, `dd-items-${patch}.json`);
+  const disk = readJsonSafe(diskFile);
+  if (disk && typeof disk === 'object' && Object.keys(disk).length > 100) {
+    memoryItemsByPatch.set(patch, disk);
+    return disk;
+  }
+
+  let ddVer = `${patch}.1`;
+  let itemJson = null;
+  try {
+    itemJson = await fetchJson(`https://ddragon.leagueoflegends.com/cdn/${ddVer}/data/zh_CN/item.json`, 4500);
+  } catch {
+    try {
+      const recent = await fetchJson(`${BASE_URL}/champion-patches/recent.json`, 3500);
+      if (recent?.ddragon && recent.ddragon !== ddVer) {
+        ddVer = String(recent.ddragon);
+        itemJson = await fetchJson(`https://ddragon.leagueoflegends.com/cdn/${ddVer}/data/zh_CN/item.json`, 4500);
+      }
+    } catch {}
+  }
+
+  const map = {};
+  if (itemJson?.data && typeof itemJson.data === 'object') {
+    for (const [id, info] of Object.entries(itemJson.data)) {
+      if (info?.name) map[String(id)] = String(info.name);
+    }
+    if (Object.keys(map).length > 100) {
+      memoryItemsByPatch.set(patch, map);
+      writeJsonSafe(diskFile, map);
+    }
+  }
+  return map;
+}
+
+function buildItemNameResolver(heroAll, ddMap) {
+  const names = { ...FALLBACK_ITEM_NAMES, ...(ddMap || {}) };
+  for (const item of heroAll?.detail?.groups?.items || []) {
+    if (item?.id != null && item?.name) names[String(item.id)] = String(item.name);
+  }
+  for (const boot of heroAll?.detail?.groups?.boots || []) {
+    if (boot?.id != null && boot?.name) names[String(boot.id)] = String(boot.name);
+  }
+  return (id) => names[String(id)] || null;
+}
+
+function pickTopAugments(list, limit = 3) {
+  const arr = Array.isArray(list) ? list : [];
+  const valid = arr.filter((x) => !x?.lowSample && Number.isFinite(x?.winRate));
+  const rest = arr.filter((x) => x?.lowSample && Number.isFinite(x?.winRate));
+  const sortFn = (a, b) => (b.winRate - a.winRate) || ((b.games || 0) - (a.games || 0));
+  valid.sort(sortFn);
+  rest.sort(sortFn);
+  return [...valid, ...rest].slice(0, limit).map((x) => ({
+    id: String(x.id),
+    name: String(x.name || ''),
+    winRate: Number(x.winRate),
+    games: Number(x.games || 0),
+  }));
+}
+
+function pickTopPairs(entries, limit = 2) {
+  const arr = Array.isArray(entries) ? entries : [];
+  const valid = arr.filter((x) => !x?.lowSample && Number.isFinite(x?.winRate) && Array.isArray(x?.runes) && x.runes.length >= 2);
+  const rest = arr.filter((x) => x?.lowSample && Number.isFinite(x?.winRate) && Array.isArray(x?.runes) && x.runes.length >= 2);
+  const sortFn = (a, b) => (b.winRate - a.winRate) || ((b.games || 0) - (a.games || 0));
+  valid.sort(sortFn);
+  rest.sort(sortFn);
+  return [...valid, ...rest].slice(0, limit).map((x) => ({
+    id: String(x.id),
+    name: String(x.name || x.runes.map((r) => r.name).join(' + ')),
+    runeIds: x.runes.map((r) => String(r.id)),
+    winRate: Number(x.winRate),
+    games: Number(x.games || 0),
+  }));
+}
+
+function pickBestBoots(bootsList) {
+  const arr = Array.isArray(bootsList) ? bootsList : [];
+  const sortFn = (a, b) => (b.winRate - a.winRate) || ((b.games || 0) - (a.games || 0));
+  // 排除 -1 (无鞋) 与 1001 (草鞋)，优先推荐正式成品鞋
+  const fullBoots = arr.filter(
+    (b) => !b?.lowSample && String(b?.id) !== '-1' && String(b?.id) !== '1001' && Number(b?.pickRate || 0) >= 0.02 && Number.isFinite(b?.winRate),
+  );
+  if (fullBoots.length > 0) {
+    fullBoots.sort(sortFn);
+    return { id: String(fullBoots[0].id), name: String(fullBoots[0].name || '') };
+  }
+  const fallback = arr.filter((b) => !b?.lowSample && String(b?.id) !== '1001' && Number.isFinite(b?.winRate));
+  fallback.sort(sortFn);
+  if (fallback.length > 0) return { id: String(fallback[0].id), name: String(fallback[0].name || '') };
+  return null;
+}
+
+function pickBestChildItem(children, minShare = 0.05) {
+  if (!Array.isArray(children) || children.length === 0) return null;
+  const sortFn = (a, b) => (b.winRate - a.winRate) || ((b.share || 0) - (a.share || 0));
+  const qualified = children.filter((c) => !c?.lowSample && Number(c?.share || 0) >= minShare && Number.isFinite(c?.winRate));
+  if (qualified.length > 0) {
+    qualified.sort(sortFn);
+    return qualified[0];
+  }
+  const nonLow = children.filter((c) => !c?.lowSample && Number.isFinite(c?.winRate));
+  if (nonLow.length > 0) {
+    nonLow.sort(sortFn);
+    return nonLow[0];
+  }
+  const valid = children.filter((c) => Number.isFinite(c?.winRate));
+  valid.sort(sortFn);
+  return valid[0] || null;
+}
+
+function pickTopCoreBuild(buildOrders, resolveItemName) {
+  const routes = Array.isArray(buildOrders?.hero?.routes) ? buildOrders.hero.routes : [];
+  if (routes.length === 0) return { itemIds: [], itemNames: [] };
+
+  const sortFn = (a, b) => (b.winRate - a.winRate) || ((b.games || 0) - (a.games || 0));
+  let pool = routes.filter((r) => !r?.lowSample && (Number(r?.share || 0) >= 0.02 || Number(r?.games || 0) >= 300) && Number.isFinite(r?.winRate));
+  if (pool.length === 0) pool = routes.filter((r) => !r?.lowSample && Number.isFinite(r?.winRate));
+  if (pool.length === 0) pool = routes.filter((r) => Number.isFinite(r?.winRate));
+  pool.sort(sortFn);
+
+  const best = pool[0];
+  if (!best || !Array.isArray(best.items)) return { itemIds: [], itemNames: [] };
+
+  const seq = best.items.map((id) => String(id));
+  const third = pickBestChildItem(best.thirds, 0.05);
+  if (third?.item != null && !seq.includes(String(third.item))) {
+    seq.push(String(third.item));
+    const fourth = pickBestChildItem(third.fourths, 0.05);
+    if (fourth?.item != null && !seq.includes(String(fourth.item))) {
+      seq.push(String(fourth.item));
+    }
+  }
+
+  const resolvedIds = [];
+  const resolvedNames = [];
+  for (const id of seq) {
+    const nm = resolveItemName(id);
+    if (nm) {
+      resolvedIds.push(id);
+      resolvedNames.push(nm);
+    }
+  }
+  return { itemIds: resolvedIds, itemNames: resolvedNames };
+}
+
+function safeLogit(p) {
+  const clamped = Math.min(1 - 1e-6, Math.max(1e-6, Number(p) || 0.5));
+  return Math.log(clamped / (1 - clamped));
+}
+
+function getAugEffect(augData, stageKey, gammaKey, itemId) {
+  if (!augData) return { beta: 0, gamma: 0 };
+  const beta = Number(augData.beta?.[stageKey]?.[itemId] || 0);
+  const gamma = Number(augData.gamma?.[gammaKey]?.[itemId] || 0);
+  return { beta, gamma };
+}
+
+function computeAugmentsBiasBuild({ augIds, buildOrders, lockBuilds, baselineWinRate, defaultCoreIds, resolveItemName }) {
+  const ids = (Array.isArray(augIds) ? augIds : []).map((x) => String(x || '')).filter(Boolean);
+  if (ids.length === 0) return null;
+
+  const lbList = ids.map((aid) => lockBuilds?.augments?.[aid] || null);
+  const targets = buildOrders?.meta?.augmentTargets || {};
+
+  const targetItemIds = new Set();
+  for (const aid of ids) {
+    const t = targets[aid] || null;
+    if (!t) continue;
+    for (const id of (t.items || [])) targetItemIds.add(String(id));
+    if (t.reward != null) targetItemIds.add(String(t.reward));
+  }
+
+  const routes = Array.isArray(buildOrders?.hero?.routes) ? buildOrders.hero.routes : [];
+  const candidateMap = new Map();
+
+  const addCandidate = (items, baseWr, share, directPathLift = 0) => {
+    const clean = [];
+    for (const rawId of items) {
+      const id = String(rawId);
+      if (!id || clean.includes(id) || !resolveItemName(id)) continue;
+      clean.push(id);
+    }
+    if (clean.length < 2) return;
+    const key = clean.slice(0, 3).join(',');
+    const prev = candidateMap.get(key);
+    const entry = {
+      items: clean.slice(0, 3),
+      baseWr: Number.isFinite(baseWr) ? baseWr : baselineWinRate,
+      share: Number(share || 0),
+      directPathLift,
+    };
+    if (!prev || entry.directPathLift > prev.directPathLift || (entry.directPathLift === prev.directPathLift && entry.share > prev.share)) {
+      candidateMap.set(key, entry);
+    }
+  };
+
+  for (const r of routes) {
+    if (!Array.isArray(r?.items) || r.items.length < 2) continue;
+    if (r.lowSample && Number(r.games || 0) < 50) continue;
+    const i1 = String(r.items[0]);
+    const i2 = String(r.items[1]);
+    const thirds = Array.isArray(r.thirds) ? r.thirds : [];
+    if (thirds.length === 0) {
+      addCandidate([i1, i2], r.winRate, r.share || 0.01);
+      continue;
+    }
+    for (const t of thirds) {
+      if (!t?.item) continue;
+      const tShare = (Number(r.share || 0.01)) * (Number(t.share || 0.1));
+      addCandidate([i1, i2, String(t.item)], t.winRate ?? r.winRate, tShare);
+    }
+  }
+
+  // 从 lock-builds 真实观测路径补充黑科技/海克斯专属强路线
+  for (const lb of lbList) {
+    if (!lb?.paths) continue;
+    for (const [prefix, rows] of Object.entries(lb.paths)) {
+      if (prefix.includes(',') || !Array.isArray(rows)) continue;
+      const firstId = String(prefix);
+      for (const row of rows.slice(0, 5)) {
+        if (!Array.isArray(row) || row.length < 5) continue;
+        const secondId = String(row[0]);
+        const pShare = Number(row[1] || 0);
+        const pGames = Number(row[2] || 0);
+        const pWr = Number(row[4] || 0);
+        if (pGames < 40 || pShare < 0.03) continue;
+        const thirdRows = lb.paths[`${firstId},${secondId}`];
+        let thirdId = null;
+        if (Array.isArray(thirdRows) && thirdRows.length > 0) {
+          const bestThird = [...thirdRows]
+            .filter((tr) => Array.isArray(tr) && Number(tr[2] || 0) >= 15)
+            .sort((a, b) => Number(b[4] || 0) - Number(a[4] || 0))[0];
+          if (bestThird) thirdId = String(bestThird[0]);
+        }
+        const seq = thirdId ? [firstId, secondId, thirdId] : [firstId, secondId];
+        const lift = (pWr - baselineWinRate) * Math.min(1, pGames / 250);
+        addCandidate(seq, pWr, Math.max(0.01, pShare * 0.2), lift);
+      }
+    }
+  }
+
+  if (candidateMap.size === 0) return null;
+
+  let bestCand = null;
+  let bestScore = -Infinity;
+
+  for (const cand of candidateMap.values()) {
+    let score = safeLogit(cand.baseWr) + cand.directPathLift * 2.2;
+    if (cand.share < 0.005) score -= 0.08;
+
+    cand.items.forEach((itemId, idx) => {
+      const stage = idx === 0 ? '1' : (idx === 1 ? '2' : '3');
+      for (const lb of lbList) {
+        const eff = getAugEffect(lb, stage, stage, itemId);
+        score += eff.gamma * 4.0 + eff.beta * 0.35;
+      }
+      if (targetItemIds.has(itemId)) score += 0.9;
+    });
+
+    // 若路径直接观测到前两件且场次充足，给予真实共现置信激励
+    const [i1, i2] = cand.items;
+    for (const lb of lbList) {
+      const row = lb?.paths?.[i1]?.find((r) => String(r[0]) === i2);
+      if (row && Number(row[2] || 0) >= 35) {
+        score += (Number(row[4] || baselineWinRate) - baselineWinRate) * 1.8;
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestCand = cand;
+    }
+  }
+
+  if (!bestCand) return null;
+  const defaultTop3 = (defaultCoreIds || []).slice(0, 3);
+  const sameAsDefault = bestCand.items.length === defaultTop3.length
+    && bestCand.items.every((id, idx) => id === defaultTop3[idx]);
+
+  return {
+    isSameAsDefault: sameAsDefault,
+    names: bestCand.items.map((id) => resolveItemName(id)).filter(Boolean),
+  };
+}
+
+export async function fetchHeroRecommendData(heroInput, { forceRefresh = false } = {}) {
+  const hero = typeof heroInput === 'object' ? heroInput : resolveChampion(heroInput, { strict: false });
+  if (!hero) throw new Error('未识别的英雄名称');
+
+  const meta = await getSnapshotMeta({ forceRefresh });
+  const memKey = `${meta.snapshotId}:${hero.id}`;
+  if (!forceRefresh && memoryHeroCache.has(memKey)) {
+    return { data: memoryHeroCache.get(memKey), cached: true };
+  }
+
+  const heroCacheFile = path.join(CACHE_DIR, `hero-${meta.snapshotId}-${hero.id}.json`);
+  if (!forceRefresh) {
+    const disk = readJsonSafe(heroCacheFile);
+    if (disk && disk.heroId === hero.id && disk.snapshotId === meta.snapshotId) {
+      memoryHeroCache.set(memKey, disk);
+      return { data: disk, cached: true };
+    }
+  }
+
+  if (!forceRefresh && inFlightHeroJobs.has(memKey)) {
+    const data = await inFlightHeroJobs.get(memKey);
+    return { data, cached: false };
+  }
+
+  const job = (async () => {
+    const { patch, snapshotId, derivedId, derivedGen, top20Gen } = meta;
+    const allUrl = `${BASE_URL}/snapshots/${snapshotId}/${patch}/hero-cohorts/${hero.id}/all.json`;
+    const pairsUrl = `${BASE_URL}/snapshots/${snapshotId}/${patch}/hero-rune-pairs/${hero.id}.json`;
+    const boUrlTop20 = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/build-orders/${top20Gen}/${hero.id}.json`;
+    const boUrlAll = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/build-orders/${snapshotId}/${hero.id}.json`;
+    const lbUrl = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/lock-builds/${hero.id}.json`;
+
+    const [heroAll, heroPairs, buildOrders, lockBuilds, ddMap] = await Promise.all([
+      fetchJson(allUrl),
+      fetchJson(pairsUrl).catch(() => null),
+      fetchJson(boUrlTop20).catch(() => fetchJson(boUrlAll).catch(() => null)),
+      fetchJson(lbUrl).catch(() => null),
+      getDdragonItemMap(patch).catch(() => ({})),
+    ]);
+
+    const resolveItemName = buildItemNameResolver(heroAll, ddMap);
+    const groups = heroAll?.detail?.groups || {};
+    const baselineWinRate = Number(heroAll?.summary?.winRate || 0.5);
+
+    const prismatic = pickTopAugments(groups.kPrismatic, 3);
+    const gold = pickTopAugments(groups.kGold, 3);
+    const silver = pickTopAugments(groups.kSilver, 3);
+
+    const coreBuild = pickTopCoreBuild(buildOrders, resolveItemName);
+    const boots = pickBestBoots(groups.boots);
+
+    const topPairsRaw = pickTopPairs(heroPairs?.entries, 2);
+    const topPairs = topPairsRaw.map((p) => {
+      const bias = computeAugmentsBiasBuild({
+        augIds: p.runeIds,
+        buildOrders,
+        lockBuilds,
+        baselineWinRate,
+        defaultCoreIds: coreBuild.itemIds,
+        resolveItemName,
+      });
+      return {
+        name: p.name,
+        winRate: p.winRate,
+        games: p.games,
+        biasBuild: bias,
+      };
+    });
+
+    const result = {
+      heroId: hero.id,
+      heroName: hero.name,
+      heroTitle: hero.title,
+      patch,
+      snapshotId,
+      baselineWinRate,
+      prismatic,
+      gold,
+      silver,
+      topPairs,
+      coreBuildNames: coreBuild.itemNames,
+      bootsName: boots?.name || '',
+    };
+
+    memoryHeroCache.set(memKey, result);
+    writeJsonSafe(heroCacheFile, result);
+    return result;
+  })();
+
+  inFlightHeroJobs.set(memKey, job);
+  try {
+    const data = await job;
+    return { data, cached: false };
+  } finally {
+    inFlightHeroJobs.delete(memKey);
+  }
+}
+
+function fmtPct(v) {
+  return `${(Number(v || 0) * 100).toFixed(1)}%`;
+}
+
+function fmtAugList(list) {
+  if (!Array.isArray(list) || list.length === 0) return '暂无足够样本';
+  return list.map((x) => `${x.name} (${fmtPct(x.winRate)})`).join(' ｜ ');
+}
+
+export function formatHeroRecommendation(data) {
+  const lines = [
+    `📊 ${data.heroName} · 海克斯大乱斗 (${data.patch})`,
+    '',
+    `🌈 棱彩：${fmtAugList(data.prismatic)}`,
+    `🥇 黄金：${fmtAugList(data.gold)}`,
+    `🥈 白银：${fmtAugList(data.silver)}`,
+    '',
+    '🔥 双海克斯 Top2',
+  ];
+
+  if (!Array.isArray(data.topPairs) || data.topPairs.length === 0) {
+    lines.push('暂无足够双海克斯样本');
+  } else {
+    data.topPairs.forEach((p, idx) => {
+      let biasNote = '';
+      if (p.biasBuild?.isSameAsDefault) {
+        biasNote = ' ｜ 偏向：同常规核心';
+      } else if (Array.isArray(p.biasBuild?.names) && p.biasBuild.names.length > 0) {
+        biasNote = ` ｜ 偏向：${p.biasBuild.names.join(' → ')}`;
+      }
+      lines.push(`${idx + 1}. ${p.name}（${fmtPct(p.winRate)}${biasNote}）`);
+    });
+  }
+
+  const buildStr = Array.isArray(data.coreBuildNames) && data.coreBuildNames.length > 0
+    ? data.coreBuildNames.join(' → ')
+    : '暂无足够出装样本';
+  const bootStr = data.bootsName ? `（鞋：${data.bootsName}）` : '';
+  lines.push('', '🛡️ 胜率最高核心出装', `${buildStr}${bootStr}`);
+
+  return lines.join('\n');
+}
+
+async function runWithBudget(jobPromise, pendingReply, budgetMs = 2500) {
+  const startedAt = Date.now();
+  // 防止后台超时继续运行导致 unhandledRejection
+  jobPromise.catch(() => {});
+
+  const timeoutPromise = new Promise((resolve) => {
+    setTimeout(() => resolve({ timedOut: true }), budgetMs);
+  });
+
+  const race = await Promise.race([
+    jobPromise.then((res) => ({ timedOut: false, ...res })),
+    timeoutPromise,
+  ]);
+
+  if (race.timedOut) {
+    return {
+      ok: true,
+      pending: true,
+      elapsedMs: Date.now() - startedAt,
+      reply: pendingReply,
+    };
+  }
+
+  return {
+    ok: true,
+    pending: false,
+    cached: race.cached,
+    elapsedMs: Date.now() - startedAt,
+    data: race.data,
+    reply: race.formattedReply,
+  };
+}
+
+export async function fetchAugmentTopHeroesData(augInput, { forceRefresh = false } = {}) {
+  const aug = typeof augInput === 'object' ? augInput : resolveAugment(augInput, { strict: false });
+  if (!aug) throw new Error('未识别的海克斯名称');
+
+  const meta = await getSnapshotMeta({ forceRefresh });
+  const memKey = `${meta.snapshotId}:${aug.id}`;
+  if (!forceRefresh && memoryAugCache.has(memKey)) {
+    return { data: memoryAugCache.get(memKey), cached: true };
+  }
+
+  const diskFile = path.join(CACHE_DIR, `augment-${meta.snapshotId}-${aug.id}.json`);
+  if (!forceRefresh) {
+    const disk = readJsonSafe(diskFile);
+    if (disk && disk.augId === aug.id && disk.snapshotId === meta.snapshotId) {
+      memoryAugCache.set(memKey, disk);
+      return { data: disk, cached: true };
+    }
+  }
+
+  if (!forceRefresh && inFlightAugJobs.has(memKey)) {
+    const data = await inFlightAugJobs.get(memKey);
+    return { data, cached: false };
+  }
+
+  const job = (async () => {
+    const url = `${BASE_URL}/snapshots/${meta.snapshotId}/${meta.patch}/rune-heroes/${aug.id}.json`;
+    const [runeHeroes] = await Promise.all([
+      fetchJson(url),
+      ensureAugmentBoardForSnapshot(meta, { forceRefresh }).catch(() => {}),
+    ]);
+
+    const latestAug = AUG_BY_ID.get(String(aug.id)) || aug;
+    const entries = Array.isArray(runeHeroes?.entries) ? runeHeroes.entries : [];
+    const sortFn = (a, b) => (b.winRate - a.winRate) || ((b.games || 0) - (a.games || 0));
+    const valid = entries.filter((x) => !x?.lowSample && Number.isFinite(x?.winRate)).sort(sortFn);
+    const rest = entries.filter((x) => x?.lowSample && Number.isFinite(x?.winRate)).sort(sortFn);
+    const topHeroes = [...valid, ...rest].slice(0, 10).map((x) => ({
+      id: String(x.id),
+      name: String(x.name || HERO_BY_ID.get(String(x.id))?.name || ''),
+      winRate: Number(x.winRate),
+      delta: Number(x.delta || 0),
+      games: Number(x.games || 0),
+    }));
+
+    const result = {
+      augId: latestAug.id,
+      augName: latestAug.name,
+      column: latestAug.column || '',
+      rarity: latestAug.rarity || '',
+      overallWinRate: Number(latestAug.winRate || 0),
+      patch: meta.patch,
+      snapshotId: meta.snapshotId,
+      topHeroes,
+    };
+
+    memoryAugCache.set(memKey, result);
+    writeJsonSafe(diskFile, result);
+    return result;
+  })();
+
+  inFlightAugJobs.set(memKey, job);
+  try {
+    const data = await job;
+    return { data, cached: false };
+  } finally {
+    inFlightAugJobs.delete(memKey);
+  }
+}
+
+export function formatAugmentTopHeroes(data) {
+  const iconMap = {
+    kPrismatic: '🌈',
+    棱彩: '🌈',
+    kGold: '🥇',
+    黄金: '🥇',
+    kSilver: '🥈',
+    白银: '🥈',
+  };
+  const ico = iconMap[data.rarity] || iconMap[data.column] || '✨';
+  const tierLabel = data.column ? `${data.column}海克斯` : '海克斯';
+  const lines = [`${ico} ${data.augName} · ${tierLabel} (${data.patch})`];
+  if (Number.isFinite(data.overallWinRate) && data.overallWinRate > 0) {
+    lines.push(`整体胜率：${fmtPct(data.overallWinRate)}`);
+  }
+  lines.push('', '🏆 胜率 Top10 英雄');
+
+  if (!Array.isArray(data.topHeroes) || data.topHeroes.length === 0) {
+    lines.push('暂无足够样本');
+  } else {
+    data.topHeroes.forEach((h, idx) => {
+      lines.push(`${idx + 1}. ${h.name} — ${fmtPct(h.winRate)}`);
+    });
+  }
+  return lines.join('\n');
+}
+
+export async function fetchHeroAugmentData(heroInput, augInput, { forceRefresh = false } = {}) {
+  const hero = typeof heroInput === 'object' ? heroInput : resolveChampion(heroInput, { strict: false });
+  if (!hero) throw new Error('未识别的英雄名称');
+  const aug = typeof augInput === 'object' ? augInput : resolveAugment(augInput, { strict: false });
+  if (!aug) throw new Error('未识别的海克斯名称');
+
+  const meta = await getSnapshotMeta({ forceRefresh });
+  const memKey = `${meta.snapshotId}:${hero.id}:${aug.id}`;
+  if (!forceRefresh && memoryHeroAugCache.has(memKey)) {
+    return { data: memoryHeroAugCache.get(memKey), cached: true };
+  }
+
+  const diskFile = path.join(CACHE_DIR, `hero-aug-${meta.snapshotId}-${hero.id}-${aug.id}.json`);
+  if (!forceRefresh) {
+    const disk = readJsonSafe(diskFile);
+    if (disk && disk.heroId === hero.id && disk.augId === aug.id && disk.snapshotId === meta.snapshotId) {
+      memoryHeroAugCache.set(memKey, disk);
+      return { data: disk, cached: true };
+    }
+  }
+
+  if (!forceRefresh && inFlightHeroAugJobs.has(memKey)) {
+    const data = await inFlightHeroAugJobs.get(memKey);
+    return { data, cached: false };
+  }
+
+  const job = (async () => {
+    const { patch, snapshotId, derivedId, derivedGen, top20Gen } = meta;
+    const allUrl = `${BASE_URL}/snapshots/${snapshotId}/${patch}/hero-cohorts/${hero.id}/all.json`;
+    const boUrlTop20 = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/build-orders/${top20Gen}/${hero.id}.json`;
+    const boUrlAll = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/build-orders/${snapshotId}/${hero.id}.json`;
+    const lbUrl = `${BASE_URL}/snapshots/${derivedGen}/derived/${derivedId}/lock-builds/${hero.id}.json`;
+
+    const [heroAll, buildOrders, lockBuilds, ddMap] = await Promise.all([
+      fetchJson(allUrl),
+      fetchJson(boUrlTop20).catch(() => fetchJson(boUrlAll).catch(() => null)),
+      fetchJson(lbUrl).catch(() => null),
+      getDdragonItemMap(patch).catch(() => ({})),
+    ]);
+
+    const groups = heroAll?.detail?.groups || {};
+    const baselineWinRate = Number(heroAll?.summary?.winRate || 0.5);
+
+    const tierConfigs = [
+      { key: 'kPrismatic', column: '棱彩' },
+      { key: 'kGold', column: '黄金' },
+      { key: 'kSilver', column: '白银' },
+    ];
+    let matchedAug = null;
+    let matchedTier = null;
+    for (const tc of tierConfigs) {
+      const hit = (Array.isArray(groups[tc.key]) ? groups[tc.key] : []).find((x) => String(x?.id) === String(aug.id));
+      if (hit) {
+        matchedAug = hit;
+        matchedTier = tc;
+        break;
+      }
+    }
+
+    if (!matchedAug || !Number.isFinite(matchedAug.winRate)) {
+      const notFoundRes = {
+        found: false,
+        heroId: hero.id,
+        heroName: hero.name,
+        augId: aug.id,
+        augName: aug.name,
+        column: aug.column || '',
+        rarity: aug.rarity || '',
+        patch,
+        snapshotId,
+      };
+      memoryHeroAugCache.set(memKey, notFoundRes);
+      writeJsonSafe(diskFile, notFoundRes);
+      return notFoundRes;
+    }
+
+    const resolveItemName = buildItemNameResolver(heroAll, ddMap);
+    const coreBuild = pickTopCoreBuild(buildOrders, resolveItemName);
+    const boots = pickBestBoots(groups.boots);
+    const bias = computeAugmentsBiasBuild({
+      augIds: [aug.id],
+      buildOrders,
+      lockBuilds,
+      baselineWinRate,
+      defaultCoreIds: coreBuild.itemIds,
+      resolveItemName,
+    });
+
+    const winRate = Number(matchedAug.winRate);
+    const result = {
+      found: true,
+      heroId: hero.id,
+      heroName: hero.name,
+      augId: String(matchedAug.id),
+      augName: String(matchedAug.name || aug.name),
+      column: matchedTier.column || aug.column || '',
+      rarity: matchedTier.key || aug.rarity || '',
+      patch,
+      snapshotId,
+      baselineWinRate,
+      winRate,
+      delta: winRate - baselineWinRate,
+      games: Number(matchedAug.games || 0),
+      pickRate: Number(matchedAug.pickRate || 0),
+      lowSample: Boolean(matchedAug.lowSample),
+      biasBuild: bias,
+      defaultBuildNames: coreBuild.itemNames,
+      bootsName: boots?.name || '',
+    };
+
+    memoryHeroAugCache.set(memKey, result);
+    writeJsonSafe(diskFile, result);
+    return result;
+  })();
+
+  inFlightHeroAugJobs.set(memKey, job);
+  try {
+    const data = await job;
+    return { data, cached: false };
+  } finally {
+    inFlightHeroAugJobs.delete(memKey);
+  }
+}
+
+export function formatHeroAugmentDetail(data) {
+  const iconMap = {
+    kPrismatic: '🌈',
+    棱彩: '🌈',
+    kGold: '🥇',
+    黄金: '🥇',
+    kSilver: '🥈',
+    白银: '🥈',
+  };
+  const ico = iconMap[data.rarity] || iconMap[data.column] || '✨';
+  const tierLabel = data.column ? `${data.column}海克斯` : '海克斯';
+
+  if (!data.found) {
+    return [
+      `🎯 ${data.heroName} × ${data.augName} (${data.patch})`,
+      '',
+      '暂无该英雄携带此海克斯的有效统计数据（可能无法随机到或样本过少）。',
+    ].join('\n');
+  }
+
+  const deltaPct = Number(data.delta || 0) * 100;
+  const deltaSign = deltaPct >= 0 ? '+' : '';
+  const sampleNote = data.lowSample ? ' · 样本较少' : '';
+
+  const buildNames = (Array.isArray(data.biasBuild?.names) && data.biasBuild.names.length > 0)
+    ? data.biasBuild.names
+    : (Array.isArray(data.defaultBuildNames) ? data.defaultBuildNames.slice(0, 3) : []);
+  const buildStr = buildNames.length > 0 ? buildNames.join(' → ') : '暂无足够出装样本';
+
+  const tailNotes = [];
+  if (data.biasBuild?.isSameAsDefault) tailNotes.push('同常规核心');
+  if (data.bootsName) tailNotes.push(`鞋：${data.bootsName}`);
+  const tailStr = tailNotes.length > 0 ? `（${tailNotes.join(' ｜ ')}）` : '';
+
+  return [
+    `🎯 ${data.heroName} × ${data.augName} (${data.patch})`,
+    `${ico} ${tierLabel}`,
+    '',
+    '📈 该海克斯表现',
+    `胜率：${fmtPct(data.winRate)}（较英雄均值 ${deltaSign}${deltaPct.toFixed(1)}%${sampleNote}）`,
+    '',
+    '🛡️ 偏向出装',
+    `${buildStr}${tailStr}`,
+  ].join('\n');
+}
+
+export async function queryHeroWithBudget(hero, { budgetMs = 2500, forceRefresh = false } = {}) {
+  const jobPromise = fetchHeroRecommendData(hero, { forceRefresh })
+    .then((res) => ({ ...res, formattedReply: formatHeroRecommendation(res.data) }));
+  return runWithBudget(
+    jobPromise,
+    `⏳ 正在从海斗榜拉取【${hero.name}】最新数据，2 秒后再发一次就秒出啦～`,
+    budgetMs,
+  );
+}
+
+export async function queryAugmentWithBudget(aug, { budgetMs = 2500, forceRefresh = false } = {}) {
+  const jobPromise = fetchAugmentTopHeroesData(aug, { forceRefresh })
+    .then((res) => ({ ...res, formattedReply: formatAugmentTopHeroes(res.data) }));
+  return runWithBudget(
+    jobPromise,
+    `⏳ 正在从海斗榜拉取【${aug.name}】适配英雄排行，2 秒后再发一次就秒出啦～`,
+    budgetMs,
+  );
+}
+
+export async function queryHeroAugmentWithBudget(hero, aug, { budgetMs = 2500, forceRefresh = false } = {}) {
+  const jobPromise = fetchHeroAugmentData(hero, aug, { forceRefresh })
+    .then((res) => ({ ...res, formattedReply: formatHeroAugmentDetail(res.data) }));
+  return runWithBudget(
+    jobPromise,
+    `⏳ 正在从海斗榜拉取【${hero.name} × ${aug.name}】数据，2 秒后再发一次就秒出啦～`,
+    budgetMs,
+  );
+}
+
+/**
+ * 轻量获取单英雄整体胜率与各阶 Top1 海克斯（仅 1 个网络文件）。
+ */
+export async function fetchHeroOverviewOnly(heroInput, { forceRefresh = false } = {}) {
+  const hero = typeof heroInput === 'object' ? heroInput : resolveChampion(heroInput, { strict: false });
+  if (!hero) throw new Error('未识别的英雄名称');
+
+  const meta = await getSnapshotMeta({ forceRefresh });
+  const memKey = `${meta.snapshotId}:${hero.id}`;
+
+  // 优先复用完整英雄缓存
+  if (!forceRefresh && memoryHeroCache.has(memKey)) {
+    const full = memoryHeroCache.get(memKey);
+    return {
+      data: {
+        heroId: full.heroId,
+        heroName: full.heroName,
+        patch: full.patch,
+        snapshotId: full.snapshotId,
+        winRate: Number(full.baselineWinRate || 0),
+        topPrismatic: full.prismatic?.[0] || null,
+        topGold: full.gold?.[0] || null,
+        topSilver: full.silver?.[0] || null,
+      },
+      cached: true,
+    };
+  }
+
+  if (!forceRefresh && memoryHeroSummaryCache.has(memKey)) {
+    return { data: memoryHeroSummaryCache.get(memKey), cached: true };
+  }
+
+  const diskFile = path.join(CACHE_DIR, `hero-summary-${meta.snapshotId}-${hero.id}.json`);
+  if (!forceRefresh) {
+    const disk = readJsonSafe(diskFile);
+    if (disk && disk.heroId === hero.id && disk.snapshotId === meta.snapshotId) {
+      memoryHeroSummaryCache.set(memKey, disk);
+      return { data: disk, cached: true };
+    }
+  }
+
+  if (!forceRefresh && inFlightHeroSummaryJobs.has(memKey)) {
+    const data = await inFlightHeroSummaryJobs.get(memKey);
+    return { data, cached: false };
+  }
+
+  const job = (async () => {
+    const allUrl = `${BASE_URL}/snapshots/${meta.snapshotId}/${meta.patch}/hero-cohorts/${hero.id}/all.json`;
+    const heroAll = await fetchJson(allUrl);
+    const groups = heroAll?.detail?.groups || {};
+    const pick1 = (arr) => {
+      const list = Array.isArray(arr) ? arr.filter((x) => !x?.lowSample && Number.isFinite(x?.winRate)) : [];
+      list.sort((a, b) => b.winRate - a.winRate);
+      return list[0] ? { name: String(list[0].name || ''), winRate: Number(list[0].winRate) } : null;
+    };
+    const summary = {
+      heroId: hero.id,
+      heroName: hero.name,
+      patch: meta.patch,
+      snapshotId: meta.snapshotId,
+      winRate: Number(heroAll?.summary?.winRate || 0.5),
+      topPrismatic: pick1(groups.kPrismatic),
+      topGold: pick1(groups.kGold),
+      topSilver: pick1(groups.kSilver),
+    };
+    memoryHeroSummaryCache.set(memKey, summary);
+    writeJsonSafe(diskFile, summary);
+    return summary;
+  })();
+
+  inFlightHeroSummaryJobs.set(memKey, job);
+  try {
+    const data = await job;
+    return { data, cached: false };
+  } finally {
+    inFlightHeroSummaryJobs.delete(memKey);
+  }
+}
+
+export function formatMultiHeroes(data) {
+  const lines = [`📊 英雄胜率对比 (${data.patch})`, ''];
+  const sorted = [...data.items].sort((a, b) => b.winRate - a.winRate);
+  sorted.forEach((item, idx) => {
+    const topAugs = [
+      item.topPrismatic ? `🌈${item.topPrismatic.name}` : '',
+      item.topGold ? `🥇${item.topGold.name}` : '',
+    ].filter(Boolean);
+    const augHint = topAugs.length > 0 ? `   首选：${topAugs.join(' · ')}` : '';
+    lines.push(`${idx + 1}. ${item.heroName} — ${fmtPct(item.winRate)}`);
+    if (augHint) lines.push(augHint);
+  });
+  return lines.join('\n');
+}
+
+export async function queryMultiHeroesWithBudget(heroes, { budgetMs = 950, forceRefresh = false } = {}) {
+  const jobPromise = (async () => {
+    const results = await Promise.all(heroes.map((h) => fetchHeroOverviewOnly(h, { forceRefresh })));
+    const items = results.map((r) => r.data);
+    const patch = items[0]?.patch || '16.24';
+    return {
+      data: { patch, items },
+      cached: results.every((r) => r.cached),
+      formattedReply: formatMultiHeroes({ patch, items }),
+    };
+  })();
+  return runWithBudget(
+    jobPromise,
+    `⏳ 正在拉取 ${heroes.map((h) => h.name).join(' / ')} 的胜率数据，过 2 秒再发一次就秒出啦～`,
+    budgetMs,
+  );
+}
+
+export function formatMultiAugments(data) {
+  const iconMap = { kPrismatic: '🌈', 棱彩: '🌈', kGold: '🥇', 黄金: '🥇', kSilver: '🥈', 白银: '🥈' };
+  const lines = [`✨ 海克斯胜率对比 (${data.patch})`, ''];
+  const sorted = [...data.items].sort((a, b) => b.winRate - a.winRate);
+  sorted.forEach((item, idx) => {
+    const ico = iconMap[item.rarity] || iconMap[item.column] || '✨';
+    const tier = item.column ? `${item.column}` : '';
+    const wr = item.winRate > 0 ? fmtPct(item.winRate) : '暂无胜率';
+    lines.push(`${idx + 1}. ${ico} ${item.name}${tier ? `（${tier}）` : ''} — ${wr}`);
+  });
+  return lines.join('\n');
+}
+
+export async function queryMultiAugmentsWithBudget(augments, { budgetMs = 950, forceRefresh = false } = {}) {
+  const jobPromise = (async () => {
+    const meta = await getSnapshotMeta({ forceRefresh });
+    const alreadyLoaded = loadedBoardSnapshots.has(`${meta.snapshotId}:${meta.patch}`);
+    await ensureAugmentBoardForSnapshot(meta, { forceRefresh });
+    const items = augments.map((a) => {
+      const latest = AUG_BY_ID.get(String(a.id)) || a;
+      return {
+        id: latest.id,
+        name: latest.name,
+        column: latest.column || '',
+        rarity: latest.rarity || '',
+        winRate: Number(latest.winRate || 0),
+      };
+    });
+    return {
+      data: { patch: meta.patch, items },
+      cached: alreadyLoaded,
+      formattedReply: formatMultiAugments({ patch: meta.patch, items }),
+    };
+  })();
+  return runWithBudget(
+    jobPromise,
+    `⏳ 正在拉取海克斯胜率表，过 2 秒再发一次就秒出啦～`,
+    budgetMs,
+  );
+}
+
+/**
+ * 后台静默限速预热当前快照：先预热海克斯总表，再分批预热全部英雄胜率概览。
+ */
+export function scheduleBackgroundWarmup({ delayMs = 2500 } = {}) {
+  if (warmupStarted) return;
+  warmupStarted = true;
+  const timer = setTimeout(async () => {
+    try {
+      const meta = await getSnapshotMeta();
+      await ensureAugmentBoardForSnapshot(meta).catch(() => {});
+      await getDdragonItemMap(meta.patch).catch(() => {});
+      const doneMarker = path.join(CACHE_DIR, `warmup-${meta.snapshotId}.done`);
+      if (fs.existsSync(doneMarker)) return;
+
+      const batchSize = 4;
+      for (let i = 0; i < CHAMPIONS.length; i += batchSize) {
+        const batch = CHAMPIONS.slice(i, i + batchSize);
+        await Promise.all(batch.map((h) => fetchHeroOverviewOnly(h).catch(() => null)));
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      writeJsonSafe(doneMarker, { at: Date.now(), count: CHAMPIONS.length });
+    } catch {}
+  }, delayMs);
+  timer.unref?.();
+}
+
+export { ensureAugmentBoardForSnapshot };
