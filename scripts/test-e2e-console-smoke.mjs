@@ -152,3 +152,80 @@ test('#313 & runtimeMetrics: onBeforeWake propagates controlled pokeBack primiti
     cotShieldBlocks: 1,
   });
 });
+
+test('Cache-Control header hygiene: real console server serves immutable strong cache for versioned CSS/JS, ETag 304 for index, and keeps no-store for 404', async (t) => {
+  const os = await import('node:os');
+  const { startConsoleServerRuntime } = await import('../src/bridge/console-server-runtime.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-cache-hdr-'));
+  const consoleToken = ['tok', 'cache', 'test'].join('-');
+  const server = startConsoleServerRuntime({
+    PLUGIN_VERSION: '4.9.8-test',
+    ROOT: tmpDir,
+    CODE_ROOT: ROOT,
+    STATE_DIR: path.join(tmpDir, 'state'),
+    port: 0,
+    tokenEq: (a, b) => String(a) === String(b),
+    getConsoleToken: () => consoleToken,
+    getConsoleAssetVer: () => '4.9.8-test',
+    getCurrentMode: () => 'chat',
+    createBridgeRouter: () => async () => false,
+    setConsoleToken: () => {},
+    setConsoleServerRef: () => {},
+    getCfg: () => ({ onebot: { reversePath: '/onebot/v11/ws' } }),
+    getBot: () => ({ handleUpgrade: () => false }),
+    getWechatBot: () => null,
+    genericAdapter: { handleUpgrade: () => false, bots: { apply() {}, close() {} } },
+    platforms: [],
+    adminOnlyV2Paths: [],
+    tokenlessAgentAllowedPrefixes: [],
+    socialV2: { conversations: new Map() },
+    cfg: { onebot: { reversePath: '/onebot/v11/ws' } },
+    log: () => {},
+  });
+  await new Promise((resolve) => (server.listening ? resolve() : server.once('listening', resolve)));
+  t.after(async () => {
+    await new Promise((resolve) => {
+      server.closeAllConnections?.();
+      server.close(() => resolve());
+    });
+    delete globalThis.__qqCatCloseConsoleServers;
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  });
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  // 1) 带 ?v= 的 CSS 与 JS 必须只返回唯一的 1 年强缓存头，绝不含 no-store
+  for (const assetPath of ['/styles/base.css?v=4.9.8-test', '/views/core.js?v=4.9.8-test']) {
+    const resp = await fetch(`${baseUrl}${assetPath}`);
+    assert.equal(resp.status, 200, `${assetPath} 应返回 200`);
+    const rawCc = resp.headers.get('cache-control');
+    assert.equal(rawCc, 'public, max-age=31536000, immutable', `${assetPath} 不得混入 no-store，实际: ${rawCc}`);
+    assert.equal(resp.headers.get('x-content-type-options'), 'nosniff');
+    await resp.arrayBuffer();
+  }
+
+  // 2) 不带 ?v= 的静态资源返回 no-cache 且不含 no-store
+  const unversioned = await fetch(`${baseUrl}/styles/base.css`);
+  assert.equal(unversioned.status, 200);
+  assert.equal(unversioned.headers.get('cache-control'), 'no-cache');
+  await unversioned.arrayBuffer();
+
+  // 3) 控制台首页（无 Set-Cookie）返回 no-cache, must-revalidate 且携带 ETag，二次协商返回 304
+  const authHeader = { 'x-console-token': consoleToken };
+  const idx1 = await fetch(`${baseUrl}/`, { headers: authHeader });
+  assert.equal(idx1.status, 200);
+  const idxCc = idx1.headers.get('cache-control');
+  assert.equal(idxCc, 'no-cache, must-revalidate', `首页缓存头不得混入 no-store，实际: ${idxCc}`);
+  const etag = idx1.headers.get('etag');
+  assert.match(String(etag || ''), /^W\/"[0-9a-f]{16}"$/);
+  await idx1.text();
+
+  const idx2 = await fetch(`${baseUrl}/`, { headers: { ...authHeader, 'if-none-match': etag } });
+  assert.equal(idx2.status, 304, '携带匹配 ETag 必须返回 304');
+  assert.equal(idx2.headers.get('cache-control'), 'no-cache, must-revalidate');
+
+  // 4) 404 错误响应继续严格保留 no-store
+  const notFound = await fetch(`${baseUrl}/styles/does-not-exist.css`);
+  assert.equal(notFound.status, 404);
+  assert.equal(notFound.headers.get('cache-control'), 'no-store');
+});
