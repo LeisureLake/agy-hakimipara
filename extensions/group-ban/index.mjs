@@ -880,7 +880,7 @@ export default {
   id: 'group-ban',
   name: '隐身封禁 (Ban)',
   capsuleLabel: '隐身封禁',
-  version: '1.4.0',
+  version: '1.4.1',
   module: 'ops',
   description: '管理员可在群聊/私聊用 /ban、/unban、/banlist 隐身屏蔽指定成员（支持 @精准定位、复合时长、封禁原因与 QQ/微信跨端联动），直接拒收其消息，不入未读与记忆，模型完全不可见。',
   author: 'evencyan',

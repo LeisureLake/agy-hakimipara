@@ -1,11 +1,12 @@
 {
   "id": "daily-luck",
   "name": "今日人品",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "0-Token 秒回今日人品（0~100 均匀随机 + 宜/忌 + 运气王换人播报 + 今日人品榜，支持负分负债显示），每日北京时间 0 点重置。",
   "module": "daily",
   "capsuleId": "daily-luck",
   "capsuleLabel": "今日人品",
+  "icon": "assets/icon.png",
   "tags": [
     "娱乐",
     "签到",
@@ -42,9 +43,29 @@
       "ownerOnly": true
     }
   ],
+  "previewChat": [
+    {
+      "role": "user",
+      "sender": "小明",
+      "text": "人品"
+    },
+    {
+      "role": "bot",
+      "text": "今日你的幸运指数高达[88]（大吉）！\n大吉开局！趁运气热乎赶紧把想做的事搞定吧\n\n[宜]开黑上分、喝杯冰美式\n[忌]熬夜修仙、盲目冲动消费\n\n👑 运气王换人了：[小明] (88)"
+    },
+    {
+      "role": "user",
+      "sender": "小红",
+      "text": "运气榜"
+    },
+    {
+      "role": "bot",
+      "text": "📊 今日人品榜 (3 人)\n🏆 小明 88\n2. 小红 64\n💀 阿杰 -10\n\n👑 运气王：小明 (88)\n💀 倒霉蛋（负债中）：阿杰 (-10)\n\n88 分暂居今日榜首，手气相当不错"
+    }
+  ],
   "author": "evencyan",
   "license": "MIT",
-  "homepage": "https://github.com/evencyan/hakimi-ext-daily-luck",
+  "homepage": "",
   "api": 1,
   "minPluginVersion": "3.1.5",
   "requires": [],

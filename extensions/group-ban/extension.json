@@ -1,11 +1,12 @@
 {
   "id": "group-ban",
   "name": "隐身封禁 (Ban)",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "管理员可在群聊/私聊用 /ban、/unban、/banlist 隐身屏蔽指定成员（支持 @精准定位、复合时长、封禁原因与 QQ/微信跨端联动），直接拒收其消息，不入未读与记忆，模型完全不可见。",
   "module": "ops",
   "capsuleId": "group-ban",
   "capsuleLabel": "隐身封禁 (Ban)",
+  "icon": "assets/icon.png",
   "tags": [
     "群管",
     "屏蔽",
@@ -40,6 +41,26 @@
       "desc": "查看本群/全局（或跨群全部）封禁名单、剩余时长与拦截计数",
       "scope": "all",
       "ownerOnly": true
+    }
+  ],
+  "previewChat": [
+    {
+      "role": "user",
+      "sender": "管理员",
+      "text": "/ban @刷屏路人 30m 连续刷屏"
+    },
+    {
+      "role": "bot",
+      "text": "🚫 已在本群拒收：刷屏路人(10008) [剩余 30分 | 原因：连续刷屏]（模型将完全看不到其消息）"
+    },
+    {
+      "role": "user",
+      "sender": "管理员",
+      "text": "/banlist"
+    },
+    {
+      "role": "bot",
+      "text": "本群拒收 (1)：\n- 刷屏路人(10008) [剩余 29分，已拦截 3 条 | 原因：连续刷屏]"
     }
   ],
   "author": "evencyan",
