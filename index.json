@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-26T11:10:02.079Z",
+  "generatedAt": "2026-12-27T02:39:17.267Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -31,7 +31,37 @@
       "sha256": "089314eb4145f114860a603be1164fc5c84cefe8d23d56886d03ade2f099c540",
       "sizeBytes": 29930,
       "publishedAt": "2026-12-24",
-      "updatedAt": "2026-12-24"
+      "updatedAt": "2026-12-24",
+      "menuCommands": [
+        {
+          "cmd": "/防注入状态",
+          "usage": "/防注入状态",
+          "desc": "查看当前防御模式、阈值与安全拦截统计",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/防注入检测",
+          "usage": "/防注入检测 <待测文本>",
+          "desc": "使用 PTD 4.1 引擎在线测试文本的风险评分与命中特征",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/防注入日志",
+          "usage": "/防注入日志 [条数]",
+          "desc": "查看近期安全审计日志（仅主人）",
+          "scope": "all",
+          "ownerOnly": true
+        },
+        {
+          "cmd": "/防注入解封",
+          "usage": "/防注入解封 <用户ID>",
+          "desc": "解除指定用户的临时违规拦截（仅主人）",
+          "scope": "all",
+          "ownerOnly": true
+        }
+      ]
     },
     {
       "id": "bili-qq-parser",
@@ -99,7 +129,7 @@
     {
       "id": "daily-luck",
       "name": "今日人品",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "description": "0-Token 秒回今日人品（0~100 均匀随机 + 宜/忌 + 运气王换人播报 + 今日人品榜，支持负分负债显示），每日北京时间 0 点重置。",
       "module": "daily",
       "capsuleId": "daily-luck",
@@ -119,11 +149,55 @@
       "capabilities": [
         "filesystem"
       ],
-      "path": "packages/daily-luck-v1.4.0.zip",
-      "sha256": "98ec2069e2256ca1db8a00e40fa12c131b78a9fa1c5fbf03d8238c069a178a4a",
-      "sizeBytes": 17665,
+      "path": "packages/daily-luck-v1.4.1.zip",
+      "sha256": "6b01b9365870f10ccc1bf41e2b8b43ee1280a5264b7f564d0705d78c3c662171",
+      "sizeBytes": 216544,
       "publishedAt": "2026-12-24",
-      "updatedAt": "2026-12-24"
+      "updatedAt": "2026-12-27",
+      "icon": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/extensions/daily-luck/assets/icon.png",
+      "menuCommands": [
+        {
+          "cmd": "人品",
+          "usage": "人品 / jrrp",
+          "desc": "抽取今日 0~100 幸运指数与宜忌（北京时间 0 点重置）",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "运气榜",
+          "usage": "运气榜 / 人品榜",
+          "desc": "查看本群今日人品排行与运气王",
+          "scope": "group",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/luck reset",
+          "usage": "/luck reset [@某人 | all]",
+          "desc": "重置本群 / 指定成员 / 全部今日人品记录",
+          "scope": "all",
+          "ownerOnly": true
+        }
+      ],
+      "previewChat": [
+        {
+          "role": "user",
+          "sender": "小明",
+          "text": "人品"
+        },
+        {
+          "role": "bot",
+          "text": "今日你的幸运指数高达[88]（大吉）！\n大吉开局！趁运气热乎赶紧把想做的事搞定吧\n\n[宜]开黑上分、喝杯冰美式\n[忌]熬夜修仙、盲目冲动消费\n\n👑 运气王换人了：[小明] (88)"
+        },
+        {
+          "role": "user",
+          "sender": "小红",
+          "text": "运气榜"
+        },
+        {
+          "role": "bot",
+          "text": "📊 今日人品榜 (3 人)\n🏆 小明 88\n2. 小红 64\n💀 阿杰 -10\n\n👑 运气王：小明 (88)\n💀 倒霉蛋（负债中）：阿杰 (-10)\n\n88 分暂居今日榜首，手气相当不错"
+        }
+      ]
     },
     {
       "id": "fluidsynth-composer",
@@ -190,7 +264,7 @@
     {
       "id": "group-ban",
       "name": "隐身封禁 (Ban)",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "description": "管理员可在群聊/私聊用 /ban、/unban、/banlist 隐身屏蔽指定成员（支持 @精准定位、复合时长、封禁原因与 QQ/微信跨端联动），直接拒收其消息，不入未读与记忆，模型完全不可见。",
       "module": "ops",
       "capsuleId": "group-ban",
@@ -210,11 +284,55 @@
       "capabilities": [
         "filesystem"
       ],
-      "path": "packages/group-ban-v1.4.0.zip",
-      "sha256": "c388098bef4d8917a858522be64a60a06ccd0f2723e1ade467fcf92c47fbf72b",
-      "sizeBytes": 18280,
+      "path": "packages/group-ban-v1.4.1.zip",
+      "sha256": "64a18b0fe06b91697928d08bf75816dca73fc6000dec10b9df4f94b65dc620e4",
+      "sizeBytes": 190778,
       "publishedAt": "2026-12-25",
-      "updatedAt": "2026-12-25"
+      "updatedAt": "2026-12-27",
+      "icon": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/extensions/group-ban/assets/icon.png",
+      "menuCommands": [
+        {
+          "cmd": "/ban",
+          "usage": "/ban @某人 [时长如30m/1h30m/1d/永久] [原因]（支持 /ban global）",
+          "desc": "本群或全局隐身屏蔽该成员（机器人完全拒收其消息）",
+          "scope": "all",
+          "ownerOnly": true
+        },
+        {
+          "cmd": "/unban",
+          "usage": "/unban @某人 | /unban all | /unban global @某人",
+          "desc": "解除成员的隐身屏蔽（支持跨端联动解封）",
+          "scope": "all",
+          "ownerOnly": true
+        },
+        {
+          "cmd": "/banlist",
+          "usage": "/banlist [all]",
+          "desc": "查看本群/全局（或跨群全部）封禁名单、剩余时长与拦截计数",
+          "scope": "all",
+          "ownerOnly": true
+        }
+      ],
+      "previewChat": [
+        {
+          "role": "user",
+          "sender": "管理员",
+          "text": "/ban @刷屏路人 30m 连续刷屏"
+        },
+        {
+          "role": "bot",
+          "text": "🚫 已在本群拒收：刷屏路人(10008) [剩余 30分 | 原因：连续刷屏]（模型将完全看不到其消息）"
+        },
+        {
+          "role": "user",
+          "sender": "管理员",
+          "text": "/banlist"
+        },
+        {
+          "role": "bot",
+          "text": "本群拒收 (1)：\n- 刷屏路人(10008) [剩余 29分，已拦截 3 条 | 原因：连续刷屏]"
+        }
+      ]
     },
     {
       "id": "group-daily-analysis",
@@ -244,12 +362,49 @@
       "sha256": "437513fb1159830f3d0323a52d19e64b7d79f6d6fcf1b0b4ab2abb8a45fc0a7f",
       "sizeBytes": 19188,
       "publishedAt": "2026-12-24",
-      "updatedAt": "2026-12-24"
+      "updatedAt": "2026-12-24",
+      "menuCommands": [
+        {
+          "cmd": "/群日报",
+          "usage": "/群日报 [YYYY-MM-DD|昨日]",
+          "desc": "生成本群当日或指定日期的活跃日报与称号总结",
+          "scope": "group",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/今日水王",
+          "usage": "/今日水王 [昨日]",
+          "desc": "查看本群发言排行榜 Top 10",
+          "scope": "group",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/活跃时段",
+          "usage": "/活跃时段 [昨日]",
+          "desc": "查看本群 24 小时发言活跃分布图",
+          "scope": "group",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/热词榜",
+          "usage": "/热词榜 [昨日]",
+          "desc": "查看本群高频热词统计",
+          "scope": "group",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/群称号",
+          "usage": "/群称号 [昨日]",
+          "desc": "查看今日龙王、熬夜冠军、复读机等趣味称号",
+          "scope": "group",
+          "ownerOnly": false
+        }
+      ]
     },
     {
       "id": "group-duel",
       "name": "恶魔轮盘",
-      "version": "1.12.0",
+      "version": "1.12.1",
       "description": "0-Token 群聊恶魔轮盘精简版：默认 4 血 + 5 种战术道具（每人最多持 3 件）+ 120s 超时折半结算 + 16-bit 像素战况卡自动出图；支持与今日人品（daily-luck）无缝联动掠夺，也支持未安装今日人品时自动切换独立决斗积分模式。",
       "module": "daily",
       "capsuleId": "group-duel",
@@ -272,11 +427,80 @@
         "filesystem",
         "process"
       ],
-      "path": "packages/group-duel-v1.12.0.zip",
-      "sha256": "cf5eb849788b44b778615de6b892e3935497e990323623373b349bd27c6d14c5",
-      "sizeBytes": 984448,
+      "path": "packages/group-duel-v1.12.1.zip",
+      "sha256": "5ac700aaf9a68d2414ecf79f42e52b9a28ef388530586116363977b50bfde84c",
+      "sizeBytes": 1738159,
       "publishedAt": "2026-12-24",
-      "updatedAt": "2026-12-24"
+      "updatedAt": "2026-12-27",
+      "icon": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/extensions/group-duel/assets/icon.png",
+      "menuCommands": [
+        {
+          "cmd": "决斗",
+          "usage": "决斗 @某人 [赌注]",
+          "desc": "发起恶魔轮盘对决（赌注范围可配置，默认 5~20 分 / 押 10 分；装有人品插件时掠夺今日人品分，否则走独立积分）",
+          "scope": "group",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "接战 / 拒绝 / 取消决斗",
+          "usage": "接战 / 拒绝 / 取消决斗（局内可双方「同意取消」）",
+          "desc": "应战、拒绝或撤回邀请，局内协商平局散桌",
+          "scope": "group",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "打他 / 打自己",
+          "usage": "打他 / 打自己",
+          "desc": "轮到你时开枪（空弹打自己无伤且保留回合继续行动）",
+          "scope": "group",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "使用道具",
+          "usage": "饮料 / 锯子 / 手铐 / 华子 / 逆转",
+          "desc": "开枪前直接发道具名使用（每人最多持 3 件，可连用）",
+          "scope": "group",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "决斗规则 / 决斗榜",
+          "usage": "决斗规则 / 道具说明 / 战局 / 催一下 / 认输 / 决斗榜",
+          "desc": "查看规则、道具、当前战况图或本群战绩榜（局内可简发「规则」「道具」）",
+          "scope": "group",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "终止决斗",
+          "usage": "终止决斗",
+          "desc": "管理员（或群管理）强制中止本群当前恶魔轮盘对局（不扣分）",
+          "scope": "group",
+          "ownerOnly": true
+        }
+      ],
+      "previewChat": [
+        {
+          "role": "user",
+          "sender": "小明",
+          "text": "决斗 @小红 10"
+        },
+        {
+          "role": "bot",
+          "text": "🔫 [小明]（人品 78）向 [小红]（人品 54）发起了恶魔轮盘决斗！\n💰 赌注：10 点今日人品分\n👉 请 [小红] 在 60 秒内发「接战」应战，或发「拒绝」认怂（发起方发「取消决斗」可撤回）"
+        },
+        {
+          "role": "user",
+          "sender": "小红",
+          "text": "接战"
+        },
+        {
+          "role": "bot",
+          "text": "🔥 恶魔轮盘开局！[小明] vs [小红]（赌注 10 分 · 各 4 血）\n✨ [小明] 人品领先 ≥15 分，开局额外获得 1 件道具\n👉 先手：[小明]（战况图马上送到）"
+        },
+        {
+          "role": "bot",
+          "image": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/extensions/group-duel/assets/preview-battle-card.png"
+        }
+      ]
     },
     {
       "id": "hakimi-autostart-launcher",
@@ -456,7 +680,37 @@
       "sha256": "5ede9592546ace107fc03be5838dd6c5230131eeebc3c08b2e19ed1f692ad1cb",
       "sizeBytes": 18383,
       "publishedAt": "2026-12-24",
-      "updatedAt": "2026-12-24"
+      "updatedAt": "2026-12-24",
+      "menuCommands": [
+        {
+          "cmd": "/查看日程",
+          "usage": "/查看日程",
+          "desc": "查看今日穿搭、当前正在做的事与全天生活日程",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/重写日程",
+          "usage": "/重写日程 [穿搭N] [补充要求]",
+          "desc": "重新生成今日日程，可指定衣柜编号或附加安排",
+          "scope": "all",
+          "ownerOnly": true
+        },
+        {
+          "cmd": "/查看衣柜",
+          "usage": "/查看衣柜",
+          "desc": "查看所有已保存的固定编号穿搭方案",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/放进衣柜",
+          "usage": "/放进衣柜 <穿搭描述>",
+          "desc": "追加一套新穿搭方案到衣柜末尾（固定编号不漂移）",
+          "scope": "all",
+          "ownerOnly": true
+        }
+      ]
     },
     {
       "id": "live-keyword-watch",
@@ -825,7 +1079,51 @@
       "sha256": "ce3d3b78ae399f8131c5f77a5f21b081855ff22f7ed3c6a8e25348718ccb3c35",
       "sizeBytes": 20156,
       "publishedAt": "2026-12-24",
-      "updatedAt": "2026-12-24"
+      "updatedAt": "2026-12-24",
+      "menuCommands": [
+        {
+          "cmd": "/steam",
+          "usage": "/steam [list|who]",
+          "desc": "查看本群监控的 Steam 玩家实时在线与游玩状态",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/steam add",
+          "usage": "/steam add <SteamID64|好友码|主页链接> [备注]",
+          "desc": "添加 Steam 玩家到本群监控列表",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/steam del",
+          "usage": "/steam del <SteamID64|好友码|备注>",
+          "desc": "移除已监控的 Steam 玩家",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/steam check",
+          "usage": "/steam check <SteamID64|好友码|主页链接>",
+          "desc": "临时查询任意玩家的 Steam 状态",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/steam recent",
+          "usage": "/steam recent <SteamID64|好友码|备注>",
+          "desc": "查看玩家近两周游玩记录",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/steam rank",
+          "usage": "/steam rank [天数]",
+          "desc": "查看群友游戏时长排行榜（凌晨 04:00 日界线）",
+          "scope": "all",
+          "ownerOnly": false
+        }
+      ]
     },
     {
       "id": "trpg-replay-studio",
@@ -886,7 +1184,44 @@
       "sha256": "67c4c499a8bd09aef5822924975277d0f9c0f16f86e46a225aee49ec4f56ec69",
       "sizeBytes": 14050,
       "publishedAt": "2026-12-24",
-      "updatedAt": "2026-12-24"
+      "updatedAt": "2026-12-24",
+      "menuCommands": [
+        {
+          "cmd": "/吃什么",
+          "usage": "/吃什么 [类别或人数]",
+          "desc": "立即从美食库抽取一道今日推荐菜品（0-Token）",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/加菜",
+          "usage": "/加菜 <菜名1> [菜名2 ...]",
+          "desc": "向本群自定义美食库添加新菜品",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/删菜",
+          "usage": "/删菜 <菜名>",
+          "desc": "从本群自定义美食库删除指定菜品",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/忌口",
+          "usage": "/忌口 <菜名|列表>",
+          "desc": "屏蔽不想被推荐的菜品或查看当前忌口名单",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/菜单",
+          "usage": "/菜单",
+          "desc": "查看当前美食库规模与本群自定义加菜",
+          "scope": "all",
+          "ownerOnly": false
+        }
+      ]
     }
   ],
   "revoked": []
