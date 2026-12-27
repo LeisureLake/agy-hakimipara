@@ -2,7 +2,7 @@
   "id": "owner-quiet",
   "name": "哈基米·主人特权",
   "description": "主人可用自然语言管理 QQ 和审批申请。群管确认、新群邀请待审、画图及名单写入需配套控制台。",
-  "version": "1.5.2",
+  "version": "1.5.4",
   "api": 1,
   "module": "ops",
   "menuGroup": "群管运维",

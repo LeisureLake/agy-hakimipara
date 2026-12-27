@@ -3,7 +3,7 @@ import {control, muted, ownerOnly, ignored} from './groups.mjs';
 import {parse, commands, names} from './parse.mjs';
 import {sessionActions, sessionSetting, globalTarget} from './session.mjs';
 import {drawing, drawActions} from './drawing.mjs';
-import {consoleAction} from './console.mjs';
+import {billActions, consoleAction} from './console.mjs';
 import {reviews,reviewRequest,finishRequest} from './approval.mjs';
 import {propose,consume,needsConfirmation,preview} from './confirm.mjs';
 import {recognize} from './intent.mjs';
@@ -12,7 +12,8 @@ const menu = [
   '哈基米·主人特权',
   '群控支持自然语言。私聊管理指定群时先填群号。',
   '/当前模型  /当前角色  /本群恢复默认  /重置会话',
-  '私聊：/运行状态  /今日用量  /今日日程  /成长管理',
+  '/今日花费 或 /今日用量（群内公开全部会话的 Token 总数和预估费用）',
+  '私聊：/运行状态  /今日日程  /成长管理',
   '私聊：/全局模型  /全局角色  /思考强度  /全局静默  /全局恢复',
   '私聊：/待审列表  /同意申请 J1  /拒绝申请 J1',
   '邀群并放行：同意邀请 J1 并加白',
@@ -32,9 +33,9 @@ const menu = [
 ].join('\n');
 const lists = new Set(['白名单','黑名单','加白','加黑']);
 const settings = new Set([...sessionActions,'当前模型','当前角色','全局模型','全局角色','思考强度','本群恢复默认']);
-const admin = new Set(['运行状态','今日用量','今日日程','全局静默','全局恢复','待审列表','同意申请','拒绝申请','成长管理']);
+const admin = new Set(['运行状态','今日日程','全局静默','全局恢复','待审列表','同意申请','拒绝申请','成长管理']);
 const privateOnly = new Set([...lists,...admin,...reviews,'全局模型','全局角色','思考强度','全体安静','全体恢复','模型列表','角色列表']);
-const noArgs = new Set(['重置会话','全局静默','全局恢复','当前模型','当前角色','运行状态','今日用量','今日日程']);
+const noArgs = new Set(['重置会话','全局静默','全局恢复','当前模型','当前角色','运行状态',...billActions,'今日日程']);
 const session = /^(?:qq:)?(group|private):([1-9]\d{0,15})$/;
 const denied = {block:true, handled:true,recordToHistory:false};
 const answer = reply => ({...denied,reply});
@@ -42,7 +43,7 @@ const unavailable = '无法核验主人或确认操作结果，请检查插件�
 
 // 不让只读查询占用写队列。名单读改写和确认、取消仍保持原来的先后顺序。
 const queries = new Set(['主人菜单','群状态','白名单','黑名单','画图白名单','待审列表',
-  '模型列表','角色列表','当前模型','当前角色','运行状态','今日用量','今日日程']);
+  '模型列表','角色列表','当前模型','当前角色','运行状态',...billActions,'今日日程']);
 const optionalSettings = new Set(['本群模型','本群角色','全局模型','全局角色','思考强度']);
 function isQuery([action,args],group) {
   if (queries.has(action)) return true;
@@ -88,7 +89,7 @@ async function execute(ctx,group,[action,args],explicit) {
     const code=propose(key,[action,target.code,target]);
     return answer('待确认：'+target.description+'。60 秒内发送 /确认执行 '+code+'，或 /取消执行。');
   }
-  if (inferred && !group && !privateOnly.has(action) && !['当前角色','当前模型','群状态'].includes(action)) {
+  if (inferred && !group && !privateOnly.has(action) && !billActions.has(action) && !['当前角色','当前模型','群状态'].includes(action)) {
     return answer('请在目标群内使用这项智能控制。');
   }
   if (!confirmed && (inferred || needsConfirmation(action,args))) {
@@ -102,11 +103,11 @@ async function execute(ctx,group,[action,args],explicit) {
     return answer('待确认：'+description+'。60 秒内在这里发送 /确认执行 '+code+'，或 /取消执行。');
   }
   if (action === '主人菜单') return answer(menu);
-  if (action === '功能介绍') return answer('主人，我可以帮你管理群聊、切换模型和角色，在私聊查询用量、日程和待审申请。'+
+  if (action === '功能介绍') return answer('主人，我可以帮你管理群聊、切换模型和角色。发 /今日花费 可查全部会话的 Token 总数和预估费用，群里会公开汇总，私聊可看分项、日程和待审申请。'+
     (ctx.ownerModeration ? '有权限时我还可以禁言、解禁、踢人和改群名片，执行前会请你确认。' : '群管确认与新群邀约提醒需要配套控制台。')+
     '画图权限和名单写入也需要控制台支持。发 /主人菜单 看用法。');
   if (action==='画图授权' && !args && /允许\s*[他她]\s*画图/.test(ctx.text || '')) return answer('请用 /画图授权 @成员 或填写 QQ 号。');
-  if (admin.has(action)||action==='重置会话') return answer(await consoleAction(ctx,group,data,action,args));
+  if (billActions.has(action)||admin.has(action)||action==='重置会话') return answer(await consoleAction(ctx,group,data,action,args));
   if (drawActions.includes(action)) return answer(await drawing(ctx,group,data,action,args));
   if (settings.has(action)) return answer(await sessionSetting(ctx.config,data,group,action,args,pinned));
   if (lists.has(action)) return answer(await manage(data,ctx.config,action,args));
@@ -151,7 +152,7 @@ async function ordinary(ctx,group,candidate) {
 }
 
 export default {
-  id:'owner-quiet',name:'哈基米·主人特权',version:'1.5.2',author:'seele',
+  id:'owner-quiet',name:'哈基米·主人特权',version:'1.5.4',author:'seele',
   menuGroup:'群管运维',
   settings:[
     {key:'port',label:'本机哈基米控制台端口',type:'number',min:1,max:65535,default:3120},

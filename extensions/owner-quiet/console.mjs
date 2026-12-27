@@ -1,4 +1,4 @@
-import {request, valid} from './access.mjs';
+import {groupAllowed, request, valid} from './access.mjs';
 
 const shortCode = /^J[1-9]\d{0,7}$/;
 export const validApplication = value => shortCode.test(value.toUpperCase());
@@ -6,6 +6,31 @@ const pageSize = 10;
 const kinds = new Map([['friend_add','好友'],['group_add','入群'],['group_invite','邀群']]);
 const growthItems = new Set(['摄影','音乐','美食','星空','散步','阅读','水族','绘画','俏皮句尾','睡前道别','到家报平安','早安招呼']);
 const count = n => Number.isSafeInteger(n) && n >= 0;
+
+export const billActions = new Set(['今日用量','今日花费']);
+
+function dailyBill({ok,minDay,days,totals,symbol},group) {
+  const unavailable='今日账单暂不可用，请检查控制台的「令牌与花费」。';
+  if (!ok || typeof minDay!=='string' || !/^\d{4}-\d\d-\d\d$/.test(minDay)) return unavailable;
+  // 控制台的 totals 省略缓存写入，优先使用北京时间当天的明细。
+  if (days!==undefined && !Array.isArray(days)) return unavailable;
+  const today=days?.find(row=>row?.day===minDay);
+  if (days?.length && !today) return unavailable;
+  const {turns,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens=0,estimatedCost}=today ?? totals ?? {};
+  if (![turns,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens].every(count)) return unavailable;
+  // 思考 Token 已经包含在输出中。
+  const total=inputTokens+cacheReadTokens+cacheWriteTokens+outputTokens;
+  if (!count(total)) return unavailable;
+  let cost='暂不可用';
+  if (['$','¥','￥'].includes(symbol) && Number.isFinite(estimatedCost) && estimatedCost>=0) {
+    cost=symbol+estimatedCost.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:6});
+  }
+  const summary='消耗 '+total.toLocaleString('en-US')+' Token，预估花费 '+cost;
+  if (group) return '控制台全部会话今日合计（北京时间 '+minDay+'）\n'+summary;
+  return '今日花费（北京时间 '+minDay+'）\n'+summary+
+    '\n共 '+turns+' 轮，未命中输入 '+inputTokens+'，输出 '+outputTokens+
+    '，缓存读取 '+cacheReadTokens+'，缓存写入 '+cacheWriteTokens+'。';
+}
 const ready = state => state === true ? '已连接' : state === false ? '未连接' : '状态未知';
 
 async function pending(config,args) {
@@ -70,6 +95,10 @@ export async function consoleAction(ctx,group,data,action,args='') {
   const target = group ? 'group:'+group : 'private:'+owner;
   if (!valid(owner) || owner !== String(ctx.userId) || (group && !valid(group)) ||
       (sessionKey !== target && sessionKey !== 'qq:'+target)) return '请在主人当前 QQ 会话中操作。';
+  if (billActions.has(action)) {
+    if (group && !groupAllowed(data,group,false)) return '该群未放行。';
+    return dailyBill(await request(config,'tokens/daily-bill?days=1'),group);
+  }
   if (group && action !== '重置会话') return '请在主人私聊中操作。';
   args = args.trim();
   if (action === '待审列表') return pending(config,args);
@@ -91,13 +120,6 @@ export async function consoleAction(ctx,group,data,action,args='') {
     const r = await request(config,'status');
     if (!['active','silent'].includes(r.roleMode)) throw new Error('format');
     return 'OneBot '+ready(r.onebot?.connected)+'，模型服务'+ready(r.dshConnected)+'，全局静默'+(r.roleMode === 'silent' ? '开启' : '关闭')+'。';
-  }
-  if (action === '今日用量') {
-    const {ok,minDay,totals} = await request(config,'tokens/daily-bill?days=1');
-    if (!ok || !/^\d{4}-\d\d-\d\d$/.test(minDay)) return '今日账单暂不可用。';
-    const {turns,inputTokens,outputTokens,cacheReadTokens} = totals;
-    if (![turns,inputTokens,outputTokens,cacheReadTokens].every(count)) throw new Error('format');
-    return minDay+'（北京时间）共 '+turns+' 轮\nToken 输入 '+inputTokens+'，输出 '+outputTokens+'，缓存读取 '+cacheReadTokens+'。';
   }
   if (action === '今日日程') {
     const {ok,today} = await request(config,'agy-schedule/status');
