@@ -7,7 +7,7 @@ import { createBotLoopGuard, computeDynamicGroupCadence } from '../src/group-int
 import { createSnapshotAndNoticesRuntime } from '../src/bridge/social-v2-snapshot-and-notices.js';
 import { createWakeTriggerAndDigestHelpers } from '../src/bridge/wake-scheduler-runtime.js';
 import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
-import { createGracefulShutdownController } from '../src/bridge/lifecycle-and-whale-wiring.js';
+import { createBridgeStability, createGracefulShutdownController } from '../src/bridge/lifecycle-and-whale-wiring.js';
 
 let passed = 0;
 async function test(name, fn) {
@@ -25,12 +25,11 @@ async function test(name, fn) {
 console.log('=== P6-0 生产链路闭环回归测试 ===');
 
 await test('1. P6-0.1 多机器人防互聊完整闭环：recordSentMessagesV2 自动调用 noteSelfReply，第 3 次触发熔断', () => {
-  const prevGuard = globalThis.__hakimiBotLoopGuard;
   const guard = createBotLoopGuard({ knownBotIds: ['8888001'], maxAlternatingTurns: 3, pingPongWindowMs: 15_000, cooldownMs: 300_000 });
-  globalThis.__hakimiBotLoopGuard = guard;
-  try {
+  {
     const st = { lastUnreadSeq: 1, lastReadThroughSeq: 1, unread: [], recentMessages: [] };
     const snap = createSnapshotAndNoticesRuntime({
+      botLoopGuard: guard,
       getCfg: () => ({ socialV2: { context: { recentLimit: 100 }, memoryV2: { enabled: false } } }),
       getSocialV2State: () => st,
       saveSocialV2State: () => {},
@@ -59,8 +58,8 @@ await test('1. P6-0.1 多机器人防互聊完整闭环：recordSentMessagesV2 �
     const r3 = (() => { snap.recordSentMessagesV2(key, ['回复3']); return guard.evaluateIncoming(key, { userId: '8888001', senderName: '外部Bot', nowMs: Date.now() + 300 }); })();
     assert.equal(r3.blocked, true, '第 3 次短间隔乒乓互回必须触发熔断');
     assert.equal(r3.reason, 'bot_loop_tripped');
-  } finally {
-    globalThis.__hakimiBotLoopGuard = prevGuard;
+    const other = createBotLoopGuard();
+    assert.equal(other.evaluateIncoming(key, { userId: "8888001", senderName: "Bot" }).blocked, false);
   }
 });
 
@@ -115,7 +114,23 @@ await test('3. P6-0.3 记忆冲突确认真实注入：pending 冲突触发 [记
       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
     `).run('qq:private:10001', '10001', 'food.berry', f1.id, f2.id, 'taste_opposite', now);
 
-    const inj1 = mem.buildPromptInjection({ scope: 'qq:private:10001', query: '吃草莓', speakerId: '10001', maxChars: 900, nowMs: now });
+    const query = { scope:'qq:private:10001', query:'吃草莓', speakerId:'10001', maxChars:900, nowMs:now };
+    const queryPlan = rawDb.prepare(`EXPLAIN QUERY PLAN SELECT left_fact_id, right_fact_id FROM memory_conflicts
+      WHERE scope = ? AND owner_uid = ? AND status = 'pending' ORDER BY created_at DESC, id DESC LIMIT 1`)
+      .all(query.scope, query.speakerId);
+    assert.ok(queryPlan.some(row => row.detail.includes('idx_conflicts_pending_owner')));
+    assert.doesNotMatch(mem.buildPromptInjection({ ...query, speakerId:'10002' }), /记忆核实提示/);
+    const before = mem.getRecallRevision();
+    rawDb.prepare('UPDATE memory_facts SET no_inject=1 WHERE id=?').run(f2.id);
+    assert.notEqual(mem.getRecallRevision(), before);
+    assert.doesNotMatch(mem.buildPromptInjection(query), /记忆核实提示|我从来不吃草莓/);
+    rawDb.prepare('UPDATE memory_facts SET no_inject=0, archived=1 WHERE id=?').run(f2.id);
+    assert.doesNotMatch(mem.buildPromptInjection(query), /记忆核实提示/);
+    rawDb.prepare('UPDATE memory_facts SET archived=0 WHERE id=?').run(f2.id);
+    const delivery = {};
+    assert.match(mem.buildPromptInjection({ ...query, delivery }), /记忆核实提示/);
+    delivery.confirmMemory('not delivered');
+    const inj1 = mem.buildPromptInjection(query);
     assert.match(inj1, /记忆核实提示/);
     assert.match(inj1, /我最喜欢吃草莓/);
 
@@ -139,16 +154,17 @@ await test('3. P6-0.3 记忆冲突确认真实注入：pending 冲突触发 [记
 });
 
 await test('4. P6-0.4 优雅退出控制器统一释放稳定性维护调度器', async () => {
-  const prev = globalThis.__hakimiStabilityScheduler;
-  let stopped = false;
-  globalThis.__hakimiStabilityScheduler = { stop: () => { stopped = true; } };
-  try {
-    const ctrl = createGracefulShutdownController({});
-    await ctrl.gracefulStopAllSubsystems({ closeServers: false });
-    assert.equal(stopped, true, '优雅退出必须调用 globalThis.__hakimiStabilityScheduler.stop()');
-  } finally {
-    globalThis.__hakimiStabilityScheduler = prev;
-  }
+  const order = [];
+  const runtime = createBridgeStability({
+    memoryMonitor: { stop: () => order.push('stop') },
+    sqliteMemory: { close: () => order.push('close'), runMaintenance: () => { order.push('audit'); return { ok: true }; } },
+  });
+  runtime.start({});
+  runtime.start({});
+  const ctrl = createGracefulShutdownController({ closeSqliteMemory: runtime.close });
+  await ctrl.gracefulStopAllSubsystems();
+  await ctrl.gracefulStopAllSubsystems();
+  assert.deepEqual(order, ['audit', 'stop', 'close']);
 });
 
 console.log(`=== 完成：${passed} 项通过 ===`);

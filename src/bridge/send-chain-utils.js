@@ -82,3 +82,41 @@ export function suggestQuietMsV2Helper(st, defaultQuietMs = 8000, now = Date.now
   if (burst >= 3) return 12000;
   return defaultMs;
 }
+
+// Filter once for both input preparation and timing. Later arrivals may be
+// visible to vision, but must not reset the clock for the original trigger.
+export function selectWakeWindow(unread, snapshot, opts, privateChat, measure) {
+  const messages = snapshot?.messages || [];
+  const shown = new Set(messages.map(msg => msg.seq));
+  const rows = (unread || []).filter(msg => msg && shown.has(msg.seq));
+  if (!measure || !opts.scheduledAt || !opts.wakeAt || !rows.length) return { rows };
+  const retrySeq = opts.retry?.triggerSeq;
+  const incoming = rows.findLast(msg => !msg.isSelf && msg.receivedAt > 0
+    && msg.receivedAt <= opts.scheduledAt && (retrySeq == null || msg.seq === retrySeq));
+  if (!incoming) return { rows };
+  const image = rows.some(msg => msg.media?.some(item => item.kind === 'image'));
+  return { rows, timing: {
+    receivedAt: incoming.receivedAt, scheduledAt: opts.scheduledAt, wakeAt: opts.wakeAt,
+    retryWaitMs: opts.retry ? Math.max(0, opts.wakeAt - opts.retry.firstWakeAt) : 0,
+    retryCount: opts.retry?.count ?? 0,
+    chat: privateChat ? 'private' : 'group',
+    content: image ? 'image' : (messages.some(msg => msg.hasMedia || msg.media?.length || msg.hasForward) ? 'other' : 'text'),
+  } };
+}
+
+export async function waitForWakeInputs(recallTask, imageTask, signal) {
+  const inputs = Promise.all([recallTask?.task, imageTask?.task]);
+  if (!signal) return inputs;
+  if (signal.aborted) {
+    inputs.catch(() => {});
+    return [];
+  }
+  const { promise, resolve } = Promise.withResolvers();
+  const cancel = () => resolve([]);
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    return await Promise.race([inputs, promise]);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}

@@ -16,6 +16,7 @@ import {
   normalizeSessionHintOverrideEntryHelper,
   redactKnownTokensOnlyHelper,
   suggestQuietMsV2Helper,
+  selectWakeWindow, waitForWakeInputs,
 } from '../src/bridge/send-chain-utils.js';
 import { evalConsoleViewInVm } from './helpers/console-view-vm.mjs';
 
@@ -238,4 +239,111 @@ test('P6-4: 拆分后的 market-cards.js 与 memory-formatters.js 核心函数�
   assert.equal(merged.length, 1);
   assert.equal(merged[0].msgCount, 8);
   assert.equal(merged[0].dmSummary, '私聊摘要');
+});
+test('invalidate during recall cannot repopulate or detach a newer request', async () => {
+  const c = createRecallCoalescer();
+  const key = c.buildKey('group:1', { q: 'test' });
+  const old = Promise.withResolvers();
+  const fresh = Promise.withResolvers();
+  const first = c.run(key, () => old.promise);
+  c.invalidateScope('group:1');
+  const second = c.run(key, () => fresh.promise);
+  old.resolve(['stale']);
+  await first;
+  const third = c.run(key, () => assert.fail('new flight was detached'));
+  fresh.resolve(['new']);
+  assert.deepEqual(await second, ['new']);
+  assert.deepEqual(await third, ['new']);
+});
+test('wake timing ignores late arrivals and retries use only their original trigger', async () => {
+  const rows = [{ seq:1, receivedAt:100 }, { seq:2, receivedAt:180 }, { seq:3, receivedAt:250 }];
+  const snapshot = { messages:rows.slice(1) };
+  const opts = { scheduledAt:200, wakeAt:300 };
+  const result = selectWakeWindow(rows, snapshot, opts, false, true);
+  assert.equal(result.timing.receivedAt, 180);
+  assert.deepEqual(result.rows, rows.slice(1));
+  opts.retry = { triggerSeq:1, firstWakeAt:225 };
+  assert.equal(selectWakeWindow(rows, snapshot, opts, false, true).timing, undefined);
+  const controller = new AbortController();
+  const pending = { task: new Promise(() => {}) };
+  const waiting = waitForWakeInputs(pending, null, controller.signal);
+  controller.abort();
+  assert.deepEqual(await waiting, []);
+  assert.deepEqual(await waitForWakeInputs(pending, null, controller.signal), []);
+});
+test('page timers sleep off-page and obsolete handles cannot mutate replacements', async () => {
+  const timers = new Set();
+  const ctx = {
+    document: { hidden:false }, currentConsolePage:'overview',
+    setInterval(fn) { timers.add(fn); return fn; },
+    clearInterval(fn) { timers.delete(fn); },
+  };
+  ctx.window = ctx;
+  evalConsoleViewInVm('poll-scheduler', ctx);
+  const scheduler = ctx.HakimiPollScheduler;
+  const old = scheduler.register('chat', () => {}, { pages:['live'] });
+  assert.equal(timers.size, 0);
+  scheduler.notifyPageChange('live');
+  assert.equal(timers.size, 1);
+  const next = scheduler.register('chat', () => {}, { pages:['live'] });
+  old.pause();
+  old.stop();
+  assert.equal(await old.triggerNow(), false);
+  assert.equal(timers.size, 1);
+  scheduler.notifyPageChange('overview');
+  assert.equal(timers.size, 0);
+  scheduler.register('live-turn', () => {}, { pages:['live'], activePredicate: () => true });
+  assert.equal(timers.size, 1);
+  ctx.document.hidden = true;
+  scheduler.notifyVisibilityChange();
+  scheduler.notifyPageChange('live');
+  assert.equal(timers.size, 0);
+  ctx.document.hidden = false;
+  scheduler.notifyVisibilityChange();
+  assert.equal(timers.size, 2);
+  next.stop();
+  assert.equal(timers.size, 1);
+});
+
+test('avatar requests share pending work, limit concurrency, evict and retry', async () => {
+  let active = 0, peak = 0, calls = 0, now = 1;
+  const ctx = { Date:{ now: () => now }, api: async () => {
+    calls++;
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return { ok:true, dataUri:'data:image/png;base64,abc' };
+  }};
+  evalConsoleViewInVm('memory-avatars', ctx);
+  const fetch = ctx.fetchMemAvatarDataUriMcp;
+  await Promise.all(Array.from({ length: 300 }, (_, i) => fetch(String(10000 + (i % 150)))));
+  assert.equal(calls, 150);
+  assert.equal(peak, 6);
+  assert.equal(ctx.readMemAvatar('10000'), undefined);
+  assert.ok(ctx.readMemAvatar('10149'));
+  ctx.cacheMemAvatar('err', 'ERR');
+  assert.equal(await fetch('err'), 'ERR');
+  now += 30001;
+  assert.notEqual(await fetch('err'), 'ERR');
+  ctx.cacheMemAvatar('large', 'a'.repeat(4 * 1024 * 1024));
+  assert.equal(ctx.readMemAvatar('10149'), undefined);
+});
+test('failures in a single background hook do not disable siblings or admission hooks', () => {
+  const plugin = { id:'mixed' };
+  const registry = new Map([[plugin.id, plugin]]);
+  const allowed = name => filterEligibleHookIds(registry, name, [plugin.id], 5000).has(plugin.id);
+  for (let n = 0; n < 5; n++) {
+    recordHookExecution(plugin, 'onTick', 10, { failed:true, now:1000+n });
+    recordHookExecution(plugin, 'onAfterReply', 10, { now:1100+n });
+  }
+  assert.equal(allowed('onTick'), false);
+  for (const name of ['onAfterReply', 'onMessageSummary', 'onBeforeWake', 'onMessage']) {
+    assert.equal(allowed(name), true);
+  }
+  for (let n = 0; n < 3; n++) recordHookExecution(plugin, 'onAfterReply', 1200, { now:2000+n });
+  assert.equal(allowed('onAfterReply'), false);
+  assert.equal(allowed('onMessageSummary'), true);
+  assert.deepEqual(hookBudgetHealth(plugin, 5000).cooldowns.map(c => [c.name, c.cause]),
+    [['onTick', 'error'], ['onAfterReply', 'slow']]);
+  assert.deepEqual(hookBudgetHealth(plugin, 200000).cooldowns, []);
 });

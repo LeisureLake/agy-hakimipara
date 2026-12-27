@@ -723,6 +723,7 @@ process.stdin.on('end', () => {
       resolveKey: () => 'qq:private:88',
       fetchImpl: async (url, init) => {
         bodies.push(JSON.parse(init.body));
+        if (bodies.at(-1).model === 'broken-light') throw new Error('model timeout');
         if (bodies.length === 4) {
           cancelled.abort();
           requestAborted = init.signal.aborted;
@@ -746,6 +747,12 @@ process.stdin.on('end', () => {
     assert.equal(stopped.ended.reason.kind, 'aborted');
     assert.equal(requestAborted, true);
     assert.equal(JSON.stringify(routed._externalConvStore.getMessages(bound)).includes('cancel-this'), false);
+    const quick = { guidedWake: true, quickModel: 'broken-light' };
+    await runSessionTurn(routed, rid, 'wrong-provider', { ...quick, quickProvider: 'gemini-api' });
+    assert.equal(bodies.at(-1).model, 'primary');
+    for (const text of ['try-one', 'try-two', 'use-primary']) await runSessionTurn(routed, rid, text, quick);
+    assert.deepEqual(bodies.slice(-3).map(b => b.model), ['broken-light', 'broken-light', 'primary']);
+    assert.equal(routed._sessions.get(rid).conversationId, bound);
     void TURN_CLOCK;
   });
 

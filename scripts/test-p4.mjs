@@ -115,3 +115,16 @@ test('fixed retrieval corpus: top-3 recall and zero cross-group results', t => {
   t.diagnostic('Top-3: ' + hit + '/' + cases.length);
   assert.equal(hit,cases.length);
 });
+test('a memory deletion separates simultaneous identical recalls', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-epoch-'));
+  const engine = createSqliteMemoryEngine({ stateDir: dir });
+  t.after(() => { engine.close(); fs.rmSync(dir, { recursive:true, force:true, maxRetries:5 }); });
+  const scope = 'group:30001';
+  const id = engine.addFact({ scope, content:'小周定居深圳南山', importance:4 }).id;
+  const opts = { scope, query:'小周定居深圳南山' };
+  const before = engine.recallAsync(opts);
+  assert.ok(engine.deleteFact(id));
+  const after = engine.recallAsync(opts);
+  assert.ok((await before).some(row => row.id === id));
+  assert.ok(!(await after).some(row => row.id === id));
+});

@@ -7,6 +7,15 @@ export function createHybridRecall({
   db, dbPath, recall, vectorRecall, isPrivateMemoryScope, buildOwnerInteropPlan, getFactBm25DocKey, metrics,
   isClosed,
 }) {
+  // Cover both writes on this connection and commits made by other connections.
+  const revision = db.prepare('SELECT total_changes() AS localWrites, data_version AS externalVersion FROM pragma_data_version');
+  function getRecallRevision() {
+    if (isClosed()) return null;
+    const { localWrites, externalVersion } = revision.get();
+    return localWrites + ':' + externalVersion;
+  }
+  const embedders = new WeakMap();
+  let nextEmbedder = 0;
   const recallCoalescer = createRecallCoalescer({ ttlMs: 4000, maxEntries: 128 });
   const readMatchedFacts = db.prepareCached(`
     SELECT f.* FROM json_each(?) ids JOIN memory_facts f ON f.id = ids.value
@@ -75,18 +84,15 @@ export function createHybridRecall({
     vectorWeight = 0.35,
   } = {}) {
     if (isClosed()) return [];
-    const lim = Math.min(20, Math.max(1, Number(limit) || 6));
-    const deadline = embedTimeoutMs > 0 ? Date.now()+embedTimeoutMs : Infinity;
+    const lim = Math.min(20, Math.max(1, Math.trunc(Number(limit)) || 6));
+    const deadline = embedTimeoutMs > 0 ? Date.now() + Number(embedTimeoutMs) : Infinity;
     const rawQueryTrimmed = String(query ?? '').trim();
     const rawFailsGate = Boolean(rawQueryTrimmed && !includeNoInject && !passesMemoryQueryGate(rawQueryTrimmed));
     const q = expandQueryWithRecentContext(query, recentContext);
     const hasEmbedFn = typeof embedFn === 'function' && skipRemoteEmbed !== true;
     const canCoalesce = Boolean(q && !rawFailsGate && (includeNoInject || passesMemoryQueryGate(q)));
-    const interopKey = ownerInterop && typeof ownerInterop === 'object'
-      ? `${String(ownerInterop.ownerQq || '')}:${String(ownerInterop.ownerWechatId || '')}`
-      : '';
-    // 传入 timing 时仅做在途并发合并，避免结果缓存遮盖底层 vectorHits/vectorReads 遥测。
-    const skipResultCache = Boolean(timing);
+    if (hasEmbedFn && !embedders.has(embedFn)) embedders.set(embedFn, ++nextEmbedder);
+    // Only share identical in-flight work. A later lookup must recheck current visibility.
     const coalesceKey = canCoalesce
       ? recallCoalescer.buildKey(scope, {
           q,
@@ -94,7 +100,10 @@ export function createHybridRecall({
           includeDm: Boolean(includeDm),
           includeNoInject: Boolean(includeNoInject),
           ownerUid: String(ownerUid || '').trim(),
-          interopKey,
+          revision: getRecallRevision(),
+          interopKey: ownerInterop ? [ownerInterop.ownerQq ?? ownerInterop.ownerQQ, ownerInterop.ownerWechatId] : null,
+          embedder: hasEmbedFn ? embedders.get(embedFn) : 0,
+          embedTimeoutMs, historyBudgetMs,
           skipRemoteEmbed: !hasEmbedFn,
           vectorWeight: Math.min(0.85, Math.max(0.05, Number(vectorWeight) || 0.35)),
         })
@@ -105,7 +114,7 @@ export function createHybridRecall({
       return recallCoalescer.run(
         coalesceKey,
         () => recall({ scope, query: q, limit: lim, includeDm, includeNoInject, ownerUid, ownerInterop }),
-        { timing, scope, skipCache: skipResultCache },
+        { timing, scope, skipCache: true },
       );
     }
 
@@ -142,8 +151,15 @@ export function createHybridRecall({
         await Promise.race([embedding, ioTurn]);
         if (isClosed()) return [];
       }
-      textHits = recall({ scope, query: q, limit: poolSize, includeDm, includeNoInject, ownerUid, ownerInterop });
-      if (embedding) queryVec = await embedding;
+      const readText = () => recall({ scope, query: q, limit: poolSize, includeDm, includeNoInject, ownerUid, ownerInterop });
+      const beforeText = embedding && getRecallRevision();
+      textHits = readText();
+      if (embedding) {
+        queryVec = await embedding;
+        if (isClosed()) return [];
+        // Archive and visibility edits apply even when embedding times out.
+        if (beforeText !== getRecallRevision()) textHits = readText();
+      }
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -238,8 +254,21 @@ export function createHybridRecall({
     }
 
     if (historyJob) {
+      const beforeScan = getRecallRevision();
       const hits = await scanHistory(historyJob, Math.min(1000, historyBudgetMs, deadline - Date.now()));
       if (isClosed()) return [];
+      if (beforeScan !== getRecallRevision() && candidateMap.size) {
+        // Keep scores only for unchanged candidates. Unrelated writes (such
+        // as recall traces) must not discard the whole vector ranking.
+        const current = readMatchedFacts.all(JSON.stringify([...candidateMap.keys()]));
+        const unchanged = new Set(current.filter(row => {
+          const old = candidateMap.get(row.id);
+          return ['archived', 'no_inject', 'visibility', 'scope', 'owner_uid', 'kind', 'category', 'content', 'updated_at']
+            .every(key => row[key] === old[key]);
+        }).map(row => row.id));
+        for (const id of candidateMap.keys()) if (!unchanged.has(id)) candidateMap.delete(id);
+        textHits = textHits.filter(row => unchanged.has(row.id));
+      }
       if (!hits) metrics.scanFallbacks++;
       else if (hits.length) {
         const scores = new Map(hits.map(h => [h.id, h]));
@@ -286,7 +315,7 @@ export function createHybridRecall({
         getDecay: factDecay,
       },
     );
-    }, { timing, scope, skipCache: skipResultCache });
+    }, { timing, scope, skipCache: true });
   }
 
   function stopHistoryScan() {
@@ -297,6 +326,7 @@ export function createHybridRecall({
   }
   return {
     recallHybrid,
+    getRecallRevision,
     stopHistoryScan,
     getCoalescerStats: () => recallCoalescer.getStats(),
     invalidateRecallCache: (scope) => recallCoalescer.invalidateScope(scope),

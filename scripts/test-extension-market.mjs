@@ -1126,11 +1126,12 @@ test('安装确认绑定包和权限，不可重放，清单冲突拒绝落位',
 test('宿主超时后十次调用共享恢复，保留禁用项，诊断不含消息内容', async t => {
   const { createSandboxedPluginHost } = await import('../src/plugin-host.js');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'market-recover-'));
-  const host = createSandboxedPluginHost({ extensionsDir: root });
+  const host = createSandboxedPluginHost({ extensionsDir: root, maxOldSpaceMiB: 192 });
   t.after(async () => { await host.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); });
   for (const id of ['active', 'disabled']) {
     fs.writeFileSync(path.join(root, id + '.mjs'), `export default {id:'${id}',name:'${id}',hooks:{
-      async onMessage(ctx){ if(ctx.delay) await new Promise(r=>setTimeout(r,1000));
+      async onMessage(ctx){ if(!process.execArgv.includes('--max-old-space-size=192')) throw Error('missing heap budget');
+        if(ctx.delay) await new Promise(r=>setTimeout(r,1000));
         if(ctx.fail) throw Error('private-fixture'); return {reply:'ok'} }
     }}`);
   }

@@ -14,16 +14,12 @@ import { extractSafeSentencePrefix } from './v2-hybrid-speedup.js';
  *    无磁盘日志版本自动回退 `GetCascadeTrajectory` 内存轨迹，完整推送思考流、MCP 工具调用与 Token 消耗。
  */
 
-import fs from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
-import crypto from 'node:crypto';
+import { registerCatClientConversation, unregisterCatClientConversation } from './client-ls/conversation-registry.js';
+export { registerCatClientConversation, unregisterCatClientConversation };
 import {
   resolveGeminiRootDirs,
   UNSUPPORTED_CONV_SERVICE_ADDRS,
-  TRAJECTORY_BASELINE_CACHE,
-  TRAJECTORY_BASELINE_TTL_MS,
-  bindTrajectoryBaselineStateDir,
   lookupCachedTrajectoryBaseline,
   rememberTrajectoryBaseline,
   forgetTrajectoryBaseline,
@@ -117,106 +113,6 @@ export {
   shouldRefreshMcpOnToolError,
 };
 
-const registeredCatConvMemoryByDir = new Map(); // absStateDir -> Set<cid>
-const registeredCatConvPersistedByDir = new Map(); // absStateDir -> Set<cid>
-
-function writeClientLsRegistryAtomically(absDir, regFile, conversationIds) {
-  const tmp = `${regFile}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
-  try {
-    fs.mkdirSync(absDir, { recursive: true });
-    fs.writeFileSync(tmp, `${JSON.stringify({ updatedAt: Date.now(), conversationIds }, null, 2)}\n`, 'utf8');
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        fs.renameSync(tmp, regFile);
-        registeredCatConvPersistedByDir.set(absDir, new Set(conversationIds));
-        return true;
-      } catch (renErr) {
-        const code = String(renErr?.code || '');
-        if (attempt < 2 && (code === 'EPERM' || code === 'EBUSY')) {
-          const end = Date.now() + 20 * (attempt + 1);
-          while (Date.now() < end) {}
-          continue;
-        }
-        throw renErr;
-      }
-    }
-  } catch {
-    // 并发写锁或只读环境下不阻塞主会话流程
-  } finally {
-    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
-  }
-  return false;
-}
-
-/**
- * 将猫猫会话 ID 登记到 state/client-ls-registry.json，供插件级 PreToolUse 钩子毫秒级识别。
- */
-export function registerCatClientConversation(stateDir, conversationId) {
-  const cid = String(conversationId || '').trim();
-  if (!stateDir || !cid) return;
-  const absDir = path.resolve(String(stateDir));
-  let memSet = registeredCatConvMemoryByDir.get(absDir);
-  if (!memSet) {
-    memSet = new Set();
-    registeredCatConvMemoryByDir.set(absDir, memSet);
-  }
-  memSet.add(cid);
-  const regFile = path.join(absDir, 'client-ls-registry.json');
-  const persistedSet = registeredCatConvPersistedByDir.get(absDir);
-  if (persistedSet && persistedSet.has(cid) && fs.existsSync(regFile)) {
-    return;
-  }
-  let diskList = [];
-  try {
-    if (fs.existsSync(regFile)) {
-      const parsed = JSON.parse(fs.readFileSync(regFile, 'utf8'));
-      if (Array.isArray(parsed?.conversationIds)) diskList = parsed.conversationIds;
-    }
-  } catch {}
-  const merged = [...new Set([...diskList, ...memSet])];
-  if (merged.length > 500) {
-    const trimmed = merged.slice(-500);
-    merged.length = 0;
-    merged.push(...trimmed);
-    const keepSet = new Set(trimmed);
-    for (const oldId of [...memSet]) {
-      if (!keepSet.has(oldId)) memSet.delete(oldId);
-    }
-  }
-  const shouldWrite = !diskList.includes(cid) || merged.length !== diskList.length;
-  if (shouldWrite) {
-    writeClientLsRegistryAtomically(absDir, regFile, merged);
-  } else {
-    registeredCatConvPersistedByDir.set(absDir, new Set(merged));
-  }
-}
-
-/**
- * 从内存登记集合与 state/client-ls-registry.json 中原子移除指定会话 ID，
- * 确保 /agy 远程任务接管预热会话或执行原生任务时绝不被 client-guard.mjs 误判为群聊沙盒，
- * 且后续猫猫聊天写盘时不会从内存缓存中将其“死灰复燃”。
- */
-export function unregisterCatClientConversation(stateDir, conversationId) {
-  const cid = String(conversationId || '').trim();
-  if (!cid) return false;
-  for (const set of registeredCatConvMemoryByDir.values()) set.delete(cid);
-  for (const set of registeredCatConvPersistedByDir.values()) set.delete(cid);
-  if (!stateDir) return false;
-  const absDir = path.resolve(String(stateDir));
-  const regFile = path.join(absDir, 'client-ls-registry.json');
-  if (!fs.existsSync(regFile)) return false;
-  let diskList = [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(regFile, 'utf8'));
-    if (Array.isArray(parsed?.conversationIds)) diskList = parsed.conversationIds;
-  } catch {
-    return false;
-  }
-  if (!diskList.includes(cid)) return false;
-  const filtered = diskList.filter((x) => x !== cid);
-  return writeClientLsRegistryAtomically(absDir, regFile, filtered);
-}
-
 bindSandboxRegistrationHandlers({
   registerCatClientConversation,
   unregisterCatClientConversation,
@@ -246,6 +142,9 @@ export function hasPendingGuidedBubble(text) {
  * 在客户端内置 Language Server 上执行一轮猫猫对话。
  */
 export async function executeClientLsTurn(options = {}) {
+  if (options.turnState?.aborted) {
+    return { conversationId: options.conversationId || '', model: options.model || 'flash', aborted: true };
+  }
   const perf = performanceOptions(options.perf);
   if (perf.trialSessions && !perf.trialSessions.includes(options.sessionKey)) {
     perf.reuseTrajectory = false;
@@ -289,17 +188,19 @@ export async function executeClientLsTurn(options = {}) {
           };
         }
         const prevConvId = String(err.conversationId || attemptOptions.conversationId || '').trim();
-        if (prevConvId) {
-          options.turnState?._canceledConvIds?.delete?.(prevConvId);
-        }
         const stillRunning = prevConvId
           ? await isCascadeStillRunningOnEndpoint(err.endpoint, prevConvId, {
+              turnState: options.turnState,
               callClientLsRpc,
               mapCascadeRunStatus,
               unsupportedConvServiceAddrs: UNSUPPORTED_CONV_SERVICE_ADDRS,
               fetchImpl: options.fetchImpl || fetch,
             })
           : false;
+        if (options.turnState?.aborted) {
+          return { conversationId: prevConvId, model: options.model || 'flash', aborted: true };
+        }
+        if (prevConvId) options.turnState?._canceledConvIds?.delete?.(prevConvId);
         if (stillRunning && prevConvId && options.archiveConversation !== false) {
           void archiveClientConversationQuietly(prevConvId, {
             fetchImpl: options.fetchImpl || fetch,
@@ -422,7 +323,7 @@ async function runClientTurn({
   let endpoint = (endpointOverride && endpointOverride.address)
     ? endpointOverride
     : await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
-  if (!endpoint) {
+  if (!endpoint && !turnState?.aborted) {
     endpoint = await discoverClientLanguageServer({ force: true, fetchImpl, homeDir });
   }
   if (turnState?.aborted) {
@@ -515,9 +416,8 @@ async function runClientTurn({
       observationBaseline = disk?.entries ?? [];
       baselineCount = observationBaseline.length;
       maxDiskStepIdx = disk?.maxStep ?? -1;
-      if (stateDir) bindTrajectoryBaselineStateDir(stateDir);
       if (baselineCount === 0) {
-        const cachedLen = lookupCachedTrajectoryBaseline(endpoint.address, convId);
+        const cachedLen = lookupCachedTrajectoryBaseline(endpoint.address, convId, Date.now(), stateDir || '');
         if (cachedLen > 0) {
           rawTrajBaselineLen = cachedLen;
           usedCachedTrajBaseline = true;
@@ -533,7 +433,7 @@ async function runClientTurn({
             const preSteps = preTraj?.trajectory?.steps;
             rawTrajBaselineLen = Array.isArray(preSteps) ? preSteps.length : 0;
             if (rawTrajBaselineLen > 0) {
-              rememberTrajectoryBaseline(endpoint.address, convId, rawTrajBaselineLen);
+              rememberTrajectoryBaseline(endpoint.address, convId, rawTrajBaselineLen, stateDir || '');
             }
           } catch {}
         }
@@ -549,6 +449,9 @@ async function runClientTurn({
         const resolvedStandbyCfg = standbyCascadeConfig
           ? { cascadeConfig: standbyCascadeConfig, resolvedModelId: effectiveModel }
           : await buildCascadeConfigForModel(endpoint, model, { fetchImpl });
+        if (turnState?.aborted) {
+          return { conversationId: convId, model: effectiveModel, aborted: true };
+        }
         if (resolvedStandbyCfg?.resolvedModelId) effectiveModel = resolvedStandbyCfg.resolvedModelId;
         const standbyText = rawEnvelope
           ? String(promptText ?? '')
@@ -606,11 +509,15 @@ async function runClientTurn({
         });
       }
     } catch (err) {
+      if (turnState?.aborted) {
+        await rearchiveDeferredAfterStop();
+        return { conversationId: convId, model: effectiveModel, aborted: true };
+      }
       if (_isFirstOutputRetry || err?.status === 404 || /not[_\s-]?found|unknown|does not exist/i.test(String(err?.message || ''))) {
         if (_isFirstOutputRetry && convId && shouldArchive) {
           void archiveClientConversationQuietly(convId, { fetchImpl, homeDir });
         }
-        forgetTrajectoryBaseline(endpoint.address, convId);
+        forgetTrajectoryBaseline(endpoint.address, convId, stateDir || '');
         convId = '';
         usedStandbyCascade = false;
         usedCachedTrajBaseline = false;
@@ -1080,7 +987,7 @@ async function runClientTurn({
         if (steps.length) lastObservedTrajLength = steps.length;
         if (usedCachedTrajBaseline && steps.length > 0 && steps.length < rawTrajBaselineLen
           && !trajectoryReader.progressed) {
-          forgetTrajectoryBaseline(endpoint.address, convId);
+          forgetTrajectoryBaseline(endpoint.address, convId, stateDir || '');
           usedCachedTrajBaseline = false;
           rawTrajBaselineLen = steps.findLastIndex((s) => s?.type === 'CORTEX_STEP_TYPE_USER_INPUT') + 1;
           trajectoryReader = createTrajectoryReader(rawTrajBaselineLen);
@@ -1532,7 +1439,7 @@ async function runClientTurn({
   }
 
   if (!turnState?.aborted) {
-    rememberTrajectoryBaseline(endpoint.address, convId, lastObservedTrajLength);
+    rememberTrajectoryBaseline(endpoint.address, convId, lastObservedTrajLength, stateDir || '');
   }
 
   if (!turnState?.aborted && !sawPlannerSuccess && lastSystemError) {

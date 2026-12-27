@@ -1,4 +1,4 @@
-import { allowsDirectAt, evaluateSilence } from '../src/bridge/wake-policy.js';
+import { allowsDirectAt, evaluateSilence, planIncomingWake } from '../src/bridge/wake-policy.js';
 import { createExtensionManager } from '../src/extensions-loader.js';
 import {
   computePerPluginHookBudgetMs,
@@ -15,6 +15,21 @@ import { createPersonalityGrowth } from '../src/memory/personality-growth.js';
 import { mergeAffectionSnapshot } from '../src/memory/affection-sync.js';
 import { createPriorityCommands } from '../src/bridge/priority-commands.js';
 import test from 'node:test';
+import { handleBuiltinCommands } from '../src/bridge/incoming-builtin-commands.js';
+
+test('private controls consume denied commands and leave ordinary plugin commands alone', async () => {
+  const sent = [];
+  const opts = { cfg: {}, kind: 'group', key: 'qq:group:1', isOwner: false,
+    sendToQQ: async (_, text) => sent.push(text) };
+  for (const plainContent of ['/成长', '/心', '/heart']) {
+    assert.equal(await handleBuiltinCommands({ ...opts, plainContent }), true);
+  }
+  assert.equal(await handleBuiltinCommands({ ...opts, plainContent: '/demo' }), false);
+  assert.deepEqual(sent, []);
+  await handleBuiltinCommands({ ...opts, kind: 'private', isOwner: true, plainContent: '/成长',
+    sqliteMemory: { growth: { command: () => 'ok' } } });
+  assert.deepEqual(sent, ['ok']);
+});
 import assert from 'node:assert/strict';
 import { createMessageIntake } from '../src/bridge/message-intake.js';
 import { createVectorRecall } from '../src/memory/vector-recall.js';
@@ -243,3 +258,40 @@ for (const sandbox of [false, true]) {
     assert.equal(healthyEntry.hookHealth.timeouts, 0);
   });
 }
+test('wake admission stops before judging a blocked bot and after a mid-judgment recall', async () => {
+  const pending = Promise.withResolvers();
+  let calls = 0;
+  const input = { key:'qq:group:88', kind:'group', reason:'anyMessage', cfg:{}, ticket:{}, event:{} };
+  const deps = {
+    isPrivateSessionKey: () => false, isDirectedWakeReason: () => false,
+    botLoopGuard: { evaluateIncoming: () => ({ blocked:true, reason:'bot_loop_tripped', pingPongCount:3 }) },
+    silenceJudge: { evaluateAsync: () => { calls++; return pending.promise; } },
+  };
+  assert.equal((await planIncomingWake(input, deps)).action, 'cooldown');
+  assert.equal(calls, 0);
+  input.explicitAtSelfForRepeat = true;
+  const decision = planIncomingWake(input, deps);
+  input.ticket.recalled = true;
+  pending.resolve({ blocked:false });
+  assert.equal((await decision).action, 'cancel');
+  assert.equal(calls, 1);
+});
+test('sandbox callbacks charge the dispatched plugin even during hot reload', async () => {
+  const original = { id:'same', hooks:['onAfterReply'] };
+  const replacement = { ...original };
+  const registry = new Map([[original.id, original]]);
+  const errors = [];
+  await dispatchExtensionHook({
+    registry, useSandbox:true, disabledIds:new Set(), hasActiveHook: () => true,
+    hasMatchingMenuConsumer: () => false, hookTimeoutMs:1000,
+    getMatchingConfigs: () => ({}), log: text => errors.push(text),
+    sandboxHost: { async runHook() {
+      registry.set(original.id, replacement);
+      return { timings:[{ pluginId:'same', failed:true, ms:20 }], errors:[{ pluginId:'same', error:'old' }] };
+    } },
+  }, 'onAfterReply', {});
+  assert.equal(hookBudgetHealth(original).runs, 1);
+  assert.equal(original.errorCount, 1);
+  assert.equal(hookBudgetHealth(replacement), null);
+  assert.equal(replacement.errorCount, undefined);
+});

@@ -4,6 +4,7 @@
  * 从 src/agy-client.js 拆出的独立回合执行层（绑定 AgyApiClient 实例上下文调用）。
  */
 import path from 'node:path';
+import { createModelFallbackGuard } from '../model-fallback-guard.js';
 import { isPrivateSessionKey } from '../platform-key.js';
 import { TURN_CLOCK } from '../turn-performance.js';
 import {
@@ -524,6 +525,8 @@ export async function executeClientLsTurnMethod(session, job) {
     }
 }
 
+const quickGuards = new WeakMap();
+
 export async function executeExternalApiTurnMethod(session, job, provider = 'openai-compat', {
     isQuotaFallback = false,
     fallbackReason = '',
@@ -538,10 +541,19 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
     const baseModel = session.model || this.defaultModel;
     const boundModel = resolveExternalTurnModel(effProvider, this.externalApi, baseModel, { isQuotaFallback });
     // A one-turn override must not rotate or rebind the user's conversation.
-    const quick = (effProvider === 'openai-compat' || effProvider === 'gemini-api') && !isQuotaFallback && !reuseTurn
+    const quick = job.quickProvider === effProvider && !isQuotaFallback && !reuseTurn
       && job.guidedWake && job.quickModel && isPrivateSessionKey(sessionKey);
-    const requestedModel = quick ? job.quickModel : baseModel;
-    const turnModel = quick ? resolveExternalTurnModel(effProvider, this.externalApi, requestedModel) : boundModel;
+    const candidate = quick ? resolveExternalTurnModel(effProvider, this.externalApi, job.quickModel) : boundModel;
+    let guard;
+    let turnModel = boundModel;
+    if (candidate !== boundModel) {
+      if (!quickGuards.has(this)) quickGuards.set(this, new Map());
+      const guards = quickGuards.get(this);
+      if (!guards.has(effProvider)) guards.set(effProvider, createModelFallbackGuard());
+      guard = guards.get(effProvider);
+      turnModel = guard.pickModel(candidate, [boundModel]).model;
+    }
+    const requestedModel = turnModel === boundModel ? baseModel : job.quickModel;
     const reasoning = effProvider === 'openai-compat' && resolveExternalReasoning(this.externalApi, turnModel);
     const turnEffort = reasoning ? (reasoning.effort === 'off' ? 'none' : reasoning.effort) : (session.effort ?? this.defaultEffort);
 
@@ -685,6 +697,7 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
       const boundToken = this._resolveSessionToken(sessionId);
       const emittedToolCalls = new Map();
       const emittedToolResults = new Set();
+      const requestStart = performance.now();
       const result = await executeExternalChatTurn({
         onInlineHostLookup: this._onInlineHostLookup,
         provider: effProvider,
@@ -841,6 +854,17 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
             });
           }
         },
+      }).then(result => {
+        if (!turnState.aborted && turnModel !== boundModel) {
+          guard.recordResult(turnModel, { elapsedMs: performance.now() - requestStart });
+        }
+        return result;
+      }, error => {
+        if (!turnState.aborted && turnModel !== boundModel) {
+          guard.recordResult(turnModel, { elapsedMs: performance.now() - requestStart, failed: true,
+            timedOut: /timed?\s*out/i.test(String(error?.message)) });
+        }
+        throw error;
       });
 
       turnState.finished = true;

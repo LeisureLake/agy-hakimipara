@@ -120,7 +120,7 @@ for (const sandbox of [true, false]) {
 
 // 4. public/views/market.js generic sandboxed iframe panel & postMessage bridge
 {
-  const marketSrc = readConsoleViewSource('market', { includeCompanions: false });
+  const marketSrc = readConsoleViewSource('market');
   const listeners = new Map();
   const apiCalls = [];
   const sentMessages = [];
@@ -235,6 +235,15 @@ for (const sandbox of [true, false]) {
   // Resize clamps height
   onMsg({ source: fakeWin.contentWindow, data: { type: 'hakimi-ext-resize', height: 2000 } });
   assert.equal(lastCreatedIframe.style.height, '1200px');
+  for (let i = 0; i < 15; i++) {
+    hostEl.dataset.extPanelHost = 'plugin-' + i;
+    await ctx.mountExtensionSandboxedPanel(hostEl, { force: true });
+  }
+  assert.equal(ctx.extPanelHtmlCache.size, 12);
+  assert.equal(ctx.extPanelHtmlCache.has('plugin-0:uiPanelHtml'), false);
+  ctx.invalidateMarketPanels(['plugin-14'], false);
+  assert.equal(ctx.extPanelHtmlCache.has('plugin-14:uiPanelHtml'), false);
+  assert.equal(ctx.extPanelHtmlCache.size, 11);
 }
 
 console.log('test-generic-extension-panel-and-prompt PASS');

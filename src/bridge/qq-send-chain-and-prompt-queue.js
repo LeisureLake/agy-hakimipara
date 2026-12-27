@@ -1,5 +1,6 @@
 import { isExternalChatBackendMode } from '../external-chat-backend.js';
 import { canBudgetHistory, classifyTurnComplexity } from './simple-question-budget.js';
+import { selectWakeWindow, waitForWakeInputs } from './send-chain-utils.js';
 import { watchWakeMessages } from './message-intake.js';
 import { attachReplyTicket } from './reply-ticket.js';
 import { passesMemoryQueryGate } from '../bm25-search.js';
@@ -39,8 +40,6 @@ import {
   parseQqFaceSegments,
 } from '../qq-faces.js';
 import { escapeCqText, sleep, withTimeout } from './bootstrap-fs-and-lock.js';
-import { createModelFallbackGuard } from '../model-fallback-guard.js';
-globalThis.__hakimiModelFallbackGuard ||= createModelFallbackGuard();
 
 // 仅使用桥接层判定的唤醒原因；关键词或消息正文不能自行抬高队列优先级。
 export function wakeSlotPriority(key, reason, isOwner) {
@@ -1039,24 +1038,9 @@ export function createSendChainAndPromptQueue(deps) {
           ...(useDeltaSeenFilter ? { deltaSeenSeqs: wakeState.modelSeenSeqs, deltaAnchorRecent } : {}),
         },
       );
-      if (isAgyBackend && opts.scheduledAt && opts.wakeAt && wakeSnapshot?.messages?.length) {
-        // 合并时从本轮实际展示的最后一条触发窗口内用户消息开始计时，不受 scheduledAt 之后路人插话影响，排除主动唤醒和离线回放。
-        const shown = new Set(wakeSnapshot.messages.map((msg) => msg.seq));
-        const retrySeq = opts.retry?.triggerSeq;
-        const incoming = retrySeq != null
-          ? (shown.has(retrySeq) ? wakeState.unread?.find((msg) => msg && !msg.isSelf && msg.seq === retrySeq) : null)
-          : wakeState.unread?.findLast((msg) => msg && !msg.isSelf && shown.has(msg.seq) && msg.receivedAt > 0 && msg.receivedAt <= opts.scheduledAt);
-        if (incoming?.receivedAt > 0 && incoming.receivedAt <= opts.scheduledAt) {
-          const hasImage = wakeState.unread.some(msg => shown.has(msg.seq) && msg.media?.some(item => item.kind === 'image'));
-          wakeTiming = {
-            receivedAt: incoming.receivedAt, scheduledAt: opts.scheduledAt, wakeAt: opts.wakeAt,
-            retryWaitMs: opts.retry ? Math.max(0, opts.wakeAt - opts.retry.firstWakeAt) : 0,
-            retryCount: opts.retry?.count ?? 0,
-            chat: isPrivateSessionKey(key) ? 'private' : 'group',
-            content: hasImage ? 'image' : (wakeSnapshot.messages.some(msg => msg.hasMedia || msg.media?.length || msg.hasForward) ? 'other' : 'text'),
-          };
-        }
-      }
+      const { rows: visionRows, timing } = selectWakeWindow(
+        wakeState.unread, wakeSnapshot, opts, isPrivateSessionKey(key), isAgyBackend);
+      wakeTiming = timing;
       const wantRecallAsync = Boolean(
         !providerActive
         && cfg.semanticAux?.enabled
@@ -1068,10 +1052,6 @@ export function createSendChainAndPromptQueue(deps) {
         ? extractContextQueryV2(wakeState)
         : '';
       slangContextQuery = wakeContextQuery || (typeof extractContextQueryV2 === 'function' ? extractContextQueryV2(wakeState) : '');
-      // Vision must only classify messages actually included in this turn, not
-      // arrivals after the snapshot window. Keep raw media metadata for classification.
-      const visionSeqs = new Set(wakeSnapshot?.messages?.map(msg => msg.seq));
-      const visionRows = (wakeState.unread || []).filter(msg => visionSeqs.has(msg.seq));
       recallSignal = watchWakeMessages(visionRows);
       const plan = inputPlan(key, wakeState, wakeContextQuery, opts.wakeReason, visionRows);
       const deferVision = !wakeSnapshot || plan.deferVision;
@@ -1086,12 +1066,7 @@ export function createSendChainAndPromptQueue(deps) {
           ? early.images
           : cacheWakeImages(key, wakeSnapshot, plan))
         : null;
-      const inputs = Promise.all([recallTask?.task, preCacheTask?.task]);
-      let stopWaiting;
-      const cancelled = new Promise(resolve => { stopWaiting = () => resolve([]); });
-      recallSignal?.addEventListener('abort', stopWaiting, { once: true });
-      const [facts, rawPreCachedImages] = await (recallSignal ? Promise.race([inputs, cancelled]) : inputs)
-        .finally(() => recallSignal?.removeEventListener('abort', stopWaiting));
+      const [facts, rawPreCachedImages] = await waitForWakeInputs(recallTask, preCacheTask, recallSignal);
       if (recallSignal?.aborted || wakeState !== getSocialV2State(key) || wakeState.agentToken !== wakeToken) {
         if (providerActive && !opts.isProviderContinuation) ownerContext?.clearActiveTurn?.(key);
         return skipWake();
@@ -1208,10 +1183,11 @@ export function createSendChainAndPromptQueue(deps) {
       }
       dietMeta.guidedWake = guidedWake;
       const activeBackendMode = String(cfg.agy?.backendMode || '').toLowerCase();
-      const quick = activeBackendMode === 'gemini-api' ? (fast?.geminiQuickModel || fast?.openaiQuickModel) : fast?.openaiQuickModel;
+      const quick = activeBackendMode === 'gemini-api' ? fast?.geminiQuickModel : fast?.openaiQuickModel;
       if (guidedWake && typeof quick === 'string' && quick.trim() && !opts.silent && !episode?.explicit
         && !preCachedImages.length && ['simple_question', 'greeting'].includes(privateBudget?.tier)) {
         dietMeta.quickModel = quick.trim();
+        dietMeta.quickProvider = activeBackendMode === 'gemini-api' ? 'gemini-api' : 'openai-compat';
       }
       promptText += snapBlock;
       if (wakeTiming) wakeTiming.promptReadyAt = Date.now();
@@ -1358,8 +1334,6 @@ export function createSendChainAndPromptQueue(deps) {
       });
     }
     let accepted;
-    const activeModelHint = String(dietMeta.quickModel || cfg.model || cfg.chatModel || 'default').trim() || 'default';
-    const promptStartAt = performance.now();
     try {
       accepted = await api.sessions.prompt({
         sessionId,
@@ -1376,20 +1350,10 @@ export function createSendChainAndPromptQueue(deps) {
         } : {}),
         ...(dietMeta.guidedWake ? { guidedWake: true } : {}),
         ...(recallSignal ? { recallSignal } : {}),
-        ...(dietMeta.quickModel ? { quickModel: dietMeta.quickModel } : {}),
+        ...(dietMeta.quickModel ? { quickModel: dietMeta.quickModel, quickProvider: dietMeta.quickProvider } : {}),
         ...(livePromptPreview ? { promptPreview: livePromptPreview } : {}),
       });
-      globalThis.__hakimiModelFallbackGuard?.recordResult?.(activeModelHint, {
-        elapsedMs: performance.now() - promptStartAt,
-        failed: accepted?.result?.ok === false,
-        timedOut: /time(?:d\s*)?out/i.test(String(accepted?.result?.error?.code || accepted?.result?.error?.message || '')),
-      });
     } catch (error) {
-      globalThis.__hakimiModelFallbackGuard?.recordResult?.(activeModelHint, {
-        elapsedMs: performance.now() - promptStartAt,
-        failed: true,
-        timedOut: /time(?:d\s*)?out/i.test(String(error?.code || error?.message || '')),
-      });
       if (opts.farewell) social.exitingSessions.delete(sessionId);
       if (providerActive && !opts.isProviderContinuation) ownerContext?.clearActiveTurn?.(key);
       throw error;

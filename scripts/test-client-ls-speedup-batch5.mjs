@@ -8,6 +8,41 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+test('overview reuses unchanged panels and refreshes only changed rows or remounted nodes', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'public/views/overview-dashboard.js'), 'utf8');
+  let created = 0;
+  const node = () => ({
+    children: [], style: {}, get firstChild() { return this.children[0]; },
+    append(...items) { this.children.push(...items); },
+    appendChild(item) { this.append(item); },
+    replaceChildren(...items) { this.children = items; },
+  });
+  const dom = new Map();
+  const ctx = { document: {
+    createElement() { created++; return node(); },
+    getElementById(id) { if (!dom.has(id)) dom.set(id, node()); return dom.get(id); },
+    querySelectorAll: () => [],
+  } };
+  runInNewContext(src.slice(src.indexOf('function renderConcurrencyPanel('), src.indexOf('let __ovClsEventsBound')), ctx);
+  const cls = { concurrency: { live: {}, peak: {}, top: [], stages: {} },
+    performance: { stages: {}, qqFirstReply: [{ backend: 'client-ls', conversation: 'first', n: 1, stages: {} }] } };
+  ctx.renderClientLsSpeedupPanel(cls);
+  const first = created;
+  assert.ok(first > 0);
+  const details = dom.get('ovQqFirstReply').firstChild;
+  details.open = true;
+  ctx.renderClientLsSpeedupPanel(structuredClone(cls));
+  assert.equal(created, first);
+  cls.concurrency.live.slots = 2;
+  ctx.renderClientLsSpeedupPanel(cls);
+  assert.equal(dom.get('ovLoadCards').children[1].children[1].textContent, 2);
+  assert.equal(dom.get('ovQqFirstReply').firstChild, details);
+  dom.set('ovChainRows', node());
+  ctx.renderClientLsSpeedupPanel(cls);
+  assert.ok(dom.get('ovChainRows').children.length);
+});
 import { fileURLToPath } from 'node:url';
 
 import { parseIncomingMessageSegments } from '../src/bridge/bootstrap-fs-and-lock.js';

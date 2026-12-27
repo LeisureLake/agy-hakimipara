@@ -632,6 +632,8 @@ test('7. [提速 3 & 提速 4] 同会话续聊 Delta Snapshot 指纹去重 + del
   );
 
   let sqliteBuildCalls = 0;
+  let revision = 1;
+  let confirmations = 0;
   let loreBuildCalls = 0;
   const scheduler = createWakePromptAndScheduler({
     TURN_BUSY_LEASE_MS: 120000,
@@ -680,7 +682,9 @@ test('7. [提速 3 & 提速 4] 同会话续聊 Delta Snapshot 指纹去重 + del
     formatMemoryV2: () => '',
     sharedMemory: { buildPromptInjection: () => '' },
     sqliteMemory: {
-      buildPromptInjection: () => {
+      getRecallRevision: () => revision,
+      buildPromptInjection: ({ delivery }) => {
+        if (delivery) delivery.confirmMemory = () => { confirmations++; };
         sqliteBuildCalls += 1;
         return '【猫的记忆】大家常在东门地铁口集合';
       },
@@ -735,6 +739,9 @@ test('7. [提速 3 & 提速 4] 同会话续聊 Delta Snapshot 指纹去重 + del
     dietMeta: meta1,
   });
   assert.equal(meta1.speculativePrebuildHit, true);
+  assert.equal(confirmations, 0);
+  meta1.confirmMemory(p1);
+  assert.equal(confirmations, 1);
   assert.equal(scheduler.getSpeculativePrebuildStats().hits, 1);
   assert.equal(sqliteBuildCalls, 1, 'Speculative prebuild hit must skip duplicate SQLite query at wake fire');
   assert.equal(loreBuildCalls, 1, 'Speculative prebuild hit must skip duplicate Lorebook scan at wake fire');
@@ -765,6 +772,11 @@ test('7. [提速 3 & 提速 4] 同会话续聊 Delta Snapshot 指纹去重 + del
   const builds = [sqliteBuildCalls, loreBuildCalls];
   scheduler.buildWakePromptV2(key, 'atMention:6', { dietActive: false, dietMeta: {}, precomputedFacts: [] });
   assert.deepEqual([sqliteBuildCalls, loreBuildCalls], [builds[0] + 1, builds[1]]);
+  scheduler.prebuildWakePromptBundleV2(key, 'atMention:6', st);
+  const beforeEdit = [sqliteBuildCalls, loreBuildCalls];
+  revision++;
+  scheduler.buildWakePromptV2(key, 'atMention:6', { dietActive: false, dietMeta: {} });
+  assert.deepEqual([sqliteBuildCalls, loreBuildCalls], [beforeEdit[0] + 1, beforeEdit[1]]);
   scheduler.prebuildWakePromptBundleV2(key, 'atMention:6', st);
   st.agentToken = 'different-session';
   const stale = {};

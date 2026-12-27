@@ -179,7 +179,8 @@ test('跨重启快照恢复 (tabletop-active.json) 与 数字炸弹 (.数字炸�
   }
 });
 
-test('Pillar 2: 15分钟无操作自动散桌定时器 — 活跃操作自动续期，超时自动散桌揭底并释放座位', async () => {
+test('Pillar 2: 15分钟无操作自动散桌定时器 — 活跃操作自动续期，超时自动散桌揭底并释放座位', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const tmpDir = makeTmpDir('tt-timer-');
   try {
     const mgr = createTabletopGameManager(tmpDir);
@@ -199,13 +200,11 @@ test('Pillar 2: 15分钟无操作自动散桌定时器 — 活跃操作自动续
       senderName: '小美',
       config: cfg,
       aiHostAvailable: false,
-      customIdleTimeoutMs: 280,
     });
     assert.equal(openRes.handled, true);
     assert.equal(countActiveTables(mgr), 1);
 
-    // 100ms 时进行一次有效桌内操作（入座），验证定时器被刷新顺延，不会在 280ms 提前散桌
-    await new Promise((r) => setTimeout(r, 100));
+    t.mock.timers.tick(60_000);
     const joinRes = mgr.handleIncomingMessage({
       text: '.上桌',
       sessionKey: groupKey,
@@ -218,14 +217,11 @@ test('Pillar 2: 15分钟无操作自动散桌定时器 — 活跃操作自动续
     assert.equal(joinRes.handled, true);
     assert.equal(isPlayerSeated(mgr, groupKey, '2002'), true);
 
-    await new Promise((r) => setTimeout(r, 100));
-    // 距上次操作约 100ms (< 280ms)，桌局依然存活
+    // 已超过原截止时间，距入座续期后的截止时间还有 1 ms。
+    t.mock.timers.tick(15 * 60_000 - 1);
     assert.equal(countActiveTables(mgr), 1);
-
-    // 等待累计闲置超过 280ms，触发自动散桌与汤底揭晓通知（轮询兼容 CI 负载抖动）
-    for (let i = 0; i < 30 && countActiveTables(mgr) !== 0; i += 1) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
+    assert.equal(notifications.length, 0);
+    t.mock.timers.tick(1);
     assert.equal(countActiveTables(mgr), 0);
     assert.equal(isPlayerSeated(mgr, groupKey, '2001'), false);
     assert.equal(isPlayerSeated(mgr, groupKey, '2002'), false);

@@ -77,7 +77,7 @@ export function createRecallCoalescer({ ttlMs = 4000, maxEntries = 128 } = {}) {
     if (existing) {
       coalesced += 1;
       if (timing) timing.coalesced = true;
-      return existing.then((rows) => (Array.isArray(rows) ? rows.slice() : rows));
+      return existing.task.then((rows) => (Array.isArray(rows) ? rows.slice() : rows));
     }
 
     misses += 1;
@@ -90,7 +90,7 @@ export function createRecallCoalescer({ ttlMs = 4000, maxEntries = 128 } = {}) {
     }
     const task = Promise.resolve(rawResult)
       .then((rows) => {
-        if (!skipCache && Array.isArray(rows)) {
+        if (!skipCache && inFlight.get(cleanKey)?.task === task && Array.isArray(rows)) {
           const writeNow = Date.now();
           pruneExpired(writeNow);
           cache.set(cleanKey, {
@@ -103,16 +103,19 @@ export function createRecallCoalescer({ ttlMs = 4000, maxEntries = 128 } = {}) {
         return rows;
       })
       .finally(() => {
-        inFlight.delete(cleanKey);
+        if (inFlight.get(cleanKey)?.task === task) inFlight.delete(cleanKey);
       });
 
-    inFlight.set(cleanKey, task);
+    inFlight.set(cleanKey, { task, scope: derivedScope });
     return task.then((rows) => (Array.isArray(rows) ? rows.slice() : rows));
   }
 
   function invalidateScope(scope = '') {
     const target = String(scope || '').trim();
     if (!target) return 0;
+    for (const [key, entry] of inFlight) {
+      if (entry.scope === target || entry.scope.startsWith(`${target}:`)) inFlight.delete(key);
+    }
     let removed = 0;
     for (const [key, entry] of cache) {
       if (entry.scope === target || entry.scope.startsWith(`${target}:`) || key.startsWith(`${target}||`)) {

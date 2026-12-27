@@ -7,6 +7,27 @@ import { createBuiltinHakimiHeart } from '../src/memory/hakimi-heart-core.js';
 import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
 
 let passed = 0;
+await test('聊天合并落盘，旧写入不能覆盖关闭操作', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'heart-save-'));
+  const heart = createBuiltinHakimiHeart({ stateDir });
+  try {
+    const sessionKey = 'qq:private:10086';
+    heart.observeMessage({ sessionKey, text: '下次去拍星空摄影' });
+    heart.observeMessage({ sessionKey, text: '明天想吃蛋糕' });
+    assert.equal(fs.existsSync(heart.dataFile), false);
+    await heart.flush();
+    const read = () => JSON.parse(fs.readFileSync(heart.dataFile, 'utf8'));
+    assert.equal(Object.keys(read().sessions).length, 1);
+    heart.observeMessage({ sessionKey, text: '约好一起摄影' });
+    const pending = heart.flush();
+    heart.updateConfig({ enabled:false });
+    await pending;
+    assert.equal(read().config.enabled, false);
+  } finally {
+    await heart.flush();
+    fs.rmSync(stateDir, { recursive:true, force:true, maxRetries:3 });
+  }
+});
 async function test(name, fn) {
   try {
     await fn();

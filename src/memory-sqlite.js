@@ -1469,7 +1469,7 @@ export function createSqliteMemoryEngine({
     }
   }
 
-  const { recallHybrid, stopHistoryScan } = createHybridRecall({
+  const { recallHybrid, stopHistoryScan, getRecallRevision } = createHybridRecall({
     db, dbPath, recall, vectorRecall, isPrivateMemoryScope, buildOwnerInteropPlan, getFactBm25DocKey, metrics,
     isClosed: () => closed,
   });
@@ -1669,7 +1669,7 @@ export function createSqliteMemoryEngine({
 
   function close() {
     if (closed) return;
-    flushTraces();
+    flushTraces({ closing: true });
     closed = true;
     stopHistoryScan();
     vectorRecall.clear();
@@ -1780,6 +1780,7 @@ export function createSqliteMemoryEngine({
     listWatermarks,
     runSleepConsolidation,
     runSleepConsolidationAsync,
+    getRecallRevision,
     runMaintenance: () => (closed ? { ok: false, integrityOk: false, error: 'closed' } : runSqliteMaintenance(db)),
     enqueueDlq,
     listDlq,

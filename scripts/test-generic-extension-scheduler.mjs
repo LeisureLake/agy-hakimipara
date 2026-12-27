@@ -277,7 +277,7 @@ test('admin scheduler routes persist to config.json, preserve market config, blo
 });
 
 test('public/views/market.js renders onTick scheduler toggle only for onTick extensions and persists via API', async () => {
-  const marketSrc = readConsoleViewSource('market', { includeCompanions: false });
+  const marketSrc = readConsoleViewSource('market');
   const apiCalls = [];
   const toasts = [];
   let schedBtnHandler = null;
@@ -321,6 +321,14 @@ test('public/views/market.js renders onTick scheduler toggle only for onTick ext
   ctx.window = ctx;
   ctx.currentConsolePage = 'ext:demo-tick';
   vm.runInNewContext(marketSrc, ctx, { filename: 'market.js' });
+  const liveApi = ctx.api;
+  let finishRead;
+  let reads = 0;
+  ctx.api = () => new Promise(resolve => { reads++; finishRead = resolve; });
+  const pending = Promise.all([ctx.loadExtSched(), ctx.loadExtSched()]);
+  await Promise.resolve();
+  assert.equal(reads, 1);
+  ctx.api = liveApi;
 
   ctx.syncInstalledExtensionsData({
     scheduler: { enabled: false, allowedExtensions: [], maxAllowed: 8 },
@@ -341,6 +349,8 @@ test('public/views/market.js renders onTick scheduler toggle only for onTick ext
   assert.equal(typeof schedBtnHandler, 'function');
 
   await schedBtnHandler({ currentTarget: fakeSchedBtn });
+  finishRead({ ok: true, scheduler: { enabled: false } });
+  await pending;
   assert.equal(apiCalls.length, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(apiCalls[0])), {
     url: '/api/extensions/scheduler',

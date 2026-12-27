@@ -1,5 +1,5 @@
 import { createIncomingExtensions } from './incoming-extensions.js';
-import { allowsDirectAt, evaluateSilence } from './wake-policy.js';
+import { planIncomingWake } from './wake-policy.js';
 import { createPriorityCommands } from './priority-commands.js';
 import { createMessageIntake, cancelPendingRowsByCorrection } from './message-intake.js';
 import { createBotLoopGuard } from '../group-intelligence.js';
@@ -15,9 +15,9 @@ import path from 'node:path';
 import { observeSmartChimeIncoming } from '../group-enhancements.js';
 import { truncateText, truncateTextTail } from '../md-to-plain.js';
 import { isPrivateSessionKey } from '../platform-key.js';
+import { handleBuiltinCommands } from './incoming-builtin-commands.js';
 import { createTabletopStage } from './incoming-tabletop.js';
 import {
-  handleGlobalHelpCommand,
   rewriteUnifiedSlashForBuiltin,
 } from '../command-hub.js';
 import {
@@ -44,6 +44,7 @@ import {
 } from '../social-video-extractor.js';
 
 export function createIncomingCommandAndChatHandler({
+  botLoopGuard = createBotLoopGuard(),
   sessionRegistry = null,
   ROOT,
   STATE_DIR = '',
@@ -358,7 +359,7 @@ export function createIncomingCommandAndChatHandler({
     recordSentMessagesV2, saveSocialV2State, sendToQQ, appendActivity, log,
   });
   const handlePriorityCommands = createPriorityCommands({ remoteTaskRunner, joinRequestManager, handleAdminSlashCommand });
-  const botLoopGuard = (globalThis.__hakimiBotLoopGuard ??= createBotLoopGuard());
+
 
   async function dispatchIncoming(kind, id, event, cfg, receivedAt, prep, ticket) {
     const {
@@ -382,44 +383,12 @@ export function createIncomingCommandAndChatHandler({
       if (sid && /^[1-9]\d{4,12}$/.test(sid)) void warmSelfGroupCard(key, sid).catch(() => {});
     }
 
-    if (await handlePriorityCommands({ kind, id, event, cfg, prep })) return;
+    if (await handlePriorityCommands({ kind, id, event, cfg, prep }) || ticket.recalled) return;
 
-    const globalHelpRes = handleGlobalHelpCommand(plainContent, { cfg, extensionManager, kind, sessionKey: key, isOwner });
-    if (globalHelpRes?.handled) {
-      if (globalHelpRes.reply) await sendToQQ(key, globalHelpRes.reply);
-      appendActivity?.(`${key} [help] 0-Token 全局命令总览：${plainContent.slice(0, 40)}`);
-      return;
-    }
-
-    if (/^\/成长(?:\s|$)/u.test(plainContent)) {
-      if (!isOwner || ownerContext?.isTargetKey?.(key) || !['private', 'group'].includes(kind)) return;
-      if (kind === 'group' && (!Array.isArray(event.message) || !event.message.length ||
-          !event.message.every(seg => seg?.type === 'text') ||
-          event.message.map(seg => seg.data?.text).join('').trim() !== plainContent.trim())) return;
-      const [, action, item] = plainContent.trim().split(/\s+/);
-      const disabled = cfg.socialV2?.memoryV2?.enabled === false;
-      const reply = disabled && !['暂停','断开','清空'].includes(action)
-        ? '请先开启长期记忆。' : sqliteMemory?.growth?.command(key, action, item);
-      await sendToQQ(key, reply || '成长模块暂不可用。');
-      return;
-    }
-
-    if (/^(?:\/心|\/heart)(?:\s|$)/iu.test(plainContent)) {
-      if (!isOwner || ownerContext?.isTargetKey?.(key) || kind !== 'private') return;
-      const args = plainContent.trim().replace(/^(?:\/心|\/heart)\s*/iu, '');
-      const builtinHeart = getOrCreateBuiltinHakimiHeart({ stateDir: STATE_DIR, log });
-      const res = builtinHeart.handleCommand({
-        sessionKey: key,
-        isOwner,
-        kind,
-        args,
-        growth: sqliteMemory?.growth || null,
-      });
-      if (res?.handled && res.reply) {
-        await sendToQQ(key, res.reply);
-      }
-      return;
-    }
+    if (plainContent.trimStart().startsWith('/') && await handleBuiltinCommands({
+      plainContent, cfg, extensionManager, kind, key, isOwner, event, ownerContext,
+      sqliteMemory, sendToQQ, appendActivity, STATE_DIR, log,
+    })) return;
     const idiomCfgEarly = normalizeIdiomAnalyzerConfig(cfg.socialV2?.idiomAnalyzer ?? {});
     if (idiomCfgEarly.enabled) {
       const idiomAdmin = parseIdiomAdminCommand({
@@ -634,12 +603,13 @@ export function createIncomingCommandAndChatHandler({
               fetchFn: socialVideoFetchFn || null,
               lookupFn: socialVideoLookupFn || undefined,
             });
+            if (ticket.recalled) return;
             const captionLine = `🎬 ${extracted.platform}视频${extracted.title ? '：' + truncateText(extracted.title, 48) : ''}`;
             const whaleAdapter = typeof getWhaleWechatAdapter === 'function' ? getWhaleWechatAdapter() : null;
             if (incomingChannel === 'wechat' && whaleAdapter?.isTransportReady?.()) {
               const safeTitle = String(extracted.title || extracted.platform || 'video').replace(/[\\/:*?"<>|\r\n]+/g, '_').trim().slice(0, 48) || 'video';
               await whaleAdapter.enqueueFileSend(key, extracted.filePath, { fileName: `${safeTitle}.mp4` });
-              whaleAdapter.enqueueAsyncTextMessage(key, captionLine);
+              if (!ticket.recalled) whaleAdapter.enqueueAsyncTextMessage(key, captionLine);
             } else if (typeof sendExtractedVideoV2 === 'function') {
               await sendExtractedVideoV2(key, extracted.filePath, {
                 ai: false,
@@ -654,6 +624,7 @@ export function createIncomingCommandAndChatHandler({
             saveSocialV2State({ key });
             appendActivity(`${key} [video_extract] ${sender} 0-Token 提取 ${extracted.platform} 视频`);
           } catch (err) {
+            if (ticket.recalled) return;
             const errReply = `⚠️ 视频提取失败：${truncateText(String(err?.message || err), 120)}`;
             const sentErr = await sendToQQ(key, errReply, { ai: false }).catch(() => false);
             if (sentErr && lastSendSucceeded(key)) {
@@ -1048,45 +1019,31 @@ export function createIncomingCommandAndChatHandler({
       } else {
         const reason = evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf);
         if (reason) {
-          if (mediaList.length > 0 && typeof warmIncomingMediaForWake === 'function') {
-            try { warmIncomingMediaForWake(key, messageRef ?? incoming?.seq, mediaList); } catch {}
-          }
           if (!st.bootstrapSent) {
             st.bootstrapSent = true;
             saveSocialV2State({ key });
           }
-          const isDirect = isPrivateSessionKey(key)
-            || explicitAtSelfForRepeat
-            || Boolean(quoteTargetIsSelf)
-            || isDirectedWakeReason(reason);
-          if (!isDirect && kind === 'group') {
-            const loopVerdict = botLoopGuard.evaluateIncoming(key, { userId: event?.user_id, senderName: sender });
-            if (loopVerdict.blocked) {
-              log(`[bot-loop-guard] ${key} 触发多机器人互聊熔断 (${loopVerdict.reason}, count=${loopVerdict.pingPongCount})`);
-              return;
-            }
+          const plan = await planIncomingWake({
+            key, kind, reason, event, cfg, sender, plainContent, recentMessages: st.recentMessages,
+            replyTargetUserId: prep?.replyTargetUserId, selfName: getSelfDisplayName?.(),
+            incoming, ticket, incomingChannel, receivedAt, explicitAtSelfForRepeat, selfUserId,
+            quoteTargetIsSelf, mediaList, allForwardIds,
+          }, { isPrivateSessionKey, isDirectedWakeReason, botLoopGuard, silenceJudge, semanticAux });
+          if (plan.action === 'cancel') return;
+          if (plan.action === 'cooldown') {
+            log(`[bot-loop-guard] ${key} 触发多机器人互聊熔断 (${plan.reason}, count=${plan.count})`);
+            return;
           }
-          const mentionedUserIds = Array.isArray(event?.message)
-            ? event.message.filter((seg) => seg?.type === 'at' && seg?.data?.qq != null).map((seg) => String(seg.data.qq))
-            : [];
-          const judge = await evaluateSilence({
-            cfg, silenceJudge, semanticAux, key, reason, plainContent, recentMessages: st.recentMessages, isDirect,
-            senderId: event?.user_id != null ? String(event.user_id) : '',
-            mentionedUserIds,
-            replyToUserId: prep?.replyTargetUserId != null ? String(prep.replyTargetUserId) : '',
-            selfUserId: String(event?.self_id ?? selfUserId ?? ''),
-            selfNames: [getSelfDisplayName?.()].filter(Boolean),
-          });
-          if (judge.blocked) {
+          if (plan.action === 'silent') {
+            const { judge } = plan;
             globalThis.__hakimiDecisionTrace?.record?.({ key, category: 'wake', outcome: 'blocked', stage: 'silence_judge', reason: `旁路判官拦截（score=${judge.score}）：${judge.reason}`, detail: plainContent.slice(0, 80), actionHint: { label: '调整发言模式与阈值', view: 'social-v2', targetId: 'section-social-v2' } });
             appendActivity(`${key} [silence_judge] 旁路拦截低价值唤醒 (score=${judge.score}, ${judge.reason})`);
             log(`[silence_judge] ${key} 0 Token 拦截唤醒 (${reason}, score=${judge.score}, ${judge.reason})`);
           } else {
-            const direct = allowsDirectAt({
-              cfg, reason, incoming, ticket, incomingChannel, kind, event, receivedAt,
-              explicitAtSelfForRepeat, selfUserId, quoteTargetIsSelf, mediaList, allForwardIds,
-            });
-            if (direct) {
+            if (mediaList.length > 0 && typeof warmIncomingMediaForWake === 'function') {
+              try { warmIncomingMediaForWake(key, messageRef ?? incoming?.seq, mediaList); } catch {}
+            }
+            if (plan.direct) {
               scheduleWakeV2(key, reason, null, {
                 msg: incoming, text: event.message[1].data.text.trim(),
                 intakeClear: () => isClear(key) && getSelfUserId() === selfUserId,

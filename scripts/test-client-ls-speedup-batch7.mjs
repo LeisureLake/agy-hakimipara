@@ -10,6 +10,24 @@ import { createRuntimeMetrics, beginTextReceipt, captureTextReceipt } from '../s
 import { performanceOptions } from '../src/turn-performance.js';
 import { replay, createSlots } from './fixtures/perf7-turn.mjs';
 
+test('saturated queue skips redundant candidate scans and preserves cancellation', async () => {
+  const slots = createSlots(1);
+  await slots._acquireGlobalSlot();
+  let scans = 0, cancel;
+  const pick = slots._pickNextEligibleWaiter.bind(slots);
+  slots._pickNextEligibleWaiter = () => { scans++; return pick(); };
+  const first = slots._acquireGlobalSlot();
+  const second = slots._acquireGlobalSlot(fn => { cancel = fn; });
+  slots._drainEligibleSlotWaiters();
+  assert.equal(scans, 0);
+  slots._releaseGlobalSlot();
+  assert.equal(scans, 1);
+  cancel();
+  assert.deepEqual(await Promise.all([first, second]), [true, false]);
+  slots._releaseGlobalSlot();
+  assert.equal(slots._globalRunningSlots, 0);
+});
+
 const enabled = { archiveMerge: true, backgroundArchive: true, observeSubmission: true };
 const endpoint = { address: 'local.invalid' };
 

@@ -283,6 +283,7 @@ export function createAgyRpcFacades(client, { slotHeadStartMs }) {
         enqueuedAt: Date.now(),
         wakeTiming: payload.wakeTiming,
         guidedWake: payload.guidedWake === true,
+        quickProvider: payload.quickProvider || 'openai-compat',
         quickModel: payload.guidedWake === true && !isBg && !lookupContinuation && typeof payload.quickModel === 'string'
           && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(payload.quickModel) ? payload.quickModel : '',
         recallSignal: payload.recallSignal instanceof AbortSignal ? payload.recallSignal : null,

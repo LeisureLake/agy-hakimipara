@@ -173,6 +173,9 @@ export function initSqliteMemorySchema(db, log = () => {}) {
       created_at INTEGER NOT NULL,
       resolved_at INTEGER NOT NULL DEFAULT 0
     );
+    CREATE INDEX IF NOT EXISTS idx_conflicts_pending_owner
+      ON memory_conflicts(scope, owner_uid, created_at DESC, id DESC) WHERE status='pending';
+    CREATE INDEX IF NOT EXISTS idx_conflicts_pair ON memory_conflicts(left_fact_id, right_fact_id);
     CREATE INDEX IF NOT EXISTS idx_conflicts_status ON memory_conflicts(status, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS memory_embeddings (
