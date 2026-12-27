@@ -389,8 +389,46 @@ test('商店详情：气泡图与独立截图支持悬停提示和点击查看�
 
   lightbox._listeners.get('click')({ target: lightbox._img });
   assert.equal(lightbox.hidden, true);
+
+  // Tab 焦点锁定在灯箱关闭按钮内
+  drawerListeners.get('click')({ target: shotCard });
+  await flush();
+  lightbox._closeBtn.focused = false;
+  let tabPrevented = false;
+  listeners.get('keydown')({ key: 'Tab', preventDefault() { tabPrevented = true; } });
+  assert.equal(tabPrevented, true);
+  assert.equal(lightbox._closeBtn.focused, true);
+  listeners.get('keydown')({ key: 'Escape' });
+  assert.equal(lightbox.hidden, true);
+
+  // 等待已开始的本地图片加载完成后打开灯箱；加载期间关闭详情则放弃打开
+  const localUrl = '/api/extensions/market/preview-image?source=installed&id=demo&key=' + 'b'.repeat(64);
+  const dataUrl = 'data:image/png;base64,BBBB';
+  let resolveFetch;
+  ctx.__catFetchChunkedImageDataUrl = () => new Promise((r) => { resolveFetch = r; });
+  const localImg = { tagName: 'IMG', dataset: { mktPreview: localUrl }, alt: '本地预览', isConnected: true };
+  localImg.closest = (sel) => (sel === '[data-mkt-zoomable]' ? localImg : null);
+  ctx.__catLoadMarketImages({ querySelectorAll: () => [localImg] });
+  assert.equal(localImg.dataset.mktPreview, undefined);
+  drawerListeners.get('click')({ target: localImg });
+  resolveFetch({ ok: true, dataUrl });
+  await flush();
+  assert.equal(lightbox.hidden, false);
+  assert.equal(lightbox._img.src, dataUrl);
+  listeners.get('keydown')({ key: 'Escape' });
+  assert.equal(lightbox.hidden, true);
+
+  // 详情在本地图片加载期间被关闭，加载完成后不应再弹出灯箱
+  let resolveSlow;
+  ctx.__catFetchChunkedImageDataUrl = () => new Promise((r) => { resolveSlow = r; });
+  const slowImg = { tagName: 'IMG', dataset: { mktPreview: localUrl }, alt: '慢图', isConnected: true };
+  slowImg.closest = (sel) => (sel === '[data-mkt-zoomable]' ? slowImg : null);
+  drawerListeners.get('click')({ target: slowImg });
   listeners.get('keydown')({ key: 'Escape' });
   assert.equal(drawer.hidden, true);
+  resolveSlow({ ok: true, dataUrl });
+  await flush();
+  assert.equal(lightbox.hidden, true);
 });
 
 test('并发打开、启动同步只读一次；强制刷新后旧结果与过期错误均不覆盖新视图', async () => {

@@ -491,24 +491,31 @@
 
   // 包内图片使用控制台的鉴权与分块传输，避免把令牌或文件路径拼入 img.src。
   const marketImageRequests = new Map();
-  async function loadMarketImage(img) {
+  const marketImageLoading = new WeakMap();
+  function loadMarketImage(img) {
+    const existing = marketImageLoading.get(img);
+    if (existing) return existing;
     const url = img.dataset.mktPreview;
-    if (!url || !MARKET_LOCAL_IMAGE.test(url)) return;
+    if (!url || !MARKET_LOCAL_IMAGE.test(url)) return Promise.resolve();
     delete img.dataset.mktPreview;
-    try {
-      let pending = marketImageRequests.get(url);
-      if (!pending) {
-        pending = window.__catFetchChunkedImageDataUrl(url).finally(() => marketImageRequests.delete(url));
-        marketImageRequests.set(url, pending);
-      }
-      const result = await pending;
-      if (!img.isConnected) return;
-      if (result?.ok && /^data:image\/(?:png|jpeg|webp|gif);base64,/.test(result.dataUrl)) {
-        img.src = result.dataUrl;
-        return;
-      }
-    } catch {}
-    if (img.classList.contains('market-custom-icon-img')) img.remove();
+    const task = (async () => {
+      try {
+        let pending = marketImageRequests.get(url);
+        if (!pending) {
+          pending = window.__catFetchChunkedImageDataUrl(url).finally(() => marketImageRequests.delete(url));
+          marketImageRequests.set(url, pending);
+        }
+        const result = await pending;
+        if (!img.isConnected) return;
+        if (result?.ok && /^data:image\/(?:png|jpeg|webp|gif);base64,/.test(result.dataUrl)) {
+          img.src = result.dataUrl;
+          return;
+        }
+      } catch {}
+      if (img.classList?.contains?.('market-custom-icon-img')) img.remove();
+    })().finally(() => marketImageLoading.delete(img));
+    marketImageLoading.set(img, task);
+    return task;
   }
 
   window.__catLoadMarketImages = (root) => {
@@ -537,6 +544,7 @@
 
   const MARKET_ZOOMABLE_SRC = /^(?:https:\/\/|data:image\/(?:png|jpeg|webp|gif);base64,)/i;
   let mktLightboxReturnFocus = null;
+  let mktLightboxOpenSeq = 0;
 
   function ensureMktImageLightboxDom() {
     if (!document.body) return null;
@@ -565,6 +573,7 @@
   }
 
   function closeMarketImageLightbox() {
+    mktLightboxOpenSeq += 1;
     const box = document.getElementById('marketImageLightbox');
     if (!box || box.hidden) return;
     box.classList.remove('is-open');
@@ -580,9 +589,14 @@
     if (!zoomEl) return;
     const img = zoomEl.tagName === 'IMG' ? zoomEl : zoomEl.querySelector?.('img');
     if (!img) return;
-    if (!img.getAttribute?.('src') && !img.src && img.dataset?.mktPreview) {
+    const seq = ++mktLightboxOpenSeq;
+    const inflight = marketImageLoading.get(img);
+    if (inflight) {
+      await inflight;
+    } else if (!img.getAttribute?.('src') && !img.src && img.dataset?.mktPreview) {
       await loadMarketImage(img);
     }
+    if (seq !== mktLightboxOpenSeq || img.isConnected === false) return;
     const src = String(img.currentSrc || img.getAttribute?.('src') || img.src || '').trim();
     if (!MARKET_ZOOMABLE_SRC.test(src)) return;
     const box = ensureMktImageLightboxDom();
@@ -863,6 +877,11 @@
     drawer.addEventListener('keydown', handleMktZoomKeydown);
 
     document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Tab' && isMarketLightboxOpen()) {
+        ev.preventDefault?.();
+        document.getElementById('marketImageLightbox')?.querySelector?.('#mktLightboxCloseBtn')?.focus?.();
+        return;
+      }
       if (ev.key === 'Escape') {
         if (isMarketLightboxOpen()) closeMarketImageLightbox();
         else if (activeMktDetailId) closeMktDetailDrawer();

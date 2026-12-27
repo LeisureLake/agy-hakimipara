@@ -1164,6 +1164,7 @@
     color: #f8fafc;
     font-size: 12.5px;
     max-width: 88vw;
+    overflow-wrap: anywhere;
   }
   .market-img-lightbox-hint {
     color: rgba(226, 232, 240, 0.74);
