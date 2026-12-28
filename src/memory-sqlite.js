@@ -1,1678 +1,200 @@
-import { createRecallScope } from './memory/recall-scope.js';
-import { createLexicalRecall } from './memory/lexical-recall.js';
-import { createGrowthStore } from './memory/growth-store.js';
-import { createEmbeddingSyncMethods } from './memory/embedding-sync.js';
-import { createPromptInjectionMethods } from './memory/prompt-injection.js';
-import { safeParseJsonArray, safeParseJsonObj } from './memory/profile-json.js';
-import { createAffectionSync } from './memory/affection-sync.js';
-import { createVectorRecall } from './memory/vector-recall.js';
-import { memoryTextDigest } from './memory/erasure-guards.js';
-import { createPersonalityGrowth } from './memory/personality-growth.js';
-import { classifyMemoryConfidence } from './memory/memory-v3-intelligence.js';
+import { buildCjkFtsTerms, cosineSimilarity, extractMemberFactsFromTexts, filterEventsWithAntiFeedbackFirewall, passesMemoryQualityGate, sanitizeDisplayName } from './memory/text-and-member-heuristics.js';
+import { openMemoryDatabase, createMemoryIdentity } from './v5/memory-sqlite-services.js';
+export { MEMORY_SCHEMA_VERSION } from './v5/memory-sqlite-services.js';
 import { runSqliteMaintenance } from './runtime-stability.js';
-import { createRecallExplainerMethod } from './memory/recall-explainer.js';
-import { blocksHabitCandidate, createSleepConsolidationMethods, HABIT_CORRECTION_CUE, shortHabitEnding } from './memory/sleep-consolidation.js';
-import { createAffectionAndProfileMethods } from './memory/affection-and-profiles.js';
-import { createSelfPromisesAndHistoryMethods } from './memory/self-promises-and-history.js';
-import { createBackupAndRunStartupMigrations, initSqliteMemorySchema } from './memory/schema-and-migrations.js';
-import { createWikiDlqAndRelationMethods } from './memory/wiki-dlq-and-relations.js';
-import { createRoleBondDiaryMethods } from './memory/role-bond-diary.js';
-import { appendLinkedGroupInjections } from './memory/linked-groups.js';
-import {
-  buildClusterWhereSql,
-  createDeleteEpochTracker,
-  createIdentityLinkHelpers,
-  formatProfileScope,
-  isNumericUserUid,
-  isPrivateProfileGroupId,
-  isWechatGroupId,
-} from './memory/sqlite-identity-and-epochs.js';
-/**
- * SQLite 分层长期记忆 + 群友立体画像 + 夜间 Sleep 离线整理 (src/memory-sqlite.js)
- *
- * 基于 Node 22+ 原生内置 `node:sqlite`（零外部 C++ 编译依赖）：
- * - L0 `raw_events`：实时写入群聊与私聊消息流，自动保留最近窗口并在 Sleep 时裁剪；
- * - L1 `memory_facts` + `memory_facts_fts` (FTS5)：经质量门控过滤的客观事实与偏好，支持自动去重合并；
- * - L2 `member_profiles`：结合活跃度/互动亲密度/兴趣标签与印象文本的群友立体画像；
- * - 混合召回：SQLite FTS5 初筛 + `bm25-search.js` 中文二元分词 + 时间衰减重排；
- * - 夜间 Sleep 整理 (`runSleepConsolidation`)：凌晨离线合并重复事实、清除陈旧低权重噪音并从 L0 提取高频标签充实画像。
- */
-import fs from 'node:fs';
-import { createHybridRecall } from './memory/hybrid-recall.js';
 import { createGroupEpisodes } from './group-episodes.js';
-import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import {
-  computeJaccardSimilarity,
-  computeMemoryClarity,
-  evaluateFirstEraProtection,
-  formatFactByClarity,
-  selectHybridMemories,
-} from './bm25-search.js';
-import { SENSITIVE_RE } from './sensitive.js';
-import {
-  AFFECTION_STAGES,
-  DEFAULT_AFFECTION_CONFIG,
-  computeAntiSpamMultiplier,
-  computeDampedAffectionDelta,
-  computeInactivityDecay,
-  computeMoodMultiplier,
-  computeStreakBonus,
-  formatAffectionAttitudeLine,
-  formatMultiDimAffectionPrompt,
-  getAffectionBeijingDate,
-  normalizeAffectionConfig,
-  resolveActiveEmotionImprint,
-  resolveCompositeRelationshipProfile,
-  resolveAffectionStage,
-  roundAffectionScore,
-  roundDimensionScore,
-} from './affection-system.js';
-import {
-  buildFactHooks,
-  createRecentInjectionTracker,
-  extractPromisesFromText,
-  extractSelfFactsFromReply,
-  formatSelfFactLine,
-  getOppositeSelfCategory,
-  groundSleepFact,
-  hasPromiseCompletionCue,
-  inferFactValence,
-  isAskingAboutCatSelf,
-  matchCompletedPromises,
-  needsContextCorefExpansion,
-  scoreDormantCandidate,
-} from './cat-memory-v20.js';
-import {
-  computeMetMilestoneLine,
-  computeNextSpecialDayOccurrence,
-  describeSpecialDayCountdown,
-  extractSpecialDaysFromText,
-  getUpcomingMajorFestival,
-} from './lunar-days.js';
-import { WordGraph } from './word-graph.js';
-
-export const MEMORY_SCHEMA_VERSION = 3;
-import {
-  AUTO_RULE_RELATIONS,
-  BOT_SELF_SPECULATION_RE,
-  STOP_TAGS,
-  TRIVIAL_NOISE_RE,
-  buildCjkFtsTerms,
-  computeMemberBehaviorStats,
-  cosineSimilarity,
-  extractInterestTagsFromTexts,
-  extractMemberAliasesFromContext,
-  extractMemberFactsFromTexts,
-  extractNicknameRoots,
-  filterEventsWithAntiFeedbackFirewall,
-  isCleanTagToken,
-  jaccardBigram, jaccardBigramSets,
-  normalizeProfileGroupId,
-  passesMemoryQualityGate,
-  sanitizeDisplayName,
-  summarizeActiveTimeSlot,
-} from './memory/text-and-member-heuristics.js';
-import { buildMemoryArchiveIndex, buildMemoryOverview, buildMemoryStarMapGraph, runBackfillFromSocialV2 } from './memory/star-map-and-backfill.js';
-
-export {
-  buildCjkFtsTerms,
-  cosineSimilarity,
-  extractMemberFactsFromTexts,
-  filterEventsWithAntiFeedbackFirewall,
-  passesMemoryQualityGate,
-  sanitizeDisplayName,
-};
-
-export function createSqliteMemoryEngine({
-  stateDir = '',
-  affectionConfig = DEFAULT_AFFECTION_CONFIG,
-  getOwnerQq = null,
-  getOwnerWechatId = null,
-  getIdentityLinks = null,
-  resolveWechatUid = null,
-  lookupFriendRemark = null,
-  lookupGroupCard = null,
-  getMoodState = null,
-  getGrowthMood = null,
-  getRoleText = null,
-  getRoleName = null,
-  querySlangFn = null,
-  log = () => {},
-} = {}) {
-  fs.mkdirSync(stateDir, { recursive: true });
-  const dbPath = path.join(stateDir, 'memory-v2.sqlite');
-  const db = new DatabaseSync(dbPath);
-  let closed = false;
-  let affCfg = normalizeAffectionConfig(affectionConfig);
-  let activeQuerySlangFn = typeof querySlangFn === 'function' ? querySlangFn : null;
-  function setQuerySlangFn(fn) { activeQuerySlangFn = typeof fn === 'function' ? fn : null; }
-  const recentInjectionTracker = createRecentInjectionTracker();
-  const peerInjectionCooldown = new Map();
-  let hasSupersededFactsCache = null;
-  const preparedStmtPool = new Map();
-  const MAX_PREPARED_STMT_POOL = 320;
-  function prepareCached(sql) {
-    let stmt = preparedStmtPool.get(sql);
-    if (stmt) {
-      preparedStmtPool.delete(sql);
-      preparedStmtPool.set(sql, stmt);
-      return stmt;
-    }
-    stmt = db.prepare(sql);
-    if (preparedStmtPool.size >= MAX_PREPARED_STMT_POOL) {
-      const oldestKey = preparedStmtPool.keys().next().value;
-      if (oldestKey !== undefined) preparedStmtPool.delete(oldestKey);
-    }
-    preparedStmtPool.set(sql, stmt);
-    return stmt;
-  }
-  db.prepareCached = prepareCached;
-  function resolveOwnerQq() {
+import { normalizeProfileGroupId } from './memory/text-and-member-heuristics.js';
+import { fallbackChannel } from './runtime-error-telemetry.js';
+import { prepareMemoryJournal, createRecallTracking } from './v5/memory-storage.js';
+import { createConversationHistory, createDiaryAndGrowth, createProfilesAndSearch, createMemoryWriters, } from './v5/memory-records.js';
+import { createSearchAndInjection } from './v5/memory-search.js';
+import { createWikiAndSleep, createMemoryReports } from './v5/memory-housekeeping.js';
+export { buildCjkFtsTerms, cosineSimilarity, extractMemberFactsFromTexts, filterEventsWithAntiFeedbackFirewall, passesMemoryQualityGate, sanitizeDisplayName, };
+function createMemoryLifecycle({ log, db, recentInjectionTracker, preparedStmtPool, state }, { mergeOwnerAffectionNow, mergeAllUsersAffectionNow }, { wordGraphCache }, { clearRecallCaches, profileHints, vectorRecall }, { stopHistoryScan, flushTraces }) {
     try {
-      const raw = typeof getOwnerQq === 'function' ? getOwnerQq() : getOwnerQq;
-      const clean = String(raw ?? '').trim().replace(/^qq:(?:private:)?/i, '').replace(/\D/g, '');
-      return /^\d{5,15}$/.test(clean) ? clean : '';
-    } catch {
-      return '';
+        if (state.affCfg.mergeAllUserAffection !== false)
+            mergeAllUsersAffectionNow();
+        else
+            mergeOwnerAffectionNow();
     }
-  }
-  function resolveOwnerWechatId() {
-    try {
-      const raw = typeof getOwnerWechatId === 'function' ? getOwnerWechatId() : getOwnerWechatId;
-      const clean = String(raw ?? '').trim().replace(/^wechat:(?:private:)?/i, '').replace(/\D/g, '');
-      return /^\d{5,24}$/.test(clean) ? clean : '';
-    } catch {
-      return '';
+    catch (cause) {
+        fallbackChannel.publish('memory-sqlite:fallback:createSqliteMemoryEngine.mergeAllUsersAffectionNow', cause);
     }
-  }
-  const {
-    resolveActiveIdentityLinks,
-    findIdentityLink,
-    getIdentityCluster,
-    isMergedOwner,
-    isMergedUser,
-  } = createIdentityLinkHelpers({
-    resolveOwnerQq,
-    resolveOwnerWechatId,
-    getIdentityLinks,
-    sanitizeDisplayName,
-    getAffCfg: () => affCfg,
-  });
-  function getAffectionConfig() {
-    return { ...affCfg };
-  }
-  function setAffectionConfig(nextCfg = {}) {
-    affCfg = normalizeAffectionConfig(nextCfg, affCfg);
-    return getAffectionConfig();
-  }
-  initSqliteMemorySchema(db, log);
-  const { getSchemaVersion, createHotBackup } = createBackupAndRunStartupMigrations({
-    db,
-    stateDir,
-    isClosed: () => closed,
-    schemaVersion: MEMORY_SCHEMA_VERSION,
-    buildCjkFtsTerms,
-    sanitizeDisplayName,
-    log,
-  });
-  const { syncUserAffectionRows, mergeOwnerAffectionNow, mergeAllUsersAffectionNow } = createAffectionSync({
-    db, isClosed: () => closed, isWechatGroupId, isMergedUser, getIdentityCluster, buildClusterWhereSql,
-    isNumericUserUid, resolveOwnerQq, resolveOwnerWechatId, resolveActiveIdentityLinks, getAffectionConfig,
-  });
-  function writeAudit(action, targetType, scope = '', targetId = '', detail = '', nowMs = Date.now()) {
-    if (closed) return;
-    try {
-      db.prepareCached(`
-        INSERT INTO memory_audits(action, target_type, scope, target_id, detail, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(
-        String(action || '').slice(0, 32),
-        String(targetType || '').slice(0, 24),
-        String(scope || '').slice(0, 64),
-        String(targetId || '').slice(0, 64),
-        String(detail || '').slice(0, 240),
-        Number(nowMs) || Date.now(),
-      );
-      const cnt = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_audits`).get()?.c) || 0;
-      if (cnt > 500) {
-        const cut = db.prepareCached(`SELECT id FROM memory_audits ORDER BY id DESC LIMIT 1 OFFSET 499`).get();
-        if (cut?.id) db.prepareCached(`DELETE FROM memory_audits WHERE id < ?`).run(cut.id);
-      }
-    } catch {}
-  }
-  const stmtInsertEvent = db.prepareCached(`
-    INSERT INTO raw_events(scope, group_id, user_id, nickname, text, is_self, created_at, habit_evidence)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  const stmtUpsertActivity = db.prepareCached(`
-    INSERT INTO member_profiles(group_id, user_id, nickname, summary, tags_json, msg_count, interaction_count, affinity, last_seen_at, updated_at)
-    VALUES (?, ?, ?, '', '[]', 1, ?, MIN(?, ?), ?, ?)
-    ON CONFLICT(group_id, user_id) DO UPDATE SET
-      nickname = CASE
-        WHEN COALESCE(member_profiles.nickname_locked, 0) = 1 AND member_profiles.nickname <> '' THEN member_profiles.nickname
-        WHEN excluded.nickname <> '' THEN excluded.nickname
-        ELSE member_profiles.nickname
-      END,
-      msg_count = member_profiles.msg_count + 1,
-      interaction_count = member_profiles.interaction_count + excluded.interaction_count,
-      affinity = CASE
-        WHEN COALESCE(member_profiles.affinity_locked, 0) = 1 THEN member_profiles.affinity
-        WHEN member_profiles.affinity < 0 THEN member_profiles.affinity
-        WHEN ? <= 0 OR member_profiles.affinity >= ? THEN member_profiles.affinity
-        ELSE MIN(?, member_profiles.affinity + excluded.affinity)
-      END,
-      last_seen_at = MAX(member_profiles.last_seen_at, excluded.last_seen_at),
-      updated_at = excluded.updated_at
-  `);
-  const stmtSelectScopeFacts = db.prepareCached(`
-    SELECT id, scope, kind, category, fact_key, event_date, owner_uid, visibility, no_inject, COALESCE(first_era, 0) AS first_era, superseded_by, content, hooks, quote, importance, COALESCE(intrinsic_weight, 0) AS intrinsic_weight, COALESCE(valence, 0) AS valence, COALESCE(rolled_into, 0) AS rolled_into, hits, created_at, updated_at
-    FROM memory_facts WHERE scope = ? AND archived = 0 ORDER BY updated_at DESC LIMIT 150
-  `);
-  const stmtInsertFact = db.prepareCached(`
-    INSERT INTO memory_facts(scope, kind, category, fact_key, event_date, owner_uid, visibility, no_inject, first_era, archived, content, hooks, quote, importance, intrinsic_weight, valence, hits, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-  `);
-  const stmtBumpFact = db.prepareCached(`
-    UPDATE memory_facts
-    SET hits = hits + 1,
-        importance = MAX(importance, ?),
-        intrinsic_weight = MAX(COALESCE(intrinsic_weight, 0), importance, ?),
-        no_inject = MAX(COALESCE(no_inject, 0), ?),
-        first_era = MAX(COALESCE(first_era, 0), ?),
-        hooks = CASE WHEN COALESCE(hooks, '') = '' AND ? <> '' THEN ? ELSE hooks END,
-        quote = CASE WHEN COALESCE(quote, '') = '' AND ? <> '' THEN ? ELSE quote END,
-        updated_at = ?
-    WHERE id = ?
-  `);
-  const stmtDeleteFact = db.prepareCached(`DELETE FROM memory_facts WHERE id = ?`);
-  const stmtDelRawSegFts = db.prepareCached(`DELETE FROM raw_events_seg_fts WHERE rowid = ?`);
-  const stmtInsRawSegFts = db.prepareCached(`INSERT INTO raw_events_seg_fts(rowid, terms) VALUES (?, ?)`);
-  const stmtDelFactSegFts = db.prepareCached(`DELETE FROM memory_facts_seg_fts WHERE rowid = ?`);
-  const stmtInsFactSegFts = db.prepareCached(`INSERT INTO memory_facts_seg_fts(rowid, terms) VALUES (?, ?)`);
-  function checkHasSupersededFacts() {
-    if (closed) return false;
-    if (hasSupersededFactsCache !== null) return hasSupersededFactsCache;
-    try {
-      const row = db.prepareCached('SELECT 1 AS ok FROM memory_facts WHERE superseded_by > 0 LIMIT 1').get();
-      hasSupersededFactsCache = Boolean(row?.ok);
-    } catch {
-      hasSupersededFactsCache = false;
-    }
-    return hasSupersededFactsCache;
-  }
-  function upsertRawEventSegFts(rowId, nickname, text) {
-    const id = Number(rowId);
-    if (!Number.isSafeInteger(id) || id <= 0) return;
-    try {
-      stmtDelRawSegFts.run(id);
-      const terms = buildCjkFtsTerms(`${nickname || ''} ${text || ''}`);
-      if (terms) stmtInsRawSegFts.run(id, terms);
-    } catch {}
-  }
-  function upsertMemoryFactSegFts(rowId, content, factKey = '', hooks = '') {
-    const id = Number(rowId);
-    if (!Number.isSafeInteger(id) || id <= 0) return;
-    try {
-      stmtDelFactSegFts.run(id);
-      const terms = buildCjkFtsTerms(`${factKey || ''} ${hooks || ''} ${content || ''}`);
-      if (terms) stmtInsFactSegFts.run(id, terms);
-    } catch {}
-  }
-  function isOwnerMemoryFact(scope, ownerUid, ownerQq, ownerWx = '') {
-    const sc = String(scope || '').trim().toLowerCase();
-    const cleanOwnerUid = String(ownerUid || '').trim();
-    const isWcSc = sc.startsWith('wechat:');
-    if (sc === 'desktop:pet' && (ownerQq || ownerWx)) return true;
-    if (ownerQq) {
-      if (!isWcSc && cleanOwnerUid === ownerQq) return true;
-      if (sc === `private:${ownerQq}` || sc === `qq:private:${ownerQq}`) return true;
-    }
-    if (ownerWx) {
-      if (isWcSc && cleanOwnerUid === ownerWx) return true;
-      if (sc === `wechat:private:${ownerWx}`) return true;
-    }
-    return false;
-  }
-  /**
-   * 单调锚定与主人（ownerQQ / ownerWechatId）的初遇时间戳（取历史已持久化锚点、raw_events 与 memory_facts 最早正整数时间），
-   * 防止后期 L0 裁剪导致初遇基准向后漂移。
-   */
-  function resolveFirstOwnerAt(ownerQq = resolveOwnerQq(), candidateTs = 0) {
-    if (closed) return 0;
-    const cleanOwner = String(ownerQq || '').trim();
-    const ownerWx = resolveOwnerWechatId();
-    const anchorId = cleanOwner || (ownerWx ? `wx_${ownerWx}` : '');
-    if (!anchorId) return 0;
-    const metaKey = `first_owner_at:${anchorId}`;
-    let best = 0;
-    const consider = (ts) => {
-      const n = Number(ts) || 0;
-      if (n > 0 && (best === 0 || n < best)) best = n;
-    };
-    consider(candidateTs);
-    let storedTs = 0;
-    try {
-      const metaRow = db.prepareCached(`SELECT meta_value FROM memory_kv_meta WHERE meta_key = ?`).get(metaKey);
-      storedTs = Number(metaRow?.meta_value) || 0;
-      consider(storedTs);
-    } catch {}
-    if (cleanOwner) {
-      const privBare = `private:${cleanOwner}`;
-      const privQq = `qq:private:${cleanOwner}`;
-      try {
-        const rawMin = db.prepareCached(`
-          SELECT MIN(created_at) AS min_ts FROM raw_events
-          WHERE created_at > 0 AND ((user_id = ? AND LOWER(scope) NOT LIKE 'wechat:%') OR scope = ? OR scope = ? OR LOWER(scope) = 'desktop:pet')
-        `).get(cleanOwner, privBare, privQq);
-        consider(rawMin?.min_ts);
-      } catch {}
-      try {
-        const factMin = db.prepareCached(`
-          SELECT MIN(created_at) AS min_ts FROM memory_facts
-          WHERE created_at > 0 AND ((owner_uid = ? AND LOWER(scope) NOT LIKE 'wechat:%') OR scope = ? OR scope = ? OR LOWER(scope) = 'desktop:pet')
-        `).get(cleanOwner, privBare, privQq);
-        consider(factMin?.min_ts);
-      } catch {}
-    }
-    if (ownerWx) {
-      const privWx = `wechat:private:${ownerWx}`;
-      try {
-        const rawMinWx = db.prepareCached(`
-          SELECT MIN(created_at) AS min_ts FROM raw_events
-          WHERE created_at > 0 AND ((user_id = ? AND LOWER(scope) LIKE 'wechat:%') OR scope = ?)
-        `).get(ownerWx, privWx);
-        consider(rawMinWx?.min_ts);
-      } catch {}
-      try {
-        const factMinWx = db.prepareCached(`
-          SELECT MIN(created_at) AS min_ts FROM memory_facts
-          WHERE created_at > 0 AND ((owner_uid = ? AND LOWER(scope) LIKE 'wechat:%') OR scope = ?)
-        `).get(ownerWx, privWx);
-        consider(factMinWx?.min_ts);
-      } catch {}
-    }
-    if (best > 0 && (storedTs <= 0 || best < storedTs)) {
-      try {
-        db.prepareCached(`
-          INSERT INTO memory_kv_meta(meta_key, meta_value, updated_at)
-          VALUES (?, ?, ?)
-          ON CONFLICT(meta_key) DO UPDATE SET
-            meta_value = excluded.meta_value,
-            updated_at = excluded.updated_at
-        `).run(metaKey, String(best), Date.now());
-      } catch {}
-    }
-    return best;
-  }
-  /**
-   * 在 Sleep 阶段 2 衰减/清理前同步回填主人初遇 30 天内的历史事实（兼容升级前的存量库与乱序补写记录）。
-   */
-  function syncOwnerFirstEraFactsInTx() {
-    const ownerQq = resolveOwnerQq();
-    const ownerWx = resolveOwnerWechatId();
-    const seedOwner = ownerQq || ownerWx;
-    if (!seedOwner) return 0;
-    const firstMeetAt = resolveFirstOwnerAt(ownerQq);
-    if (firstMeetAt <= 0) return 0;
-    const windowEnd = firstMeetAt + 30 * 24 * 60 * 60 * 1000;
-    const windowStart = Math.max(1, firstMeetAt - 3600_000);
-    const conds = ["LOWER(scope) = 'desktop:pet'"];
-    const condArgs = [];
-    if (ownerQq) {
-      conds.push("(owner_uid = ? AND LOWER(scope) NOT LIKE 'wechat:%')", 'scope = ?', 'scope = ?');
-      condArgs.push(ownerQq, `private:${ownerQq}`, `qq:private:${ownerQq}`);
-    }
-    if (ownerWx) {
-      conds.push("(owner_uid = ? AND LOWER(scope) LIKE 'wechat:%')", 'scope = ?');
-      condArgs.push(ownerWx, `wechat:private:${ownerWx}`);
-    }
-    const rows = db.prepareCached(`
-      SELECT id, fact_key, content, created_at
-      FROM memory_facts
-      WHERE COALESCE(first_era, 0) = 0
-        AND created_at >= ? AND created_at < ?
-        AND (${conds.join(' OR ')})
-    `).all(windowStart, windowEnd, ...condArgs);
-    if (!rows.length) return 0;
-    const stmtSetFirstEra = db.prepareCached(`UPDATE memory_facts SET first_era = 1 WHERE id = ?`);
-    let marked = 0;
-    for (const r of rows) {
-      const check = evaluateFirstEraProtection({
-        ownerQq: seedOwner,
-        firstMeetAt,
-        createdAt: r.created_at,
-        seed: `${r.fact_key || ''}|${r.content || ''}`,
-      });
-      if (check.protected) {
-        stmtSetFirstEra.run(r.id);
-        marked += 1;
-      }
-    }
-    return marked;
-  }
-  let lastFirstEraSyncedOwner = '';
-  function ensureOwnerFirstEraSynced() {
-    if (closed) return;
-    const ownerQq = resolveOwnerQq();
-    const ownerWx = resolveOwnerWechatId();
-    const syncKey = `${ownerQq}|${ownerWx}`;
-    if ((!ownerQq && !ownerWx) || syncKey === lastFirstEraSyncedOwner) return;
-    try {
-      syncOwnerFirstEraFactsInTx();
-      lastFirstEraSyncedOwner = syncKey;
-    } catch {}
-  }
-  /**
-   * 猫的记忆主动 `<lookup/>` 回想命中升温：
-   * 仅在宿主执行主动回想检索命中时累加 hits 并刷新 updated_at，使模糊/残影记忆重新恢复鲜明，
-   * 同时严格避免只读 WebUI 预览/诊断误改记忆热度。
-   */
-  function touchRecalledFacts(factIds = [], { nowMs = Date.now() } = {}) {
-    if (closed) return { ok: false, touched: 0, ids: [] };
-    const ids = [...new Set(
-      (Array.isArray(factIds) ? factIds : [factIds])
-        .map((x) => Number(x))
-        .filter((n) => Number.isSafeInteger(n) && n > 0),
-    )].slice(0, 20);
-    if (ids.length === 0) return { ok: true, touched: 0, ids: [] };
-    const ts = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Math.round(Number(nowMs)) : Date.now();
-    const holders = ids.map(() => '?').join(', ');
-    const res = db.prepareCached(`
-      UPDATE memory_facts
-      SET hits = COALESCE(hits, 1) + 1,
-          importance = MAX(importance, MIN(COALESCE(NULLIF(intrinsic_weight, 0), importance), 4)),
-          updated_at = MAX(COALESCE(updated_at, 0), ?)
-      WHERE id IN (${holders}) AND archived = 0
-    `).run(ts, ...ids);
-    return { ok: true, touched: Number(res.changes) || 0, ids };
-  }
-  function trackingScope(scope) {
-    return String(scope || 'global').replace(/^qq:(?=(group|private):)/i, '');
-  }
-  function clearRecentInjections(scope) {
-    recentInjectionTracker.clear(scope ? trackingScope(scope) : undefined);
-  }
-  const wordGraphCache = new Map();
-  const {
-    recordSelfFactsFromReply,
-    listSelfFacts,
-    deleteSelfFact,
-    addPromise,
-    completePromise,
-    cancelPromise,
-    markPromiseNotified,
-    listPromises,
-    listDuePromises,
-    addSpecialDay,
-    removeSpecialDay,
-    listSpecialDays,
-    listUpcomingSpecialDays,
-    getWordGraph,
-    rebuildWordGraphForScope,
-    pickDormantFact,
-    formatHistoryRow,
-    expandQqCompatibleScopes,
-    validateHistoryScope,
-    searchHistory,
-    getHistoryContext,
-    listHistoryPage,
-  } = createSelfPromisesAndHistoryMethods({
-    db,
-    isClosed: () => closed,
-    getRoleText,
-    wordGraphCache,
-    isPrivateMemoryScope: (...a) => isPrivateMemoryScope(...a),
-    buildOwnerInteropPlan: (...a) => buildOwnerInteropPlan(...a),
-  });
-  const {
-    resolveRoleBondPeerKey, getRoleBond, listRoleBonds, upsertRoleBond,
-    noteRoleBondTurn, addRoleDiaryEntry, listRoleDiaries, deleteRoleDiaryEntry,
-    applyRoleBondTagsForSession, buildRoleBondPromptLines,
-  } = createRoleBondDiaryMethods({
-    db, isClosed: () => closed, getRoleName,
-    resolveOwnerQq: () => resolveOwnerQq(),
-    resolveOwnerWechatId: () => resolveOwnerWechatId() || String((typeof getOwnerWechatId === 'function' ? getOwnerWechatId() : getOwnerWechatId) || '').trim().replace(/^wechat:(?:private:)?/i, ''),
-    sanitizeDisplayName,
-  });
-  const growth = createPersonalityGrowth({ store: createGrowthStore(db), getGrowthMood, resolveOwnerQq, resolveOwnerWechatId, writeAudit, isClosed: () => closed });
-  function recordEvent({
-    scope = '',
-    groupId = '',
-    userId = '',
-    nickname = '',
-    text = '',
-    isSelf = false,
-    isDirectToBot = false,
-    habitEvidence = false,
-    ts = Date.now(),
-  } = {}) {
-    if (closed) return;
-    const cleanText = String(text ?? '').trim().slice(0, 600);
-    if (!cleanText) return;
-    const scRaw = String(scope || '').trim();
-    const isDesktopPet = /^desktop:pet$/i.test(scRaw);
-    const gm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(scRaw);
-    const pm = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(scRaw);
-    const isWc = !isDesktopPet && (/^wechat:/i.test(scRaw) || isWechatGroupId(groupId));
-    const rawGid = isDesktopPet ? '' : (String(groupId || '').replace(/\D/g, '') || (gm ? gm[1] : ''));
-    let uid = String(userId || '').replace(/\D/g, '');
-    const cleanName = sanitizeDisplayName(nickname, 40);
-    if (!uid && cleanName) uid = `name:${cleanName}`;
-    const now = Number(ts) || Date.now();
-    const sc = isDesktopPet
-      ? 'desktop:pet'
-      : String(scope || (rawGid ? (isWc ? `wechat:group:${rawGid}` : `group:${rawGid}`) : (uid ? (isWc ? `wechat:private:${uid}` : `private:${uid}`) : 'global')));
-    const profileGid = rawGid ? (isWc ? `wechat:${rawGid}` : rawGid) : (pm ? (isWc ? 'wechat:private' : 'private') : '');
-    try {
-      const directEvidence = !isSelf && habitEvidence === true && /^\d{1,24}$/.test(uid);
-      const evRes = stmtInsertEvent.run(sc, profileGid, uid, cleanName, cleanText, isSelf ? 1 : 0, now, directEvidence ? 1 : 0);
-      upsertRawEventSegFts(evRes.lastInsertRowid, cleanName, cleanText);
-      if (directEvidence && (gm || pm)) {
-        try { growth.observe(sc, uid, cleanText, now); }
-        catch { log('[memory] 成长记录失败，继续处理普通记忆'); }
-      }
-      // Only new review-only candidates, not established memory/role settings.
-      // Match real chat origin and exact scope/owner, never identity aliases.
-      if (directEvidence && HABIT_CORRECTION_CUE.test(cleanText)) {
-        const candidates = db.prepareCached(`
-          SELECT id, content FROM memory_facts
-          WHERE scope = ? AND owner_uid = ? AND topic_blocked = 0 AND kind = 'habit' AND category = '候选习惯'
-        `).all(sc, uid);
-        for (const candidate of candidates) {
-          const theme = /(?:提到|短句末尾使用)「([^」]+)」/.exec(candidate.content)?.[1];
-          if (blocksHabitCandidate(cleanText, theme)) {
-            db.prepareCached('UPDATE memory_facts SET topic_blocked = 1, topic_approved = 0 WHERE id = ?').run(candidate.id);
-            archiveFact(candidate.id, now);
-          }
+    function close() {
+        if (state.closed)
+            return;
+        flushTraces({ closing: true });
+        state.closed = true;
+        stopHistoryScan();
+        vectorRecall.clear();
+        clearRecallCaches();
+        for (const cache of [profileHints, recentInjectionTracker, wordGraphCache, preparedStmtPool])
+            cache.clear();
+        try {
+            db.close();
         }
-      }
-      if (directEvidence && pm && uid === pm[1] && !HABIT_CORRECTION_CUE.test(cleanText)
-        && !/[「」『』“”"`]|转发|引用|不想|别提|不喜欢|讨厌|不要|没兴趣/u.test(cleanText)) {
-        const recent = db.prepareCached(`SELECT * FROM memory_facts WHERE scope = ? AND owner_uid = ?
-          AND archived = 0 AND topic_approved = 1 AND topic_sent_at > ? AND topic_sent_at < ?
-          AND topic_echo_at < topic_sent_at ORDER BY topic_sent_at DESC LIMIT 1`)
-          .get(sc, uid, now - 2 * 3600_000, now);
-        const theme = privateTopic(recent);
-        if (theme && cleanText.toLowerCase().includes(theme.toLowerCase())) {
-          db.prepareCached('UPDATE memory_facts SET topic_echo_at = ? WHERE id = ?').run(now, recent.id);
-          writeAudit('topic_echo', 'fact', sc, String(recent.id), '本人在两小时内再次提到主题词，短期排序提高', now);
+        catch (cause) {
+            fallbackChannel.publish('memory-sqlite:cleanup:close', cause);
         }
-      }
-      if (isSelf) {
-        const privPeerMatch = /^(?:(?:qq|wechat):)?private:(.+)$/i.exec(sc);
-        const peerUidForSelf = privPeerMatch ? String(privPeerMatch[1] || '').trim() : '';
-        if (peerUidForSelf || isDesktopPet) {
-          applyRoleBondTagsForSession(sc, cleanText, { userId: peerUidForSelf, nowMs: now });
-        }
-        recordSelfFactsFromReply(cleanText, { scope: 'global', nowMs: now });
-        if (hasPromiseCompletionCue(cleanText)) {
-          const botOpenList = listPromises({ scope: sc, ownerUid: peerUidForSelf, status: 'open', limit: 15 });
-          for (const pid of matchCompletedPromises(cleanText, botOpenList, { includeBot: true })) {
-            completePromise(pid, { nowMs: now });
-          }
-        }
-        const botPromises = extractPromisesFromText(cleanText, { isSelf: true, nowMs: now });
-        for (const bp of botPromises) {
-          addPromise({ scope: sc, ownerUid: peerUidForSelf, actor: 'bot', content: bp.content, sourceQuote: bp.sourceQuote, dueAt: bp.dueAt, nowMs: now });
-        }
-      } else {
-        if (isDesktopPet || isPrivateMemoryScope(sc) || isDirectToBot) {
-          noteRoleBondTurn({ scope: sc, userId: String(userId || '').trim() || uid, peerName: cleanName, nowMs: now });
-        }
-        if (hasPromiseCompletionCue(cleanText)) {
-          const openList = listPromises({ scope: sc, ownerUid: uid, status: 'open', limit: 15 });
-          if (openList.length > 0) {
-            for (const pid of matchCompletedPromises(cleanText, openList)) {
-              completePromise(pid, { nowMs: now });
-            }
-          }
-        }
-        const ownerPromises = extractPromisesFromText(cleanText, { isSelf: false, nowMs: now });
-        for (const opItem of ownerPromises) {
-          addPromise({ scope: sc, ownerUid: uid, actor: 'owner', content: opItem.content, sourceQuote: opItem.sourceQuote, dueAt: opItem.dueAt, nowMs: now });
-        }
-        const specialDays = extractSpecialDaysFromText(cleanText, {
-          speakerName: cleanName || (isPrivateMemoryScope(sc) ? '主人' : '对方'),
-        });
-        for (const sd of specialDays) {
-          addSpecialDay({
-            scope: sc,
-            ownerUid: uid,
-            title: sd.title,
-            kind: sd.kind,
-            calendar: sd.calendar,
-            year: sd.year,
-            month: sd.month,
-            day: sd.day,
-            isLeap: sd.isLeap,
-            nowMs: now,
-          });
-        }
-      }
-      if (!isSelf && uid) {
-        const curOwnerQq = resolveOwnerQq();
-        const curOwnerWx = resolveOwnerWechatId();
-        if ((!isWc && curOwnerQq && uid === curOwnerQq) || (isWc && curOwnerWx && uid === curOwnerWx)) {
-          resolveFirstOwnerAt(curOwnerQq, now);
-        }
-      }
-      if (!isSelf && profileGid && uid) {
-        const wcFlag = isWechatGroupId(profileGid) ? 1 : 0;
-        const mergedUser = isMergedUser(uid, Boolean(wcFlag));
-        const clusterWhere = mergedUser
-          ? buildClusterWhereSql(getIdentityCluster(uid, Boolean(wcFlag)).members, 'user_id', 'group_id')
-          : null;
-        const curRow = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid)
-          || (clusterWhere
-            ? db.prepareCached(`
-                SELECT * FROM member_profiles
-                WHERE ${clusterWhere.sql}
-                ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC, rowid ASC LIMIT 1
-              `).get(...clusterWhere.args)
-            : null);
-        // 1. 长期未互动温和衰减（仅未锁定且启用时触发，信任度永不衰减）
-        if (curRow && affCfg.enabled && !curRow.affinity_locked) {
-          const dec = computeInactivityDecay({
-            affinity: curRow.affinity,
-            intimacy: curRow.intimacy,
-            lastInteractionAt: Number(curRow.last_seen_at) || 0,
-            nowMs: now,
-            locked: false,
-            config: affCfg,
-          });
-          if (dec.decayed) {
-            db.prepareCached(`UPDATE member_profiles SET affinity = ?, intimacy = ? WHERE group_id = ? AND user_id = ?`)
-              .run(dec.afterAffinity, dec.afterIntimacy, curRow.group_id, curRow.user_id);
-            curRow.affinity = dec.afterAffinity;
-            curRow.intimacy = dec.afterIntimacy;
-            if (mergedUser) syncUserAffectionRows(uid, curRow, profileGid);
-            const stDec = resolveAffectionStage(dec.afterAffinity);
-            insertAffectionLog({
-              scope: sc,
-              groupId: profileGid,
-              userId: uid,
-              nickname: cleanName || uid,
-              source: 'decay',
-              rawDelta: dec.affinityDelta,
-              appliedDelta: dec.affinityDelta,
-              beforeScore: roundAffectionScore((dec.afterAffinity || 0) - (dec.affinityDelta || 0)),
-              afterScore: dec.afterAffinity,
-              stageKey: stDec.key,
-              stageLabel: stDec.label,
-              damped: false,
-              damperNote: `久未互动回落(${dec.inactiveDays}天)`,
-              reason: `超过 ${affCfg.decayGraceDays} 天未互动温和衰减`,
-              nowMs: now,
-            });
-          }
-        }
-        const interDelta = isDirectToBot ? 1 : 0;
-        const affDelta = isDirectToBot ? 3 : 1;
-        const rawAmbientCap = Number.isFinite(Number(affCfg.ambientWarmupCap)) ? Number(affCfg.ambientWarmupCap) : 8;
-        const warmCap = affCfg.enabled
-          ? (isDirectToBot ? affCfg.passiveWarmupCap : Math.min(affCfg.passiveWarmupCap, rawAmbientCap))
-          : 0;
-        stmtUpsertActivity.run(profileGid, uid, cleanName, interDelta, warmCap, affDelta, now, now, warmCap, warmCap, warmCap);
-        // 2. 跨天连续陪伴天数 + 亲密度被动滋养（受 passiveWarmupCap 封顶与锁定保护，并完整继承跨群初始档案）
-        const updatedCur = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid);
-        if (updatedCur) {
-          const todayDate = getAffectionBeijingDate(now);
-          const prevDate = String(curRow?.last_interaction_date || updatedCur.last_interaction_date || '');
-          const yesterdayDate = getAffectionBeijingDate(now - 24 * 3600_000);
-          const isNewDay = Boolean(todayDate && prevDate !== todayDate);
-          let nextStreak = Math.max(1, Number(curRow?.streak_days ?? updatedCur.streak_days) || 0);
-          if (isNewDay) {
-            nextStreak = prevDate === yesterdayDate ? nextStreak + 1 : 1;
-          }
-          const isLockedNow = Boolean(curRow ? curRow.affinity_locked : updatedCur.affinity_locked);
-          const streakBonus = affCfg.enabled && !isLockedNow
-            ? computeStreakBonus({ streakDays: nextStreak, isNewDay })
-            : 0;
-          const meaningfulMsg = !TRIVIAL_NOISE_RE.test(cleanText) && cleanText.length >= 6;
-          let nextIntimacy = roundDimensionScore(curRow?.intimacy ?? updatedCur.intimacy ?? 0);
-          if (affCfg.enabled && !isLockedNow) {
-            const intGain = streakBonus + (meaningfulMsg && nextIntimacy < warmCap ? (isDirectToBot ? 0.5 : 0.2) : 0);
-            if (intGain > 0) {
-              const intCap = Math.max(nextIntimacy, warmCap + (streakBonus > 0 ? 15 : 0));
-              nextIntimacy = roundDimensionScore(Math.min(100, Math.min(intCap, nextIntimacy + intGain)));
-            }
-          }
-          const curAffBase = curRow ? roundAffectionScore(curRow.affinity) : 0;
-          const finalAff = mergedUser && curRow && !isLockedNow
-            ? (curAffBase < 0
-                ? curAffBase
-                : roundAffectionScore(Math.min(Math.max(curAffBase, warmCap), curAffBase + (curAffBase < warmCap ? affDelta : 0))))
-            : roundAffectionScore(updatedCur.affinity);
-          const effectiveAff = mergedUser && curRow
-            ? (isLockedNow ? curAffBase : (curAffBase < 0 ? curAffBase : Math.max(roundAffectionScore(updatedCur.affinity), finalAff)))
-            : roundAffectionScore(updatedCur.affinity);
-          let nextTrust = roundDimensionScore(curRow ? curRow.trust : updatedCur.trust);
-          if (affCfg.enabled && !isLockedNow && curAffBase >= 0 && warmCap > 0) {
-            const trustWarmCap = Math.max(0, Math.round(warmCap * 0.65));
-            const trustStreakGain = (isNewDay && nextStreak >= 2) ? (nextStreak >= 7 ? 0.6 : 0.3) : 0;
-            const trustDirectGain = (meaningfulMsg && isDirectToBot && nextTrust < trustWarmCap) ? 0.15 : 0;
-            const totalTrustGain = trustStreakGain + trustDirectGain;
-            if (totalTrustGain > 0) {
-              const trustCap = Math.max(nextTrust, trustWarmCap + (trustStreakGain > 0 ? 8 : 0));
-              nextTrust = roundDimensionScore(Math.min(100, Math.min(trustCap, nextTrust + totalTrustGain)));
-            }
-          }
-          const nextNote = curRow ? String(curRow.affinity_note || '') : String(updatedCur.affinity_note || '');
-          const nextUpdatedAt = Math.max(Number(curRow?.affinity_updated_at) || 0, Number(updatedCur.affinity_updated_at) || 0);
-          const nextImpJson = curRow?.emotion_imprint_json && curRow.emotion_imprint_json !== '{}'
-            ? curRow.emotion_imprint_json
-            : (updatedCur.emotion_imprint_json || '{}');
-          const nextMsJson = curRow?.milestones_json && curRow.milestones_json !== '[]'
-            ? curRow.milestones_json
-            : (updatedCur.milestones_json || '[]');
-          const firstMetTs = Math.min(
-            Number(curRow?.first_met_at) > 0 ? Number(curRow.first_met_at) : Infinity,
-            Number(updatedCur?.first_met_at) > 0 ? Number(updatedCur.first_met_at) : Infinity,
-            now,
-          );
-          db.prepareCached(`
-            UPDATE member_profiles
-            SET affinity = ?, trust = ?, intimacy = ?, affinity_locked = ?, affinity_note = ?,
-                affinity_updated_at = ?, streak_days = ?, last_interaction_date = ?,
-                emotion_imprint_json = ?, milestones_json = ?, first_met_at = ?
-            WHERE group_id = ? AND user_id = ?
-          `).run(
-            effectiveAff,
-            nextTrust,
-            nextIntimacy,
-            isLockedNow ? 1 : 0,
-            nextNote,
-            nextUpdatedAt,
-            nextStreak,
-            todayDate,
-            nextImpJson,
-            nextMsJson,
-            firstMetTs,
-            profileGid,
-            uid,
-          );
-          if (mergedUser) {
-            const freshRow = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid);
-            if (freshRow) syncUserAffectionRows(uid, freshRow, profileGid);
-          }
-        }
-      }
-    } catch (err) {
-      log(`[memory-sqlite] 写入 L0 事件失败: ${err?.message ?? err}`);
     }
-  }
-  function maybeRecordConflict(newRow, candidates, nowMs = Date.now(), precomputedBigrams = null) {
-    let created = 0;
-    const newOwner = String(newRow.owner_uid || '').trim();
-    for (const row of candidates) {
-      if (row.id === newRow.id) continue;
-      if ((row.visibility || 'public') !== (newRow.visibility || 'public')) continue;
-      const rowOwner = String(row.owner_uid || '').trim();
-      if (newOwner !== rowOwner) continue;
-      let reason = '';
-      if (newRow.fact_key && row.fact_key && row.fact_key === newRow.fact_key && row.content !== newRow.content) {
-        reason = `同属性键「${newRow.fact_key}」存在不同表述`;
-      } else {
-        const sim = precomputedBigrams instanceof Map
-          ? jaccardBigramSets(precomputedBigrams.get(row.id), precomputedBigrams.get(newRow.id), 0.38)
-          : jaccardBigram(row.content, newRow.content);
-        if (sim >= 0.38 && sim < 0.78) reason = '同范围内表述部分重叠，疑似状态变更或冲突';
-      }
-      if (!reason) continue;
-      const a = Math.min(row.id, newRow.id);
-      const b = Math.max(row.id, newRow.id);
-      const dupConf = db.prepareCached(`
-        SELECT 1 FROM memory_conflicts
-        WHERE ((left_fact_id = ? AND right_fact_id = ?) OR (left_fact_id = ? AND right_fact_id = ?))
-        LIMIT 1
-      `).get(a, b, b, a);
-      if (dupConf) continue;
-      db.prepareCached(`
-        INSERT INTO memory_conflicts(scope, owner_uid, fact_key, left_fact_id, right_fact_id, reason, status, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
-      `).run(newRow.scope, newRow.owner_uid || row.owner_uid || '', newRow.fact_key || row.fact_key || '', a, b, reason, nowMs);
-      created += 1;
-      break;
-    }
-    return created;
-  }
-  function isReviewOnlyHabit(kind, category, key) {
-    return (kind === 'habit' && category === '候选习惯') || String(key || '').startsWith('habit-candidate.');
-  }
-  function addFact({
-    scope = 'global',
-    kind = 'fact',
-    category = '其他',
-    factKey = '',
-    eventDate = '',
-    ownerUid = '',
-    visibility = 'public',
-    noInject = false,
-    content = '',
-    hooks = null,
-    quote = '',
-    importance = 3,
-    intrinsicWeight = undefined,
-    valence = undefined,
-    nowMs = Date.now(),
-    source = '',
-    autoSupersede = undefined,
-  } = {}) {
-    if (closed) return { ok: false, reason: 'closed' };
-    const clean = String(content ?? '').trim();
-    if (source === 'bot_self' || /^\[Bot提问(?:参考|上下文)-/i.test(clean) || (kind === 'llm_sleep' && BOT_SELF_SPECULATION_RE.test(clean))) {
-      return { ok: false, reason: 'rejected_by_anti_feedback_firewall' };
-    }
-    if (!passesMemoryQualityGate(clean)) {
-      return { ok: false, reason: 'rejected_by_quality_gate' };
-    }
-    const scRaw = String(scope || 'global').trim() || 'global';
-    const isDesktopPet = /^desktop:pet$/i.test(scRaw);
-    const sc = isDesktopPet ? 'desktop:pet' : scRaw;
-    const privM = /^(?:(?:qq|wechat):)?private:(\d+)$/i.exec(sc);
-    const isPrivScope = isDesktopPet || Boolean(privM) || sc.startsWith('private:');
-    const vis = (isPrivScope || String(visibility || 'public').trim() === 'dm') ? 'dm' : 'public';
-    const noInj = noInject ? 1 : 0;
-    const cleanKind = String(kind || 'fact').slice(0, 24);
-    const cleanCat = String(category || '其他').trim().slice(0, 16) || '其他';
-    const cleanKey = String(factKey || '').trim().slice(0, 48);
-    if (isReviewOnlyHabit(cleanKind, cleanCat, cleanKey)) return { ok: false, reason: 'habit_candidate_reserved' };
-    const cleanDate = String(eventDate || '').trim().slice(0, 24);
-    const rawOwner = String(ownerUid || '').trim();
-    const fallbackOwner = privM ? privM[1] : (isDesktopPet ? resolveOwnerQq() : '');
-    const cleanOwner = (rawOwner || fallbackOwner).slice(0, 48);
-    const imp = Math.min(5, Math.max(1, Math.round(Number(importance) || 3)));
-    const cleanIntrinsic = Math.min(5, Math.max(imp, Math.round(Number(intrinsicWeight) || imp)));
-    const cleanHooks = buildFactHooks(clean, hooks);
-    const cleanQuote = String(quote || '').trim().slice(0, 120);
-    const confEval = classifyMemoryConfidence(clean, cleanQuote);
-    const cleanValence = (valence !== undefined && Number.isFinite(Number(valence)))
-      ? Math.max(-1, Math.min(1, Number(valence)))
-      : inferFactValence(clean);
-    const compatScopes = expandQqCompatibleScopes(sc);
-    const existingRows = compatScopes.length === 1
-      ? stmtSelectScopeFacts.all(compatScopes[0])
-      : db.prepareCached(`
-          SELECT * FROM memory_facts
-          WHERE scope IN (${compatScopes.map(() => '?').join(', ')}) AND archived = 0
-          ORDER BY updated_at DESC LIMIT 150
-        `).all(...compatScopes);
-    if (cleanKey && confEval.level === 'joke') {
-      const hasSameKeyConfirmed = existingRows.some((r) => String(r.fact_key || '') === cleanKey && Number(r.superseded_by || 0) === 0);
-      if (hasSameKeyConfirmed) {
-        return { ok: false, reason: 'joke_cannot_override_confirmed' };
-      }
-    }
-    const activeOwnerQq = resolveOwnerQq();
-    const activeOwnerWx = resolveOwnerWechatId();
-    const seedOwner = activeOwnerQq || activeOwnerWx;
-    let firstEraFlag = 0;
-    if (seedOwner && isOwnerMemoryFact(sc, cleanOwner, activeOwnerQq, activeOwnerWx)) {
-      const firstMeetAt = resolveFirstOwnerAt(activeOwnerQq, nowMs);
-      if (firstMeetAt > 0) {
-        const eraEval = evaluateFirstEraProtection({
-          ownerQq: seedOwner,
-          firstMeetAt,
-          createdAt: nowMs,
-          seed: `${cleanKey}|${clean}`,
-        });
-        if (eraEval.protected) firstEraFlag = 1;
-      }
-    }
-    const existing = existingRows.filter(
-      (r) => !isReviewOnlyHabit(r.kind, r.category, r.fact_key)
-        && (r.visibility || 'public') === vis && String(r.owner_uid || '').trim() === cleanOwner,
-    );
-    for (const row of existing) {
-      if (row.content === clean || jaccardBigram(row.content, clean) >= 0.78) {
-        stmtBumpFact.run(imp, cleanIntrinsic, noInj, firstEraFlag, cleanHooks, cleanHooks, cleanQuote, cleanQuote, nowMs, row.id);
-        if (!row.hooks && cleanHooks) {
-          upsertMemoryFactSegFts(row.id, row.content, row.fact_key || '', cleanHooks);
-        }
+    const episodes = createGroupEpisodes(db, log);
+    function getSqlitePragmaSnapshot() {
+        if (state.closed)
+            return { busyTimeoutMs: 0, journalMode: 'closed', cacheSize: 0, preparedPoolSize: 0 };
         return {
-          ok: true,
-          id: row.id,
-          merged: true,
-          firstEraProtected: Boolean(firstEraFlag || row.first_era),
+            busyTimeoutMs: Number(db
+                .prepareCached('PRAGMA busy_timeout')
+                .get()?.timeout) || 0,
+            journalMode: String(db
+                .prepareCached('PRAGMA journal_mode')
+                .get()?.journal_mode || ''),
+            cacheSize: Number(db
+                .prepareCached('PRAGMA cache_size')
+                .get()?.cache_size) || 0,
+            preparedPoolSize: preparedStmtPool.size,
         };
-      }
     }
-    if (['member_llm', 'member_rule', 'sleep_llm'].includes(source) || cleanKind === 'llm_sleep') {
-      const holders = compatScopes.map(() => '?').join(',');
-      const digest = memoryTextDigest(clean);
-      const erased = db.prepareCached(`SELECT 1 FROM memory_fact_erasure WHERE scope IN (${holders}) AND owner_uid=? AND visibility=? AND digest=? LIMIT 1`).get(...compatScopes, cleanOwner, vis, digest);
-      const archived = db.prepareCached(`SELECT content FROM memory_facts WHERE scope IN (${holders}) AND owner_uid=? AND visibility=? AND archived=1 AND superseded_by=0`).all(...compatScopes, cleanOwner, vis);
-      if (erased || archived.some(r => memoryTextDigest(r.content) === digest)) return { ok: false, reason: 'explicitly_removed_fact' };
-    }
-    const res = stmtInsertFact.run(
-      sc, cleanKind, cleanCat, cleanKey, cleanDate, cleanOwner, vis, noInj, firstEraFlag,
-      clean, cleanHooks, cleanQuote, imp, cleanIntrinsic, cleanValence, nowMs, nowMs,
-    );
-    const newId = Number(res.lastInsertRowid);
-    upsertMemoryFactSegFts(newId, clean, cleanKey, cleanHooks);
-    // 猫的记忆同 fact_key 即时新替旧（Supersede）：Agent / Sleep / LLM 画像归纳或显式 autoSupersede=true 时当场软归档旧条
-    const shouldAutoSupersede = autoSupersede === true || (
-      autoSupersede === undefined && (
-        source === 'agent'
-        || source === 'sleep_llm'
-        || source === 'member_llm'
-        || source === 'auto_supersede'
-        || cleanKind === 'llm_sleep'
-      )
-    );
-    const supersededIds = [];
-    if (shouldAutoSupersede && cleanKey && !noInj) {
-      for (const oldRow of existing) {
-        if (Number(oldRow.no_inject) === 1) continue;
-        if (oldRow.fact_key === cleanKey && oldRow.content !== clean && imp >= (Number(oldRow.importance) || 3) - 1) {
-          const archRes = db.prepareCached(`
-            UPDATE memory_facts SET archived = 1, superseded_by = ?, updated_at = ?
-            WHERE id = ? AND archived = 0
-          `).run(newId, nowMs, oldRow.id);
-          if (archRes.changes > 0) {
-            hasSupersededFactsCache = true;
-            supersededIds.push(oldRow.id);
-            try {
-              db.prepareCached(`
-                UPDATE memory_conflicts
-                SET status = 'resolved', resolution = 'auto_supersede', resolved_at = ?
-                WHERE status = 'pending' AND (left_fact_id = ? OR right_fact_id = ?)
-              `).run(nowMs, oldRow.id, oldRow.id);
-            } catch {}
-            writeAudit(
-              'supersede',
-              'fact',
-              sc,
-              String(oldRow.id),
-              `同键「${cleanKey}」旧记忆 #${oldRow.id} 被新记忆 #${newId} 即时取代`,
-              nowMs,
-            );
-          }
-        }
-      }
-    }
-    const supersededSet = new Set(supersededIds);
-    const remainingForConflict = supersededSet.size > 0
-      ? existing.filter((r) => !supersededSet.has(r.id))
-      : existing;
-    const conflictCount = maybeRecordConflict({
-      id: newId,
-      scope: sc,
-      owner_uid: cleanOwner,
-      fact_key: cleanKey,
-      visibility: vis,
-      content: clean,
-    }, remainingForConflict, nowMs);
-    writeAudit('add', 'fact', sc, String(newId), `${vis === 'dm' ? '[私聊]' : ''}[${cleanCat}] ${clean.slice(0, 80)}`, nowMs);
+    return { close, episodes, getSqlitePragmaSnapshot };
+}
+function createMemoryServices(settings) {
+    const runtime = openMemoryDatabase('memory-v2.sqlite', settings);
+    const identity = createMemoryIdentity(runtime);
+    const journal = prepareMemoryJournal(runtime);
+    const tracking = createRecallTracking(runtime, identity);
+    const history = createConversationHistory(runtime, identity);
+    const diary = createDiaryAndGrowth(runtime, identity, journal);
+    const profiles = createProfilesAndSearch(runtime, identity, journal, tracking, history);
+    const writes = createMemoryWriters(runtime, identity, journal, tracking, history, diary, profiles);
+    const search = createSearchAndInjection(runtime, identity, tracking, history, diary, profiles);
+    const maintenance = createWikiAndSleep(() => lifecycle.episodes, runtime, identity, journal, tracking, history, profiles, writes, search);
+    const reports = createMemoryReports(runtime, identity, journal, tracking, history, profiles, writes, search, maintenance);
+    const lifecycle = createMemoryLifecycle(runtime, identity, history, profiles, search);
+    return { runtime, identity, tracking, history, diary, profiles, writes, search, maintenance, reports, lifecycle };
+}
+export function createSqliteMemoryEngine(settings = {}) {
+    const { runtime, identity, tracking, history, diary, profiles, writes, search, maintenance, reports, lifecycle } = createMemoryServices(settings);
     return {
-      ok: true,
-      id: newId,
-      merged: false,
-      conflictCreated: conflictCount > 0,
-      supersededIds,
-      firstEraProtected: Boolean(firstEraFlag),
-      hooks: cleanHooks,
-      quote: cleanQuote,
-      valence: cleanValence,
+        dbPath: runtime.dbPath,
+        getSqlitePragmaSnapshot: lifecycle.getSqlitePragmaSnapshot,
+        setQuerySlangFn: runtime.setQuerySlangFn,
+        episodes: lifecycle.episodes,
+        lastSleepTime: () => runtime.state.closed
+            ? 0
+            : runtime.db
+                .prepareCached('SELECT ran_at FROM sleep_runs ORDER BY id DESC LIMIT 1')
+                .get()?.ran_at || 0,
+        getSchemaVersion: identity.getSchemaVersion,
+        createHotBackup: identity.createHotBackup,
+        recordEvent: writes.recordEvent,
+        recordSelfFactsFromReply: history.recordSelfFactsFromReply,
+        resolveRoleBondPeerKey: diary.resolveRoleBondPeerKey,
+        getRoleBond: diary.getRoleBond,
+        listRoleBonds: diary.listRoleBonds,
+        upsertRoleBond: diary.upsertRoleBond,
+        noteRoleBondTurn: diary.noteRoleBondTurn,
+        addRoleDiaryEntry: diary.addRoleDiaryEntry,
+        listRoleDiaries: diary.listRoleDiaries,
+        deleteRoleDiaryEntry: diary.deleteRoleDiaryEntry,
+        applyRoleBondTagsForSession: diary.applyRoleBondTagsForSession,
+        buildRoleBondPromptLines: diary.buildRoleBondPromptLines,
+        listSelfFacts: history.listSelfFacts,
+        deleteSelfFact: history.deleteSelfFact,
+        addPromise: history.addPromise,
+        completePromise: history.completePromise,
+        cancelPromise: history.cancelPromise,
+        markPromiseNotified: history.markPromiseNotified,
+        listPromises: history.listPromises,
+        listDuePromises: history.listDuePromises,
+        addSpecialDay: history.addSpecialDay,
+        removeSpecialDay: history.removeSpecialDay,
+        listSpecialDays: history.listSpecialDays,
+        listUpcomingSpecialDays: history.listUpcomingSpecialDays,
+        getWordGraph: history.getWordGraph,
+        rebuildWordGraphForScope: history.rebuildWordGraphForScope,
+        pickDormantFact: history.pickDormantFact,
+        clearRecentInjections: tracking.clearRecentInjections,
+        growth: diary.growth,
+        approvedPrivateTopic: writes.approvedPrivateTopic,
+        privateInteractionHint: writes.privateInteractionHint,
+        reviewPrivateHabit: writes.reviewPrivateHabit,
+        recordTopicSent: writes.recordTopicSent,
+        setTopicApproval: writes.setTopicApproval,
+        addFact: writes.addFact,
+        updateFact: writes.updateFact,
+        archiveFact: writes.archiveFact,
+        restoreFact: writes.restoreFact,
+        undoSupersedeFact: writes.undoSupersedeFact,
+        deleteFact: writes.deleteFact,
+        upsertProfile: profiles.upsertProfile,
+        deleteProfile: profiles.deleteProfile,
+        hasProfile({ groupId, userId }) {
+            return (!runtime.state.closed &&
+                Boolean(runtime.db
+                    .prepareCached('SELECT 1 FROM member_profiles WHERE group_id = ? AND user_id = ?')
+                    .get(normalizeProfileGroupId(groupId), String(userId || '').trim())));
+        },
+        markProfileDeleted: profiles.markProfileDeleted,
+        listProfiles: profiles.listProfiles,
+        listUnconsolidatedProfiles: profiles.listUnconsolidatedProfiles,
+        listMemberEvents: profiles.listMemberEvents,
+        searchHistory: history.searchHistory,
+        getHistoryContext: history.getHistoryContext,
+        listHistoryPage: history.listHistoryPage,
+        upsertRelation: maintenance.upsertRelation,
+        deleteRelation: maintenance.deleteRelation,
+        getGroupMemory: maintenance.getGroupMemory,
+        saveGroupMemory: maintenance.saveGroupMemory,
+        getGroupDetail: maintenance.getGroupDetail,
+        getMemberDetail: maintenance.getMemberDetail,
+        getMemberAffinity: maintenance.getMemberAffinity,
+        collectMemberContextBundle: maintenance.collectMemberContextBundle,
+        listStaleProfilesForConsolidation: maintenance.listStaleProfilesForConsolidation,
+        listConflicts: maintenance.listConflicts,
+        resolveConflict: maintenance.resolveConflict,
+        consolidateMember: maintenance.consolidateMember,
+        consolidateMemberAsync: maintenance.consolidateMemberAsync,
+        flushBacklog: maintenance.flushBacklog,
+        flushBacklogAsync: maintenance.flushBacklogAsync,
+        recall: profiles.recall,
+        recallAsync: search.recallAsync,
+        touchRecalledFacts: tracking.touchRecalledFacts,
+        getFirstOwnerAt: () => tracking.resolveFirstOwnerAt(identity.resolveOwnerQq()),
+        explainRecall: profiles.explainRecall,
+        upsertFactEmbedding: profiles.upsertFactEmbedding,
+        getEmbeddingStats: profiles.getEmbeddingStats,
+        syncMissingEmbeddings: profiles.syncMissingEmbeddings,
+        buildPromptInjection: search.buildPromptInjection,
+        listRecentRecalls: search.listRecentRecalls,
+        getAffectionConfig: identity.getAffectionConfig,
+        setAffectionConfig: identity.setAffectionConfig,
+        mergeOwnerAffectionNow: identity.mergeOwnerAffectionNow,
+        mergeAllUsersAffectionNow: identity.mergeAllUsersAffectionNow,
+        setMemberAffection: profiles.setMemberAffection,
+        applyAffectionDelta: profiles.applyAffectionDelta,
+        listAffectionLogs: profiles.listAffectionLogs,
+        getAffectionOverview: profiles.getAffectionOverview,
+        getWatermark: maintenance.getWatermark,
+        setWatermark: maintenance.setWatermark,
+        listWatermarks: maintenance.listWatermarks,
+        runSleepConsolidation: maintenance.runSleepConsolidation,
+        runSleepConsolidationAsync: maintenance.runSleepConsolidationAsync,
+        getRecallRevision: search.getRecallRevision,
+        runMaintenance: () => runtime.state.closed
+            ? { ok: false, integrityOk: false, error: 'closed' }
+            : runSqliteMaintenance(runtime.db),
+        enqueueDlq: maintenance.enqueueDlq,
+        listDlq: maintenance.listDlq,
+        getDlqStats: maintenance.getDlqStats,
+        replayDlqItem: maintenance.replayDlqItem,
+        replayAllPendingDlq: maintenance.replayAllPendingDlq,
+        discardDlqItem: maintenance.discardDlqItem,
+        getWikiPage: maintenance.getWikiPage,
+        listWikiPages: maintenance.listWikiPages,
+        rebuildWikiPages: maintenance.rebuildWikiPages,
+        getArchiveIndex: reports.getArchiveIndex,
+        getStarMapGraph: reports.getStarMapGraph,
+        backfillFromSocialV2: reports.backfillFromSocialV2,
+        getOverview: reports.getOverview,
+        close: lifecycle.close,
     };
-  }
-  function updateFact({
-    id,
-    content,
-    category,
-    kind,
-    importance,
-    factKey,
-    eventDate,
-    visibility,
-    noInject,
-    hooks,
-    quote,
-    valence,
-    nowMs = Date.now(),
-  } = {}) {
-    if (closed) return { ok: false, reason: 'closed' };
-    const numId = Number(id);
-    if (!Number.isSafeInteger(numId) || numId <= 0) return { ok: false, reason: 'invalid_id' };
-    const cur = db.prepareCached(`SELECT * FROM memory_facts WHERE id = ?`).get(numId);
-    if (!cur) return { ok: false, reason: 'not_found' };
-    if (isReviewOnlyHabit(cur.kind, cur.category, cur.fact_key)) return { ok: false, reason: 'habit_candidate_read_only' };
-    const nextContent = content !== undefined ? String(content).trim() : cur.content;
-    if (!passesMemoryQualityGate(nextContent)) return { ok: false, reason: 'rejected_by_quality_gate' };
-    const nextCat = category !== undefined ? (String(category).trim().slice(0, 16) || '其他') : (cur.category || '其他');
-    const nextKind = kind !== undefined ? (String(kind).trim().slice(0, 24) || 'fact') : (cur.kind || 'fact');
-    const nextImp = importance !== undefined ? Math.min(5, Math.max(1, Math.round(Number(importance) || 3))) : cur.importance;
-    const nextIntrinsic = importance !== undefined
-      ? Math.max(nextImp, Number(cur.intrinsic_weight) || 0)
-      : Math.max(Number(cur.intrinsic_weight) || 0, nextImp);
-    const nextKey = factKey !== undefined ? String(factKey).trim().slice(0, 48) : (cur.fact_key || '');
-    if (isReviewOnlyHabit(nextKind, nextCat, nextKey)) return { ok: false, reason: 'habit_candidate_reserved' };
-    const nextDate = eventDate !== undefined ? String(eventDate).trim().slice(0, 24) : (cur.event_date || '');
-    const nextHooks = hooks !== undefined
-      ? buildFactHooks(nextContent, hooks)
-      : (nextContent !== cur.content ? buildFactHooks(nextContent, cur.hooks) : String(cur.hooks || ''));
-    const nextQuote = quote !== undefined ? String(quote || '').trim().slice(0, 120)
-      : (nextContent === cur.content ? String(cur.quote || '') : '');
-    const nextValence = valence !== undefined
-      ? Math.max(-1, Math.min(1, Number(valence) || 0))
-      : (nextContent !== cur.content ? inferFactValence(nextContent) : (Number(cur.valence) || 0));
-    const isCurPriv = /^(?:(?:qq|wechat):)?private:/i.test(String(cur.scope || ''));
-    const nextVis = isCurPriv
-      ? 'dm'
-      : (visibility !== undefined ? (String(visibility) === 'dm' ? 'dm' : 'public') : (cur.visibility || 'public'));
-    const nextNoInject = noInject !== undefined ? (noInject ? 1 : 0) : (Number(cur.no_inject) ? 1 : 0);
-    db.prepareCached(`
-      UPDATE memory_facts
-      SET content = ?, category = ?, kind = ?, importance = ?, intrinsic_weight = ?, fact_key = ?, event_date = ?,
-          visibility = ?, no_inject = ?, hooks = ?, quote = ?, valence = ?, updated_at = ?
-      WHERE id = ?
-    `).run(nextContent, nextCat, nextKind, nextImp, nextIntrinsic, nextKey, nextDate, nextVis, nextNoInject, nextHooks, nextQuote, nextValence, nowMs, numId);
-    if (nextContent !== cur.content || nextKey !== (cur.fact_key || '') || nextHooks !== (cur.hooks || '')) {
-      upsertMemoryFactSegFts(numId, nextContent, nextKey, nextHooks);
-      if (nextContent !== cur.content) {
-        try { db.prepareCached(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(numId); } catch {}
-      }
-    }
-    writeAudit('update', 'fact', cur.scope, String(numId), `[${nextCat}] ${nextContent.slice(0, 80)}`, nowMs);
-    return { ok: true, id: numId };
-  }
-  function privateTopic(row, ending = false) {
-    const uid = /^(?:(?:qq|wechat):)?private:(\d{1,24})$/.exec(row?.scope)?.[1];
-    if (!uid || uid !== row.owner_uid || row.visibility !== 'dm' || row.kind !== 'habit'
-      || row.category !== '候选习惯' || row.archived || row.topic_blocked || !row.no_inject
-      || !String(row.fact_key).startsWith('habit-candidate.')) return '';
-    if (ending) return /短句末尾使用「([咯喽啦哒])」/u.exec(row.content)?.[1] || '';
-    return /提到「([\p{L}\p{N}]{2,16})」/u.exec(row.content)?.[1] || '';
-  }
-  function hasTopicEvidence(row) {
-    return db.prepareCached(`SELECT COUNT(DISTINCT event_date) AS days FROM memory_facts
-      WHERE rolled_into = ? AND scope = ? AND owner_uid = ? AND visibility = 'dm'
-        AND kind = 'episodic' AND archived = 0 AND no_inject = 0 AND superseded_by = 0`)
-      .get(row.id, row.scope, row.owner_uid).days >= 3;
-  }
-  function reviewPrivateHabit(id, action, nowMs = Date.now()) {
-    if (closed || !Number.isSafeInteger(id) || id <= 0) return false;
-    const row = db.prepareCached('SELECT * FROM memory_facts WHERE id = ?').get(id);
-    if (action === 'reset_feedback' && privateTopic(row) && row.topic_approved) {
-      db.prepareCached('UPDATE memory_facts SET topic_echo_at = 0, topic_sent_at = 0 WHERE id = ?').run(id);
-      writeAudit(action, 'fact', row.scope, String(id), '清除单项反馈，保留主题授权', nowMs);
-      return true;
-    }
-    if (!privateTopic(row, true) || !['allow_ending', 'revoke_ending'].includes(action)) return false;
-    const allow = action === 'allow_ending';
-    if (allow && !hasTopicEvidence(row)) return false;
-    db.prepareCached('UPDATE memory_facts SET ending_approved = ?, updated_at = ? WHERE id = ?').run(Number(allow), nowMs, id);
-    writeAudit(action, 'fact', row.scope, String(id), allow ? '允许同一私聊句尾联想' : '撤销句尾联想', nowMs);
-    return true;
-  }
-  function privateInteractionHint(scope, msg, nowMs = Date.now()) {
-    const uid = /^(?:(?:qq|wechat):)?private:(\d{1,24})$/.exec(scope)?.[1];
-    if (closed || !uid || uid !== String(msg?.userId) || msg.isSelf || !Number.isSafeInteger(msg.time)
-      || msg.time > nowMs || nowMs - msg.time > 10 * 60_000 || HABIT_CORRECTION_CUE.test(msg.plain)) return '';
-    const ending = shortHabitEnding(msg.plain);
-    const lines = [];
-    if (ending && !growth.snapshot(scope, nowMs)?.blocked.includes('俏皮句尾') && db.prepareCached(`SELECT 1 FROM raw_events WHERE scope = ? AND user_id = ?
-      AND created_at = ? AND is_self = 0 AND habit_evidence = 1 AND text = ? LIMIT 1`)
-      .get(scope, uid, msg.time, msg.plain)) {
-      const row = db.prepareCached(`SELECT * FROM memory_facts WHERE scope = ? AND owner_uid = ?
-        AND ending_approved = 1 AND archived = 0 AND content LIKE ? LIMIT 1`)
-        .get(scope, uid, '%短句末尾使用「' + ending + '」%');
-      if (privateTopic(row, true) === ending && hasTopicEvidence(row)) {
-        lines.push(`本私聊里对方常用「${ending}」收尾，这次也用了。可自然呼应或只聊正题，不要编造具体往事。`);
-      }
-    }
-    const recent = db.prepareCached(`SELECT * FROM memory_facts WHERE scope = ? AND owner_uid = ?
-      AND topic_approved = 1 AND archived = 0 AND topic_sent_at BETWEEN ? AND ?
-      ORDER BY topic_sent_at DESC LIMIT 1`).get(scope, uid, nowMs - 7200000, msg.time);
-    if (privateTopic(recent) && hasTopicEvidence(recent)) {
-      if (recent.topic_echo_at > recent.topic_sent_at && recent.topic_echo_at <= msg.time) {
-        lines.push('对方刚接过之前的话题，语气可以轻快些，跟随对方现在的兴趣。');
-      } else if (msg.time - recent.topic_sent_at >= 30 * 60000) {
-        lines.push('上个主动话题暂时没接上，语气放缓，先回应眼前的消息，不追问旧话题。');
-      }
-    }
-    return lines.join('\n');
-  }
-  function setTopicApproval(id, enabled, nowMs = Date.now()) {
-    if (closed || !Number.isSafeInteger(id) || id <= 0 || typeof enabled !== 'boolean') return false;
-    const row = db.prepareCached('SELECT * FROM memory_facts WHERE id = ?').get(id);
-    if (!privateTopic(row)) return false;
-    if (row.topic_approved === Number(enabled)) return true;
-    db.prepareCached('UPDATE memory_facts SET topic_approved = ?, updated_at = ?, topic_sent_at = 0, topic_echo_at = 0 WHERE id = ?')
-      .run(Number(enabled), nowMs, id);
-    writeAudit(enabled ? 'topic_approve' : 'topic_revoke', 'fact', row.scope, String(id),
-      enabled ? '允许本私聊主动搭话使用主题词' : '撤销主动话题', nowMs);
-    return true;
-  }
-  function recordTopicSent(scope, theme, nowMs = Date.now()) {
-    if (closed || !theme || !scope) return false;
-    const row = db.prepareCached(`SELECT * FROM memory_facts WHERE scope = ? AND archived = 0
-      AND topic_approved = 1 AND content LIKE ? LIMIT 1`).get(scope, '%提到「' + theme + '」%');
-    if (privateTopic(row) !== theme) return false;
-    db.prepareCached('UPDATE memory_facts SET topic_sent_at = ? WHERE id = ?').run(nowMs, row.id);
-    growth.consumeTopic(scope, theme);
-    writeAudit('topic_sent', 'fact', scope, String(row.id), '主动消息包含核准主题词，暂缓重复提起', nowMs);
-    return true;
-  }
-  function approvedPrivateTopic(scope, nowMs = Date.now()) {
-    if (closed || !scope) return '';
-    const rows = db.prepareCached(`SELECT * FROM memory_facts WHERE scope = ? AND archived = 0
-      AND topic_approved = 1 AND topic_blocked = 0
-      AND (topic_sent_at = 0 OR topic_sent_at <= ?)
-      ORDER BY CASE WHEN topic_echo_at > topic_sent_at AND topic_echo_at BETWEEN ? AND ? THEN 1 ELSE 0 END DESC,
-        topic_sent_at ASC, updated_at DESC, id DESC LIMIT 12`)
-      .all(scope, nowMs - 2 * 3600_000, nowMs - 7 * 86400_000, nowMs);
-    const approved = [];
-    for (const row of rows) {
-      const theme = privateTopic(row);
-      if (theme && hasTopicEvidence(row)) approved.push(theme);
-    }
-    return growth.rankTopics(scope, approved, nowMs)[0] || '';
-  }
-  function archiveFact(id, nowMs = Date.now()) {
-    if (closed) return false;
-    const numId = Number(id);
-    if (!Number.isSafeInteger(numId) || numId <= 0) return false;
-    const cur = db.prepareCached(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
-    const res = db.prepareCached(`UPDATE memory_facts SET archived = 1, topic_approved = 0, ending_approved = 0, updated_at = ? WHERE id = ? AND archived = 0`).run(nowMs, numId);
-    if (res.changes > 0 && cur) writeAudit('archive', 'fact', cur.scope, String(numId), cur.content.slice(0, 80), nowMs);
-    return res.changes > 0;
-  }
-  function restoreFact(id, nowMs = Date.now()) {
-    if (closed) return false;
-    const numId = Number(id);
-    if (!Number.isSafeInteger(numId) || numId <= 0) return false;
-    const cur = db.prepareCached(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
-    const res = db.prepareCached(`UPDATE memory_facts SET archived = 0, superseded_by = 0, updated_at = ? WHERE id = ? AND archived = 1`).run(nowMs, numId);
-    if (res.changes > 0 && cur) writeAudit('restore', 'fact', cur.scope, String(numId), cur.content.slice(0, 80), nowMs);
-    return res.changes > 0;
-  }
-  /**
-   * 一键撤销「同键新替旧」：恢复被取代的旧记忆（清零 superseded_by），同时归档取代它的新记忆以防新旧冲突并存。
-   */
-  function undoSupersedeFact(id, nowMs = Date.now()) {
-    if (closed) return { ok: false, reason: 'closed' };
-    const numId = Number(id);
-    if (!Number.isSafeInteger(numId) || numId <= 0) return { ok: false, reason: 'invalid_id' };
-    const cur = db.prepareCached(`SELECT * FROM memory_facts WHERE id = ?`).get(numId);
-    if (!cur) return { ok: false, reason: 'not_found' };
-    const successorId = Number(cur.superseded_by) || 0;
-    if (!cur.archived && successorId <= 0) {
-      return { ok: false, reason: 'not_superseded' };
-    }
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      db.prepareCached(`UPDATE memory_facts SET archived = 0, superseded_by = 0, updated_at = ? WHERE id = ?`).run(nowMs, numId);
-      let archivedSuccessor = false;
-      if (successorId > 0) {
-        const sRes = db.prepareCached(`UPDATE memory_facts SET archived = 1, updated_at = ? WHERE id = ? AND archived = 0`).run(nowMs, successorId);
-        archivedSuccessor = sRes.changes > 0;
-      }
-      db.exec('COMMIT');
-      writeAudit(
-        'undo_supersede',
-        'fact',
-        cur.scope,
-        String(numId),
-        `撤销取代：恢复旧记忆 #${numId}${successorId ? `，归档新记忆 #${successorId}` : ''}`,
-        nowMs,
-      );
-      return {
-        ok: true,
-        id: numId,
-        restoredId: numId,
-        archivedSuccessorId: successorId,
-        archivedSuccessor,
-      };
-    } catch (err) {
-      try { db.exec('ROLLBACK'); } catch {}
-      return { ok: false, reason: err?.message ?? String(err) };
-    }
-  }
-  function deleteFact(id) {
-    if (closed) return false;
-    const numId = Number(id);
-    if (!Number.isSafeInteger(numId) || numId <= 0) return false;
-    const cur = db.prepareCached(`SELECT scope, owner_uid, visibility, content FROM memory_facts WHERE id=?`).get(numId);
-    if (!cur) return false;
-    db.exec('SAVEPOINT erase_fact');
-    try {
-      const digest = memoryTextDigest(cur.content);
-      if (digest) db.prepareCached(`INSERT OR IGNORE INTO memory_fact_erasure(scope,owner_uid,visibility,digest) VALUES(?,?,?,?)`).run(cur.scope, cur.owner_uid, cur.visibility, digest);
-      const res = stmtDeleteFact.run(numId);
-      db.prepareCached(`DELETE FROM memory_embeddings WHERE fact_id=?`).run(numId);
-      db.prepareCached(`DELETE FROM memory_conflicts WHERE left_fact_id=? OR right_fact_id=?`).run(numId,numId);
-      if (res.changes > 0) writeAudit('delete', 'fact', cur.scope, String(numId), '已永久删除事实');
-      db.exec('RELEASE erase_fact');
-      if (res.changes > 0) vectorRecall.invalidate(numId);
-      return res.changes > 0;
-    } catch (err) {
-      db.exec('ROLLBACK TO erase_fact; RELEASE erase_fact');
-      throw err;
-    }
-  }
-  const {
-    upsertFactEmbedding,
-    getEmbeddingStats,
-    syncMissingEmbeddings,
-  } = createEmbeddingSyncMethods({
-    db,
-    isClosed: () => closed,
-    invalidateVector: (fid) => vectorRecall.invalidate(fid),
-  });
-  const {
-    pinProfileDeleteEpoch,
-    unpinProfileDeleteEpoch,
-    markProfileDeleted,
-    getProfileDeleteEpoch,
-  } = createDeleteEpochTracker(normalizeProfileGroupId);
-
-  const {
-    upsertProfile,
-    deleteProfile,
-    listMemberEvents,
-    listProfiles,
-    listUnconsolidatedProfiles,
-    resolveTargetMember,
-    insertAffectionLog,
-    listAffectionLogs,
-    setMemberAffection,
-    applyAffectionDelta,
-    getAffectionOverview,
-  } = createAffectionAndProfileMethods({
-    db,
-    isClosed: () => closed,
-    getMoodState,
-    getAffectionConfig,
-    safeParseJsonArray,
-    isPrivateProfileGroupId,
-    isWechatGroupId,
-    formatProfileScope,
-    isMergedOwner,
-    isMergedUser,
-    findIdentityLink,
-    getIdentityCluster,
-    buildClusterWhereSql,
-    syncUserAffectionRows,
-    markProfileDeleted,
-    writeAudit,
-  });
-  const DEFAULT_AUTO_INJECT_MIN_EVIDENCE_C = 0.25;
-  const DEFAULT_EXPLICIT_LOOKUP_MIN_EVIDENCE_C = 0.12;
-  const { isPrivateMemoryScope, buildOwnerInteropPlan } = createRecallScope({
-    expandQqCompatibleScopes, findIdentityLink, buildClusterWhereSql, resolveOwnerQq, resolveOwnerWechatId,
-  });
-  const { recall, prepareRecallStmt, getFactBm25DocKey, clearRecallCaches } = createLexicalRecall({
-    isClosed: () => closed, db, getWordGraph, getMoodState, checkHasSupersededFacts, isPrivateMemoryScope, buildOwnerInteropPlan,
-    DEFAULT_EXPLICIT_LOOKUP_MIN_EVIDENCE_C, DEFAULT_AUTO_INJECT_MIN_EVIDENCE_C,
-  });
-  const { explainRecall } = createRecallExplainerMethod({
-    db,
-    isClosed: () => closed,
-    prepareCached,
-    getMoodState,
-    resolveOwnerQq,
-    ensureOwnerFirstEraSynced,
-    DEFAULT_AUTO_INJECT_MIN_EVIDENCE_C,
-    isPrivateMemoryScope,
-    buildOwnerInteropPlan,
-    recall,
-  });
-  const profileHints = new Map();
-  const vectorRecall = createVectorRecall(db, () => closed);
-  const metrics = { calls: 0, cacheHits: 0, embedQueries: 0, expired: 0, suppressed: 0,
-    delivered: 0, quoted: 0, historical: 0, scanFallbacks: 0, traceDrops: 0 };
-  const durations = [];
-  function performanceSnapshot() {
-    const sorted = [...durations].sort((a,b) => a-b);
-    const pct = n => Math.round((sorted[Math.ceil(sorted.length*n)-1] || 0)*10)/10;
-    return { ...metrics, samples: sorted.length, p50: pct(.5), p95: pct(.95) };
-  }
-
-  async function recallAsync(opts = {}) {
-    const start = performance.now();
-    const timing = opts.timing || {};
-    delete timing.expired;
-    delete timing.cached;
-    try {
-      return await recallHybrid({ ...opts, timing });
-    } finally {
-      durations.push(performance.now()-start);
-      if (durations.length > 256) durations.shift();
-      metrics.calls++;
-      if (timing.cached !== undefined) metrics.embedQueries++;
-      if (timing.cached) metrics.cacheHits++;
-      if (timing.expired) metrics.expired++;
-    }
-  }
-
-  const { recallHybrid, stopHistoryScan, getRecallRevision } = createHybridRecall({
-    db, dbPath, recall, vectorRecall, isPrivateMemoryScope, buildOwnerInteropPlan, getFactBm25DocKey, metrics,
-    isClosed: () => closed,
-  });
-
-  const {
-    buildPromptInjection,
-    flushTraces,
-    listRecentRecalls,
-  } = createPromptInjectionMethods({
-    db,
-    isClosed: () => closed,
-    getAffectionConfig,
-    getQuerySlangFn: () => activeQuerySlangFn,
-    resolveOwnerQq,
-    resolveFirstOwnerAt,
-    findIdentityLink,
-    getIdentityCluster,
-    buildClusterWhereSql,
-    buildOwnerInteropPlan,
-    prepareRecallStmt,
-    recall,
-    trackingScope,
-    recentInjectionTracker,
-    peerInjectionCooldown,
-    expandQqCompatibleScopes,
-    listSelfFacts,
-    listPromises,
-    listUpcomingSpecialDays,
-    buildRoleBondPromptLines,
-    profileHints,
-    metrics,
-    resolveWechatUid,
-    getIdentityLinks,
-    lookupFriendRemark,
-    lookupGroupCard,
-  });
-
-  const {
-    upsertWikiPageRow,
-    synthesizeWikiPagesInTx,
-    enqueueDlq,
-    listDlq,
-    getDlqStats,
-    discardDlqItem,
-    replayDlqItem,
-    replayAllPendingDlq,
-    getWikiPage,
-    listWikiPages,
-    rebuildWikiPages,
-    getWatermark,
-    setWatermark,
-    listWatermarks,
-    upsertRelation,
-    deleteRelation,
-    getGroupMemory,
-    saveGroupMemory,
-    getGroupDetail,
-    listConflicts,
-    resolveConflict,
-  } = createWikiDlqAndRelationMethods({
-    db,
-    isClosed: () => closed,
-    log,
-    writeAudit,
-    expandQqCompatibleScopes,
-    formatProfileScope,
-    isPrivateProfileGroupId,
-    safeParseJsonArray,
-    addFact,
-    archiveFact,
-    consolidateMemberAsync: (opts) => consolidateMemberAsync(opts),
-    markHasSupersededFacts: () => { hasSupersededFactsCache = true; },
-  });
-
-  const {
-    runSleepConsolidation,
-    runSleepConsolidationAsync,
-    getMemberAffinity,
-    getMemberDetail,
-    collectMemberContextBundle,
-    listStaleProfilesForConsolidation,
-    consolidateMember,
-    consolidateMemberAsync,
-    flushBacklog, flushBacklogAsync,
-  } = createSleepConsolidationMethods({
-    db,
-    isClosed: () => closed,
-    markHasSupersededFacts: () => { hasSupersededFactsCache = true; },
-    prepareCached,
-    isWechatGroupId,
-    isPrivateProfileGroupId,
-    formatProfileScope,
-    getIdentityCluster,
-    buildClusterWhereSql,
-    isMergedOwner,
-    isMergedUser,
-    getProfileDeleteEpoch,
-    pinProfileDeleteEpoch,
-    unpinProfileDeleteEpoch,
-    safeParseJsonArray,
-    writeAudit,
-    stmtInsertFact,
-    upsertMemoryFactSegFts,
-    syncOwnerFirstEraFactsInTx,
-    rebuildWordGraphForScope,
-    expandQqCompatibleScopes,
-    maybeRecordConflict,
-    addFact,
-    syncMissingEmbeddings,
-    listMemberEvents,
-    listAffectionLogs,
-    prepareRecallStmt,
-    flushTraces,
-    upsertWikiPageRow,
-    synthesizeWikiPagesInTx,
-    enqueueDlq,
-    getWikiPage,
-    rebuildWikiPages,
-    getWatermark,
-    setWatermark,
-    upsertRelation,
-    saveGroupMemory,
-    log,
-    getEpisodes: () => episodes,
-  });
-  function getOverview(opts = {}) {
-    return buildMemoryOverview({
-      isClosed: () => closed,
-      db,
-      dbPath,
-      getSchemaVersion,
-      performanceSnapshot,
-      isPrivateProfileGroupId,
-      formatProfileScope,
-      recall,
-      expandQqCompatibleScopes,
-      defaultExplicitLookupMinEvidenceC: DEFAULT_EXPLICIT_LOOKUP_MIN_EVIDENCE_C,
-      listProfiles,
-      listWatermarks,
-    }, opts);
-  }
-
-  function getArchiveIndex(opts = {}) {
-    return buildMemoryArchiveIndex({
-      isClosed: () => closed,
-      db,
-      expandQqCompatibleScopes,
-      getGroupMemory,
-      listWikiPages,
-      getWatermark,
-      getAffectionBeijingDate,
-    }, opts);
-  }
-
-  /**
-   * 构建猫的记忆 2D 星空记忆与人际图谱数据（严格过滤私聊 DM 隐私，绝不在群星图中暴露私密节点）。
-   */
-  function getStarMapGraph(opts = {}) {
-    return buildMemoryStarMapGraph({
-      isClosed: () => closed,
-      db,
-      isPrivateProfileGroupId,
-      isWechatGroupId,
-      findIdentityLink,
-      expandQqCompatibleScopes,
-      listProfiles,
-      formatProfileScope,
-      getGroupMemory,
-      listMemberEvents,
-      ensureOwnerFirstEraSynced,
-      buildClusterWhereSql,
-      getIdentityCluster,
-      listWikiPages,
-    }, opts);
-  }
-
-  /**
-   * 冷启动回填：当 SQLite 记忆库尚为空时，将存量 social-v2.json 中的近期对话、群友印象与活跃话题导入 L0/L1/L2。
-   */
-  function backfillFromSocialV2(conversations) {
-    return runBackfillFromSocialV2({
-      isClosed: () => closed,
-      db,
-      getAffCfg: () => affCfg,
-      stmtUpsertActivity,
-      recordEvent,
-      upsertProfile,
-      addFact,
-      runSleepConsolidation,
-    }, conversations);
-  }
-
-  try {
-    if (affCfg.mergeAllUserAffection !== false) mergeAllUsersAffectionNow();
-    else mergeOwnerAffectionNow();
-  } catch {}
-
-  function close() {
-    if (closed) return;
-    flushTraces({ closing: true });
-    closed = true;
-    stopHistoryScan();
-    vectorRecall.clear();
-    clearRecallCaches();
-    for (const cache of [profileHints, recentInjectionTracker, wordGraphCache, preparedStmtPool]) cache.clear();
-    try { db.close(); } catch {}
-  }
-
-  const episodes = createGroupEpisodes(db, log);
-  function getSqlitePragmaSnapshot() {
-    if (closed) return { busyTimeoutMs: 0, journalMode: 'closed', cacheSize: 0, preparedPoolSize: 0 };
-    return {
-      busyTimeoutMs: Number(db.prepareCached('PRAGMA busy_timeout').get()?.timeout) || 0,
-      journalMode: String(db.prepareCached('PRAGMA journal_mode').get()?.journal_mode || ''),
-      cacheSize: Number(db.prepareCached('PRAGMA cache_size').get()?.cache_size) || 0,
-      preparedPoolSize: preparedStmtPool.size,
-    };
-  }
-
-  return {
-    dbPath,
-    getSqlitePragmaSnapshot,
-    setQuerySlangFn,
-    episodes,
-    lastSleepTime: () => (closed ? 0 : (db.prepareCached('SELECT ran_at FROM sleep_runs ORDER BY id DESC LIMIT 1').get()?.ran_at || 0)),
-    getSchemaVersion,
-    createHotBackup,
-    recordEvent,
-    recordSelfFactsFromReply,
-    resolveRoleBondPeerKey, getRoleBond, listRoleBonds, upsertRoleBond,
-    noteRoleBondTurn, addRoleDiaryEntry, listRoleDiaries, deleteRoleDiaryEntry,
-    applyRoleBondTagsForSession, buildRoleBondPromptLines,
-    listSelfFacts,
-    deleteSelfFact,
-    addPromise,
-    completePromise,
-    cancelPromise,
-    markPromiseNotified,
-    listPromises,
-    listDuePromises,
-    addSpecialDay,
-    removeSpecialDay,
-    listSpecialDays,
-    listUpcomingSpecialDays,
-    getWordGraph,
-    rebuildWordGraphForScope,
-    pickDormantFact,
-    clearRecentInjections,
-    growth,
-    approvedPrivateTopic,
-    privateInteractionHint,
-    reviewPrivateHabit,
-    recordTopicSent,
-    setTopicApproval,
-    addFact,
-    updateFact,
-    archiveFact,
-    restoreFact,
-    undoSupersedeFact,
-    deleteFact,
-    upsertProfile,
-    deleteProfile,
-    hasProfile({ groupId, userId }) {
-      return !closed && Boolean(db.prepareCached('SELECT 1 FROM member_profiles WHERE group_id = ? AND user_id = ?')
-        .get(normalizeProfileGroupId(groupId), String(userId || '').trim()));
-    },
-    markProfileDeleted,
-    listProfiles,
-    listUnconsolidatedProfiles,
-    listMemberEvents,
-    searchHistory,
-    getHistoryContext,
-    listHistoryPage,
-    upsertRelation,
-    deleteRelation,
-    getGroupMemory,
-    saveGroupMemory,
-    getGroupDetail,
-    getMemberDetail,
-    getMemberAffinity,
-    collectMemberContextBundle,
-    listStaleProfilesForConsolidation,
-    listConflicts,
-    resolveConflict,
-    consolidateMember,
-    consolidateMemberAsync,
-    flushBacklog, flushBacklogAsync,
-    recall,
-    recallAsync,
-    touchRecalledFacts,
-    getFirstOwnerAt: () => resolveFirstOwnerAt(resolveOwnerQq()),
-    explainRecall,
-    upsertFactEmbedding,
-    getEmbeddingStats,
-    syncMissingEmbeddings,
-    buildPromptInjection,
-    listRecentRecalls,
-    getAffectionConfig,
-    setAffectionConfig,
-    mergeOwnerAffectionNow,
-    mergeAllUsersAffectionNow,
-    setMemberAffection,
-    applyAffectionDelta,
-    listAffectionLogs,
-    getAffectionOverview,
-    getWatermark,
-    setWatermark,
-    listWatermarks,
-    runSleepConsolidation,
-    runSleepConsolidationAsync,
-    getRecallRevision,
-    runMaintenance: () => (closed ? { ok: false, integrityOk: false, error: 'closed' } : runSqliteMaintenance(db)),
-    enqueueDlq,
-    listDlq,
-    getDlqStats,
-    replayDlqItem,
-    replayAllPendingDlq,
-    discardDlqItem,
-    getWikiPage,
-    listWikiPages,
-    rebuildWikiPages,
-    getArchiveIndex,
-    getStarMapGraph,
-    backfillFromSocialV2,
-    getOverview,
-    close,
-  };
 }

@@ -1,0 +1,413 @@
+import { fallbackChannel } from '../runtime-error-telemetry.js';
+import { readdirSync, lstatSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { resolveGeminiRootDirs } from '../client-ls/transcript-and-trajectory.js';
+import { performance } from 'node:perf_hooks';
+import { loadMonitor } from '../load-monitor.js';
+const service = 'exa.language_server_pb.LanguageServerService/';
+const conversations = 'product.v1.ConversationService/';
+const methods = new Set([
+    ...[
+        'GetWorkspaceInfos',
+        'GetUserStatus',
+        'GetMcpServerStates',
+        'RefreshMcpServers',
+        'GetCascadeModelConfigData',
+        'RetrieveUserQuotaSummary',
+        'GetCascadeTrajectory',
+        'StartCascade',
+        'SendUserCascadeMessage',
+        'CancelCascadeInvocation',
+        'UpdateConversationAnnotations',
+        'DeleteCascadeTrajectory',
+    ].map((m) => service + m),
+    ...['CreateConversation', 'GetConversation', 'UpdateConversation'].map((m) => conversations + m),
+]);
+const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const CACHE_BYTES = 16 * 1024 * 1024;
+let retainedBytes = 0;
+let adapterSequence = 0;
+class HostRpcError extends Error {
+    code;
+    status;
+    constructor(message, code, status) {
+        super(message);
+        this.code = code;
+        this.status = status;
+        this.name = 'HostRpcError';
+    }
+}
+export function missingClientLsHost() {
+    return new HostRpcError('独立构建没有可用的本地客户端授权。请由桌面宿主提供本地服务地址及授权，或选择 CLI 模式。', 'client_ls_host_unavailable', 503);
+}
+function normalizeAddress(address) {
+    const match = /^(127\.0\.0\.1|localhost|\[::1\]|):(\d{1,5})$/i.exec(address.trim());
+    const port = Number(match?.[2]);
+    if (!match || port < 1 || port > 65535)
+        throw new HostRpcError('仅允许本机客户端地址和有效端口。', 'invalid_client_ls_address', 400);
+    const host = match[1] === '[::1]' ? '[::1]' : '127.0.0.1';
+    return host + ':' + port;
+}
+// Preserve window labels from an explicitly supplied profile for a custom transport.
+// The contents of registration files are private. Use filenames and dates only.
+// These labels can only be dispatched via client-ls:, never by the HTTP transport.
+function profileLabels(home) {
+    const labels = new Map();
+    for (const root of resolveGeminiRootDirs(home, { includeEnv: false })) {
+        const dir = join(root, 'antigravity', 'daemon');
+        try {
+            if (!lstatSync(dir).isDirectory())
+                continue;
+            for (const file of readdirSync(dir, { withFileTypes: true })) {
+                if (!file.isFile())
+                    continue;
+                const match = /^hub_(\d{1,5})\.json$/.exec(file.name);
+                if (!match)
+                    continue;
+                const id = Number(match[1]);
+                if (!id || id > 65535)
+                    continue;
+                const stamp = lstatSync(join(dir, file.name), { throwIfNoEntry: false })?.mtimeMs;
+                const key = '127.0.0.1:' + id;
+                if (stamp !== undefined)
+                    labels.set(key, Math.max(stamp, labels.get(key) ?? 0));
+            }
+        }
+        catch (cause) {
+            /* A missing profile can still use a caller-supplied single transport. */
+            fallbackChannel.publish('v5.host-rpc:lookup:profileLabels.lstatSync', cause);
+        }
+    }
+    return [...labels].sort((a, b) => b[1] - a[1]).map(([address]) => address);
+}
+export function createHostRpc(initial = null) {
+    let connections = [];
+    const choices = new WeakMap();
+    const owner = new WeakMap();
+    // Cache failures per authorized transport, never across host changes.
+    let probes = new WeakMap();
+    let injected = new WeakMap();
+    function adapter(request) {
+        if (!request || request === globalThis.fetch || connections.length)
+            return null;
+        let host = injected.get(request);
+        if (!host) {
+            host = {
+                request,
+                endpoint: Object.freeze({
+                    address: 'adapter-' + ++adapterSequence + '.invalid',
+                    source: 'injected-transport',
+                }),
+            };
+            injected.set(request, host);
+        }
+        return host;
+    }
+    function setClientLsHost(selection) {
+        injected = new WeakMap();
+        probes = new WeakMap();
+        connections = [];
+        const hosts = !selection
+            ? []
+            : 'fetchImpl' in selection
+                ? [selection]
+                : selection;
+        const addresses = new Set();
+        connections = hosts.map((host) => {
+            if (typeof host.fetchImpl !== 'function')
+                throw missingClientLsHost();
+            const address = normalizeAddress(host.address);
+            if (addresses.has(address))
+                throw new HostRpcError('Duplicate local client address', 'invalid_client_ls_address', 400);
+            addresses.add(address);
+            const endpoint = Object.freeze({
+                address,
+                source: 'explicit-host',
+                ...(host.lsVersion ? { lsVersion: host.lsVersion } : {}),
+                ...(host.product ? { product: host.product } : {}),
+            });
+            return { endpoint, request: host.fetchImpl };
+        });
+    }
+    setClientLsHost(initial);
+    function requireHost(ep) {
+        if (!connections.length)
+            throw missingClientLsHost();
+        const connection = connections.find((host) => host.endpoint === ep);
+        if (!connection)
+            throw new HostRpcError('本机客户端授权已变更，请重新建立连接。', 'client_ls_host_changed', 403);
+        return connection;
+    }
+    const dispatch = createDispatcher(adapter, requireHost, owner, () => injected);
+    const discoverClientLanguageServer = createDiscovery(adapter, dispatch, owner, choices, () => connections, () => injected, () => probes);
+    const createTrajectoryProbe = createTrajectoryReader(dispatch);
+    async function callClientLsRpc(ep, method, body = {}, timeout = 15000, fetcher) {
+        return dispatch(ep, method, body, timeout, fetcher);
+    }
+    return { setClientLsHost, callClientLsRpc, discoverClientLanguageServer, createTrajectoryProbe };
+}
+function createDispatcher(adapter, requireHost, owner, getInjected) {
+    return async function dispatch(ep, method, body, timeout, request, cache) {
+        const explicit = adapter(request);
+        const host = explicit ?? requireHost(ep);
+        // A private scheme confines injected, endpoint-free transports to the supplied callback.
+        // A callback forwarding to native fetch cannot dial a guessed server.
+        let origin = 'http://' + host.endpoint.address;
+        if (explicit) {
+            if (ep === explicit.endpoint || owner.get(ep) === explicit)
+                origin = 'client-ls://' + ep.address;
+            else {
+                if (ep.source === 'explicit-host' || ep.source === 'injected-transport')
+                    throw new HostRpcError('Stale client endpoint', 'client_ls_host_changed', 403);
+                // The offline adapter is virtual and only reachable through an injected transport.
+                const local = ep.address === 'offline' ? 'offline.invalid' : /^(?:[A-Za-z0-9-]+\.)+invalid$/.test(ep.address)
+                    ? ep.address
+                    : normalizeAddress(ep.address);
+                origin = 'client-ls://' + local;
+            }
+        }
+        if (explicit && method.startsWith('service/'))
+            method = service + method.slice('service/'.length);
+        if (!methods.has(method) && !(explicit && method === conversations + 'ListConversations'))
+            throw new HostRpcError('该客户端 RPC 方法不可用。', 'invalid_client_ls_method', 400);
+        const timeoutMs = Number.isFinite(timeout) && timeout > 0
+            ? Math.min(2147483647, Math.max(1, Math.round(timeout)))
+            : 15000;
+        const signal = AbortSignal.timeout(timeoutMs);
+        const response = await host.request(origin + '/' + method, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1' },
+            redirect: 'error',
+            signal,
+            body: JSON.stringify(body, (_key, value) => typeof value === 'string' ? value.toWellFormed() : value),
+        });
+        signal.throwIfAborted();
+        const text = await response.text();
+        signal.throwIfAborted();
+        if (explicit) {
+            if (getInjected().get(explicit.request) !== explicit)
+                throw new HostRpcError('Client adapter revoked', 'client_ls_host_changed', 403);
+        }
+        else
+            requireHost(ep);
+        const contentType = String(response.headers?.get?.('content-type') || '').toLowerCase();
+        if (!response.ok) {
+            let message = 'Client LS RPC ' + method + ' failed (' + response.status + ')';
+            let code = 'client_ls_rpc_error';
+            if (response.status !== 401 && response.status !== 403 && !contentType.includes('text/html')) {
+                try {
+                    const failed = JSON.parse(text);
+                    if (isObject(failed)) {
+                        const detail = isObject(failed.error) ? failed.error : failed;
+                        if (typeof detail.message === 'string')
+                            message += ': ' + detail.message.slice(0, 2048);
+                        if (typeof detail.code === 'string')
+                            code = detail.code;
+                    }
+                }
+                catch (cause) {
+                    fallbackChannel.publish('v5.host-rpc:lookup:dispatch.parse', cause);
+                }
+            }
+            throw new HostRpcError(message, code, response.status);
+        }
+        const invalid = () => new HostRpcError('Client LS RPC ' + method + ' returned an invalid JSON payload', 'invalid_ls_payload', 502);
+        if (contentType.includes('text/html') || response.redirected)
+            throw invalid();
+        const trajectory = method === service + 'GetCascadeTrajectory';
+        const bytes = trajectory ? Buffer.byteLength(text) : 0;
+        if (trajectory) {
+            loadMonitor.sample('trajectoryBytes', bytes);
+            const hit = cache?.lookup(text);
+            if (hit) {
+                loadMonitor.trajectory(true);
+                return hit;
+            }
+        }
+        const parseStart = performance.now();
+        let parsed;
+        try {
+            parsed = text.trim() ? JSON.parse(text) : {};
+        }
+        catch {
+            throw invalid();
+        }
+        if (!isObject(parsed))
+            throw invalid();
+        if (trajectory) {
+            loadMonitor.sample('trajectoryParseMs', performance.now() - parseStart);
+            loadMonitor.trajectory(false);
+            cache?.retain(text, bytes, parsed);
+        }
+        return parsed;
+    };
+}
+function createDiscovery(adapter, dispatch, owner, choices, getConnections, getInjected, getProbes) {
+    async function discoverClientLanguageServer(options = {}) {
+        const hosts = getConnections();
+        const explicit = hosts.length ? null : adapter(options.fetchImpl);
+        if (explicit && options.homeDir) {
+            const home = resolve(options.homeDir);
+            const cached = choices.get(explicit);
+            if (cached?.home === home &&
+                (cached.until === Infinity || (!options.force && cached.until > performance.now())))
+                return cached.result;
+            const labels = profileLabels(home);
+            if (labels.length) {
+                const choice = {
+                    home,
+                    until: Infinity,
+                    result: chooseProfile(explicit, labels),
+                };
+                choices.set(explicit, choice);
+                try {
+                    return await choice.result;
+                }
+                finally {
+                    choice.until = performance.now() + 1500;
+                }
+            }
+        }
+        const candidates = explicit ? [explicit] : hosts;
+        const pending = candidates.map((host) => probe(host, !!options.force));
+        for (const result of pending) {
+            const endpoint = await result;
+            if (getConnections() !== hosts)
+                return null;
+            if (endpoint)
+                return endpoint;
+        }
+        return null;
+    }
+    async function chooseProfile(host, labels) {
+        // Reserve one of four concurrent requests for the conversation service.
+        const parallel = 3;
+        for (let i = 0; i < labels.length; i += parallel) {
+            const checks = labels.slice(i, i + parallel).map((address) => {
+                const endpoint = Object.freeze({ address, source: 'injected-transport' });
+                owner.set(endpoint, host);
+                return validateWorkspace(endpoint, host.request);
+            });
+            for (const check of checks) {
+                const ep = await check;
+                if (getInjected().get(host.request) !== host)
+                    return null;
+                if (!ep)
+                    continue;
+                if (labels.length > 1) {
+                    try {
+                        await dispatch(ep, conversations + 'ListConversations', { pageSize: 1 }, 4000, host.request);
+                    }
+                    catch (error) {
+                        // Older clients may support workspace and chat without a listing API.
+                        if (!(error instanceof HostRpcError && error.status === 404))
+                            continue;
+                    }
+                }
+                return ep;
+            }
+        }
+        return null;
+    }
+    function probe(host, force) {
+        const state = getProbes().get(host) ?? { retryAt: 0 };
+        if (state.pending)
+            return state.pending;
+        if (!force && performance.now() < state.retryAt)
+            return Promise.resolve(null);
+        getProbes().set(host, state);
+        state.pending = validateWorkspace(host.endpoint, host.request).then((endpoint) => {
+            state.retryAt = endpoint ? 0 : performance.now() + 1500;
+            delete state.pending;
+            return endpoint;
+        });
+        return state.pending;
+    }
+    async function validateWorkspace(ep, request) {
+        try {
+            const workspace = await dispatch(ep, service + 'GetWorkspaceInfos', {}, 4000, request);
+            if (Object.hasOwn(workspace, 'raw') ||
+                !(Array.isArray(workspace.workspaceInfos) ||
+                    typeof workspace.homeDirPath === 'string' ||
+                    typeof workspace.homeDirUri === 'string' ||
+                    typeof workspace.geminiDirUri === 'string'))
+                return null;
+            return ep;
+        }
+        catch {
+            return null;
+        }
+    }
+    return discoverClientLanguageServer;
+}
+function createTrajectoryReader(dispatch) {
+    return function createTrajectoryProbe(ep, convId, fetchImpl = fetch, enabled = true) {
+        let entry = null;
+        let hits = 0, generation = 0, closed = false;
+        const clear = () => {
+            retainedBytes -= entry?.bytes ?? 0;
+            entry = null;
+        };
+        return {
+            get hits() {
+                return hits;
+            },
+            close() {
+                closed = true;
+                generation++;
+                clear();
+            },
+            async read() {
+                const ticket = ++generation;
+                const active = () => enabled && !closed && generation === ticket;
+                try {
+                    return await dispatch(ep, service + 'GetCascadeTrajectory', { cascadeId: convId }, 6000, fetchImpl, {
+                        lookup(text) {
+                            if (active() && entry?.text === text) {
+                                hits++;
+                                return entry.parsed;
+                            }
+                        },
+                        retain(text, bytes, parsed) {
+                            if (!active())
+                                return;
+                            clear();
+                            if (bytes >= 65536 &&
+                                bytes <= MAX_BODY_BYTES &&
+                                retainedBytes + bytes <= CACHE_BYTES &&
+                                Array.isArray(parsed.trajectory?.steps)) {
+                                entry = { text, bytes, parsed };
+                                retainedBytes += bytes;
+                            }
+                        },
+                    });
+                }
+                catch (error) {
+                    if (generation === ticket)
+                        clear();
+                    throw error;
+                }
+            },
+        };
+    };
+}
+// These values must be passed explicitly by the launching host. Never discover or persist them.
+export function fromHostEnvironment(env) {
+    const address = env.ANTIGRAVITY_LS_ADDRESS;
+    const csrf = env.ANTIGRAVITY_CSRF_TOKEN;
+    if (!address || !csrf || !csrf.trim() || /[\r\n]/.test(csrf))
+        return null;
+    const local = normalizeAddress(address);
+    const origin = 'http://' + local;
+    const request = async (url, init) => {
+        if (typeof url !== 'string' ||
+            !url.startsWith(origin + '/') ||
+            !methods.has(url.slice(origin.length + 1)))
+            throw missingClientLsHost();
+        const headers = new Headers(init?.headers);
+        headers.set('x-codeium-csrf-token', csrf);
+        return fetch(url, { ...init, headers, redirect: 'error' });
+    };
+    return { address: local, fetchImpl: request };
+}

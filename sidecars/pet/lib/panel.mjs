@@ -6,7 +6,6 @@
 // nothing from the gateway beyond ordinary requests.
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
-
 const CLIENT_ID = /^[A-Za-z0-9-]{8,64}$/;
 const MAX_BODY = 65536;
 // A chat message may carry one screenshot of the screen, taken by the desktop window.
@@ -15,181 +14,190 @@ const HOSTS = new Set(['pane', 'desktop']);
 const MAX_QUEUE = 200;
 // Superseded by the next one, so only the latest is worth delivering.
 const LATEST_ONLY = new Set(['facts', 'heartbeat']);
-
 function reply(res, status, type, body, cache = 'no-store') {
-  res.writeHead(status, { 'Content-Type': type, 'Cache-Control': cache, 'X-Content-Type-Options': 'nosniff' });
-  res.end(body);
+    res.writeHead(status, { 'Content-Type': type, 'Cache-Control': cache, 'X-Content-Type-Options': 'nosniff' });
+    res.end(body);
 }
-
 function readJson(req, limit = MAX_BODY) {
-  return new Promise((resolve, reject) => {
-    let size = 0;
-    const chunks = [];
-    req.on('data', chunk => {
-      size += chunk.length;
-      if (size > limit) { reject(new Error('too large')); req.destroy(); return; }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); } catch (error) { reject(error); }
-    });
-    req.on('error', reject);
-  });
-}
-
-const sameToken = (provided, expected) => {
-  const a = Buffer.from(String(provided || '')), b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
-};
-
-export class PanelServer {
-  // files: { page(), script(host), preload(), art(name) } returning strings, or null when missing.
-  // host: 'pane' for the side pane, 'desktop' for the floating desktop window.
-  constructor({ port, token = '', host = '127.0.0.1', files, onMessage, onAdmin = null, log = () => {}, holdMs = 20000, dropAfterMs = 45000, now = Date.now }) {
-    Object.assign(this, { port, token, host, files, onMessage, onAdmin, log, holdMs, dropAfterMs, now });
-    this.instance = randomUUID();
-    this.clients = new Map();
-  }
-
-  start() {
-    this.server = createServer((req, res) => {
-      this.handle(req, res).catch(() => { if (!res.headersSent) reply(res, 400, 'application/json', '{"error":"bad request"}'); else res.end(); });
-    });
-    this.sweeper = setInterval(() => this.dropStale(), 15000);
-    this.sweeper.unref?.();
     return new Promise((resolve, reject) => {
-      this.server.once('error', reject);
-      // Loopback only: remote viewers come through the host's gateway, which checks them first.
-      this.server.listen(this.port, this.host, () => { this.server.off('error', reject); resolve(this.server.address().port); });
+        let size = 0;
+        const chunks = [];
+        req.on('data', chunk => {
+            size += chunk.length;
+            if (size > limit) {
+                reject(new Error('too large'));
+                req.destroy();
+                return;
+            }
+            chunks.push(chunk);
+        });
+        req.on('end', () => {
+            try {
+                resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+            }
+            catch (error) {
+                reject(error);
+            }
+        });
+        req.on('error', reject);
     });
-  }
-
-  async stop() {
-    clearInterval(this.sweeper);
-    for (const client of this.clients.values()) this.drop(client);
-    await new Promise(resolve => (this.server ? this.server.close(() => resolve()) : resolve()));
-  }
-
-  authorized(req, url) {
-    if (!this.token) return true;
-    return sameToken(req.headers['x-sidecar-token'], this.token) || sameToken(url.searchParams.get('token'), this.token);
-  }
-
-  async handle(req, res) {
-    const url = new URL(req.url, 'http://127.0.0.1');
-    if (req.method === 'GET') {
-      // Only the page and her art are served without a token: nothing in them is yours.
-      if (url.pathname === '/') return reply(res, 200, 'text/html; charset=utf-8', this.files.page());
-      if (url.pathname === '/pet.js') {
-        const host = HOSTS.has(url.searchParams.get('host')) ? url.searchParams.get('host') : 'pane';
-        return reply(res, 200, 'text/javascript; charset=utf-8', this.files.script(host));
-      }
-      if (url.pathname === '/preload.js') return reply(res, 200, 'text/javascript; charset=utf-8', this.files.preload?.() || '');
-      if (url.pathname === '/art') {
-        const data = this.files.art(url.searchParams.get('name'));
-        return data ? reply(res, 200, 'text/plain; charset=utf-8', data, 'no-cache') : reply(res, 404, 'text/plain', '');
-      }
-      if (url.pathname === '/admin/status' && typeof this.onAdmin === 'function') {
-        if (!this.authorized(req, url)) return reply(res, 401, 'application/json', '{"error":"unauthorized"}');
-        const out = await this.onAdmin({ method: 'GET', action: 'status' });
-        return reply(res, 200, 'application/json; charset=utf-8', JSON.stringify(out ?? { ok: true }));
-      }
-      return reply(res, 404, 'text/plain', 'not found');
-    }
-    if (req.method !== 'POST') return reply(res, 405, 'application/json', '{"error":"method not allowed"}');
-    if (!this.authorized(req, url)) return reply(res, 401, 'application/json', '{"error":"unauthorized"}');
-    if (url.pathname === '/admin/action' && typeof this.onAdmin === 'function') {
-      const body = await readJson(req, MAX_SEND_BODY);
-      const out = await this.onAdmin({ method: 'POST', ...body });
-      return reply(res, 200, 'application/json; charset=utf-8', JSON.stringify(out ?? { ok: true }));
-    }
-    if (url.pathname !== '/send' && url.pathname !== '/events') return reply(res, 404, 'application/json', '{"error":"not found"}');
-    const body = await readJson(req, url.pathname === '/send' ? MAX_SEND_BODY : MAX_BODY);
-    if (!CLIENT_ID.test(String(body.client))) return reply(res, 400, 'application/json', '{"error":"bad client"}');
-    const client = this.client(body.client);
-    if (url.pathname === '/send') {
-      const message = body.message;
-      if (message && typeof message === 'object' && typeof message.type === 'string') {
-        if (message.type === 'ready') {
-          client.ready = true;
-          client.host = HOSTS.has(message.host) ? message.host : 'pane';
-        }
-        this.onMessage(message, client);
-      }
-      return reply(res, 200, 'application/json', '{}');
-    }
-    return this.poll(client, Number(body.cursor) || 0, req, res);
-  }
-
-  client(id) {
-    let client = this.clients.get(id);
-    if (!client) {
-      client = { id, transport: this, host: 'pane', ready: false, closed: false, queue: [], seq: 0, waiter: null, seenAt: this.now() };
-      this.clients.set(id, client);
-    }
-    client.seenAt = this.now();
-    return client;
-  }
-
-  // Answers at once when something is queued, otherwise holds the request until something is.
-  poll(client, cursor, req, res) {
-    client.queue = client.queue.filter(item => item.seq > cursor);
-    client.waiter?.([]);
-    const answer = items => {
-      if (client.waiter !== answer) return;
-      client.waiter = null;
-      clearTimeout(timer);
-      client.seenAt = this.now();
-      reply(res, 200, 'application/json', JSON.stringify({ instance: this.instance, messages: items }));
-    };
-    client.waiter = answer;
-    const timer = setTimeout(() => answer(client.queue), client.queue.length ? 0 : this.holdMs);
-    res.on('close', () => { if (client.waiter === answer) { client.waiter = null; clearTimeout(timer); } });
-  }
-
-  post(client, message) {
-    if (client.closed) return;
-    if (LATEST_ONLY.has(message.t)) client.queue = client.queue.filter(item => !LATEST_ONLY.has(item.message.t));
-    client.queue.push({ seq: ++client.seq, message });
-    if (client.queue.length > MAX_QUEUE) client.queue.splice(0, client.queue.length - MAX_QUEUE);
-    client.waiter?.(client.queue);
-  }
-
-  broadcast(message) {
-    for (const client of this.clients.values()) if (client.ready) this.post(client, message);
-  }
-
-  // The page reloads itself, which boots a fresh pet: used when her WebGL context dies.
-  remount(client) { this.post(client, { t: 'reload' }); }
-
-  get count() { return this.clients.size; }
-
-  drop(client) {
-    client.closed = true;
-    client.ready = false;
-    client.waiter?.([]);
-    this.clients.delete(client.id);
-  }
-
-  // A closed pane stops polling; forget it rather than queue for it forever.
-  dropStale() {
-    const now = this.now();
-    for (const client of this.clients.values()) if (!client.waiter && now - client.seenAt > this.dropAfterMs) this.drop(client);
-  }
 }
-
-
+const sameToken = (provided, expected) => {
+    const a = Buffer.from(String(provided || '')), b = Buffer.from(expected);
+    return a.length === b.length && timingSafeEqual(a, b);
+};
+export class PanelServer {
+    instance;
+    clients;
+    // files: { page(), script(host), preload(), art(name) } returning strings, or null when missing.
+    // host: 'pane' for the side pane, 'desktop' for the floating desktop window.
+    constructor({ port, token = '', host = '127.0.0.1', files, onMessage, onAdmin = null, log = () => { }, holdMs = 20000, dropAfterMs = 45000, now = Date.now }) {
+        Object.assign(this, { port, token, host, files, onMessage, onAdmin, log, holdMs, dropAfterMs, now });
+        this.instance = randomUUID();
+        this.clients = new Map();
+    }
+    start() {
+        this.server = createServer((req, res) => {
+            this.handle(req, res).catch(() => { if (!res.headersSent)
+                reply(res, 400, 'application/json', '{"error":"bad request"}');
+            else
+                res.end(); });
+        });
+        this.sweeper = setInterval(() => this.dropStale(), 15000);
+        this.sweeper.unref?.();
+        return new Promise((resolve, reject) => {
+            this.server.once('error', reject);
+            // Loopback only: remote viewers come through the host's gateway, which checks them first.
+            this.server.listen(this.port, this.host, () => { this.server.off('error', reject); resolve(this.server.address().port); });
+        });
+    }
+    async stop() {
+        clearInterval(this.sweeper);
+        for (const client of this.clients.values())
+            this.drop(client);
+        await new Promise(resolve => (this.server ? this.server.close(() => resolve()) : resolve()));
+    }
+    authorized(req, url) {
+        if (!this.token)
+            return true;
+        return sameToken(req.headers['x-sidecar-token'], this.token) || sameToken(url.searchParams.get('token'), this.token);
+    }
+    async handle(req, res) {
+        const url = new URL(req.url, 'http://127.0.0.1');
+        if (req.method === 'GET') {
+            // Only the page and her art are served without a token: nothing in them is yours.
+            if (url.pathname === '/')
+                return reply(res, 200, 'text/html; charset=utf-8', this.files.page());
+            if (url.pathname === '/pet.js') {
+                const host = HOSTS.has(url.searchParams.get('host')) ? url.searchParams.get('host') : 'pane';
+                return reply(res, 200, 'text/javascript; charset=utf-8', this.files.script(host));
+            }
+            if (url.pathname === '/preload.js')
+                return reply(res, 200, 'text/javascript; charset=utf-8', this.files.preload?.() || '');
+            if (url.pathname === '/art') {
+                const data = this.files.art(url.searchParams.get('name'));
+                return data ? reply(res, 200, 'text/plain; charset=utf-8', data, 'no-cache') : reply(res, 404, 'text/plain', '');
+            }
+            if (url.pathname === '/admin/status' && typeof this.onAdmin === 'function') {
+                if (!this.authorized(req, url))
+                    return reply(res, 401, 'application/json', '{"error":"unauthorized"}');
+                const out = await this.onAdmin({ method: 'GET', action: 'status' });
+                return reply(res, 200, 'application/json; charset=utf-8', JSON.stringify(out ?? { ok: true }));
+            }
+            return reply(res, 404, 'text/plain', 'not found');
+        }
+        if (req.method !== 'POST')
+            return reply(res, 405, 'application/json', '{"error":"method not allowed"}');
+        if (!this.authorized(req, url))
+            return reply(res, 401, 'application/json', '{"error":"unauthorized"}');
+        if (url.pathname === '/admin/action' && typeof this.onAdmin === 'function') {
+            const body = await readJson(req, MAX_SEND_BODY);
+            const out = await this.onAdmin({ method: 'POST', ...body });
+            return reply(res, 200, 'application/json; charset=utf-8', JSON.stringify(out ?? { ok: true }));
+        }
+        if (url.pathname !== '/send' && url.pathname !== '/events')
+            return reply(res, 404, 'application/json', '{"error":"not found"}');
+        const body = await readJson(req, url.pathname === '/send' ? MAX_SEND_BODY : MAX_BODY);
+        if (!CLIENT_ID.test(String(body.client)))
+            return reply(res, 400, 'application/json', '{"error":"bad client"}');
+        const client = this.client(body.client);
+        if (url.pathname === '/send') {
+            const message = body.message;
+            if (message && typeof message === 'object' && typeof message.type === 'string') {
+                if (message.type === 'ready') {
+                    client.ready = true;
+                    client.host = HOSTS.has(message.host) ? message.host : 'pane';
+                }
+                this.onMessage(message, client);
+            }
+            return reply(res, 200, 'application/json', '{}');
+        }
+        return this.poll(client, Number(body.cursor) || 0, req, res);
+    }
+    client(id) {
+        let client = this.clients.get(id);
+        if (!client) {
+            client = { id, transport: this, host: 'pane', ready: false, closed: false, queue: [], seq: 0, waiter: null, seenAt: this.now() };
+            this.clients.set(id, client);
+        }
+        client.seenAt = this.now();
+        return client;
+    }
+    // Answers at once when something is queued, otherwise holds the request until something is.
+    poll(client, cursor, _req, res) {
+        client.queue = client.queue.filter(item => item.seq > cursor);
+        client.waiter?.([]);
+        const answer = (items) => {
+            if (client.waiter !== answer)
+                return;
+            client.waiter = null;
+            clearTimeout(timer);
+            client.seenAt = this.now();
+            reply(res, 200, 'application/json', JSON.stringify({ instance: this.instance, messages: items }));
+        };
+        client.waiter = answer;
+        const timer = setTimeout(() => answer(client.queue), client.queue.length ? 0 : this.holdMs);
+        res.on('close', () => { if (client.waiter === answer) {
+            client.waiter = null;
+            clearTimeout(timer);
+        } });
+    }
+    post(client, message) {
+        if (client.closed)
+            return;
+        if (LATEST_ONLY.has(message.t))
+            client.queue = client.queue.filter(item => !LATEST_ONLY.has(item.message.t));
+        client.queue.push({ seq: ++client.seq, message });
+        if (client.queue.length > MAX_QUEUE)
+            client.queue.splice(0, client.queue.length - MAX_QUEUE);
+        client.waiter?.(client.queue);
+    }
+    broadcast(message) {
+        for (const client of this.clients.values())
+            if (client.ready)
+                this.post(client, message);
+    }
+    // The page reloads itself, which boots a fresh pet: used when her WebGL context dies.
+    remount(client) { this.post(client, { t: 'reload' }); }
+    get count() { return this.clients.size; }
+    drop(client) {
+        client.closed = true;
+        client.ready = false;
+        client.waiter?.([]);
+        this.clients.delete(client.id);
+    }
+    // A closed pane stops polling; forget it rather than queue for it forever.
+    dropStale() {
+        const now = this.now();
+        for (const client of this.clients.values())
+            if (!client.waiter && now - client.seenAt > this.dropAfterMs)
+                this.drop(client);
+    }
+}
 // The page the host frames in its side pane, and the floating desktop window loads with
 // ?host=desktop. The gateway checks every request, so the token from the page's own address is
 // passed on to each one rather than relying on a cookie.
-export function panelPage() {
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Hagemi</title>
-<style>
+const panelStyles = `<style>
 html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
 #note { position: fixed; left: 20px; right: 20px; top: 50%; transform: translateY(-50%); display: none; text-align: center;
   font: 500 13px/1.55 "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; color: var(--foreground, #6b5b95); opacity: 0.85; }
@@ -220,7 +228,15 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
 @keyframes hagemi-shadow { 0%, 100% { transform: scaleX(1); opacity: 1; } 50% { transform: scaleX(0.8); opacity: 0.6; } }
 @keyframes hagemi-twinkle { 0%, 100% { opacity: 0.2; transform: scale(0.8); } 50% { opacity: 1; transform: scale(1.15); } }
 @media (prefers-reduced-motion: reduce) { #card .pet, #card .shadow, #card .spark { animation: none; } }
-</style>
+</style>`;
+export function panelPage() {
+    return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hagemi</title>
+${panelStyles}
 </head>
 <body>
 <div id="note" role="status" aria-live="polite"></div>
@@ -252,7 +268,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
         .then(data => deliver({ t: 'art', name: message.name, data: data || null }));
       return;
     }
-    post('/send', { client, message }).catch(() => {});
+    post('/send', { client, message }).catch(() => globalThis.console?.debug?.('pet:send:panelMessage'));
   };
 
   // She floats somewhere else: a little card with what she is up to and a few shortcuts.
@@ -267,11 +283,11 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
       button.type = 'button';
       button.textContent = item.label;
       if (item.quiet) button.className = 'quiet';
-      button.addEventListener('click', () => post('/send', { client, message: { type: 'desktop', action: item.action } }).catch(() => {}));
+      button.addEventListener('click', () => post('/send', { client, message: { type: 'desktop', action: item.action } }).catch(() => globalThis.console?.debug?.('pet:send:desktopAction')));
       actions.appendChild(button);
     }
     const image = card.querySelector('.pet');
-    if (!image.src) fetch(withToken('/art', 'name=' + (message.where === 'desktop' ? 'float' : 'idle'))).then(r => (r.ok ? r.text() : '')).then(data => { if (data) image.src = 'data:image/webp;base64,' + data; }).catch(() => {});
+    if (!image.src) fetch(withToken('/art', 'name=' + (message.where === 'desktop' ? 'float' : 'idle'))).then(r => (r.ok ? r.text() : '')).then(data => { if (data) image.src = 'data:image/webp;base64,' + data; }).catch(() => globalThis.console?.debug?.('pet:preview:art'));
     card.classList.add('show');
   }
 

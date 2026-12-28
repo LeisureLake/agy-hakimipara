@@ -1,3 +1,4 @@
+import { fallbackChannel } from '../runtime-error-telemetry.js';
 /**
  * 控制台登录壳层与一键体检/自愈路由处理器 (src/bridge/console-shell.js)
  *
@@ -6,14 +7,9 @@
  * - GET /api/doctor 与 POST /api/doctor/fix 一键诊断自愈处理器
  */
 import { runSystemDoctor } from '../doctor.js';
-import {
-  discoverClientLanguageServer,
-  callClientLsRpc,
-  ensureClientLsSlimMcpConfigSynced,
-} from '../client-ls-runner.js';
-
+import { discoverClientLanguageServer, callClientLsRpc, ensureClientLsSlimMcpConfigSynced, } from '../client-ls-runner.js';
 export function renderConsoleAuthHtml(suppliedToken = '') {
-  return `<!doctype html>
+    return `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -107,155 +103,138 @@ export function renderConsoleAuthHtml(suppliedToken = '') {
 </body>
 </html>`;
 }
-
-export async function handleConsoleDoctorRoutes(req, url, {
-  readBody,
-  sendJson,
-  rootDir,
-  cfg,
-  isAgyBackend,
-  api,
-  getDshReady,
-  isAgyEngineReady,
-  onebotHealthSnapshot,
-  getSelfUserId,
-  boundBridgePort,
-  getStateWritable,
-  sqliteMemory,
-  runtimeDb,
-  slowWorkerPool,
-  elasticRollover,
-  extensionManager,
-  botPermissions,
-  autoHealWatchdog,
-  semanticAux,
-  drainSlowRuntimeQueue,
-}) {
-  if (req.method === 'GET' && url.pathname === '/api/doctor') {
-    if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
-      sendJson({ ok: false, error: '该体检接口仅控制台可用' }, 403);
-      return true;
+export async function handleConsoleDoctorRoutes(req, url, options) {
+    const { sendJson, rootDir, cfg, isAgyBackend, api, getDshReady, isAgyEngineReady, onebotHealthSnapshot, getSelfUserId, boundBridgePort, getStateWritable, sqliteMemory, runtimeDb, slowWorkerPool, elasticRollover, extensionManager, botPermissions, autoHealWatchdog, } = options;
+    if (req.method === 'GET' && url.pathname === '/api/doctor') {
+        if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+            sendJson({ ok: false, error: '该体检接口仅控制台可用' }, 403);
+            return true;
+        }
+        if (isAgyBackend) {
+            try {
+                await api.refreshClientLsStatus?.({ force: false });
+            }
+            catch (cause) {
+                fallbackChannel.publish('bridge.console-shell:fallback:handleConsoleDoctorRoutes.refreshClientLsStatus', cause);
+            }
+        }
+        const agyLive = isAgyBackend ? api.getLiveStatus?.() || {} : {};
+        const dshReady = getDshReady();
+        const engineReady = isAgyBackend ? dshReady || isAgyEngineReady(agyLive) : dshReady;
+        const ob = onebotHealthSnapshot();
+        const autoHealStatus = autoHealWatchdog?.getStatus?.() || null;
+        const report = await runSystemDoctor({
+            rootDir,
+            cfg,
+            sqliteMemory,
+            runtimeDb,
+            slowWorkerPool,
+            elasticRollover,
+            extensionManager,
+            botPermissions,
+            onebotConnected: Boolean(ob?.connected),
+            onebotHealth: ob,
+            selfUserId: String(getSelfUserId() || ob?.selfId || ''),
+            boundBridgePort,
+            stateWritable: getStateWritable(),
+            agyLiveStatus: agyLive,
+            engineReadyOverride: Boolean(engineReady),
+            autoHealStatus,
+        });
+        sendJson({
+            ...report,
+            autoHealWatchdog: autoHealStatus,
+            ok: true,
+            healthy: report.ok,
+        });
+        return true;
     }
-    if (isAgyBackend) {
-      try { await api.refreshClientLsStatus?.({ force: false }); } catch {}
+    if (req.method === 'POST' && url.pathname === '/api/doctor/fix') {
+        return handleDoctorFix(req, options);
     }
-    const agyLive = isAgyBackend ? (api.getLiveStatus?.() || {}) : {};
-    const dshReady = getDshReady();
-    const engineReady = isAgyBackend ? (dshReady || isAgyEngineReady(agyLive)) : dshReady;
-    const ob = onebotHealthSnapshot();
-    const autoHealStatus = autoHealWatchdog?.getStatus?.() || null;
-    const report = await runSystemDoctor({
-      rootDir,
-      cfg,
-      sqliteMemory,
-      runtimeDb,
-      slowWorkerPool,
-      elasticRollover,
-      extensionManager,
-      botPermissions,
-      onebotConnected: Boolean(ob?.connected),
-      onebotHealth: ob,
-      selfUserId: String(getSelfUserId() || ob?.selfId || ''),
-      boundBridgePort,
-      stateWritable: getStateWritable(),
-      agyLiveStatus: agyLive,
-      engineReadyOverride: Boolean(engineReady),
-      autoHealStatus,
-    });
-    sendJson({
-      ...report,
-      autoHealWatchdog: autoHealStatus,
-      ok: true,
-      healthy: report.ok,
-    });
-    return true;
-  }
-
-  if (req.method === 'POST' && url.pathname === '/api/doctor/fix') {
+    return false;
+}
+async function handleDoctorFix(req, options) {
+    const { readBody, sendJson, cfg, sqliteMemory, runtimeDb, semanticAux, drainSlowRuntimeQueue } = options;
     if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
-      sendJson({ ok: false, error: '该自愈接口仅控制台管理员可用' }, 403);
-      return true;
+        sendJson({ ok: false, error: '该自愈接口仅控制台管理员可用' }, 403);
+        return true;
     }
     const body = await readBody();
     const act = String(body?.action || 'auto_heal').trim();
     const healed = [];
-
     if (act === 'refresh_mcp' || act === 'auto_heal') {
-      try {
-        if (cfg?.socialV2?.fastPath?.clientLsSlimMcp !== false) {
-          const syncRes = ensureClientLsSlimMcpConfigSynced();
-          if (syncRes.patchedPaths.length > 0) {
-            healed.push(`已自动补齐 ${syncRes.patchedPaths.length} 处 MCP 配置的 QQ_MCP_HOST=client-ls`);
-          }
+        try {
+            if (cfg?.socialV2?.fastPath?.clientLsSlimMcp !== false) {
+                const syncRes = ensureClientLsSlimMcpConfigSynced();
+                if (syncRes.patchedPaths.length > 0) {
+                    healed.push(`已自动补齐 ${syncRes.patchedPaths.length} 处 MCP 配置的 QQ_MCP_HOST=client-ls`);
+                }
+            }
+            const ep = await discoverClientLanguageServer({ force: true });
+            if (ep) {
+                await Promise.allSettled(['agy-hakimipara_onebot', 'agy-hakimipara_onebot-host', 'agy-hakimipara_web-search-safe'].map((sName) => callClientLsRpc(ep, 'exa.language_server_pb.LanguageServerService/RefreshMcpServers', { serverName: sName }, 3500)));
+                healed.push('已通知客户端热刷新 3 个 MCP 服务');
+            }
+            else if (act === 'refresh_mcp') {
+                sendJson({ ok: false, error: '未检测到运行中的 Antigravity 客户端 Language Server' }, 502);
+                return true;
+            }
         }
-        const ep = await discoverClientLanguageServer({ force: true });
-        if (ep) {
-          await Promise.allSettled([
-            'agy-hakimipara_onebot',
-            'agy-hakimipara_onebot-host',
-            'agy-hakimipara_web-search-safe',
-          ].map((sName) => callClientLsRpc(
-            ep,
-            'exa.language_server_pb.LanguageServerService/RefreshMcpServers',
-            { serverName: sName },
-            3500,
-          )));
-          healed.push('已通知客户端热刷新 3 个 MCP 服务');
-        } else if (act === 'refresh_mcp') {
-          sendJson({ ok: false, error: '未检测到运行中的 Antigravity 客户端 Language Server' }, 502);
-          return true;
+        catch (err) {
+            if (act === 'refresh_mcp') {
+                sendJson({ ok: false, error: err?.message ?? String(err) }, 502);
+                return true;
+            }
         }
-      } catch (err) {
-        if (act === 'refresh_mcp') {
-          sendJson({ ok: false, error: err?.message ?? String(err) }, 502);
-          return true;
-        }
-      }
     }
-
     if (act === 'replay_dlq' || act === 'auto_heal') {
-      try {
-        const pendingCnt = Number(sqliteMemory?.getDlqStats?.()?.pending) || 0;
-        if (pendingCnt > 0 || act === 'replay_dlq') {
-          const sc = cfg.semanticAux || {};
-          const activeRole = (sc = '') => (typeof resolveSessionRole === 'function' ? resolveSessionRole(sc) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '';
-          const rep = await sqliteMemory.replayAllPendingDlq({
-            llmConsolidate: sc.enabled && typeof semanticAux?.consolidateEventsWithLlm === 'function'
-              ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRole(args?.scope) })
-              : null,
-            llmMemberConsolidate: sc.enabled && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-              ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRole(args?.groupId) })
-              : null,
-          });
-          healed.push(`记忆死信队列已重放 ${rep.replayed || 0} 条${rep.failed ? `（仍有 ${rep.failed} 条失败）` : ''}`);
+        try {
+            const pendingCnt = Number(sqliteMemory?.getDlqStats?.()?.pending) || 0;
+            if (pendingCnt > 0 || act === 'replay_dlq') {
+                const sc = cfg.semanticAux || {};
+                const activeRole = (sc = '') => (typeof resolveSessionRole === 'function' ? resolveSessionRole(sc) : '') ||
+                    (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') ||
+                    '';
+                const rep = await sqliteMemory.replayAllPendingDlq({
+                    llmConsolidate: sc.enabled && typeof semanticAux?.consolidateEventsWithLlm === 'function'
+                        ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRole(args?.scope) })
+                        : null,
+                    llmMemberConsolidate: sc.enabled && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
+                        ? (args) => semanticAux.consolidateMemberProfileWithLlm({
+                            ...args,
+                            roleName: activeRole(args?.groupId),
+                        })
+                        : null,
+                });
+                healed.push(`记忆死信队列已重放 ${rep.replayed || 0} 条${rep.failed ? `（仍有 ${rep.failed} 条失败）` : ''}`);
+            }
         }
-      } catch (err) {
-        if (act === 'replay_dlq') {
-          sendJson({ ok: false, error: err?.message ?? String(err) }, 500);
-          return true;
+        catch (err) {
+            if (act === 'replay_dlq') {
+                sendJson({ ok: false, error: err?.message ?? String(err) }, 500);
+                return true;
+            }
         }
-      }
     }
-
     if (act === 'recover_tasks' || act === 'auto_heal') {
-      try {
-        const rec = runtimeDb?.recoverStaleRunningTasks?.({ staleAfterMs: 1000 }) || 0;
-        const drained = await drainSlowRuntimeQueue();
-        const wikiUpdated = sqliteMemory?.rebuildWikiPages?.() || 0;
-        if (rec > 0 || drained > 0 || act === 'recover_tasks') {
-          healed.push(`慢任务恢复=${rec} · 消费完成=${drained} · Wiki同步=${wikiUpdated}页`);
+        try {
+            const rec = runtimeDb?.recoverStaleRunningTasks?.({ staleAfterMs: 1000 }) || 0;
+            const drained = await drainSlowRuntimeQueue();
+            const wikiUpdated = sqliteMemory?.rebuildWikiPages?.() || 0;
+            if (rec > 0 || drained > 0 || act === 'recover_tasks') {
+                healed.push(`慢任务恢复=${rec} · 消费完成=${drained} · Wiki同步=${wikiUpdated}页`);
+            }
         }
-      } catch {}
+        catch (cause) {
+            fallbackChannel.publish('bridge.console-shell:fallback:handleConsoleDoctorRoutes.recoverStaleRunningTasks', cause);
+        }
     }
-
     sendJson({
-      ok: true,
-      action: act,
-      healed,
-      message: healed.length ? healed.join('；') : '全链路状态良好，无需额外修复',
+        ok: true,
+        action: act,
+        healed,
+        message: healed.length ? healed.join('；') : '全链路状态良好，无需额外修复',
     });
     return true;
-  }
-
-  return false;
 }

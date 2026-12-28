@@ -1,29 +1,24 @@
-﻿param(
-    [switch]$NoBrowser
-)
-
+﻿param([switch]$NoBrowser)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-
-$openScript = Join-Path $PSScriptRoot 'open-console.mjs'
-
-Write-Host '=== AGY哈基米控制台 · HAKIMI☆PARA 一键启动 ===' -ForegroundColor Cyan
-
-if (-not (Test-Path -LiteralPath $openScript)) {
-    Write-Host "[错误] 未找到启动脚本: $openScript" -ForegroundColor Red
+$entry = Join-Path $PSScriptRoot 'open-console.mjs'
+if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) {
+    [Console]::Error.WriteLine("缺少启动脚本 $entry，请检查安装目录。")
     exit 1
 }
-
-$nodeArgs = @($openScript)
-if ($NoBrowser) {
-    $nodeArgs += '--no-browser'
+$node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($node) {
+    & $node.Source -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22 || a===22 && b>=13 ? 0 : 1)"
 }
-
-& node @nodeArgs
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "[错误] 启动失败（退出码 $LASTEXITCODE），请确认本机已安装 Node.js >= 22.13.0 并已执行 npm install。" -ForegroundColor Red
-    exit $LASTEXITCODE
+if (-not $node -or $LASTEXITCODE -ne 0) {
+    [Console]::Error.WriteLine('请安装 Node.js 22.13.0 或更高版本，并检查 PATH。')
+    exit 1
 }
-
-Write-Host '[完成] 桥接服务已在后台守护运行，数据隔离存储于 ~/.gemini/agy-hakimipara（或自定义重定向目录）。' -ForegroundColor Green
-exit 0
+$nodeArgs = @($entry)
+if ($NoBrowser) { $nodeArgs += '--no-browser' }
+& $node.Source @nodeArgs
+$result = $LASTEXITCODE
+if ($result -ne 0) {
+    [Console]::Error.WriteLine("启动失败，退出码 $result。请核对上方错误并在安装目录执行 npm run check:runtime。")
+}
+exit $result

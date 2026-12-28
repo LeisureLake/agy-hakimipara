@@ -1,0 +1,422 @@
+import { runtimeResources } from './v5-resource-scope.js';
+import { fallbackChannel } from '../runtime-error-telemetry.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { checkPluginUpdate, getInstalledPluginDir, normalizeUpdaterConfig, resolveUpdaterTarget, } from '../self-updater.js';
+import { discoverClientLanguageServer, callClientLsRpc } from '../client-ls-runner.js';
+import { processVisionBackfillTask } from '../async-vision-backfill.js';
+import { createAutoHealWatchdog } from '../auto-heal-watchdog.js';
+import { getImageDimensions } from './media-pipeline.js';
+import { truncateText } from '../md-to-plain.js';
+import { parsePlatformKey, isGroupSessionKey } from '../platform-key.js';
+import { messageOf, record, } from './v5-companion-contracts.js';
+export function createMemoryTasks(ports) {
+    const { getCfg, getSemanticAux, sqliteMemory, resolveSessionRole, getSelfDisplayName, slowWorkerPool } = ports;
+    function currentEmbeddingModelLabel() {
+        const sc = getCfg().semanticAux || {};
+        return sc.embeddingBackend === 'local-hash'
+            ? 'local-hash-256d'
+            : sc.embeddingModel || 'text-embedding-3-small';
+    }
+    async function embedSingleFactQuietly(factId, content) {
+        if (!factId || !content)
+            return;
+        const cfg = getCfg();
+        const semanticAux = getSemanticAux();
+        if (!cfg.semanticAux?.enabled || !cfg.semanticAux?.embeddingEnabled || !semanticAux)
+            return;
+        try {
+            const vec = await semanticAux.embedText(content);
+            if (Array.isArray(vec) && vec.length > 0) {
+                sqliteMemory.upsertFactEmbedding({
+                    factId,
+                    model: currentEmbeddingModelLabel(),
+                    vector: vec,
+                    expectedContent: content,
+                });
+            }
+        }
+        catch (cause) {
+            fallbackChannel.publish('bridge.companion-and-slow-runtime:write:embedSingleFactQuietly.upsertFactEmbedding', cause);
+        }
+    }
+    async function runSleepWithSemantic() {
+        const sc = getCfg().semanticAux || {};
+        const semanticAux = getSemanticAux();
+        if (!sc.enabled || !semanticAux) {
+            return sqliteMemory.runSleepConsolidation();
+        }
+        const resolveActiveRoleName = (scopeKey = '') => {
+            try {
+                const rn = typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '';
+                if (rn && String(rn).trim())
+                    return String(rn).trim();
+            }
+            catch (cause) {
+                fallbackChannel.publish('bridge.companion-and-slow-runtime:fallback:resolveActiveRoleName.resolveSessionRole', cause);
+            }
+            try {
+                const dn = typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '';
+                if (dn && String(dn).trim())
+                    return String(dn).trim();
+            }
+            catch (cause) {
+                fallbackChannel.publish('bridge.companion-and-slow-runtime:fallback:resolveActiveRoleName.getSelfDisplayName', cause);
+            }
+            return '当前角色';
+        };
+        return sqliteMemory.runSleepConsolidationAsync({
+            llmConsolidate: sc.sleepLlmEnabled
+                ? ({ scope, events }) => semanticAux.consolidateEventsWithLlm({
+                    scope,
+                    events,
+                    roleName: resolveActiveRoleName(scope),
+                })
+                : null,
+            embedFn: sc.embeddingEnabled ? (txt) => semanticAux.embedText(txt) : null,
+            embedModel: currentEmbeddingModelLabel(),
+            offThreadSanitizeFn: (evs) => slowWorkerPool.sanitizeEventsOffThread(evs),
+        });
+    }
+    return { runSleepWithSemantic, currentEmbeddingModelLabel, embedSingleFactQuietly };
+}
+function createVisionListener(ports, cfg) {
+    const { getSocialV2, canonicalV2Key, saveSocialV2State, sqliteMemory } = ports;
+    return ({ key: bfKey, messageId: bfMsgId, seq: bfSeq, sender: bfSender, userId: bfUid, summary: bfSum, }) => {
+        const socialV2 = getSocialV2();
+        const stBf = socialV2.conversations.get(canonicalV2Key(bfKey) || bfKey);
+        if (stBf) {
+            const patchList = (arr) => {
+                for (const m of Array.isArray(arr) ? arr : []) {
+                    if (!m)
+                        continue;
+                    const matched = (bfMsgId && String(m.messageId || '') === bfMsgId) || (bfSeq > 0 && Number(m.seq) === bfSeq);
+                    if (matched) {
+                        m.visionStatus = 'ready';
+                        m.visionSummary = bfSum;
+                        const tag = `[画面:${bfSum}]`;
+                        if (!String(m.text || '').includes('[画面:')) {
+                            m.text = truncateText(`${m.text || '[图片]'} ${tag}`.trim(), 220);
+                            m.plain = truncateText(`${m.plain || '[图片]'} ${tag}`.trim(), 220);
+                        }
+                    }
+                }
+            };
+            patchList(stBf.recentMessages);
+            patchList(stBf.unread);
+            saveSocialV2State();
+        }
+        if (cfg.socialV2?.memoryV2?.enabled !== false) {
+            sqliteMemory.recordEvent({
+                scope: bfKey,
+                groupId: isGroupSessionKey(bfKey) ? parsePlatformKey(bfKey)?.id || '' : '',
+                userId: bfUid || '',
+                nickname: bfSender || '',
+                text: `[分享画面] ${bfSum}`,
+                isSelf: false,
+                isDirectToBot: false,
+                ts: Date.now(),
+            });
+        }
+    };
+}
+function createDrain(ports, runSleepWithSemantic) {
+    const { runtimeDb, getCfg, getSemanticAux, getFetchMediaData, sqliteMemory, resolveSessionRole, getSelfDisplayName, slowWorkerPool, log, } = ports;
+    let slowQueueDraining = false;
+    async function drainSlowRuntimeQueue() {
+        if (slowQueueDraining || !runtimeDb)
+            return 0;
+        slowQueueDraining = true;
+        let processed = 0;
+        try {
+            while (processed < 4) {
+                const task = runtimeDb.claimNextTask({ lane: 'slow' });
+                if (!task)
+                    break;
+                try {
+                    const cfg = getCfg();
+                    const semanticAux = getSemanticAux();
+                    const fetchMediaData = getFetchMediaData();
+                    let out = null;
+                    if (task.taskType === 'sleep_consolidation') {
+                        out = await runSleepWithSemantic();
+                    }
+                    else if (task.taskType === 'wiki_rebuild') {
+                        out = sqliteMemory.rebuildWikiPages?.() ?? null;
+                    }
+                    else if (task.taskType === 'dlq_replay') {
+                        const sc = cfg.semanticAux || {};
+                        const canUseBuiltinMemberLlm = sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim());
+                        const activeRoleFor = (scopeKey = '') => String((typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '') ||
+                            (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') ||
+                            '当前角色').trim();
+                        out = await sqliteMemory.replayAllPendingDlq({
+                            llmConsolidate: (sc.enabled || canUseBuiltinMemberLlm) &&
+                                typeof semanticAux?.consolidateEventsWithLlm === 'function'
+                                ? (args) => semanticAux.consolidateEventsWithLlm('scope' in args
+                                    ? {
+                                        scope: args.scope,
+                                        events: args.events ?? [],
+                                        roleName: activeRoleFor(args.scope),
+                                    }
+                                    : { roleName: activeRoleFor() })
+                                : null,
+                            llmMemberConsolidate: (sc.enabled || canUseBuiltinMemberLlm) &&
+                                typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
+                                ? (args) => semanticAux.consolidateMemberProfileWithLlm({
+                                    ...args,
+                                    roleName: activeRoleFor('groupId' in args ? args.groupId : ''),
+                                })
+                                : null,
+                        });
+                    }
+                    else if (task.taskType === 'member_consolidate') {
+                        const taskPayload = record(task.payload) ? task.payload : {};
+                        const sc = cfg.semanticAux || {};
+                        const activeRoleFor = (scopeKey = '') => String((typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '') ||
+                            (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') ||
+                            '当前角色').trim();
+                        out = await sqliteMemory.consolidateMemberAsync({
+                            groupId: String(taskPayload.groupId || '').trim(),
+                            userId: String(taskPayload.userId || '').trim(),
+                            llmConsolidate: sc.enabled && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
+                                ? (args) => semanticAux.consolidateMemberProfileWithLlm({
+                                    ...args,
+                                    roleName: activeRoleFor(args?.groupId || String(taskPayload.groupId || '')),
+                                })
+                                : null,
+                            offThreadSanitizeFn: (evs) => slowWorkerPool.sanitizeEventsOffThread(evs),
+                        });
+                    }
+                    else if (task.taskType === 'vision_backfill') {
+                        out = await processVisionBackfillTask({
+                            payload: task.payload,
+                            fetchMediaFn: (items, opts) => typeof fetchMediaData === 'function' ? fetchMediaData(items, opts) : Promise.resolve([]),
+                            getImageDimensionsFn: getImageDimensions,
+                            describeImageFn: (args) => typeof semanticAux?.describeImageWithLlm === 'function'
+                                ? semanticAux.describeImageWithLlm(args)
+                                : Promise.resolve(''),
+                            onBackfillComplete: createVisionListener(ports, cfg),
+                        });
+                    }
+                    runtimeDb.completeTask(task.id, out);
+                    processed += 1;
+                }
+                catch (err) {
+                    runtimeDb.failTask(task.id, messageOf(err));
+                    log(`[runtime-db] 慢通道任务 #${task.id} (${task.taskType}) 失败: ${messageOf(err)}`);
+                }
+            }
+        }
+        finally {
+            slowQueueDraining = false;
+        }
+        return processed;
+    }
+    return drainSlowRuntimeQueue;
+}
+export function startSlowQueue(ports, { runSleepWithSemantic }) {
+    const { runtimeDb, log } = ports;
+    const drainSlowRuntimeQueue = createDrain(ports, runSleepWithSemantic);
+    try {
+        const recoveredSlow = runtimeDb.recoverStaleRunningTasks({ staleAfterMs: 120_000 });
+        if (recoveredSlow > 0) {
+            log(`[runtime-db] 启动恢复了 ${recoveredSlow} 个上次中断的后台慢任务`);
+            setTimeout(() => {
+                void drainSlowRuntimeQueue().catch(() => fallbackChannel.publish('bridge.companion-and-slow-runtime:fallback:drainSlowRuntimeQueue'));
+            }, 2500).unref?.();
+        }
+    }
+    catch (cause) {
+        fallbackChannel.publish('bridge.companion-and-slow-runtime:cleanup:createCompanionAndSlowRuntime.unref', cause);
+    }
+    const slowQueueTimer = setInterval(() => {
+        void drainSlowRuntimeQueue().catch(() => fallbackChannel.publish('bridge.companion-and-slow-runtime:fallback:drainSlowRuntimeQueue'));
+    }, 20_000);
+    slowQueueTimer.unref?.();
+    return { slowQueueTimer, drainSlowRuntimeQueue };
+}
+export function startWatchdog(ports, cfgInit, drainSlowRuntimeQueue) {
+    const { runtimeDb, sqliteMemory, getCfg, getSemanticAux, resolveSessionRole, getSelfDisplayName, appendActivity, log, } = ports;
+    const autoHealWatchdog = createAutoHealWatchdog({
+        enabled: cfgInit.doctor?.autoHeal !== false,
+        intervalMs: Math.max(1, Number(cfgInit.doctor?.autoHealIntervalMin) || 10) * 60_000,
+        discoverLsFn: discoverClientLanguageServer,
+        callLsRpcFn: async (ep, method, params, ms) => {
+            const reply = await callClientLsRpc(ep, method, { serverName: params.serverName || '' }, ms);
+            return record(reply) ? reply : null;
+        },
+        runtimeDb,
+        drainSlowQueueFn: drainSlowRuntimeQueue,
+        sqliteMemory,
+        replayDlqFn: () => {
+            const sc = getCfg().semanticAux || {};
+            const semanticAux = getSemanticAux();
+            const canUseBuiltinMemberLlm = sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim());
+            const activeRoleFor = (scopeKey = '') => String((typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '') ||
+                (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') ||
+                '当前角色').trim();
+            return sqliteMemory.replayAllPendingDlq({
+                llmConsolidate: (sc.enabled || canUseBuiltinMemberLlm) &&
+                    typeof semanticAux?.consolidateEventsWithLlm === 'function'
+                    ? (args) => semanticAux.consolidateEventsWithLlm('scope' in args
+                        ? {
+                            scope: args.scope,
+                            events: args.events ?? [],
+                            roleName: activeRoleFor(args.scope),
+                        }
+                        : { roleName: activeRoleFor() })
+                    : null,
+                llmMemberConsolidate: (sc.enabled || canUseBuiltinMemberLlm) &&
+                    typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
+                    ? (args) => semanticAux.consolidateMemberProfileWithLlm({
+                        ...args,
+                        roleName: activeRoleFor('groupId' in args ? args.groupId : ''),
+                    })
+                    : null,
+            });
+        },
+        onHealed: (items) => {
+            try {
+                appendActivity(`[后台静默自愈] ${items.join('；')}`);
+            }
+            catch (cause) {
+                fallbackChannel.publish('bridge.companion-and-slow-runtime:fallback:onHealed.appendActivity', cause);
+            }
+        },
+        log,
+    });
+    autoHealWatchdog.start();
+    return { autoHealWatchdog };
+}
+export function createUpdateCheck(ports) {
+    const { STATE_DIR, isOwnerUpdateNotifyDisabled, getCfg, getBot, CODE_ROOT, readJsonSafe, atomicWriteJson, log, } = ports;
+    const updateNotifyStateFile = path.join(STATE_DIR, 'update-notify-state.json');
+    async function checkAndNotifyOwnerUpdate() {
+        try {
+            if (isOwnerUpdateNotifyDisabled())
+                return;
+            const cfg = getCfg();
+            const bot = getBot();
+            const ownerId = Number(cfg.ownerQQ);
+            if (!Number.isSafeInteger(ownerId) || ownerId <= 0 || !bot?.isConnected)
+                return;
+            const updCfg = normalizeUpdaterConfig(cfg.updater);
+            const target = resolveUpdaterTarget(updCfg);
+            const targetRoot = fs.existsSync(getInstalledPluginDir()) ? getInstalledPluginDir() : CODE_ROOT;
+            const res = await checkPluginUpdate({
+                codeRoot: targetRoot,
+                repo: target.repo,
+                branch: target.branch,
+                channel: target.channel,
+                betaBranch: updCfg.betaBranch,
+            });
+            if (!res?.ok || res.branchExists === false || !res.hasUpdate)
+                return;
+            const isBeta = target.channel === 'beta';
+            if (!isBeta && (!res.versionBump || !res.remote?.version))
+                return;
+            const remoteVer = String(res.remote?.version || '').trim();
+            const remoteSha = String(res.remote?.shortSha || '').trim();
+            const dedupeKey = isBeta ? `beta:${remoteVer || 'commit'}@${remoteSha}` : `stable:${remoteVer}`;
+            const prev = readJsonSafe(updateNotifyStateFile, {});
+            if (prev?.lastNotifiedKey === dedupeKey || (!isBeta && prev?.lastNotifiedVersion === remoteVer))
+                return;
+            const localVer = String(res.local?.version || '').trim();
+            const summary = String(res.remote?.commitMessage || '')
+                .trim()
+                .slice(0, 120);
+            const headLine = isBeta
+                ? `🧪 AGY哈基米控制台发现 Beta 尝鲜更新：v${localVer} → ${remoteVer ? `v${remoteVer}` : ''}${remoteSha ? ` (${remoteSha})` : ''}`
+                : `🚀 AGY哈基米控制台发现新版本：v${localVer} → v${remoteVer}`;
+            const msg = [
+                headLine,
+                summary ? `更新摘要：${summary}` : '',
+                '打开 Antigravity 右侧控制台点击顶部更新横幅即可一键无损热更新（白名单、角色卡与猫猫记忆不会丢失）。',
+            ]
+                .filter(Boolean)
+                .join('\n');
+            await bot.call('send_private_msg', { user_id: ownerId, message: msg }, { timeoutMs: 15000 });
+            atomicWriteJson(updateNotifyStateFile, {
+                lastNotifiedKey: dedupeKey,
+                lastNotifiedChannel: target.channel,
+                lastNotifiedVersion: remoteVer,
+                remoteShortSha: remoteSha,
+                notifiedAt: Date.now(),
+            });
+            log(`[updater] 已向主人 QQ 发送${isBeta ? ' Beta' : ''}新版本提醒 (${localVer} -> ${remoteVer || remoteSha})`);
+        }
+        catch (cause) {
+            fallbackChannel.publish('bridge.companion-and-slow-runtime:write:checkAndNotifyOwnerUpdate.atomicWriteJson', cause);
+        }
+    }
+    return { checkAndNotifyOwnerUpdate };
+}
+export function startMaintenanceTimers(ports, { slowQueueTimer, drainSlowRuntimeQueue }, autoHealWatchdog) {
+    const { getCfg, sqliteMemory, runtimeDb, log } = ports;
+    let sleepTimer = null;
+    let updateNotifyBootTimer = null;
+    let updateNotifyInterval = null;
+    runtimeResources().register('timers', slowQueueTimer, () => {
+        clearInterval(slowQueueTimer);
+        if (sleepTimer) {
+            clearInterval(sleepTimer);
+            sleepTimer = null;
+        }
+        if (updateNotifyBootTimer) {
+            clearTimeout(updateNotifyBootTimer);
+            updateNotifyBootTimer = null;
+        }
+        if (updateNotifyInterval) {
+            clearInterval(updateNotifyInterval);
+            updateNotifyInterval = null;
+        }
+        try {
+            autoHealWatchdog.stop();
+        }
+        catch (cause) {
+            fallbackChannel.publish('bridge.companion-and-slow-runtime:cleanup:createCompanionAndSlowRuntime.stop', cause);
+        }
+    });
+    let lastAutoSleepDay = '';
+    sleepTimer = setInterval(() => {
+        try {
+            const memCfg = getCfg().socialV2?.memoryV2 ?? {};
+            if (memCfg.enabled === false)
+                return;
+            const d = new Date();
+            const targetHour = Number.isFinite(Number(memCfg.sleepHour)) ? Number(memCfg.sleepHour) : 3;
+            const dayKey = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+            const targetMinute = Math.max(0, Math.min(59, Number(memCfg.sleepMinute) || 0));
+            if (d.getHours() === targetHour && d.getMinutes() >= targetMinute && lastAutoSleepDay !== dayKey) {
+                lastAutoSleepDay = dayKey;
+                const last = sqliteMemory.lastSleepTime?.() || 0;
+                const scheduled = new Date(d);
+                scheduled.setHours(targetHour, targetMinute, 0, 0);
+                if (last >= scheduled.getTime())
+                    return;
+                runtimeDb.enqueueTask({
+                    lane: 'slow',
+                    taskType: 'sleep_consolidation',
+                    dedupeKey: `auto-sleep:${dayKey}`,
+                    priority: 60,
+                });
+                void drainSlowRuntimeQueue().catch((err) => log(`[memory-sqlite] 夜间 Sleep 异常: ${messageOf(err)}`));
+            }
+        }
+        catch (cause) {
+            fallbackChannel.publish('bridge.companion-and-slow-runtime:notify:createCompanionAndSlowRuntime.enqueueTask', cause);
+        }
+    }, 30 * 1000);
+    sleepTimer.unref?.();
+    const { checkAndNotifyOwnerUpdate } = createUpdateCheck(ports);
+    updateNotifyBootTimer = setTimeout(() => {
+        void checkAndNotifyOwnerUpdate();
+    }, 35_000);
+    updateNotifyBootTimer.unref?.();
+    updateNotifyInterval = setInterval(() => {
+        void checkAndNotifyOwnerUpdate();
+    }, 4 * 60 * 60 * 1000);
+    updateNotifyInterval.unref?.();
+    return checkAndNotifyOwnerUpdate;
+}

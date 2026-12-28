@@ -11,192 +11,198 @@
  *    隐藏标签 `[手账: ...]` / `[羁绊印象: ...]` / `[专属称呼: ...]`（出站管线自动剥离不外泄并落库），
  *    同时支持控制台可视化增删改查与 IDE `soul-card-cli.mjs diary` 命令管理。
  */
+import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { SENSITIVE_RE } from '../sensitive.js';
-
 const ROLE_DIARY_TAG_RE = /[\[【]\s*(手账|角色手账|角色日记|羁绊印象|专属称呼|diary|impression)\s*[:：]\s*([^\]】\r\n]{2,280})\s*[\]】]/gi;
-
 export function extractRoleBondDiaryTags(rawText) {
-  const src = String(rawText ?? '');
-  if (!src || (!src.includes('[') && !src.includes('【'))) return [];
-  const out = [];
-  ROLE_DIARY_TAG_RE.lastIndex = 0;
-  let m;
-  while ((m = ROLE_DIARY_TAG_RE.exec(src)) !== null) {
-    const rawKind = String(m[1] || '').trim().toLowerCase();
-    const val = String(m[2] || '').replace(/\s+/g, ' ').trim();
-    if (!val || SENSITIVE_RE.test(val)) continue;
-    let kind = 'diary';
-    if (rawKind === '羁绊印象' || rawKind === 'impression') kind = 'impression';
-    else if (rawKind === '专属称呼') kind = 'nickname';
-    out.push({ kind, text: val.slice(0, kind === 'nickname' ? 32 : 260) });
-    if (out.length >= 4) break;
-  }
-  return out;
+    const src = String(rawText ?? '');
+    if (!src || (!src.includes('[') && !src.includes('【')))
+        return [];
+    const out = [];
+    ROLE_DIARY_TAG_RE.lastIndex = 0;
+    let m;
+    while ((m = ROLE_DIARY_TAG_RE.exec(src)) !== null) {
+        const rawKind = String(m[1] || '')
+            .trim()
+            .toLowerCase();
+        const val = String(m[2] || '')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (!val || SENSITIVE_RE.test(val))
+            continue;
+        let kind = 'diary';
+        if (rawKind === '羁绊印象' || rawKind === 'impression')
+            kind = 'impression';
+        else if (rawKind === '专属称呼')
+            kind = 'nickname';
+        out.push({ kind, text: val.slice(0, kind === 'nickname' ? 32 : 260) });
+        if (out.length >= 4)
+            break;
+    }
+    return out;
 }
-
 export function stripRoleBondDiaryTags(rawText) {
-  const src = String(rawText ?? '');
-  if (!src || (!src.includes('[') && !src.includes('【'))) return src;
-  ROLE_DIARY_TAG_RE.lastIndex = 0;
-  return src.replace(ROLE_DIARY_TAG_RE, ' ').replace(/[ \t]{2,}/g, ' ').trim();
+    const src = String(rawText ?? '');
+    if (!src || (!src.includes('[') && !src.includes('【')))
+        return src;
+    ROLE_DIARY_TAG_RE.lastIndex = 0;
+    return src
+        .replace(ROLE_DIARY_TAG_RE, ' ')
+        .replace(/[ \t]{2,}/g, ' ')
+        .trim();
 }
-
 function cleanRoleKey(raw) {
-  return String(raw ?? '')
-    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '')
-    .trim()
-    .slice(0, 40);
+    return String(raw ?? '')
+        .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '')
+        .trim()
+        .slice(0, 40);
 }
-
-export function createRoleBondDiaryMethods({
-  db,
-  isClosed = () => false,
-  getRoleName = null,
-  resolveOwnerQq = () => '',
-  resolveOwnerWechatId = () => '',
-  sanitizeDisplayName = (s, n = 30) => String(s ?? '').trim().slice(0, n),
-}) {
-  function resolveDiaryConversationKey(scope = '') {
-    const sc = String(scope || '').trim();
-    if (!sc) return '';
-    if (/^desktop:pet$/i.test(sc)) return 'desktop:pet';
-    const gm = /^(?:(qq|wechat):)?group:(.+)$/i.exec(sc);
-    if (gm) return `conv:${(gm[1] || 'qq').toLowerCase()}:group:${gm[2].trim()}`.slice(0, 80);
-    const pm = /^(?:(qq|wechat):)?private:(.+)$/i.exec(sc);
-    if (pm) return `conv:${(pm[1] || 'qq').toLowerCase()}:private:${pm[2].trim()}`.slice(0, 80);
-    return `scope:${sc}`.slice(0, 80);
-  }
-
-  function resolveRoleBondPeerKey({
-    peerKey = '',
-    scope = '',
-    userId = '',
-    ownerInterop = null,
-  } = {}) {
-    const explicit = String(peerKey || '').trim();
-    if (explicit) return explicit.slice(0, 80);
-
-    const sc = String(scope || '').trim();
-    const uid = String(userId || '').trim();
-    const ownerQq = String(ownerInterop?.ownerQq || resolveOwnerQq() || '').trim();
-    const ownerWx = String(ownerInterop?.ownerWechatId || resolveOwnerWechatId() || '').trim();
-
-    if (/^desktop:pet$/i.test(sc)) return 'owner';
-    if (ownerQq && (uid === ownerQq || sc === `private:${ownerQq}` || sc === `qq:private:${ownerQq}`)) {
-      return 'owner';
-    }
-    if (ownerWx && (uid === ownerWx || sc === `wechat:private:${ownerWx}`)) {
-      return 'owner';
-    }
-    const pm = /^(?:(qq|wechat):)?private:(.+)$/i.exec(sc);
-    if (pm) {
-      const plat = (pm[1] || 'qq').toLowerCase();
-      return `user:${plat}:${pm[2].trim()}`.slice(0, 80);
-    }
-    if (uid) {
-      const plat = /^wechat:/i.test(sc) ? 'wechat' : 'qq';
-      return `user:${plat}:${uid}`.slice(0, 80);
-    }
-    if (sc) return `scope:${sc}`.slice(0, 80);
-    return 'owner';
-  }
-
-  function resolveEffectiveRoleName(roleName = '', scope = '') {
-    const direct = cleanRoleKey(roleName);
-    if (direct) return direct;
-    if (typeof getRoleName === 'function') {
-      return cleanRoleKey(getRoleName(scope));
-    }
-    return '';
-  }
-
-  function formatBondRow(row) {
-    if (!row) return null;
+function formatBondRow(row) {
+    if (!row)
+        return null;
     return {
-      roleName: row.role_name,
-      peerKey: row.peer_key,
-      peerName: row.peer_name || '',
-      impression: row.impression || '',
-      sharedNickname: row.shared_nickname || '',
-      turnCount: Number(row.turn_count) || 0,
-      lastDiaryTurn: Number(row.last_diary_turn) || 0,
-      updatedAt: Number(row.updated_at) || 0,
+        roleName: row.role_name,
+        peerKey: row.peer_key,
+        peerName: row.peer_name || '',
+        impression: row.impression || '',
+        sharedNickname: row.shared_nickname || '',
+        turnCount: Number(row.turn_count) || 0,
+        lastDiaryTurn: Number(row.last_diary_turn) || 0,
+        updatedAt: Number(row.updated_at) || 0,
     };
-  }
-
-  function formatDiaryRow(row) {
-    if (!row) return null;
+}
+function formatDiaryRow(row) {
+    if (!row)
+        return null;
     return {
-      id: Number(row.id),
-      roleName: row.role_name,
-      peerKey: row.peer_key,
-      peerName: row.peer_name || '',
-      mood: row.mood || '',
-      entry: row.entry || '',
-      source: row.source || 'chat_tag',
-      createdAt: Number(row.created_at) || 0,
+        id: Number(row.id),
+        roleName: row.role_name,
+        peerKey: row.peer_key,
+        peerName: row.peer_name || '',
+        mood: row.mood || '',
+        entry: row.entry || '',
+        source: row.source || 'chat_tag',
+        createdAt: Number(row.created_at) || 0,
     };
-  }
-
-  function getRoleBond({ roleName = '', peerKey = '', scope = '', userId = '', ownerInterop = null } = {}) {
-    if (isClosed()) return null;
-    const rn = resolveEffectiveRoleName(roleName, scope);
-    if (!rn) return null;
-    const pk = resolveRoleBondPeerKey({ peerKey, scope, userId, ownerInterop });
-    const row = db.prepareCached(`
+}
+function createBondContext({ resolveOwnerQq, resolveOwnerWechatId, getRoleName, ...store }) {
+    function resolveDiaryConversationKey(scope = '') {
+        const sc = String(scope || '').trim();
+        if (!sc)
+            return '';
+        if (/^desktop:pet$/i.test(sc))
+            return 'desktop:pet';
+        const gm = /^(?:(qq|wechat):)?group:(.+)$/i.exec(sc);
+        if (gm)
+            return `conv:${(gm[1] || 'qq').toLowerCase()}:group:${gm[2].trim()}`.slice(0, 80);
+        const pm = /^(?:(qq|wechat):)?private:(.+)$/i.exec(sc);
+        if (pm)
+            return `conv:${(pm[1] || 'qq').toLowerCase()}:private:${pm[2].trim()}`.slice(0, 80);
+        return `scope:${sc}`.slice(0, 80);
+    }
+    function resolveRoleBondPeerKey({ peerKey = '', scope = '', userId = '', ownerInterop = null, } = {}) {
+        const explicit = String(peerKey || '').trim();
+        if (explicit)
+            return explicit.slice(0, 80);
+        const sc = String(scope || '').trim();
+        const uid = String(userId || '').trim();
+        const ownerQq = String(ownerInterop?.ownerQq || resolveOwnerQq() || '').trim();
+        const ownerWx = String(ownerInterop?.ownerWechatId || resolveOwnerWechatId() || '').trim();
+        if (/^desktop:pet$/i.test(sc))
+            return 'owner';
+        if (ownerQq && (uid === ownerQq || sc === `private:${ownerQq}` || sc === `qq:private:${ownerQq}`)) {
+            return 'owner';
+        }
+        if (ownerWx && (uid === ownerWx || sc === `wechat:private:${ownerWx}`)) {
+            return 'owner';
+        }
+        const pm = /^(?:(qq|wechat):)?private:(.+)$/i.exec(sc);
+        if (pm) {
+            const plat = (pm[1] || 'qq').toLowerCase();
+            return `user:${plat}:${pm[2].trim()}`.slice(0, 80);
+        }
+        if (uid) {
+            const plat = /^wechat:/i.test(sc) ? 'wechat' : 'qq';
+            return `user:${plat}:${uid}`.slice(0, 80);
+        }
+        if (sc)
+            return `scope:${sc}`.slice(0, 80);
+        return 'owner';
+    }
+    function resolveEffectiveRoleName(roleName = '', scope = '') {
+        const direct = cleanRoleKey(roleName);
+        if (direct)
+            return direct;
+        if (typeof getRoleName === 'function') {
+            return cleanRoleKey(getRoleName(scope));
+        }
+        return '';
+    }
+    return { ...store, resolveDiaryConversationKey, resolveRoleBondPeerKey, resolveEffectiveRoleName };
+}
+function createBondQueries({ isClosed, resolveEffectiveRoleName, resolveRoleBondPeerKey, db }) {
+    function getRoleBond({ roleName = '', peerKey = '', scope = '', userId = '', ownerInterop = null, } = {}) {
+        if (isClosed())
+            return null;
+        const rn = resolveEffectiveRoleName(roleName, scope);
+        if (!rn)
+            return null;
+        const pk = resolveRoleBondPeerKey({ peerKey, scope, userId, ownerInterop });
+        const row = db
+            .prepareCached(`
       SELECT * FROM role_persona_bonds WHERE role_name = ? AND peer_key = ?
-    `).get(rn, pk);
-    return formatBondRow(row);
-  }
-
-  function listRoleBonds({ roleName = '', limit = 30 } = {}) {
-    if (isClosed()) return [];
-    const rn = cleanRoleKey(roleName);
-    const lim = Math.min(100, Math.max(1, Number(limit) || 30));
-    const rows = rn
-      ? db.prepareCached(`
+    `)
+            .get(rn, pk);
+        return formatBondRow(row);
+    }
+    function listRoleBonds({ roleName = '', limit = 30 } = {}) {
+        if (isClosed())
+            return [];
+        const rn = cleanRoleKey(roleName);
+        const lim = Math.min(100, Math.max(1, Number(limit) || 30));
+        const rows = rn
+            ? db
+                .prepareCached(`
           SELECT * FROM role_persona_bonds WHERE role_name = ? ORDER BY updated_at DESC LIMIT ?
-        `).all(rn, lim)
-      : db.prepareCached(`
+        `)
+                .all(rn, lim)
+            : db
+                .prepareCached(`
           SELECT * FROM role_persona_bonds ORDER BY updated_at DESC LIMIT ?
-        `).all(lim);
-    return rows.map(formatBondRow).filter(Boolean);
-  }
-
-  function upsertRoleBond({
-    roleName = '',
-    peerKey = '',
-    scope = '',
-    userId = '',
-    ownerInterop = null,
-    peerName = undefined,
-    impression = undefined,
-    sharedNickname = undefined,
-    nowMs = Date.now(),
-  } = {}) {
-    if (isClosed()) return null;
-    const rn = resolveEffectiveRoleName(roleName, scope);
-    if (!rn) return null;
-    const pk = resolveRoleBondPeerKey({ peerKey, scope, userId, ownerInterop });
-    const ts = Number(nowMs) || Date.now();
-    const prev = db.prepareCached(`
-      SELECT * FROM role_persona_bonds WHERE role_name = ? AND peer_key = ?
-    `).get(rn, pk);
-
-    const nextPeerName = peerName !== undefined
-      ? sanitizeDisplayName(peerName, 32)
-      : (prev?.peer_name || (pk === 'owner' ? '主人' : ''));
-    const cleanImp = impression !== undefined
-      ? String(impression ?? '').replace(/\s+/g, ' ').trim().slice(0, 260)
-      : (prev?.impression || '');
-    if (cleanImp && SENSITIVE_RE.test(cleanImp)) {
-      throw new Error('羁绊印象包含疑似敏感路径或凭据片段，已拒绝写入');
+        `)
+                .all(lim);
+        return rows.map(formatBondRow).filter((row) => row !== null);
     }
-    const cleanNick = sharedNickname !== undefined
-      ? sanitizeDisplayName(sharedNickname, 32)
-      : (prev?.shared_nickname || '');
-
-    db.prepareCached(`
+    return { getRoleBond, listRoleBonds };
+}
+function createBondEdits({ isClosed, resolveEffectiveRoleName, resolveRoleBondPeerKey, db, sanitizeDisplayName, getRoleBond, }) {
+    function upsertRoleBond({ roleName = '', peerKey = '', scope = '', userId = '', ownerInterop = null, peerName = undefined, impression = undefined, sharedNickname = undefined, nowMs = Date.now(), } = {}) {
+        if (isClosed())
+            return null;
+        const rn = resolveEffectiveRoleName(roleName, scope);
+        if (!rn)
+            return null;
+        const pk = resolveRoleBondPeerKey({ peerKey, scope, userId, ownerInterop });
+        const ts = Number(nowMs) || Date.now();
+        const prev = db
+            .prepareCached(`
+      SELECT * FROM role_persona_bonds WHERE role_name = ? AND peer_key = ?
+    `)
+            .get(rn, pk);
+        const nextPeerName = peerName !== undefined
+            ? sanitizeDisplayName(peerName, 32)
+            : prev?.peer_name || (pk === 'owner' ? '主人' : '');
+        const cleanImp = impression !== undefined
+            ? String(impression ?? '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 260)
+            : prev?.impression || '';
+        if (cleanImp && SENSITIVE_RE.test(cleanImp)) {
+            throw new Error('羁绊印象包含疑似敏感路径或凭据片段，已拒绝写入');
+        }
+        const cleanNick = sharedNickname !== undefined ? sanitizeDisplayName(sharedNickname, 32) : prev?.shared_nickname || '';
+        db.prepareCached(`
       INSERT INTO role_persona_bonds (
         role_name, peer_key, peer_name, impression, shared_nickname, turn_count, last_diary_turn, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -205,37 +211,19 @@ export function createRoleBondDiaryMethods({
         impression = excluded.impression,
         shared_nickname = excluded.shared_nickname,
         updated_at = excluded.updated_at
-    `).run(
-      rn,
-      pk,
-      nextPeerName,
-      cleanImp,
-      cleanNick,
-      Number(prev?.turn_count) || 0,
-      Number(prev?.last_diary_turn) || 0,
-      ts,
-    );
-
-    return getRoleBond({ roleName: rn, peerKey: pk });
-  }
-
-  function noteRoleBondTurn({
-    roleName = '',
-    peerKey = '',
-    scope = '',
-    userId = '',
-    ownerInterop = null,
-    peerName = '',
-    nowMs = Date.now(),
-  } = {}) {
-    if (isClosed()) return null;
-    const rn = resolveEffectiveRoleName(roleName, scope);
-    if (!rn) return null;
-    const pk = resolveRoleBondPeerKey({ peerKey, scope, userId, ownerInterop });
-    const ts = Number(nowMs) || Date.now();
-    const cleanPeer = sanitizeDisplayName(peerName, 32) || (pk === 'owner' ? '主人' : '');
-
-    db.prepareCached(`
+    `).run(rn, pk, nextPeerName, cleanImp, cleanNick, Number(prev?.turn_count) || 0, Number(prev?.last_diary_turn) || 0, ts);
+        return getRoleBond({ roleName: rn, peerKey: pk });
+    }
+    function noteRoleBondTurn({ roleName = '', peerKey = '', scope = '', userId = '', ownerInterop = null, peerName = '', nowMs = Date.now(), } = {}) {
+        if (isClosed())
+            return null;
+        const rn = resolveEffectiveRoleName(roleName, scope);
+        if (!rn)
+            return null;
+        const pk = resolveRoleBondPeerKey({ peerKey, scope, userId, ownerInterop });
+        const ts = Number(nowMs) || Date.now();
+        const cleanPeer = sanitizeDisplayName(peerName, 32) || (pk === 'owner' ? '主人' : '');
+        db.prepareCached(`
       INSERT INTO role_persona_bonds (
         role_name, peer_key, peer_name, impression, shared_nickname, turn_count, last_diary_turn, updated_at
       ) VALUES (?, ?, ?, '', '', 1, 0, ?)
@@ -244,60 +232,59 @@ export function createRoleBondDiaryMethods({
         peer_name = CASE WHEN excluded.peer_name <> '' THEN excluded.peer_name ELSE role_persona_bonds.peer_name END,
         updated_at = excluded.updated_at
     `).run(rn, pk, cleanPeer, ts);
-
-    return getRoleBond({ roleName: rn, peerKey: pk });
-  }
-
-  function addRoleDiaryEntry({
-    roleName = '',
-    peerKey = '',
-    scope = '',
-    userId = '',
-    ownerInterop = null,
-    peerName = '',
-    mood = '',
-    entry = '',
-    source = 'chat_tag',
-    resetTurnCounter = true,
-    maxEntriesPerPair = 40,
-    nowMs = Date.now(),
-  } = {}) {
-    if (isClosed()) return null;
-    const rn = resolveEffectiveRoleName(roleName, scope);
-    if (!rn) return null;
-    const cleanEntry = String(entry ?? '').replace(/\s+/g, ' ').trim().slice(0, 280);
-    if (!cleanEntry) return null;
-    if (SENSITIVE_RE.test(cleanEntry)) {
-      throw new Error('手账内容包含疑似敏感路径或凭据片段，已拒绝写入');
+        return getRoleBond({ roleName: rn, peerKey: pk });
     }
-    const resolvedPeer = resolveRoleBondPeerKey({ peerKey, scope, userId, ownerInterop });
-    const isGroupScope = /^(?:(?:qq|wechat):)?group:/i.test(String(scope || '').trim());
-    const convKey = (!peerKey && scope && (isGroupScope || resolvedPeer !== 'owner'))
-      ? resolveDiaryConversationKey(scope)
-      : '';
-    const pk = convKey || resolvedPeer;
-    const ts = Number(nowMs) || Date.now();
-    const cleanPeer = sanitizeDisplayName(peerName, 32) || (pk === 'owner' ? '主人' : '');
-    const cleanMood = String(mood ?? '').trim().slice(0, 24);
-    const cleanSource = String(source || 'chat_tag').trim().slice(0, 24);
-
-    // 若与最近一条完全一致，跳过重复落库但刷新 last_diary_turn
-    const latest = db.prepareCached(`
+    return { upsertRoleBond, noteRoleBondTurn };
+}
+function createDiaryWriter({ isClosed, resolveEffectiveRoleName, resolveRoleBondPeerKey, resolveDiaryConversationKey, sanitizeDisplayName, db, }) {
+    function addRoleDiaryEntry({ roleName = '', peerKey = '', scope = '', userId = '', ownerInterop = null, peerName = '', mood = '', entry = '', source = 'chat_tag', resetTurnCounter = true, maxEntriesPerPair = 40, nowMs = Date.now(), } = {}) {
+        if (isClosed())
+            return null;
+        const rn = resolveEffectiveRoleName(roleName, scope);
+        if (!rn)
+            return null;
+        const cleanEntry = String(entry ?? '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 280);
+        if (!cleanEntry)
+            return null;
+        if (SENSITIVE_RE.test(cleanEntry)) {
+            throw new Error('手账内容包含疑似敏感路径或凭据片段，已拒绝写入');
+        }
+        const resolvedPeer = resolveRoleBondPeerKey({ peerKey, scope, userId, ownerInterop });
+        const isGroupScope = /^(?:(?:qq|wechat):)?group:/i.test(String(scope || '').trim());
+        const convKey = !peerKey && scope && (isGroupScope || resolvedPeer !== 'owner')
+            ? resolveDiaryConversationKey(scope)
+            : '';
+        const pk = convKey || resolvedPeer;
+        const ts = Number(nowMs) || Date.now();
+        const cleanPeer = sanitizeDisplayName(peerName, 32) || (pk === 'owner' ? '主人' : '');
+        const cleanMood = String(mood ?? '')
+            .trim()
+            .slice(0, 24);
+        const cleanSource = String(source || 'chat_tag')
+            .trim()
+            .slice(0, 24);
+        // 若与最近一条完全一致，跳过重复落库但刷新 last_diary_turn
+        const latest = db
+            .prepareCached(`
       SELECT * FROM role_persona_diaries
       WHERE role_name = ? AND peer_key = ?
       ORDER BY created_at DESC, id DESC LIMIT 1
-    `).get(rn, pk);
-
-    let insertedId = latest?.id ? Number(latest.id) : 0;
-    if (!latest || latest.entry !== cleanEntry) {
-      const ins = db.prepareCached(`
+    `)
+            .get(rn, pk);
+        let insertedId = latest?.id ? Number(latest.id) : 0;
+        if (!latest || latest.entry !== cleanEntry) {
+            const ins = db
+                .prepareCached(`
         INSERT INTO role_persona_diaries (role_name, peer_key, peer_name, mood, entry, source, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(rn, pk, cleanPeer, cleanMood, cleanEntry, cleanSource, ts);
-      insertedId = Number(ins.lastInsertRowid);
-
-      const cap = Math.max(5, Math.min(200, Number(maxEntriesPerPair) || 40));
-      db.prepareCached(`
+      `)
+                .run(rn, pk, cleanPeer, cleanMood, cleanEntry, cleanSource, ts);
+            insertedId = Number(ins.lastInsertRowid);
+            const cap = Math.max(5, Math.min(200, Number(maxEntriesPerPair) || 40));
+            db.prepareCached(`
         DELETE FROM role_persona_diaries
         WHERE role_name = ? AND peer_key = ?
           AND id NOT IN (
@@ -306,10 +293,9 @@ export function createRoleBondDiaryMethods({
             ORDER BY created_at DESC, id DESC LIMIT ?
           )
       `).run(rn, pk, rn, pk, cap);
-    }
-
-    if (resetTurnCounter) {
-      db.prepareCached(`
+        }
+        if (resetTurnCounter) {
+            db.prepareCached(`
         INSERT INTO role_persona_bonds (
           role_name, peer_key, peer_name, impression, shared_nickname, turn_count, last_diary_turn, updated_at
         ) VALUES (?, ?, ?, '', '', 0, 0, ?)
@@ -318,182 +304,231 @@ export function createRoleBondDiaryMethods({
           peer_name = CASE WHEN excluded.peer_name <> '' THEN excluded.peer_name ELSE role_persona_bonds.peer_name END,
           updated_at = excluded.updated_at
       `).run(rn, pk, cleanPeer, ts);
+        }
+        const saved = db.prepareCached(`SELECT * FROM role_persona_diaries WHERE id = ?`).get(insertedId);
+        return formatDiaryRow(saved);
     }
-
-    const saved = db.prepareCached(`SELECT * FROM role_persona_diaries WHERE id = ?`).get(insertedId);
-    return formatDiaryRow(saved);
-  }
-
-  function listRoleDiaries({
-    roleName = '',
-    peerKey = '',
-    scope = '',
-    userId = '',
-    ownerInterop = null,
-    limit = 20,
-  } = {}) {
-    if (isClosed()) return [];
-    const rn = cleanRoleKey(roleName);
-    const lim = Math.min(100, Math.max(1, Number(limit) || 20));
-    const hasPeerFilter = Boolean(peerKey || scope || userId);
-    const pk = hasPeerFilter ? resolveRoleBondPeerKey({ peerKey, scope, userId, ownerInterop }) : '';
-
-    let rows;
-    if (rn && pk) {
-      rows = db.prepareCached(`
+    return { addRoleDiaryEntry };
+}
+function createDiaryQueries({ isClosed, resolveRoleBondPeerKey, db }) {
+    function listRoleDiaries({ roleName = '', peerKey = '', scope = '', userId = '', ownerInterop = null, limit = 20, } = {}) {
+        if (isClosed())
+            return [];
+        const rn = cleanRoleKey(roleName);
+        const lim = Math.min(100, Math.max(1, Number(limit) || 20));
+        const hasPeerFilter = Boolean(peerKey || scope || userId);
+        const pk = hasPeerFilter ? resolveRoleBondPeerKey({ peerKey, scope, userId, ownerInterop }) : '';
+        let rows;
+        if (rn && pk) {
+            rows = db
+                .prepareCached(`
         SELECT * FROM role_persona_diaries
         WHERE role_name = ? AND peer_key = ?
         ORDER BY created_at DESC, id DESC LIMIT ?
-      `).all(rn, pk, lim);
-    } else if (rn) {
-      rows = db.prepareCached(`
+      `)
+                .all(rn, pk, lim);
+        }
+        else if (rn) {
+            rows = db
+                .prepareCached(`
         SELECT * FROM role_persona_diaries
         WHERE role_name = ?
         ORDER BY created_at DESC, id DESC LIMIT ?
-      `).all(rn, lim);
-    } else {
-      rows = db.prepareCached(`
+      `)
+                .all(rn, lim);
+        }
+        else {
+            rows = db
+                .prepareCached(`
         SELECT * FROM role_persona_diaries
         ORDER BY created_at DESC, id DESC LIMIT ?
-      `).all(lim);
-    }
-    return rows.map(formatDiaryRow).filter(Boolean);
-  }
-
-  function deleteRoleDiaryEntry(id, { roleName = '' } = {}) {
-    if (isClosed()) return { deleted: false };
-    const numId = Number(id);
-    if (!Number.isInteger(numId) || numId <= 0) return { deleted: false };
-    const rn = cleanRoleKey(roleName);
-    const res = rn
-      ? db.prepareCached(`DELETE FROM role_persona_diaries WHERE id = ? AND role_name = ?`).run(numId, rn)
-      : db.prepareCached(`DELETE FROM role_persona_diaries WHERE id = ?`).run(numId);
-    return { deleted: Number(res.changes) > 0 };
-  }
-
-  function applyRoleBondTagsForSession(scope, rawTextOrTags, {
-    roleName = '',
-    userId = '',
-    peerName = '',
-    ownerInterop = null,
-    nowMs = Date.now(),
-  } = {}) {
-    if (isClosed()) return { applied: 0 };
-    const tags = Array.isArray(rawTextOrTags) ? rawTextOrTags : extractRoleBondDiaryTags(rawTextOrTags);
-    if (!tags.length) return { applied: 0 };
-    const rn = resolveEffectiveRoleName(roleName, scope);
-    if (!rn) return { applied: 0 };
-
-    let applied = 0;
-    for (const tag of tags) {
-      if (!tag || !tag.text) continue;
-      try {
-        if (tag.kind === 'impression') {
-          upsertRoleBond({ roleName: rn, scope, userId, ownerInterop, peerName: peerName || undefined, impression: tag.text, nowMs });
-          applied += 1;
-        } else if (tag.kind === 'nickname') {
-          upsertRoleBond({ roleName: rn, scope, userId, ownerInterop, peerName: peerName || undefined, sharedNickname: tag.text, nowMs });
-          applied += 1;
-        } else {
-          addRoleDiaryEntry({ roleName: rn, scope, userId, ownerInterop, peerName, entry: tag.text, source: 'chat_tag', nowMs });
-          applied += 1;
+      `)
+                .all(lim);
         }
-      } catch {}
+        return rows.map(formatDiaryRow).filter((row) => row !== null);
     }
-    return { applied, roleName: rn };
-  }
-
-  function buildRoleBondPromptLines({
-    roleName = '',
-    scope = '',
-    userId = '',
-    isPrivate = false,
-    ownerInterop = null,
-    diaryReminderEveryTurns = 10,
-    diaryLimit = 2,
-    allowLegacyPrivateDiary = true,
-    query = '',
-    onlyRelevant = false,
-    thinShell = false,
-  } = {}) {
-    if (isClosed()) return [];
-    const rn = resolveEffectiveRoleName(roleName, scope);
-    if (!rn) return [];
-    const hasUser = Boolean(String(userId || '').trim());
-    const convKey = resolveDiaryConversationKey(scope);
-    const pk = (isPrivate || hasUser) ? resolveRoleBondPeerKey({ scope, userId, ownerInterop }) : '';
-    const bond = pk ? getRoleBond({ roleName: rn, peerKey: pk }) : null;
-
-    const maxDiaries = Math.max(1, Math.min(6, Number(diaryLimit) || 2));
-    const fetchLimit = onlyRelevant ? Math.max(4, maxDiaries * 2) : maxDiaries;
-    let diaries = [];
-    if (convKey) {
-      diaries = listRoleDiaries({ roleName: rn, peerKey: convKey, limit: fetchLimit });
+    function deleteRoleDiaryEntry(id, { roleName = '' } = {}) {
+        if (isClosed())
+            return { deleted: false };
+        const numId = Number(id);
+        if (!Number.isInteger(numId) || numId <= 0)
+            return { deleted: false };
+        const rn = cleanRoleKey(roleName);
+        const res = rn
+            ? db.prepareCached(`DELETE FROM role_persona_diaries WHERE id = ? AND role_name = ?`).run(numId, rn)
+            : db.prepareCached(`DELETE FROM role_persona_diaries WHERE id = ?`).run(numId);
+        return { deleted: Number(res.changes) > 0 };
     }
-    if (isPrivate && allowLegacyPrivateDiary !== false && pk && pk !== convKey) {
-      const legacy = listRoleDiaries({ roleName: rn, peerKey: pk, limit: fetchLimit });
-      const seenEntries = new Set(diaries.map((d) => String(d?.entry || '').trim()));
-      for (const item of legacy) {
-        const keyTxt = String(item?.entry || '').trim();
-        if (keyTxt && !seenEntries.has(keyTxt)) {
-          seenEntries.add(keyTxt);
-          diaries.push(item);
-        }
-      }
-    } else if (!convKey && pk) {
-      diaries = listRoleDiaries({ roleName: rn, peerKey: pk, limit: fetchLimit });
-    }
-    if (onlyRelevant && diaries.length > 0) {
-      const q = String(query || '').trim().toLowerCase();
-      const qBigrams = new Set((q.match(/[\u4e00-\u9fff]{2}/g) || []).concat(q.match(/[a-z0-9_]{2,}/g) || []));
-      diaries = qBigrams.size > 0
-        ? diaries.filter((d) => {
-            const txt = String(d?.entry || '').toLowerCase();
-            for (const tok of qBigrams) {
-              if (txt.includes(tok)) return true;
+    return { listRoleDiaries, deleteRoleDiaryEntry };
+}
+function createSessionTags({ isClosed, resolveEffectiveRoleName, upsertRoleBond, addRoleDiaryEntry, }) {
+    function applyRoleBondTagsForSession(scope, rawTextOrTags, { roleName = '', userId = '', peerName = '', ownerInterop = null, nowMs = Date.now() } = {}) {
+        if (isClosed())
+            return { applied: 0 };
+        const tags = Array.isArray(rawTextOrTags) ? rawTextOrTags : extractRoleBondDiaryTags(rawTextOrTags);
+        if (!tags.length)
+            return { applied: 0 };
+        const rn = resolveEffectiveRoleName(roleName, scope);
+        if (!rn)
+            return { applied: 0 };
+        let applied = 0;
+        for (const tag of tags) {
+            if (!tag || !tag.text)
+                continue;
+            try {
+                if (tag.kind === 'impression') {
+                    upsertRoleBond({
+                        roleName: rn,
+                        scope,
+                        userId,
+                        ownerInterop,
+                        peerName: peerName || undefined,
+                        impression: tag.text,
+                        nowMs,
+                    });
+                    applied += 1;
+                }
+                else if (tag.kind === 'nickname') {
+                    upsertRoleBond({
+                        roleName: rn,
+                        scope,
+                        userId,
+                        ownerInterop,
+                        peerName: peerName || undefined,
+                        sharedNickname: tag.text,
+                        nowMs,
+                    });
+                    applied += 1;
+                }
+                else {
+                    addRoleDiaryEntry({
+                        roleName: rn,
+                        scope,
+                        userId,
+                        ownerInterop,
+                        peerName,
+                        entry: tag.text,
+                        source: 'chat_tag',
+                        nowMs,
+                    });
+                    applied += 1;
+                }
             }
-            return false;
-          }).slice(0, maxDiaries)
-        : [];
-    } else {
-      diaries = diaries.slice(0, maxDiaries);
+            catch (cause) {
+                fallbackChannel.publish('memory.role-bond-diary:write:applyRoleBondTagsForSession.upsertRoleBond', cause);
+            }
+        }
+        return { applied, roleName: rn };
     }
-
-    const out = [];
-    if (bond?.sharedNickname || bond?.impression) {
-      const nickPart = bond.sharedNickname ? `专属称呼「${bond.sharedNickname}」` : '';
-      const showImpression = Boolean(bond.impression) && (!onlyRelevant || !bond.sharedNickname || diaries.length > 0 || /印象|怎么看|评价|我们|关系/.test(String(query || '')));
-      const impPart = showImpression ? bond.impression.slice(0, 130) : '';
-      if (nickPart || impPart) {
-        out.push(`- [我(${rn})眼中的Ta] ${[nickPart, impPart].filter(Boolean).join(' · ')}`);
-      }
+    return { applyRoleBondTagsForSession };
+}
+function createBondPrompt({ isClosed, resolveEffectiveRoleName, resolveDiaryConversationKey, resolveRoleBondPeerKey, getRoleBond, listRoleDiaries, }) {
+    function buildRoleBondPromptLines({ roleName = '', scope = '', userId = '', isPrivate = false, ownerInterop = null, diaryReminderEveryTurns = 10, diaryLimit = 2, allowLegacyPrivateDiary = true, query = '', onlyRelevant = false, thinShell = false, } = {}) {
+        if (isClosed())
+            return [];
+        const rn = resolveEffectiveRoleName(roleName, scope);
+        if (!rn)
+            return [];
+        const hasUser = Boolean(String(userId || '').trim());
+        const convKey = resolveDiaryConversationKey(scope);
+        const pk = isPrivate || hasUser ? resolveRoleBondPeerKey({ scope, userId, ownerInterop }) : '';
+        const bond = pk ? getRoleBond({ roleName: rn, peerKey: pk }) : null;
+        const maxDiaries = Math.max(1, Math.min(6, Number(diaryLimit) || 2));
+        const fetchLimit = onlyRelevant ? Math.max(4, maxDiaries * 2) : maxDiaries;
+        let diaries = [];
+        if (convKey) {
+            diaries = listRoleDiaries({ roleName: rn, peerKey: convKey, limit: fetchLimit });
+        }
+        if (isPrivate && allowLegacyPrivateDiary !== false && pk && pk !== convKey) {
+            const legacy = listRoleDiaries({ roleName: rn, peerKey: pk, limit: fetchLimit });
+            const seenEntries = new Set(diaries.map((d) => String(d?.entry || '').trim()));
+            for (const item of legacy) {
+                const keyTxt = String(item?.entry || '').trim();
+                if (keyTxt && !seenEntries.has(keyTxt)) {
+                    seenEntries.add(keyTxt);
+                    diaries.push(item);
+                }
+            }
+        }
+        else if (!convKey && pk) {
+            diaries = listRoleDiaries({ roleName: rn, peerKey: pk, limit: fetchLimit });
+        }
+        if (onlyRelevant && diaries.length > 0) {
+            const q = String(query || '')
+                .trim()
+                .toLowerCase();
+            const qBigrams = new Set([
+                ...(q.match(/[\u4e00-\u9fff]{2}/g) || []),
+                ...(q.match(/[a-z0-9_]{2,}/g) || []),
+            ]);
+            diaries =
+                qBigrams.size > 0
+                    ? diaries
+                        .filter((d) => {
+                        const txt = String(d?.entry || '').toLowerCase();
+                        for (const tok of qBigrams) {
+                            if (txt.includes(tok))
+                                return true;
+                        }
+                        return false;
+                    })
+                        .slice(0, maxDiaries)
+                    : [];
+        }
+        else {
+            diaries = diaries.slice(0, maxDiaries);
+        }
+        const out = [];
+        if (bond?.sharedNickname || bond?.impression) {
+            const nickPart = bond.sharedNickname ? `专属称呼「${bond.sharedNickname}」` : '';
+            const showImpression = Boolean(bond.impression) &&
+                (!onlyRelevant ||
+                    !bond.sharedNickname ||
+                    diaries.length > 0 ||
+                    /印象|怎么看|评价|我们|关系/.test(String(query || '')));
+            const impPart = showImpression ? bond.impression.slice(0, 130) : '';
+            if (nickPart || impPart) {
+                out.push(`- [我(${rn})眼中的Ta] ${[nickPart, impPart].filter(Boolean).join(' · ')}`);
+            }
+        }
+        if (diaries.length > 0) {
+            const snippets = diaries.map((d) => d.entry.slice(0, 90)).join(' / ');
+            out.push(`- [我(${rn})的专属手账] ${snippets}`);
+        }
+        const every = Math.max(4, Number(diaryReminderEveryTurns) || 10);
+        const turnsSinceDiary = bond ? Math.max(0, bond.turnCount - bond.lastDiaryTurn) : 0;
+        if (isPrivate && turnsSinceDiary >= every) {
+            out.push(thinShell
+                ? `- [手账小提醒] 已新聊 ${turnsSinceDiary} 轮，若有值得记下的默契可在末尾附 [手账: 一句话日记]`
+                : `- [手账小提醒] 你以「${rn}」身份已与对方新聊了 ${turnsSinceDiary} 轮；若本轮有值得记下的小默契，可在回复最末尾附隐藏标签 [手账: 第一人称一句话日记] 或 [羁绊印象: 我眼中的Ta]（发送前自动剥离存入长期记忆）`);
+        }
+        return out;
     }
-    if (diaries.length > 0) {
-      const snippets = diaries.map((d) => d.entry.slice(0, 90)).join(' / ');
-      out.push(`- [我(${rn})的专属手账] ${snippets}`);
-    }
-
-    const every = Math.max(4, Number(diaryReminderEveryTurns) || 10);
-    const turnsSinceDiary = bond ? Math.max(0, bond.turnCount - bond.lastDiaryTurn) : 0;
-    if (isPrivate && turnsSinceDiary >= every) {
-      out.push(thinShell
-        ? `- [手账小提醒] 已新聊 ${turnsSinceDiary} 轮，若有值得记下的默契可在末尾附 [手账: 一句话日记]`
-        : `- [手账小提醒] 你以「${rn}」身份已与对方新聊了 ${turnsSinceDiary} 轮；若本轮有值得记下的小默契，可在回复最末尾附隐藏标签 [手账: 第一人称一句话日记] 或 [羁绊印象: 我眼中的Ta]（发送前自动剥离存入长期记忆）`);
-    }
-    return out;
-  }
-
-  return {
-    resolveDiaryConversationKey,
-    resolveRoleBondPeerKey,
-    getRoleBond,
-    listRoleBonds,
-    upsertRoleBond,
-    noteRoleBondTurn,
-    addRoleDiaryEntry,
-    listRoleDiaries,
-    deleteRoleDiaryEntry,
-    applyRoleBondTagsForSession,
-    buildRoleBondPromptLines,
-  };
+    return { buildRoleBondPromptLines };
+}
+export function createRoleBondDiaryMethods({ db, isClosed = () => false, getRoleName = null, resolveOwnerQq = () => '', resolveOwnerWechatId = () => '', sanitizeDisplayName = (s, n = 30) => String(s ?? '')
+    .trim()
+    .slice(0, n), }) {
+    const ctx = createBondContext({
+        db,
+        isClosed,
+        resolveOwnerQq,
+        resolveOwnerWechatId,
+        getRoleName,
+        sanitizeDisplayName,
+    });
+    const bonds = createBondQueries(ctx);
+    const edits = createBondEdits({ ...ctx, ...bonds });
+    const writer = createDiaryWriter(ctx);
+    const diaries = createDiaryQueries(ctx);
+    return {
+        resolveDiaryConversationKey: ctx.resolveDiaryConversationKey,
+        resolveRoleBondPeerKey: ctx.resolveRoleBondPeerKey,
+        ...bonds,
+        ...edits,
+        ...writer,
+        ...diaries,
+        ...createSessionTags({ ...ctx, ...edits, ...writer }),
+        ...createBondPrompt({ ...ctx, ...bonds, ...diaries }),
+    };
 }

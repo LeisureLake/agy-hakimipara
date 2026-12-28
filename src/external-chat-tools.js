@@ -1,10 +1,11 @@
+import { createToolCatalog } from './v5/external-tool-catalog.js';
 // 外部聊天后端（OpenAI 兼容 & Google Gemini 官方 API）原生 Function Calling 受控工具集与协议适配层 (src/external-chat-tools.js)
 //
 // 为 Issue #30 外部主聊天后端与 429 自动降级回合补齐安全的行动能力：
 // 1. 零子进程内建工具：实时联网搜索 (web_search)、网图检索 (web_image_search)、北京时间查询 (get_current_time)、猫的记忆只读深查 (cat_memory_lookup)；
 // 2. 会话绑定桥接工具（当携带有效 sessionKey + boundToken 时自动挂载）：查表情包 (qq_list_stickers)、发表情包 (qq_send_sticker)、发网络图片 (qq_send_web_image)、设持久化提醒 (qq_reminder_add)；
 // 3. 完整支持 OpenAI SSE delta.tool_calls 分片拼接、Gemini v1beta functionCall/functionResponse（保留 thoughtSignature）以及不支持 tools 模型的 HTTP 400 自动无损降级。
-
+import { fallbackChannel } from './runtime-error-telemetry.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -12,241 +13,260 @@ import { DatabaseSync } from 'node:sqlite';
 import { detectSuspectedMeme } from './meme-suspect.js';
 import { sniffOptionalChatToolIntents } from './optional-chat-tool-intents.js';
 import { webImageSearch, webSearch } from './web-search.js';
-
 export const DEFAULT_MAX_EXTERNAL_TOOL_ROUNDS = 4;
 const MAX_TOOL_OUTPUT_CHARS = 6000;
-
 export function isUnsupportedToolsErrorText(errText = '') {
-  const s = String(errText || '');
-  return /tool_use|tool_calls|function_declarations|functionDeclarations|tools?\s+(?:is|are)\s+not\s+supported|does\s+not\s+support\s+(?:tools|function)|unknown\s+field\s*["']?tools|unrecognized\s+field\s*["']?tools/i.test(s);
+    const s = String(errText || '');
+    return /tool_use|tool_calls|function_declarations|functionDeclarations|tools?\s+(?:is|are)\s+not\s+supported|does\s+not\s+support\s+(?:tools|function)|unknown\s+field\s*["']?tools|unrecognized\s+field\s*["']?tools/i.test(s);
 }
-
 export function sanitizeJsonSchemaForGemini(schema) {
-  if (!schema || typeof schema !== 'object') return { type: 'OBJECT', properties: {} };
-  if (Array.isArray(schema)) return schema.map((item) => sanitizeJsonSchemaForGemini(item));
-  const out = {};
-  for (const [k, v] of Object.entries(schema)) {
-    if (k === 'additionalProperties' || k === '$schema' || k === 'default') continue;
-    if (k === 'type' && typeof v === 'string') {
-      out.type = v.toUpperCase();
-    } else if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
-      const props = {};
-      for (const [pk, pv] of Object.entries(v)) {
-        props[pk] = sanitizeJsonSchemaForGemini(pv);
-      }
-      out.properties = props;
-    } else if (k === 'items' && v && typeof v === 'object') {
-      out.items = sanitizeJsonSchemaForGemini(v);
-    } else {
-      out[k] = v;
+    if (!schema || typeof schema !== 'object')
+        return { type: 'OBJECT', properties: {} };
+    if (Array.isArray(schema))
+        return schema.map((item) => sanitizeJsonSchemaForGemini(item));
+    const out = {};
+    for (const [k, v] of Object.entries(schema)) {
+        if (k === 'additionalProperties' || k === '$schema' || k === 'default')
+            continue;
+        if (k === 'type' && typeof v === 'string') {
+            out.type = v.toUpperCase();
+        }
+        else if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+            const props = {};
+            for (const [pk, pv] of Object.entries(v)) {
+                props[pk] = sanitizeJsonSchemaForGemini(pv);
+            }
+            out.properties = props;
+        }
+        else if (k === 'items' && v && typeof v === 'object') {
+            out.items = sanitizeJsonSchemaForGemini(v);
+        }
+        else {
+            out[k] = v;
+        }
     }
-  }
-  return out;
+    return out;
 }
-
 export function toOpenAiToolsPayload(toolDefs = []) {
-  if (!Array.isArray(toolDefs) || toolDefs.length === 0) return undefined;
-  return toolDefs
-    .filter((t) => t && typeof t.name === 'string' && t.name.trim())
-    .map((t) => ({
-      type: 'function',
-      function: {
+    if (!Array.isArray(toolDefs) || toolDefs.length === 0)
+        return undefined;
+    return toolDefs
+        .filter((t) => t && typeof t.name === 'string' && t.name.trim())
+        .map((t) => ({
+        type: 'function',
+        function: {
+            name: t.name.trim(),
+            description: String(t.description || '').slice(0, 1024),
+            parameters: t.parameters && typeof t.parameters === 'object' ? t.parameters : { type: 'object', properties: {} },
+        },
+    }));
+}
+export function toGeminiToolsPayload(toolDefs = []) {
+    if (!Array.isArray(toolDefs) || toolDefs.length === 0)
+        return undefined;
+    const decls = toolDefs
+        .filter((t) => t && typeof t.name === 'string' && t.name.trim())
+        .map((t) => ({
         name: t.name.trim(),
         description: String(t.description || '').slice(0, 1024),
-        parameters: t.parameters && typeof t.parameters === 'object'
-          ? t.parameters
-          : { type: 'object', properties: {} },
-      },
+        parameters: sanitizeJsonSchemaForGemini(t.parameters && typeof t.parameters === 'object' ? t.parameters : { type: 'object', properties: {} }),
     }));
+    return decls.length > 0 ? [{ functionDeclarations: decls }] : undefined;
 }
-
-export function toGeminiToolsPayload(toolDefs = []) {
-  if (!Array.isArray(toolDefs) || toolDefs.length === 0) return undefined;
-  const decls = toolDefs
-    .filter((t) => t && typeof t.name === 'string' && t.name.trim())
-    .map((t) => ({
-      name: t.name.trim(),
-      description: String(t.description || '').slice(0, 1024),
-      parameters: sanitizeJsonSchemaForGemini(
-        t.parameters && typeof t.parameters === 'object'
-          ? t.parameters
-          : { type: 'object', properties: {} },
-      ),
-    }));
-  return decls.length > 0 ? [{ functionDeclarations: decls }] : undefined;
-}
-
 export function mergeOpenAiToolCallDeltas(accMap, deltaToolCalls) {
-  if (!Array.isArray(deltaToolCalls)) return;
-  for (const item of deltaToolCalls) {
-    if (!item || typeof item !== 'object') continue;
-    const idx = Number.isInteger(item.index) ? item.index : accMap.size;
-    let rec = accMap.get(idx);
-    if (!rec) {
-      rec = { id: '', name: '', argumentsText: '' };
-      accMap.set(idx, rec);
+    if (!Array.isArray(deltaToolCalls))
+        return;
+    for (const item of deltaToolCalls) {
+        if (!item || typeof item !== 'object')
+            continue;
+        const idx = Number.isInteger(item.index) ? item.index : accMap.size;
+        let rec = accMap.get(idx);
+        if (!rec) {
+            rec = { id: '', name: '', argumentsText: '' };
+            accMap.set(idx, rec);
+        }
+        if (typeof item.id === 'string' && item.id)
+            rec.id = item.id;
+        const fn = item.function;
+        if (fn && typeof fn === 'object') {
+            if (typeof fn.name === 'string' && fn.name)
+                rec.name += fn.name;
+            if (typeof fn.arguments === 'string' && fn.arguments)
+                rec.argumentsText += fn.arguments;
+        }
     }
-    if (typeof item.id === 'string' && item.id) rec.id = item.id;
-    const fn = item.function;
-    if (fn && typeof fn === 'object') {
-      if (typeof fn.name === 'string' && fn.name) rec.name += fn.name;
-      if (typeof fn.arguments === 'string' && fn.arguments) rec.argumentsText += fn.arguments;
-    }
-  }
 }
-
 export function finalizeOpenAiToolCalls(accMapOrArray) {
-  const rawList = Array.isArray(accMapOrArray)
-    ? accMapOrArray.map((tc) => ({
-      id: String(tc?.id || ''),
-      name: String(tc?.function?.name || tc?.name || ''),
-      argumentsText: typeof tc?.function?.arguments === 'string'
-        ? tc.function.arguments
-        : (tc?.arguments ? JSON.stringify(tc.arguments) : '{}'),
-    }))
-    : [...accMapOrArray.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
-
-  const out = [];
-  for (const item of rawList) {
-    const name = String(item.name || '').trim();
-    if (!name) continue;
-    const callId = String(item.id || '').trim() || `call_${randomUUID().slice(0, 12)}`;
-    const rawArgs = String(item.argumentsText || '').trim();
-    let parsedArgs = {};
-    if (rawArgs) {
-      try {
-        const obj = JSON.parse(rawArgs);
-        if (obj && typeof obj === 'object' && !Array.isArray(obj)) parsedArgs = obj;
-      } catch {
-        parsedArgs = { _raw: rawArgs };
-      }
+    const rawList = Array.isArray(accMapOrArray)
+        ? accMapOrArray.map((tc) => ({
+            id: String(tc?.id || ''),
+            name: String(tc?.function?.name || tc?.name || ''),
+            argumentsText: typeof tc?.function?.arguments === 'string' ? tc.function.arguments : tc?.arguments ? JSON.stringify(tc.arguments) : '{}',
+        }))
+        : [...accMapOrArray.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+    const out = [];
+    for (const item of rawList) {
+        const name = String(item.name || '').trim();
+        if (!name)
+            continue;
+        const callId = String(item.id || '').trim() || `call_${randomUUID().slice(0, 12)}`;
+        const rawArgs = String(item.argumentsText || '').trim();
+        let parsedArgs = {};
+        if (rawArgs) {
+            try {
+                const obj = JSON.parse(rawArgs);
+                if (obj && typeof obj === 'object' && !Array.isArray(obj))
+                    parsedArgs = obj;
+            }
+            catch {
+                parsedArgs = { _raw: rawArgs };
+            }
+        }
+        out.push({
+            callId,
+            name,
+            args: parsedArgs,
+            argumentsText: rawArgs || JSON.stringify(parsedArgs),
+        });
     }
-    out.push({
-      callId,
-      name,
-      args: parsedArgs,
-      argumentsText: rawArgs || JSON.stringify(parsedArgs),
-    });
-  }
-  return out;
+    return out;
 }
-
 export function truncateToolResultText(value, maxChars = MAX_TOOL_OUTPUT_CHARS) {
-  const text = typeof value === 'string' ? value : JSON.stringify(value ?? {});
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars)}\n...(已截断，共 ${text.length} 字符)`;
+    const text = typeof value === 'string' ? value : JSON.stringify(value ?? {});
+    if (text.length <= maxChars)
+        return text;
+    return `${text.slice(0, maxChars)}\n...(已截断，共 ${text.length} 字符)`;
 }
-
 function resolveLocalBridgeBaseUrl({ bridgeControlUrl = '', workspaceDir = '', stateDir = '' } = {}) {
-  const explicit = String(bridgeControlUrl || process.env.QQ_BRIDGE_CONTROL_URL || '').trim().replace(/\/+$/, '');
-  if (explicit) return explicit;
-  const candidateConfigs = [
-    stateDir ? path.join(path.resolve(stateDir, '..'), 'config.json') : '',
-    workspaceDir ? path.join(workspaceDir, 'config.json') : '',
-  ].filter(Boolean);
-  for (const cfgPath of candidateConfigs) {
-    try {
-      if (!fs.existsSync(cfgPath)) continue;
-      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, ''));
-      const port = Number(cfg?.consolePort);
-      if (Number.isInteger(port) && port > 0) {
-        return ['http:', '//127.0.0.1:', String(port)].join('');
-      }
-    } catch {}
-  }
-  return ['http:', '//127.0.0.1:3120'].join('');
-}
-
-function queryInProcessCatMemory({ sqliteMemory = null, sessionKey = '', query = '', limit = 6 }) {
-  const q = String(query || '').trim();
-  if (!q) return { ok: true, facts: [], note: '未提供查询词' };
-  if (!sqliteMemory || typeof sqliteMemory.recall !== 'function') return null;
-  const cleanKey = String(sessionKey || '').trim();
-  const isGroup = /(?:^|:)group:/i.test(cleanKey);
-  const maxItems = Math.min(12, Math.max(1, Number(limit) || 6));
-  try {
-    const recalled = sqliteMemory.recall({
-      scope: cleanKey || 'global',
-      query: q,
-      limit: maxItems,
-      includeDm: !isGroup && Boolean(cleanKey),
-      includeNoInject: true,
-    });
-    const rawFacts = Array.isArray(recalled) ? recalled : (Array.isArray(recalled?.facts) ? recalled.facts : []);
-    const facts = rawFacts
-      .filter((f) => {
-        if (!f) return false;
-        if (isGroup && String(f.visibility || 'public').toLowerCase() === 'dm') return false;
-        return true;
-      })
-      .slice(0, maxItems)
-      .map((f) => ({
-        id: f.id,
-        scope: f.scope || cleanKey || 'global',
-        category: f.category || '',
-        factKey: f.factKey ?? f.fact_key ?? '',
-        content: f.content || '',
-        importance: f.importance ?? 1,
-        updatedAt: f.updatedAt ?? f.updated_at ?? 0,
-      }));
-    return {
-      ok: true,
-      engine: 'in-process-fts5',
-      count: facts.length,
-      facts,
-      ...(facts.length === 0 ? { note: '未在猫的记忆中检索到匹配条目' } : {}),
-    };
-  } catch {
-    return null;
-  }
-}
-
-function queryLocalCatMemoryReadOnly({ stateDir = '', sessionKey = '', query = '', limit = 6 }) {
-  const q = String(query || '').trim();
-  if (!q || !stateDir) return { ok: true, facts: [], note: '未提供查询词或记忆目录为空' };
-  const dbPath = path.join(stateDir, 'memory-v2.sqlite');
-  if (!fs.existsSync(dbPath)) return { ok: true, facts: [], note: '猫的记忆数据库尚未初始化' };
-
-  const cleanKey = String(sessionKey || '').trim();
-  const isGroup = /(?:^|:)group:/i.test(cleanKey);
-  const bareScope = cleanKey.replace(/^qq:/i, '');
-  const maxItems = Math.min(12, Math.max(1, Number(limit) || 6));
-
-  let db = null;
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
-    db.exec('PRAGMA busy_timeout = 2000;');
-    const cols = new Set(
-      db.prepare('PRAGMA table_info(memory_facts)').all().map((c) => String(c?.name || '').toLowerCase()),
-    );
-    const guardClauses = [];
-    if (cols.has('archived')) guardClauses.push('COALESCE(archived, 0) = 0');
-    if (cols.has('no_inject')) guardClauses.push('COALESCE(no_inject, 0) = 0');
-    if (cols.has('superseded_by')) guardClauses.push('(superseded_by IS NULL OR superseded_by = 0)');
-    const baseWhere = guardClauses.length > 0 ? guardClauses.join(' AND ') : '1=1';
-    const visClause = cols.has('visibility') ? "AND COALESCE(visibility, 'public') <> 'dm'" : '';
-    const hasCat = cols.has('category');
-    const hasFactKey = cols.has('fact_key');
-    const selCols = `id, scope, ${hasCat ? 'category' : "'' AS category"}, ${hasFactKey ? 'fact_key' : "'' AS fact_key"}, content, importance, updated_at`;
-    const terms = [...new Set(q.split(/[\s,，、/|]+/).map((t) => t.trim()).filter(Boolean))].slice(0, 6);
-    if (terms.length === 0) return { ok: true, facts: [], note: '未提供有效查询词' };
-    const termConds = [];
-    const matchParams = [];
-    for (const term of terms) {
-      const pat = `%${term.replace(/[%_\\]/g, (ch) => `\\${ch}`)}%`;
-      const colsOr = [
-        "content LIKE ? ESCAPE '\\'",
-        ...(hasFactKey ? ["fact_key LIKE ? ESCAPE '\\'"] : []),
-        ...(hasCat ? ["category LIKE ? ESCAPE '\\'"] : []),
-      ].join(' OR ');
-      termConds.push(`(${colsOr})`);
-      matchParams.push(pat, ...(hasFactKey ? [pat] : []), ...(hasCat ? [pat] : []));
+    const explicit = String(bridgeControlUrl || process.env.QQ_BRIDGE_CONTROL_URL || '')
+        .trim()
+        .replace(/\/+$/, '');
+    if (explicit)
+        return explicit;
+    const candidateConfigs = [
+        stateDir ? path.join(path.resolve(stateDir, '..'), 'config.json') : '',
+        workspaceDir ? path.join(workspaceDir, 'config.json') : '',
+    ].filter(Boolean);
+    for (const cfgPath of candidateConfigs) {
+        try {
+            if (!fs.existsSync(cfgPath))
+                continue;
+            const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, ''));
+            const port = Number(cfg?.consolePort);
+            if (Number.isInteger(port) && port > 0) {
+                return ['http:', '//127.0.0.1:', String(port)].join('');
+            }
+        }
+        catch (cause) {
+            fallbackChannel.publish('external-chat-tools:lookup:resolveLocalBridgeBaseUrl.parse', cause);
+        }
     }
-    const matchExpr = termConds.join(' OR ');
-
-    let rows = [];
-    if (isGroup) {
-      rows = db.prepare(`
+    return ['http:', '//127.0.0.1:3120'].join('');
+}
+function queryInProcessCatMemory({ sqliteMemory = null, sessionKey = '', query = '', limit = 6, }) {
+    const q = String(query || '').trim();
+    if (!q)
+        return { ok: true, facts: [], note: '未提供查询词' };
+    if (!sqliteMemory || typeof sqliteMemory.recall !== 'function')
+        return null;
+    const cleanKey = String(sessionKey || '').trim();
+    const isGroup = /(?:^|:)group:/i.test(cleanKey);
+    const maxItems = Math.min(12, Math.max(1, Number(limit) || 6));
+    try {
+        const recalled = sqliteMemory.recall({
+            scope: cleanKey || 'global',
+            query: q,
+            limit: maxItems,
+            includeDm: !isGroup && Boolean(cleanKey),
+            includeNoInject: true,
+        });
+        const rawFacts = Array.isArray(recalled) ? recalled : Array.isArray(recalled?.facts) ? recalled.facts : [];
+        const facts = rawFacts
+            .filter((f) => {
+            if (!f)
+                return false;
+            if (isGroup && String(f.visibility || 'public').toLowerCase() === 'dm')
+                return false;
+            return true;
+        })
+            .slice(0, maxItems)
+            .map((f) => ({
+            id: f.id,
+            scope: f.scope || cleanKey || 'global',
+            category: f.category || '',
+            factKey: f.factKey ?? f.fact_key ?? '',
+            content: f.content || '',
+            importance: f.importance ?? 1,
+            updatedAt: f.updatedAt ?? f.updated_at ?? 0,
+        }));
+        return {
+            ok: true,
+            engine: 'in-process-fts5',
+            count: facts.length,
+            facts,
+            ...(facts.length === 0 ? { note: '未在猫的记忆中检索到匹配条目' } : {}),
+        };
+    }
+    catch {
+        return null;
+    }
+}
+function queryLocalCatMemoryReadOnly({ stateDir = '', sessionKey = '', query = '', limit = 6, }) {
+    const q = String(query || '').trim();
+    if (!q || !stateDir)
+        return { ok: true, facts: [], note: '未提供查询词或记忆目录为空' };
+    const dbPath = path.join(stateDir, 'memory-v2.sqlite');
+    if (!fs.existsSync(dbPath))
+        return { ok: true, facts: [], note: '猫的记忆数据库尚未初始化' };
+    const cleanKey = String(sessionKey || '').trim();
+    const isGroup = /(?:^|:)group:/i.test(cleanKey);
+    const bareScope = cleanKey.replace(/^qq:/i, '');
+    const maxItems = Math.min(12, Math.max(1, Number(limit) || 6));
+    let db = null;
+    try {
+        db = new DatabaseSync(dbPath, { readOnly: true });
+        db.exec('PRAGMA busy_timeout = 2000;');
+        const cols = new Set(db
+            .prepare('PRAGMA table_info(memory_facts)')
+            .all()
+            .map((c) => String(c?.name || '').toLowerCase()));
+        const guardClauses = [];
+        if (cols.has('archived'))
+            guardClauses.push('COALESCE(archived, 0) = 0');
+        if (cols.has('no_inject'))
+            guardClauses.push('COALESCE(no_inject, 0) = 0');
+        if (cols.has('superseded_by'))
+            guardClauses.push('(superseded_by IS NULL OR superseded_by = 0)');
+        const baseWhere = guardClauses.length > 0 ? guardClauses.join(' AND ') : '1=1';
+        const visClause = cols.has('visibility') ? "AND COALESCE(visibility, 'public') <> 'dm'" : '';
+        const hasCat = cols.has('category');
+        const hasFactKey = cols.has('fact_key');
+        const selCols = `id, scope, ${hasCat ? 'category' : "'' AS category"}, ${hasFactKey ? 'fact_key' : "'' AS fact_key"}, content, importance, updated_at`;
+        const terms = [
+            ...new Set(q
+                .split(/[\s,，、/|]+/)
+                .map((t) => t.trim())
+                .filter(Boolean)),
+        ].slice(0, 6);
+        if (terms.length === 0)
+            return { ok: true, facts: [], note: '未提供有效查询词' };
+        const termConds = [];
+        const matchParams = [];
+        for (const term of terms) {
+            const pat = `%${term.replace(/[%_\\]/g, (ch) => `\\${ch}`)}%`;
+            const colsOr = [
+                "content LIKE ? ESCAPE '\\'",
+                ...(hasFactKey ? ["fact_key LIKE ? ESCAPE '\\'"] : []),
+                ...(hasCat ? ["category LIKE ? ESCAPE '\\'"] : []),
+            ].join(' OR ');
+            termConds.push(`(${colsOr})`);
+            matchParams.push(pat, ...(hasFactKey ? [pat] : []), ...(hasCat ? [pat] : []));
+        }
+        const matchExpr = termConds.join(' OR ');
+        let rows = [];
+        if (isGroup) {
+            rows = db
+                .prepare(`
         SELECT ${selCols}
         FROM memory_facts
         WHERE ${baseWhere}
@@ -255,9 +275,12 @@ function queryLocalCatMemoryReadOnly({ stateDir = '', sessionKey = '', query = '
           AND (${matchExpr})
         ORDER BY importance DESC, updated_at DESC
         LIMIT ?
-      `).all(cleanKey, bareScope, ...matchParams, maxItems);
-    } else if (cleanKey) {
-      rows = db.prepare(`
+      `)
+                .all(cleanKey, bareScope, ...matchParams, maxItems);
+        }
+        else if (cleanKey) {
+            rows = db
+                .prepare(`
         SELECT ${selCols}
         FROM memory_facts
         WHERE ${baseWhere}
@@ -265,9 +288,12 @@ function queryLocalCatMemoryReadOnly({ stateDir = '', sessionKey = '', query = '
           AND (${matchExpr})
         ORDER BY importance DESC, updated_at DESC
         LIMIT ?
-      `).all(cleanKey, bareScope, ...matchParams, maxItems);
-    } else {
-      rows = db.prepare(`
+      `)
+                .all(cleanKey, bareScope, ...matchParams, maxItems);
+        }
+        else {
+            rows = db
+                .prepare(`
         SELECT ${selCols}
         FROM memory_facts
         WHERE ${baseWhere}
@@ -276,60 +302,75 @@ function queryLocalCatMemoryReadOnly({ stateDir = '', sessionKey = '', query = '
           AND (${matchExpr})
         ORDER BY importance DESC, updated_at DESC
         LIMIT ?
-      `).all(...matchParams, maxItems);
+      `)
+                .all(...matchParams, maxItems);
+        }
+        return {
+            ok: true,
+            count: rows.length,
+            facts: rows.map((r) => ({
+                id: r.id,
+                category: r.category || '其他',
+                factKey: r.fact_key || '',
+                content: r.content,
+                importance: r.importance,
+            })),
+        };
     }
-    return {
-      ok: true,
-      count: rows.length,
-      facts: rows.map((r) => ({
-        id: r.id,
-        category: r.category || '其他',
-        factKey: r.fact_key || '',
-        content: r.content,
-        importance: r.importance,
-      })),
-    };
-  } catch (err) {
-    return { ok: false, error: `查询猫的记忆失败: ${err?.message || err}` };
-  } finally {
-    try { db?.close(); } catch {}
-  }
+    catch (err) {
+        return { ok: false, error: `查询猫的记忆失败: ${err?.message || err}` };
+    }
+    finally {
+        try {
+            db?.close();
+        }
+        catch (cause) {
+            fallbackChannel.publish('external-chat-tools:cleanup:queryLocalCatMemoryReadOnly.close', cause);
+        }
+    }
 }
-
 /**
  * 构建外部聊天后端默认安全工具集与执行器。
  */
 function extractActiveUserTextForToolSniff(promptText = '') {
-  const raw = String(promptText || '');
-  if (!raw) return '';
-  const marker = '【本次消息快照】';
-  const idx = raw.lastIndexOf(marker);
-  if (idx < 0) return raw.slice(-600);
-  const after = raw.slice(idx + marker.length).trimStart();
-  const lines = after.split(/\r?\n/);
-  const parts = [];
-  if (lines[0] && lines[0].startsWith('{')) {
-    let isSnapshotWithMessages = false;
-    try {
-      const snap = JSON.parse(lines[0]);
-      isSnapshotWithMessages = Array.isArray(snap?.messages);
-      const msgs = Array.isArray(snap?.messages) ? snap.messages : [];
-      for (const m of msgs.slice(-6)) {
-        if (m && !m.isSelf) {
-          const t = String(m.plain ?? m.text ?? '').trim();
-          if (t) parts.push(t);
+    const raw = String(promptText || '');
+    if (!raw)
+        return '';
+    const marker = '【本次消息快照】';
+    const idx = raw.lastIndexOf(marker);
+    if (idx < 0)
+        return raw.slice(-600);
+    const after = raw.slice(idx + marker.length).trimStart();
+    const lines = after.split(/\r?\n/);
+    const parts = [];
+    if (lines[0] && lines[0].startsWith('{')) {
+        let isSnapshotWithMessages = false;
+        try {
+            const snap = JSON.parse(lines[0]);
+            isSnapshotWithMessages = Array.isArray(snap?.messages);
+            const msgs = Array.isArray(snap?.messages) ? snap.messages : [];
+            for (const m of msgs.slice(-6)) {
+                if (m && !m.isSelf) {
+                    const t = String(m.plain ?? m.text ?? '').trim();
+                    if (t)
+                        parts.push(t);
+                }
+            }
         }
-      }
-    } catch {}
-    if (isSnapshotWithMessages) return parts.join('\n').trim();
-    const rest = lines.slice(1).join('\n').trim();
-    if (rest && !rest.startsWith('以上消息已提供')) parts.push(rest.slice(0, 240));
-  } else {
-    parts.push(after.slice(0, 500));
-  }
-  return parts.join('\n').trim() || raw.slice(-400);
+        catch (cause) {
+            fallbackChannel.publish('external-chat-tools:lookup:extractActiveUserTextForToolSniff.parse', cause);
+        }
+        if (isSnapshotWithMessages)
+            return parts.join('\n').trim();
+        const rest = lines.slice(1).join('\n').trim();
+        if (rest && !rest.startsWith('以上消息已提供'))
+            parts.push(rest.slice(0, 240));
+    }
+    else {
+        parts.push(after.slice(0, 500));
+    }
+    return parts.join('\n').trim() || raw.slice(-400);
 }
-
 const EXT_TIME_INTENT_RE = /几点|几号|星期[一二三四五六日天几]|周[一二三四五六日天几末]|礼拜[一二三四五六日天几]|日期|今天|明天|后天|昨天|今年|哪一年|倒计时|时间|过年|除夕|春节|中秋|国庆|节假日/i;
 const EXT_SEARCH_INTENT_RE = /搜一下|搜一搜|查一下|查一查|帮我查|帮我搜|上网查|联网|百度|谷歌|百科|维基|新闻|热搜|天气|气温|下雨|台风|最新|汇率|股价|比分|票房|攻略|评测|配置|多少钱|价格|什么时候出|发售|是谁|是什么|什么梗|啥梗|新梗|黑话|谐音梗|空耳|叮咚鸡|南北绿豆|怎么回事|发生了什么|原理|科普/i;
 const EXT_IMAGE_INTENT_RE = /搜图|找图|找张|发张|来张|给张|求张|看看.*(?:图|照片)|壁纸|梗图|配图|美图|猫图/i;
@@ -341,546 +382,358 @@ const EXT_BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{1
 const EXT_BILI_DIGEST_INTENT_RE = /(?:省(?:个|一?下)?流|帮省流|总结|概括|课代表|剧透|速览|打包(?:成)?(?:聊天记录|合并转发|转发))/i;
 const EXT_VIDEO_EXTRACT_INTENT_RE = /https?:\/\/(?:[\w-]+\.)?(?:weibo\.com|weibo\.cn|t\.cn|sinaurl\.cn|xiaohongshu\.com|xhslink\.com|douyin\.com|iesdouyin\.com|x\.com|twitter\.com)\/|(?:提取|解析|扒|搬).{0,10}视频|打不开.{0,14}(?:视频|微博)/i;
 const EXT_COMPOSE_INTENT_RE = /(?:编曲|作曲|写(?:一)?首(?:曲|歌|BGM|旋律|钢琴|音乐)|编(?:一)?首|弹(?:一)?首|配乐|伴奏|八音盒|\bmidi\b|hakimi_score)/i;
-
 export function sniffExternalToolIntents(promptText = '', { hasBridgeSessionAuth = false } = {}) {
-  const activeText = extractActiveUserTextForToolSniff(promptText);
-  const matchedTools = new Set();
-  if (!activeText) return { matchedTools, hasAnyIntent: false, activeText: '' };
-  if (EXT_TIME_INTENT_RE.test(activeText)) matchedTools.add('get_current_time');
-  if (EXT_SEARCH_INTENT_RE.test(activeText)) {
-    matchedTools.add('web_search');
-    matchedTools.add('get_current_time');
-  } else {
-    const memeProbe = detectSuspectedMeme({ unreadMessages: [{ plain: activeText }], directedWake: true });
-    if (memeProbe.suspected && memeProbe.category !== 'short_drop') {
-      matchedTools.add('web_search');
+    const activeText = extractActiveUserTextForToolSniff(promptText);
+    const matchedTools = new Set();
+    if (!activeText)
+        return { matchedTools, hasAnyIntent: false, activeText: '' };
+    if (EXT_TIME_INTENT_RE.test(activeText))
+        matchedTools.add('get_current_time');
+    if (EXT_SEARCH_INTENT_RE.test(activeText)) {
+        matchedTools.add('web_search');
+        matchedTools.add('get_current_time');
     }
-  }
-  if (EXT_IMAGE_INTENT_RE.test(activeText)) {
-    matchedTools.add('web_image_search');
-    if (hasBridgeSessionAuth) matchedTools.add('qq_send_web_image');
-  }
-  if (EXT_MEMORY_INTENT_RE.test(activeText)) matchedTools.add('cat_memory_lookup');
-  if (hasBridgeSessionAuth && EXT_STICKER_INTENT_RE.test(activeText)) {
-    matchedTools.add('qq_list_stickers');
-    matchedTools.add('qq_send_sticker');
-    if (EXT_STICKER_NOTE_RE.test(activeText)) matchedTools.add('qq_sticker_note');
-  }
-  if (hasBridgeSessionAuth && EXT_STICKER_COLLECT_RE.test(activeText)) {
-    matchedTools.add('qq_collect_sticker');
-  }
-  if (hasBridgeSessionAuth && sniffOptionalChatToolIntents(activeText).needsReminder) {
-    matchedTools.add('qq_reminder_add');
-    matchedTools.add('get_current_time');
-  }
-  if (hasBridgeSessionAuth && EXT_VIDEO_EXTRACT_INTENT_RE.test(activeText)) {
-    matchedTools.add('qq_extract_and_send_video');
-  }
-  if (hasBridgeSessionAuth && EXT_BILI_INTENT_RE.test(activeText)) {
-    matchedTools.add('bili_read_video');
-    matchedTools.add('bili_search_videos');
-    if (EXT_BILI_DIGEST_INTENT_RE.test(activeText)) {
-      matchedTools.add('qq_send_bili_digest_forward');
+    else {
+        const memeProbe = detectSuspectedMeme({ unreadMessages: [{ plain: activeText }], directedWake: true });
+        if (memeProbe.suspected && memeProbe.category !== 'short_drop') {
+            matchedTools.add('web_search');
+        }
     }
-  }
-  if (hasBridgeSessionAuth && EXT_COMPOSE_INTENT_RE.test(activeText)) {
-    matchedTools.add('qq_compose_music');
-  }
-  return { matchedTools, hasAnyIntent: matchedTools.size > 0, activeText };
+    if (EXT_IMAGE_INTENT_RE.test(activeText)) {
+        matchedTools.add('web_image_search');
+        if (hasBridgeSessionAuth)
+            matchedTools.add('qq_send_web_image');
+    }
+    if (EXT_MEMORY_INTENT_RE.test(activeText))
+        matchedTools.add('cat_memory_lookup');
+    if (hasBridgeSessionAuth && EXT_STICKER_INTENT_RE.test(activeText)) {
+        matchedTools.add('qq_list_stickers');
+        matchedTools.add('qq_send_sticker');
+        if (EXT_STICKER_NOTE_RE.test(activeText))
+            matchedTools.add('qq_sticker_note');
+    }
+    if (hasBridgeSessionAuth && EXT_STICKER_COLLECT_RE.test(activeText)) {
+        matchedTools.add('qq_collect_sticker');
+    }
+    if (hasBridgeSessionAuth && sniffOptionalChatToolIntents(activeText).needsReminder) {
+        matchedTools.add('qq_reminder_add');
+        matchedTools.add('get_current_time');
+    }
+    if (hasBridgeSessionAuth && EXT_VIDEO_EXTRACT_INTENT_RE.test(activeText)) {
+        matchedTools.add('qq_extract_and_send_video');
+    }
+    if (hasBridgeSessionAuth && EXT_BILI_INTENT_RE.test(activeText)) {
+        matchedTools.add('bili_read_video');
+        matchedTools.add('bili_search_videos');
+        if (EXT_BILI_DIGEST_INTENT_RE.test(activeText)) {
+            matchedTools.add('qq_send_bili_digest_forward');
+        }
+    }
+    if (hasBridgeSessionAuth && EXT_COMPOSE_INTENT_RE.test(activeText)) {
+        matchedTools.add('qq_compose_music');
+    }
+    return { matchedTools, hasAnyIntent: matchedTools.size > 0, activeText };
 }
-
-export function buildDefaultExternalChatToolset({
-  sessionKey = '',
-  boundToken = '',
-  incomingBiliDmReply = null,
-  bridgeControlUrl = '',
-  stateDir = '',
-  workspaceDir = '',
-  sqliteMemory = null,
-  fetchImpl = fetch,
-  intentFilter = null,
-  includeReminder = true,
-  includeStickerCollection = true,
-} = {}) {
-  const cleanSessionKey = String(sessionKey || '').trim();
-  const cleanToken = String(boundToken || '').trim();
-  const hasBridgeSessionAuth = Boolean(
-    cleanSessionKey
-    && cleanToken
-    && cleanSessionKey !== 'semantic-aux'
-    && !cleanSessionKey.startsWith('internal:'),
-  );
-  const canUseStickerTools = hasBridgeSessionAuth && /^(?:(?:qq|wechat):)?(?:group|private):[^:\s]+$/i.test(cleanSessionKey);
-  const incomingBiliDmMid = String(incomingBiliDmReply?.mid || '');
-  const canReplyToIncomingBiliDm = hasBridgeSessionAuth
-    && /^\d{1,20}$/.test(incomingBiliDmMid)
-    && cleanSessionKey === `bili-dm:${incomingBiliDmMid}`;
-  const bridgeBase = hasBridgeSessionAuth
-    ? resolveLocalBridgeBaseUrl({ bridgeControlUrl, workspaceDir, stateDir })
-    : '';
-
-  const tools = [
-    {
-      name: 'get_current_time',
-      description: '获取当前精确的北京时间（年月日、星期几、时分秒）与 UTC 时间戳。回答涉及今天几号、星期几、节日倒计时或近期时效问题前调用。',
-      parameters: {
-        type: 'object',
-        properties: {},
-      },
-    },
-    {
-      name: 'web_search',
-      description: '联网搜索最新网页资讯、百科事实、作品资料、天气或新闻摘要（只读安全搜索）。当用户询问实时信息或你不确定的事实时调用。',
-      parameters: {
-        type: 'object',
-        properties: {
-          query: { type: 'string', description: '搜索关键词' },
-          maxResults: { type: 'integer', description: '返回条数（1~8，默认 5）' },
-        },
-        required: ['query'],
-      },
-    },
-    {
-      name: 'web_image_search',
-      description: '联网搜索公开图片链接（返回图片 imageUrl 与缩略图 thumbUrl），适合找梗图、壁纸或参考图。',
-      parameters: {
-        type: 'object',
-        properties: {
-          query: { type: 'string', description: '图片搜索关键词' },
-          maxResults: { type: 'integer', description: '返回条数（1~6，默认 4）' },
-        },
-        required: ['query'],
-      },
-    },
-    {
-      name: 'cat_memory_lookup',
-      description: '在「猫的记忆」长期记忆库中按关键词深查当前会话可见的历史事实、偏好与约定（严格隔离私聊隐私）。',
-      parameters: {
-        type: 'object',
-        properties: {
-          query: { type: 'string', description: '要检索的记忆关键词（如人名、喜好、游戏、约定）' },
-          limit: { type: 'integer', description: '返回条数上限（1~10，默认 6）' },
-        },
-        required: ['query'],
-      },
-    },
-  ];
-
-  if (hasBridgeSessionAuth) {
-    tools.push(
-      {
-        name: 'qq_list_stickers',
-        description: '按情绪或标签检索猫猫表情包库，获取可用 stickerId 以便发送贴纸互动。',
-        parameters: {
-          type: 'object',
-          properties: {
-            query: { type: 'string', description: '可选：表情关键词或情绪标签（如 开心、委屈、摸头、疑问）' },
-            limit: { type: 'integer', description: '返回数量（1~20，默认 10）' },
-          },
-        },
-      },
-      {
-        name: 'qq_send_sticker',
-        description: '向当前聊天会话发送一张已收录的表情包贴纸（需先通过提示词表情列表或 qq_list_stickers 获取真实 stickerId）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            stickerId: { type: 'string', description: '表情包 ID' },
-          },
-          required: ['stickerId'],
-        },
-      },
-      {
-        name: 'qq_send_web_image',
-        description: '向当前聊天会话发送一张公网图片（可配合 web_image_search 返回的 imageUrl 与 thumbUrl 使用）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            imageUrl: { type: 'string', description: '公网图片直链 URL' },
-            fallbackUrl: { type: 'string', description: '可选：防盗链备用缩略图 URL' },
-            caption: { type: 'string', description: '可选：随图附带的简短配文' },
-          },
-          required: ['imageUrl'],
-        },
-      },
-      {
-        name: 'qq_extract_and_send_video',
-        description: '解析微博（含 t.cn 短链）、小红书、抖音、B站、X 等外链视频并提取 MP4 直接发到当前聊天会话。',
-        parameters: {
-          type: 'object',
-          properties: {
-            url: { type: 'string', description: '微博/小红书/抖音/B站/X 等视频链接' },
-            caption: { type: 'string', description: '可选：随视频附带的简短配文' },
-          },
-          required: ['url'],
-        },
-      },
-      {
-        name: 'qq_send_bili_digest_forward',
-        description: '将 B 站视频链接、MP4 文件与省流总结打包成合并转发聊天记录发送到当前会话（需控制台开启省流打包转发开关；进行中任务可传 taskId 查询，部分成功可传 videoOnly=true 仅补发视频）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            target: { type: 'string', description: 'B 站 BV 号、av 号或完整视频链接' },
-            summary: { type: 'string', description: '结构化省流总结（1~2400 字）' },
-            title: { type: 'string', description: '可选：视频标题' },
-            author: { type: 'string', description: '可选：UP 主名称' },
-            durationText: { type: 'string', description: '可选：时长文本' },
-            includeVideo: { type: 'boolean', description: '可选：是否附带视频文件' },
-            videoOnly: { type: 'boolean', description: '可选：文字已发送后仅补发视频附件' },
-            taskId: { type: 'string', description: '可选：查询进行中省流投递任务状态' },
-          },
-        },
-      },
-      ...(canReplyToIncomingBiliDm ? [{
-        name: 'bili_send_dm',
-        description: '回复触发本轮的当前 B 站私信，只能发往当前会话且每轮仅尝试一次。传入自然回复正文；无需传入会话令牌。',
-        parameters: {
-          type: 'object',
-          properties: {
-            toMid: { type: 'string', description: '可省略；如填写必须与当前会话的 UID 相同' },
-            text: { type: 'string', description: '私信正文，最多 500 字' },
-          },
-          required: ['text'],
-          additionalProperties: false,
-        },
-      }] : []),
-      {
-        name: 'bili_read_video',
-        description: '读取 B 站视频标题、UP主、统计、简介、中文字幕与热门评论（只读，支持传 target、bvid 或 url）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            target: { type: 'string', description: '视频 BV 号、av 号或 bilibili.com / b23.tv / bili2233.cn 链接' },
-            bvid: { type: 'string', description: 'target 的别名：视频 BV 号（如 BV1xx411c7mD）' },
-            url: { type: 'string', description: 'target 的别名：完整视频或短链 URL' },
-            page: { type: 'integer', description: '可选：多 P 分集页码（默认 1）' },
-          },
-        },
-      },
-      {
-        name: 'bili_search_videos',
-        description: '按关键词在 B 站搜索视频列表（返回标题、BV号、UP主、播放量与时长，只读）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            keyword: { type: 'string', description: '搜索关键词（也可传 query）' },
-            query: { type: 'string', description: 'keyword 的别名：搜索关键词' },
-            limit: { type: 'integer', description: '返回条数（1~15，默认 8）' },
-          },
-        },
-      },
-      {
-        name: 'qq_compose_music',
-        description: '向 AI 编曲工坊提交结构化多轨 MIDI 乐谱对象或 JSON 字符串后台渲染音频并投递到当前聊天（乐谱勿发聊天框）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            score: { type: 'string', description: '标准乐谱 JSON 字符串：{ "title": "...", "tempo": 92, "tracks": [{ "instrument": "acoustic_grand_piano", "notes": [["E4",0,1,88]] }] }' },
-            replyText: { type: 'string', description: '可选：随曲发送的简短聊天回复' },
-          },
-          required: ['score'],
-        },
-      },
-      ...(includeReminder ? [{
-        name: 'qq_reminder_add',
-        description: '为当前聊天会话设置跨重启持久化的定时闹钟或提醒（daily=每天，weekdays=工作日，once=单次）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            scheduleType: { type: 'string', enum: ['daily', 'weekdays', 'once'], description: '提醒周期类型' },
-            time: { type: 'string', description: '北京时间 HH:MM（24 小时制，如 08:00 或 21:30）' },
-            message: { type: 'string', description: '到点提醒事项内容' },
-            date: { type: 'string', description: '可选：once 单次提醒日期 YYYY-MM-DD' },
-          },
-          required: ['scheduleType', 'time', 'message'],
-        },
-      }] : []),
-    );
-  }
-
-  if (canUseStickerTools) {
-    tools.push({
-      name: 'qq_sticker_note',
-      description: '更新当前会话可见的表情的备注、标签或用法。只记录已知内容。',
-      parameters: {
-        type: 'object',
-        properties: {
-          stickerId: { type: 'string', description: '表情 ID，来自会话表情列表' },
-          note: { type: 'string', description: '简短备注' },
-          tags: { type: 'array', items: { type: 'string' }, description: '检索标签' },
-          usage: { type: 'string', description: '适合使用的场景' },
-        },
-        required: ['stickerId'],
-      },
-    });
-    if (includeStickerCollection) tools.push({
-      name: 'qq_collect_sticker',
-      description: '按当前用户的要求，从当前会话收藏一张表情或梗图。仅用本轮提供的消息 ID 或序号；不要猜 ID 或收藏普通照片、截图、二维码。没看到图且不清楚内容时，备注、标签和用途留空。',
-      parameters: {
-        type: 'object',
-        properties: {
-          messageId: { type: 'string', description: '当前会话中包含目标图的消息 ID 或序号' },
-          imageIndex: { type: 'integer', description: '消息内的图片序号，从 0 开始' },
-          remark: { type: 'string', description: '简短备注' },
-          tags: { type: 'array', items: { type: 'string' }, description: '检索标签' },
-          usage: { type: 'string', description: '适合使用的场景' },
-        },
-        required: ['messageId'],
-      },
-    });
-  }
-
-  async function callBridgeApi(apiPath, { method = 'GET', body = null, timeoutMs = 25_000 } = {}) {
-    if (!hasBridgeSessionAuth || !bridgeBase) {
-      throw new Error('当前会话未绑定桥接会话令牌，无法执行会话动作');
+function createToolSession({ sessionKey = '', boundToken = '', incomingBiliDmReply = null, bridgeControlUrl = '', stateDir = '', workspaceDir = '', sqliteMemory = null, fetchImpl = fetch, intentFilter = null, includeReminder = true, includeStickerCollection = true, } = {}) {
+    const cleanSessionKey = String(sessionKey || '').trim();
+    const cleanToken = String(boundToken || '').trim();
+    const hasBridgeSessionAuth = Boolean(cleanSessionKey && cleanToken && cleanSessionKey !== 'semantic-aux' && !cleanSessionKey.startsWith('internal:'));
+    const canUseStickerTools = hasBridgeSessionAuth && /^(?:(?:qq|wechat):)?(?:group|private):[^:\s]+$/i.test(cleanSessionKey);
+    const incomingBiliDmMid = String(incomingBiliDmReply?.mid || '');
+    const canReplyToIncomingBiliDm = hasBridgeSessionAuth && /^\d{1,20}$/.test(incomingBiliDmMid) && cleanSessionKey === `bili-dm:${incomingBiliDmMid}`;
+    const bridgeBase = hasBridgeSessionAuth ? resolveLocalBridgeBaseUrl({ bridgeControlUrl, workspaceDir, stateDir }) : '';
+    const tools = createToolCatalog({ hasBridgeSessionAuth, canReplyToIncomingBiliDm, includeReminder, canUseStickerTools, includeStickerCollection });
+    async function callBridgeApi(apiPath, { method = 'GET', body = null, timeoutMs = 25_000 } = {}) {
+        if (!hasBridgeSessionAuth || !bridgeBase) {
+            throw new Error('当前会话未绑定桥接会话令牌，无法执行会话动作');
+        }
+        const target = new URL(apiPath, bridgeBase);
+        if (!['http:', 'https:'].includes(target.protocol) ||
+            !['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) ||
+            target.origin !== new URL(bridgeBase).origin ||
+            target.username ||
+            target.password) {
+            throw new Error('会话工具只能调用本机桥接服务');
+        }
+        const headers = {
+            'x-agent-token': cleanToken,
+            'x-agent-call': '1',
+            'x-hakimi-external-turn': '1',
+            accept: 'application/json',
+        };
+        if (body !== null)
+            headers['content-type'] = 'application/json';
+        const res = await fetchImpl(target.href, {
+            redirect: 'error',
+            method,
+            headers,
+            ...(body !== null ? { body: JSON.stringify(body) } : {}),
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+        const text = await res.text();
+        let parsed = null;
+        try {
+            parsed = text ? JSON.parse(text) : {};
+        }
+        catch {
+            parsed = { ok: res.ok, raw: text };
+        }
+        if (!res.ok || parsed?.ok === false) {
+            throw new Error(parsed?.error || `桥接接口 HTTP ${res.status}`);
+        }
+        return parsed;
     }
-    const target = new URL(apiPath, bridgeBase);
-    if (!['http:', 'https:'].includes(target.protocol)
-        || !['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)
-        || target.origin !== new URL(bridgeBase).origin
-        || target.username || target.password) {
-      throw new Error('会话工具只能调用本机桥接服务');
-    }
-    const headers = {
-      'x-agent-token': cleanToken,
-      'x-agent-call': '1',
-      'x-hakimi-external-turn': '1',
-      accept: 'application/json',
-    };
-    if (body !== null) headers['content-type'] = 'application/json';
-    const res = await fetchImpl(target.href, {
-      redirect: 'error',
-      method,
-      headers,
-      ...(body !== null ? { body: JSON.stringify(body) } : {}),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const text = await res.text();
-    let parsed = null;
-    try { parsed = text ? JSON.parse(text) : {}; } catch { parsed = { ok: res.ok, raw: text }; }
-    if (!res.ok || parsed?.ok === false) {
-      throw new Error(parsed?.error || `桥接接口 HTTP ${res.status}`);
-    }
-    return parsed;
-  }
-
-  async function executeToolCall(callOrName, maybeArgs = {}) {
-    const name = typeof callOrName === 'string' ? callOrName : callOrName?.name;
-    const args = (typeof callOrName === 'string' ? maybeArgs : callOrName?.args) || {};
-    const toolName = String(name || '').trim();
-    if (cleanSessionKey.startsWith('bili-') && toolName.startsWith('qq_')) {
-      return { ok: false, error: 'B 站会话不能执行 QQ/微信会话工具' };
-    }
-    if (toolName === 'get_current_time') {
-      const now = new Date();
-      const bj = new Date(now.getTime() + 8 * 3600_000);
-      const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
-      const pad = (n) => String(n).padStart(2, '0');
-      const bjDate = `${bj.getUTCFullYear()}-${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())}`;
-      const bjClock = `${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}:${pad(bj.getUTCSeconds())}`;
-      return {
-        ok: true,
-        beijingDateTime: `${bjDate} ${bjClock} (${weekdays[bj.getUTCDay()]})`,
-        isoUtc: now.toISOString(),
-        timestampMs: now.getTime(),
-      };
-    }
-
-    if (toolName === 'web_search') {
-      const q = String(args?.query || '').trim();
-      if (!q) return { ok: false, error: '缺少搜索关键词 query' };
-      const count = Math.min(8, Math.max(1, Number(args?.maxResults) || 5));
-      const results = await webSearch(q, { maxResults: count });
-      return { ok: true, query: q, results };
-    }
-
-    if (toolName === 'web_image_search') {
-      const q = String(args?.query || '').trim();
-      if (!q) return { ok: false, error: '缺少图片搜索关键词 query' };
-      const count = Math.min(6, Math.max(1, Number(args?.maxResults) || 4));
-      const results = await webImageSearch(q, { maxResults: count });
-      return { ok: true, query: q, results };
-    }
-
-    if (toolName === 'cat_memory_lookup') {
-      const fastHit = queryInProcessCatMemory({
+    const sessionTools = cleanSessionKey.startsWith('bili-') ? tools.filter((t) => !t.name.startsWith('qq_')) : tools;
+    const filteredTools = intentFilter instanceof Set ? sessionTools.filter((t) => intentFilter.has(t.name) || t.name === 'bili_send_dm') : sessionTools;
+    return {
+        tools: filteredTools,
+        allTools: sessionTools,
+        callBridgeApi,
+        cleanSessionKey,
+        canReplyToIncomingBiliDm,
+        incomingBiliDmMid,
+        incomingBiliDmReply,
         sqliteMemory,
-        sessionKey: cleanSessionKey,
-        query: args?.query,
-        limit: args?.limit,
-      });
-      if (fastHit) return fastHit;
-      return queryLocalCatMemoryReadOnly({
         stateDir,
-        sessionKey: cleanSessionKey,
-        query: args?.query,
-        limit: args?.limit,
-      });
-    }
-
-    if (toolName === 'qq_list_stickers') {
-      const q = new URLSearchParams({ key: cleanSessionKey, compact: '1' });
-      if (args?.query) q.set('query', String(args.query).slice(0, 200));
-      if (args?.limit) q.set('limit', String(Math.min(20, Math.max(1, Number(args.limit) || 10))));
-      return callBridgeApi(`/api/socialV2/sticker-list?${q.toString()}`);
-    }
-
-    if (toolName === 'qq_send_sticker') {
-      const stickerId = String(args?.stickerId || args?.id || '').trim();
-      if (!stickerId) return { ok: false, error: '缺少 stickerId' };
-      return callBridgeApi('/api/socialV2/send-sticker', {
-        method: 'POST',
-        body: { key: cleanSessionKey, stickerId },
-      });
-    }
-
-    if (toolName === 'qq_sticker_note' || toolName === 'qq_collect_sticker') {
-      if (!filteredTools.some((tool) => tool.name === toolName)) {
-        return { ok: false, error: '当前会话未启用此表情工具' };
-      }
-      const cleanText = (value) => typeof value === 'string' ? value.trim().slice(0, 200) : '';
-      const fields = {};
-      if (Array.isArray(args.tags)) fields.tags = args.tags.filter((t) => typeof t === 'string').slice(0, 12).map(cleanText).filter(Boolean);
-      if (cleanText(args.usage)) fields.usage = cleanText(args.usage);
-      if (toolName === 'qq_sticker_note') {
-        const stickerId = cleanText(args.stickerId);
-        if (!stickerId) return { ok: false, error: '缺少 stickerId' };
-        if (cleanText(args.note)) fields.note = cleanText(args.note);
-        if (!Object.keys(fields).length) return { ok: false, error: '未指定新的备注、标签或用法' };
-        return callBridgeApi('/api/socialV2/sticker-note', { method: 'POST', body: { key: cleanSessionKey, stickerId, ...fields } });
-      }
-      const messageId = typeof args.messageId === 'number' ? String(args.messageId) : cleanText(args.messageId);
-      if (!messageId) return { ok: false, error: '缺少当前会话的 messageId 或序号' };
-      if (Number.isInteger(args.imageIndex) && args.imageIndex >= 0 && args.imageIndex <= 20) fields.imageIndex = args.imageIndex;
-      if (cleanText(args.remark)) fields.remark = cleanText(args.remark);
-      return callBridgeApi('/api/socialV2/collect-sticker', { method: 'POST', timeoutMs: 90_000, body: { key: cleanSessionKey, messageId, ...fields } });
-    }
-
-    if (toolName === 'qq_extract_and_send_video') {
-      const targetUrl = String(args?.url || args?.videoUrl || '').trim();
-      if (!targetUrl) return { ok: false, error: '缺少视频链接 url' };
-      return callBridgeApi('/api/socialV2/extract-and-send-video', {
-        method: 'POST',
-        body: {
-          key: cleanSessionKey,
-          url: targetUrl,
-          sendToChat: true,
-          ...(args?.caption ? { caption: String(args.caption).slice(0, 300) } : {}),
-        },
-        timeoutMs: 120_000,
-      });
-    }
-
-    if (toolName === 'qq_send_bili_digest_forward') {
-      const taskId = String(args?.taskId || '').trim();
-      const target = String(args?.target || args?.url || args?.bvid || '').trim();
-      const summary = String(args?.summary || '').trim();
-      const videoOnly = args?.videoOnly === true;
-      if (!taskId && (!target || (!summary && !videoOnly))) {
-        return { ok: false, error: '缺少 target 或 summary（查询状态请传 taskId，仅补发视频请传 target + videoOnly=true）' };
-      }
-      return callBridgeApi('/api/socialV2/send-bili-digest-forward', {
-        method: 'POST',
-        body: {
-          key: cleanSessionKey,
-          waitBudgetMs: 225_000,
-          ...(taskId ? { taskId } : {}),
-          ...(target ? { target } : {}),
-          ...(summary ? { summary } : {}),
-          ...(videoOnly ? { videoOnly: true } : {}),
-          ...(args?.title ? { title: String(args.title).slice(0, 120) } : {}),
-          ...(args?.author ? { author: String(args.author).slice(0, 48) } : {}),
-          ...(args?.durationText ? { durationText: String(args.durationText).slice(0, 24) } : {}),
-          ...(args?.includeVideo !== undefined ? { includeVideo: Boolean(args.includeVideo) } : {}),
-        },
-        timeoutMs: 240_000,
-      });
-    }
-
-    if (toolName === 'qq_send_web_image') {
-      const imageUrl = String(args?.imageUrl || '').trim();
-      if (!imageUrl) return { ok: false, error: '缺少 imageUrl' };
-      return callBridgeApi('/api/socialV2/send-web-image', {
-        method: 'POST',
-        body: {
-          key: cleanSessionKey,
-          imageUrl,
-          ...(args?.fallbackUrl ? { fallbackUrl: String(args.fallbackUrl) } : {}),
-          ...(args?.caption ? { caption: String(args.caption).slice(0, 300) } : {}),
-        },
-        timeoutMs: 60_000,
-      });
-    }
-
+    };
+}
+function executePlatformTool(session, toolName, args) {
+    const { tools: filteredTools, callBridgeApi, cleanSessionKey, canReplyToIncomingBiliDm, incomingBiliDmMid, incomingBiliDmReply } = session;
     if (toolName === 'bili_send_dm') {
-      if (!canReplyToIncomingBiliDm || !filteredTools.some((tool) => tool.name === toolName)) return { ok: false, error: '当前回合没有可回复的 B 站新私信' };
-      if (args.toMid !== undefined && String(args.toMid || '').trim() !== incomingBiliDmMid) {
-        return { ok: false, error: '仅可回复当前 B 站私信会话' };
-      }
-      const text = typeof args.text === 'string' ? args.text.trim() : '';
-      if (!text || text.length > 500) return { ok: false, error: '请提供不超过 500 字的私信正文' };
-      if (incomingBiliDmReply.attempted) return { ok: false, code: 'bili_reply_already_attempted', error: '本轮私信已经尝试发送，不应重复发送' };
-      // Claim synchronously before dispatch. A lost acknowledgement cannot be
-      // distinguished from a sent message, so even a timeout may not be retried.
-      incomingBiliDmReply.attempted = true;
-      return callBridgeApi('/api/bili/agent/send-dm', {
-        method: 'POST',
-        body: { toMid: incomingBiliDmMid, text },
-        timeoutMs: 35_000,
-      });
+        if (!canReplyToIncomingBiliDm || !filteredTools.some((tool) => tool.name === toolName))
+            return { ok: false, error: '当前回合没有可回复的 B 站新私信' };
+        if (args.toMid !== undefined && String(args.toMid || '').trim() !== incomingBiliDmMid) {
+            return { ok: false, error: '仅可回复当前 B 站私信会话' };
+        }
+        const text = typeof args.text === 'string' ? args.text.trim() : '';
+        if (!text || text.length > 500)
+            return { ok: false, error: '请提供不超过 500 字的私信正文' };
+        if (incomingBiliDmReply.attempted)
+            return { ok: false, code: 'bili_reply_already_attempted', error: '本轮私信已经尝试发送，不应重复发送' };
+        // Claim synchronously before dispatch. A lost acknowledgement cannot be
+        // distinguished from a sent message, so even a timeout may not be retried.
+        incomingBiliDmReply.attempted = true;
+        return callBridgeApi('/api/bili/agent/send-dm', {
+            method: 'POST',
+            body: { toMid: incomingBiliDmMid, text },
+            timeoutMs: 35_000,
+        });
     }
-
     if (toolName === 'bili_read_video') {
-      const target = String(args?.target || args?.bvid || args?.url || '').trim();
-      if (!target) return { ok: false, error: '请提供 target、bvid 或 url 参数' };
-      const q = new URLSearchParams({ target, visual: 'none' });
-      if (args?.page) q.set('page', String(Math.max(1, Number(args.page) || 1)));
-      return callBridgeApi(`/api/bili/agent/video?${q.toString()}`, { timeoutMs: 45_000 });
+        const target = String(args?.target || args?.bvid || args?.url || '').trim();
+        if (!target)
+            return { ok: false, error: '请提供 target、bvid 或 url 参数' };
+        const q = new URLSearchParams({ target, visual: 'none' });
+        if (args?.page)
+            q.set('page', String(Math.max(1, Number(args.page) || 1)));
+        return callBridgeApi(`/api/bili/agent/video?${q.toString()}`, { timeoutMs: 45_000 });
     }
-
     if (toolName === 'bili_search_videos') {
-      const keyword = String(args?.keyword || args?.query || '').trim();
-      if (!keyword) return { ok: false, error: '请提供 keyword 或 query 搜索关键词' };
-      const limit = Math.min(15, Math.max(1, Number(args?.limit) || 8));
-      const q = new URLSearchParams({ keyword, limit: String(limit) });
-      return callBridgeApi(`/api/bili/agent/search?${q.toString()}`, { timeoutMs: 25_000 });
+        const keyword = String(args?.keyword || args?.query || '').trim();
+        if (!keyword)
+            return { ok: false, error: '请提供 keyword 或 query 搜索关键词' };
+        const limit = Math.min(15, Math.max(1, Number(args?.limit) || 8));
+        const q = new URLSearchParams({ keyword, limit: String(limit) });
+        return callBridgeApi(`/api/bili/agent/search?${q.toString()}`, { timeoutMs: 25_000 });
     }
-
     if (toolName === 'qq_compose_music') {
-      if (args?.score === undefined || args?.score === null || String(args.score).trim() === '') {
-        return { ok: false, code: 'no_score', error: '缺少乐谱参数 score' };
-      }
-      return callBridgeApi('/api/socialV2/compose-music', {
-        method: 'POST',
-        timeoutMs: 120_000,
-        body: {
-          key: cleanSessionKey,
-          score: args.score,
-          ...(args?.replyText ? { replyText: String(args.replyText).slice(0, 300) } : {}),
-        },
-      });
+        if (args?.score === undefined || args?.score === null || String(args.score).trim() === '') {
+            return { ok: false, code: 'no_score', error: '缺少乐谱参数 score' };
+        }
+        return callBridgeApi('/api/socialV2/compose-music', {
+            method: 'POST',
+            timeoutMs: 120_000,
+            body: {
+                key: cleanSessionKey,
+                score: args.score,
+                ...(args?.replyText ? { replyText: String(args.replyText).slice(0, 300) } : {}),
+            },
+        });
     }
-
     if (toolName === 'qq_reminder_add') {
-      return callBridgeApi('/api/socialV2/reminders/add', {
-        method: 'POST',
-        body: {
-          key: cleanSessionKey,
-          scheduleType: String(args?.scheduleType || 'once'),
-          time: String(args?.time || ''),
-          message: String(args?.message || '').slice(0, 200),
-          ...(args?.date ? { date: String(args.date) } : {}),
-        },
-      });
+        return callBridgeApi('/api/socialV2/reminders/add', {
+            method: 'POST',
+            body: {
+                key: cleanSessionKey,
+                scheduleType: String(args?.scheduleType || 'once'),
+                time: String(args?.time || ''),
+                message: String(args?.message || '').slice(0, 200),
+                ...(args?.date ? { date: String(args.date) } : {}),
+            },
+        });
     }
-
     return { ok: false, error: `未知工具: ${toolName}` };
-  }
-
-  const sessionTools = cleanSessionKey.startsWith('bili-') ? tools.filter((t) => !t.name.startsWith('qq_')) : tools;
-  const filteredTools = intentFilter instanceof Set
-    ? sessionTools.filter((t) => intentFilter.has(t.name) || t.name === 'bili_send_dm')
-    : sessionTools;
-  return { tools: filteredTools, allTools: sessionTools, executeToolCall };
+}
+function executeMediaTool(session, toolName, args) {
+    const { tools: filteredTools, callBridgeApi, cleanSessionKey } = session;
+    if (toolName === 'qq_list_stickers') {
+        const q = new URLSearchParams({ key: cleanSessionKey, compact: '1' });
+        if (args?.query)
+            q.set('query', String(args.query).slice(0, 200));
+        if (args?.limit)
+            q.set('limit', String(Math.min(20, Math.max(1, Number(args.limit) || 10))));
+        return callBridgeApi(`/api/socialV2/sticker-list?${q.toString()}`);
+    }
+    if (toolName === 'qq_send_sticker') {
+        const stickerId = String(args?.stickerId || args?.id || '').trim();
+        if (!stickerId)
+            return { ok: false, error: '缺少 stickerId' };
+        return callBridgeApi('/api/socialV2/send-sticker', {
+            method: 'POST',
+            body: { key: cleanSessionKey, stickerId },
+        });
+    }
+    if (toolName === 'qq_sticker_note' || toolName === 'qq_collect_sticker') {
+        if (!filteredTools.some((tool) => tool.name === toolName)) {
+            return { ok: false, error: '当前会话未启用此表情工具' };
+        }
+        const cleanText = (value) => (typeof value === 'string' ? value.trim().slice(0, 200) : '');
+        const fields = {};
+        if (Array.isArray(args.tags))
+            fields.tags = args.tags
+                .filter((t) => typeof t === 'string')
+                .slice(0, 12)
+                .map(cleanText)
+                .filter(Boolean);
+        if (cleanText(args.usage))
+            fields.usage = cleanText(args.usage);
+        if (toolName === 'qq_sticker_note') {
+            const stickerId = cleanText(args.stickerId);
+            if (!stickerId)
+                return { ok: false, error: '缺少 stickerId' };
+            if (cleanText(args.note))
+                fields.note = cleanText(args.note);
+            if (!Object.keys(fields).length)
+                return { ok: false, error: '未指定新的备注、标签或用法' };
+            return callBridgeApi('/api/socialV2/sticker-note', { method: 'POST', body: { key: cleanSessionKey, stickerId, ...fields } });
+        }
+        const messageId = typeof args.messageId === 'number' ? String(args.messageId) : cleanText(args.messageId);
+        if (!messageId)
+            return { ok: false, error: '缺少当前会话的 messageId 或序号' };
+        if (typeof args.imageIndex === 'number' && Number.isInteger(args.imageIndex) && args.imageIndex >= 0 && args.imageIndex <= 20)
+            fields.imageIndex = args.imageIndex;
+        if (cleanText(args.remark))
+            fields.remark = cleanText(args.remark);
+        return callBridgeApi('/api/socialV2/collect-sticker', {
+            method: 'POST',
+            timeoutMs: 90_000,
+            body: { key: cleanSessionKey, messageId, ...fields },
+        });
+    }
+    if (toolName === 'qq_extract_and_send_video') {
+        const targetUrl = String(args?.url || args?.videoUrl || '').trim();
+        if (!targetUrl)
+            return { ok: false, error: '缺少视频链接 url' };
+        return callBridgeApi('/api/socialV2/extract-and-send-video', {
+            method: 'POST',
+            body: {
+                key: cleanSessionKey,
+                url: targetUrl,
+                sendToChat: true,
+                ...(args?.caption ? { caption: String(args.caption).slice(0, 300) } : {}),
+            },
+            timeoutMs: 120_000,
+        });
+    }
+    if (toolName === 'qq_send_bili_digest_forward') {
+        const taskId = String(args?.taskId || '').trim();
+        const target = String(args?.target || args?.url || args?.bvid || '').trim();
+        const summary = String(args?.summary || '').trim();
+        const videoOnly = args?.videoOnly === true;
+        if (!taskId && (!target || (!summary && !videoOnly))) {
+            return { ok: false, error: '缺少 target 或 summary（查询状态请传 taskId，仅补发视频请传 target + videoOnly=true）' };
+        }
+        return callBridgeApi('/api/socialV2/send-bili-digest-forward', {
+            method: 'POST',
+            body: {
+                key: cleanSessionKey,
+                waitBudgetMs: 225_000,
+                ...(taskId ? { taskId } : {}),
+                ...(target ? { target } : {}),
+                ...(summary ? { summary } : {}),
+                ...(videoOnly ? { videoOnly: true } : {}),
+                ...(args?.title ? { title: String(args.title).slice(0, 120) } : {}),
+                ...(args?.author ? { author: String(args.author).slice(0, 48) } : {}),
+                ...(args?.durationText ? { durationText: String(args.durationText).slice(0, 24) } : {}),
+                ...(args?.includeVideo !== undefined ? { includeVideo: Boolean(args.includeVideo) } : {}),
+            },
+            timeoutMs: 240_000,
+        });
+    }
+    if (toolName === 'qq_send_web_image') {
+        const imageUrl = String(args?.imageUrl || '').trim();
+        if (!imageUrl)
+            return { ok: false, error: '缺少 imageUrl' };
+        return callBridgeApi('/api/socialV2/send-web-image', {
+            method: 'POST',
+            body: {
+                key: cleanSessionKey,
+                imageUrl,
+                ...(args?.fallbackUrl ? { fallbackUrl: String(args.fallbackUrl) } : {}),
+                ...(args?.caption ? { caption: String(args.caption).slice(0, 300) } : {}),
+            },
+            timeoutMs: 60_000,
+        });
+    }
+    return executePlatformTool(session, toolName, args);
+}
+export function buildDefaultExternalChatToolset(options = {}) {
+    const session = createToolSession(options);
+    const { tools, allTools, cleanSessionKey, sqliteMemory, stateDir } = session;
+    async function executeToolCall(callOrName, maybeArgs = {}) {
+        const name = typeof callOrName === 'string' ? callOrName : callOrName?.name;
+        const args = (typeof callOrName === 'string' ? maybeArgs : callOrName?.args) || {};
+        const toolName = String(name || '').trim();
+        if (cleanSessionKey.startsWith('bili-') && toolName.startsWith('qq_')) {
+            return { ok: false, error: 'B 站会话不能执行 QQ/微信会话工具' };
+        }
+        if (toolName === 'get_current_time') {
+            const now = new Date();
+            const bj = new Date(now.getTime() + 8 * 3600_000);
+            const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+            const pad = (n) => String(n).padStart(2, '0');
+            const bjDate = `${bj.getUTCFullYear()}-${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())}`;
+            const bjClock = `${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}:${pad(bj.getUTCSeconds())}`;
+            return {
+                ok: true,
+                beijingDateTime: `${bjDate} ${bjClock} (${weekdays[bj.getUTCDay()]})`,
+                isoUtc: now.toISOString(),
+                timestampMs: now.getTime(),
+            };
+        }
+        if (toolName === 'web_search') {
+            const q = String(args?.query || '').trim();
+            if (!q)
+                return { ok: false, error: '缺少搜索关键词 query' };
+            const count = Math.min(8, Math.max(1, Number(args?.maxResults) || 5));
+            const results = await webSearch(q, { maxResults: count });
+            return { ok: true, query: q, results };
+        }
+        if (toolName === 'web_image_search') {
+            const q = String(args?.query || '').trim();
+            if (!q)
+                return { ok: false, error: '缺少图片搜索关键词 query' };
+            const count = Math.min(6, Math.max(1, Number(args?.maxResults) || 4));
+            const results = await webImageSearch(q, { maxResults: count });
+            return { ok: true, query: q, results };
+        }
+        if (toolName === 'cat_memory_lookup') {
+            const fastHit = queryInProcessCatMemory({
+                sqliteMemory,
+                sessionKey: cleanSessionKey,
+                query: args?.query,
+                limit: args?.limit,
+            });
+            if (fastHit)
+                return fastHit;
+            return queryLocalCatMemoryReadOnly({
+                stateDir,
+                sessionKey: cleanSessionKey,
+                query: args?.query,
+                limit: args?.limit,
+            });
+        }
+        return executeMediaTool(session, toolName, args);
+    }
+    return { tools, allTools, executeToolCall };
 }

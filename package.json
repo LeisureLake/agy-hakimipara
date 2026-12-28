@@ -1,6 +1,6 @@
 {
   "name": "agy-hakimipara",
-  "version": "4.9.10",
+  "version": "5.0.0-beta.1",
   "author": "Bilibili 陆嘉静",
   "private": false,
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -32,6 +32,7 @@
     "node": ">=22.13.0"
   },
   "scripts": {
+    "check:runtime": "node --input-type=module -e \"import {verifyPluginRuntimeFiles} from './src/install-manifest.js'; verifyPluginRuntimeFiles(process.cwd())\" && node --check desktop/preload.cjs && node --test src/core/session-router.test.mjs",
     "perf:soak": "node --expose-gc scripts/soak-p4.mjs",
     "perf:gate": "node scripts/bench-p3.mjs",
     "start": "node src/bridge.js",
@@ -57,8 +58,8 @@
     "check": "node scripts/check-all.mjs",
     "agy:pin": "node scripts/pin-agy.mjs",
     "doctor": "node scripts/doctor.mjs",
-    "test:onebot": "node scripts/test-onebot-client.mjs",
-    "test:agy": "node scripts/test-agy-client.mjs",
+    "test:onebot": "node scripts/run-tests.mjs scripts/test-onebot-client.mjs",
+    "test:agy": "node scripts/run-tests.mjs scripts/test-agy-client.mjs",
     "privacy-scan": "node scripts/privacy-scan.mjs",
     "privacy-scan:history": "node scripts/privacy-scan.mjs --tracked-only --history",
     "harden-acl": "node scripts/harden-state-acl.mjs",

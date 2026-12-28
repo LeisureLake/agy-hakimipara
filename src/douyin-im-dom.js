@@ -7,120 +7,107 @@
  * - 消息气泡: `[data-e2e="msg-item-content"]`
  * - 输入框: `[data-e2e="msg-input"]`
  */
-
 export const DOUYIN_IM_SELECTORS = Object.freeze({
-  conversationItemPrimary: [
-    '[data-e2e="conversation-item"]',
-    '[class*="ConversationItemwrapper"]',
-    '[class*="ConversationItemWrapper"]',
-    '[class*="conversationItemWrapper"]',
-  ],
-  conversationItemFallback: [
-    '[data-e2e="im-list"] li',
-    '[class*="conversation-list"] [class*="item"]',
-    '[class*="contact-list"] [class*="item"]',
-  ],
-  conversationItemContactExtras: [
-    '[class*="share-panel"] li',
-    '[data-e2e*="friend"]',
-  ],
-  conversationTitle: [
-    '[data-e2e="conversation-item-title"]',
-    '[data-e2e="conversation-title"]',
-    '[data-e2e*="conversation-item-title"]',
-    '[class*="ConversationItemtitle"]',
-    '[class*="ConversationItemTitle"]',
-    '[class*="conversationItemTitle"]',
-    '[class*="Itemtitle"]:not([class*="sub"]):not([class*="Sub"])',
-    '[class*="ItemTitle"]:not([class*="sub"]):not([class*="Sub"])',
-    '[class*="nickname"]',
-    '[class*="NickName"]',
-    '[class*="name"]:not([class*="wrapper"]):not([class*="Wrapper"])',
-  ],
-  unreadBadge: [
-    '[data-e2e*="unread"]',
-    '[data-e2e*="badge"]',
-    '[class*="unread"]',
-    '[class*="Unread"]',
-    '[class*="semi-badge-count"]',
-    '[class*="badge"]',
-    '[class*="Badge"]',
-    '[class*="dot"]',
-    '[class*="Dot"]',
-    'sup',
-  ],
-  chatHeaderTitle: [
-    '[data-e2e="msg-header-title"]',
-    '[data-e2e="chat-header-title"]',
-    '[data-e2e="conversation-header-title"]',
-    '[data-e2e="im-header"] [class*="name"]',
-    '[data-e2e="im-header"] [class*="title"]',
-    '[class*="ChatHeader"] [class*="title"]',
-    '[class*="ChatHeader"] [class*="Title"]',
-    '[class*="MessageHeader"] [class*="title"]',
-    '[class*="MessageHeader"] [class*="Title"]',
-    '[class*="ConversationHeader"] [class*="title"]',
-    '[class*="ConversationHeader"] [class*="Title"]',
-    '[class*="Headertitle"]',
-    '[class*="HeaderTitle"]',
-    '[class*="headerTitle"]',
-    '[class*="chat-header"] [class*="name"]',
-    '[class*="chat-header"] [class*="title"]',
-    '[class*="conversation-header"] [class*="name"]',
-  ],
-  messageListContainer: [
-    '[data-e2e="msg-list"]',
-    '[data-e2e*="message-list"]',
-    '[data-e2e*="im-message"]',
-    '[class*="MessageList"]',
-    '[class*="MsgList"]',
-    '[class*="messageList"]',
-    '[class*="msgList"]',
-    '[class*="message-list"]',
-    '[class*="chat-content"]',
-  ],
-  messageItemPrimary: [
-    '[data-e2e="msg-item-content"]',
-    '[data-e2e="message-item-content"]',
-  ],
-  messageItemFallback: [
-    '[data-e2e*="message-item"]',
-    '[class*="MsgItemcontent"]',
-    '[class*="MsgItemContent"]',
-    '[class*="MessageItemcontent"]',
-    '[class*="MessageItemContent"]',
-    '[class*="message-item"]',
-    '[class*="chat-item"]',
-    '[class*="msg-item"]',
-  ],
-  messageInput: [
-    '[data-e2e="msg-input"]',
-    '[data-e2e="im-input"]',
-    '[data-e2e="chat-input"]',
-    '[class*="MsgInput"]',
-    '[class*="msgInput"]',
-    '[class*="ChatInput"]',
-    '[class*="chatInput"]',
-    '[data-e2e="im-input"] [contenteditable="true"]',
-    '[class*="im"] textarea',
-    '[class*="chat-input"] [contenteditable="true"]',
-  ],
-  messageSendButton: [
-    '[data-e2e="msg-send-btn"]',
-    '[data-e2e="im-send-btn"]',
-    '[data-e2e*="send-btn"]',
-    '[class*="SendBtn"]',
-    '[class*="sendBtn"]',
-    '[class*="send-btn"]',
-  ],
-  imEntry: [
-    '[data-e2e="im-entry"]',
-    '[aria-label*="私信"]',
-    '[class*="im-entry"]',
-    '[class*="ImEntry"]',
-  ],
+    conversationItemPrimary: [
+        '[data-e2e="conversation-item"]',
+        '[class*="ConversationItemwrapper"]',
+        '[class*="ConversationItemWrapper"]',
+        '[class*="conversationItemWrapper"]',
+    ],
+    conversationItemFallback: [
+        '[data-e2e="im-list"] li',
+        '[class*="conversation-list"] [class*="item"]',
+        '[class*="contact-list"] [class*="item"]',
+    ],
+    conversationItemContactExtras: ['[class*="share-panel"] li', '[data-e2e*="friend"]'],
+    conversationTitle: [
+        '[data-e2e="conversation-item-title"]',
+        '[data-e2e="conversation-title"]',
+        '[data-e2e*="conversation-item-title"]',
+        '[class*="ConversationItemtitle"]',
+        '[class*="ConversationItemTitle"]',
+        '[class*="conversationItemTitle"]',
+        '[class*="Itemtitle"]:not([class*="sub"]):not([class*="Sub"])',
+        '[class*="ItemTitle"]:not([class*="sub"]):not([class*="Sub"])',
+        '[class*="nickname"]',
+        '[class*="NickName"]',
+        '[class*="name"]:not([class*="wrapper"]):not([class*="Wrapper"])',
+    ],
+    unreadBadge: [
+        '[data-e2e*="unread"]',
+        '[data-e2e*="badge"]',
+        '[class*="unread"]',
+        '[class*="Unread"]',
+        '[class*="semi-badge-count"]',
+        '[class*="badge"]',
+        '[class*="Badge"]',
+        '[class*="dot"]',
+        '[class*="Dot"]',
+        'sup',
+    ],
+    chatHeaderTitle: [
+        '[data-e2e="msg-header-title"]',
+        '[data-e2e="chat-header-title"]',
+        '[data-e2e="conversation-header-title"]',
+        '[data-e2e="im-header"] [class*="name"]',
+        '[data-e2e="im-header"] [class*="title"]',
+        '[class*="ChatHeader"] [class*="title"]',
+        '[class*="ChatHeader"] [class*="Title"]',
+        '[class*="MessageHeader"] [class*="title"]',
+        '[class*="MessageHeader"] [class*="Title"]',
+        '[class*="ConversationHeader"] [class*="title"]',
+        '[class*="ConversationHeader"] [class*="Title"]',
+        '[class*="Headertitle"]',
+        '[class*="HeaderTitle"]',
+        '[class*="headerTitle"]',
+        '[class*="chat-header"] [class*="name"]',
+        '[class*="chat-header"] [class*="title"]',
+        '[class*="conversation-header"] [class*="name"]',
+    ],
+    messageListContainer: [
+        '[data-e2e="msg-list"]',
+        '[data-e2e*="message-list"]',
+        '[data-e2e*="im-message"]',
+        '[class*="MessageList"]',
+        '[class*="MsgList"]',
+        '[class*="messageList"]',
+        '[class*="msgList"]',
+        '[class*="message-list"]',
+        '[class*="chat-content"]',
+    ],
+    messageItemPrimary: ['[data-e2e="msg-item-content"]', '[data-e2e="message-item-content"]'],
+    messageItemFallback: [
+        '[data-e2e*="message-item"]',
+        '[class*="MsgItemcontent"]',
+        '[class*="MsgItemContent"]',
+        '[class*="MessageItemcontent"]',
+        '[class*="MessageItemContent"]',
+        '[class*="message-item"]',
+        '[class*="chat-item"]',
+        '[class*="msg-item"]',
+    ],
+    messageInput: [
+        '[data-e2e="msg-input"]',
+        '[data-e2e="im-input"]',
+        '[data-e2e="chat-input"]',
+        '[class*="MsgInput"]',
+        '[class*="msgInput"]',
+        '[class*="ChatInput"]',
+        '[class*="chatInput"]',
+        '[data-e2e="im-input"] [contenteditable="true"]',
+        '[class*="im"] textarea',
+        '[class*="chat-input"] [contenteditable="true"]',
+    ],
+    messageSendButton: [
+        '[data-e2e="msg-send-btn"]',
+        '[data-e2e="im-send-btn"]',
+        '[data-e2e*="send-btn"]',
+        '[class*="SendBtn"]',
+        '[class*="sendBtn"]',
+        '[class*="send-btn"]',
+    ],
+    imEntry: ['[data-e2e="im-entry"]', '[aria-label*="私信"]', '[class*="im-entry"]', '[class*="ImEntry"]'],
 });
-
 /**
  * 注入页面上下文的 React Fiber 元数据提取器（支持 `conversationId`、`secUid`、`unreadCount`、`isSelf`、`mentionsSelf`、`sharedVideoId`）。
  */
@@ -244,15 +231,7 @@ export const IM_FIBER_HELPERS_JS = `
     return meta;
   };
 `;
-
-/**
- * 构建注入页面上下文的抖音私信 DOM 辅助函数脚本（统一供联系人读取、未读巡检、发私信复用）。
- */
-export function buildDouyinImDomHelpersJs() {
-  return `
-    ${IM_FIBER_HELPERS_JS}
-    const DY_IM_SEL = ${JSON.stringify(DOUYIN_IM_SELECTORS)};
-
+const conversationRows = `
     const cleanConversationBaseName = (raw) => String(raw || '')
       .replace(/\\s*[（(]\\d{1,5}[)）]\\s*$/, '')
       .replace(/\\s+/g, ' ')
@@ -359,7 +338,8 @@ export function buildDouyinImDomHelpersJs() {
       });
     };
 
-    const activateImElement = (el, { scroll = true } = {}) => {
+`;
+const activation = `    const activateImElement = (el, { scroll = true } = {}) => {
       if (!el) return { ok: false, x: 0, y: 0 };
       if (scroll && typeof el.scrollIntoView === 'function') {
         try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch {}
@@ -450,7 +430,8 @@ export function buildDouyinImDomHelpersJs() {
       return { ok: true, x: cx, y: cy };
     };
 
-    const waitForConversationRows = async ({ includeContactExtras = false, minSize = 4, selfNick = '', maxWaitMs = 2000 } = {}) => {
+`;
+const unreadFlags = `    const waitForConversationRows = async ({ includeContactExtras = false, minSize = 4, selfNick = '', maxWaitMs = 2000 } = {}) => {
       let rows = scanConversationRows({ includeContactExtras, minSize, selfNick });
       if (rows.length) return rows;
       const entry = queryAllNodes(DY_IM_SEL.imEntry)[0];
@@ -546,7 +527,8 @@ export function buildDouyinImDomHelpersJs() {
       return Boolean(hBase && eBase && (hBase === eBase || hBase.includes(eBase) || eBase.includes(hBase)));
     };
 
-    const openConversationRow = async (
+`;
+const openChat = `    const openConversationRow = async (
       rowInfo,
       { expectedName = '', sidebarRight = 0, settleMs = 300, maxWaitMs = 1100 } = {},
     ) => {
@@ -629,7 +611,8 @@ export function buildDouyinImDomHelpersJs() {
       };
     };
 
-    const classifyMessageFromMe = (mn, mfm, paneLeft, paneRight, selfNick = '') => {
+`;
+const messageScan = `    const classifyMessageFromMe = (mn, mfm, paneLeft, paneRight, selfNick = '') => {
       if (mfm && typeof mfm.isSelf === 'boolean') return mfm.isSelf;
       if (selfNick && mfm?.senderName && mfm.senderName === selfNick) return true;
 
@@ -729,7 +712,8 @@ export function buildDouyinImDomHelpersJs() {
       return msgs;
     };
 
-    const resolveEditableInput = (sidebarRight = 0) => {
+`;
+const composer = `    const resolveEditableInput = (sidebarRight = 0) => {
       const candidates = queryAllNodes(DY_IM_SEL.messageInput).filter((el) => isVisibleRect(el, 20, 12));
       for (const node of candidates) {
         const nr = node.getBoundingClientRect();
@@ -816,5 +800,13 @@ export function buildDouyinImDomHelpersJs() {
       }
       return false;
     };
-  `;
+`;
+/**
+ * 构建注入页面上下文的抖音私信 DOM 辅助函数脚本（统一供联系人读取、未读巡检、发私信复用）。
+ */
+export function buildDouyinImDomHelpersJs() {
+    return `
+    ${IM_FIBER_HELPERS_JS}
+    const DY_IM_SEL = ${JSON.stringify(DOUYIN_IM_SELECTORS)};
+${conversationRows}${activation}${unreadFlags}${openChat}${messageScan}${composer}  `;
 }

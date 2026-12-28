@@ -1,1595 +1,618 @@
+import { postRolesImportCard, getRolesLorebook, postRolesLorebook, getPresetSimPrompt, postPresetSimPrompt, getPresetSimPromptBackups, postPresetSimPromptRestore, } from '../v5/role-import-and-prompts.js';
+import { getWhitelist, getSecurity, postSecurity, postConsoleToken } from '../v5/whitelist-settings.js';
+import { postSocialState, getSocial, postSocial, postWorkspaceReset, postCompanionConfig, postCompanionMood, postCompanionScheduleRegenerate, handleAgySchedule, getGroupStyles, postGroupStylesConfig, postGroupStylesLearn, postGroupStylesAdd, postGroupStylesReview, } from '../v5/workspace-settings.js';
+import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { createConsoleAdminTransportsAndRolesRoutes } from './console-admin-transports-and-roles.js';
 import { createSoulMarketRoutes } from './soul-market-routes.js';
-import { createSoulMarketManager } from '../soul-market.js';
-import { parseRoleFrontmatter, ROLE_FRONTMATTER_FIELD_ORDER, serializeRoleFrontmatter } from '../role-card.js';
-/**
- * 控制台管理、OneBot 接入、人格/预设/黑话管理、白名单、安全设置与工作区控制路由 (src/routes/console-admin.js)
- */
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import crypto from 'node:crypto';
-import { execFile, execFileSync, spawn as spawnDetached } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import {
-  ONEBOT_PRESETS,
-  ONEBOT_MODES,
-  normalizeOneBotConfig,
-  probeOneBotConnection,
-  discoverLocalOneBotConfig,
-  text,
-} from '../onebot-client.js';
-import {
-  DEFAULT_ONEBOT_LAUNCHER_CONFIG,
-  normalizeOneBotLauncherConfig,
-} from '../onebot-launcher.js';
-import {
-  makePlatformKey,
-  contactCompositeKey,
-  validateRouteSessionTarget,
-} from '../platform-key.js';
-import {
-  DEFAULT_WALLPAPER_PREFS,
-  normalizeWallpaperPrefs,
-} from '../wallpaper-engine.js';
+import { execFileSync, spawn as spawnDetached } from 'node:child_process';
+import { text } from '../onebot-client.js';
+import { validateRouteSessionTarget } from '../platform-key.js';
 import { createWallpaperRoutes } from './wallpaper-routes.js';
-import { normalizeFfmpegPathInput, resetFfmpegProbeCache } from '../voice-core.js';
-import {
-  AGY_BACKEND_MODES,
-  buildIsolatedAgyLoginCommand,
-  buildWindowsDetachedLoginSpawnSpec,
-  DEFAULT_AGY_MODEL,
-  inspectBotAgyHomeCredentials,
-  normalizeMaxConcurrentTurns,
-  resolveDefaultBotAgyHome,
-  resolveEffectiveBotAgyHome,
-  syncBotAgyHomeCredentials,
-  validateSafeAgyBinaryPath,
-  validateSafeBotAgyHomePath,
-} from '../agy-client.js';
-import {
-  isExternalChatBackendMode,
-  maskExternalApiConfig,
-  normalizeExternalApiConfig,
-  probeExternalChatModels,
-  testExternalChatConnectivity,
-} from '../external-chat-backend.js';
-import { CODE_ROOT, resolveNodeRuntimeExecutable } from '../runtime-paths.js';
-import { PROCESS_BOOT_ID, readLiveSidecarGuardian, spawnReplacementBridgeDetached } from '../bridge-lifecycle.js';
-import { normalizeBiliConfig } from '../bili-client.js';
-import { getBeijingParts } from '../agy-daily-schedule.js';
-import { normalizeCompanionConfig } from '../companion-state.js';
-import { STYLE_STATUS, normalizeGroupStyleConfig } from '../group-style.js';
-import {
-  listRoleSnapshots,
-  readRoleSnapshot,
-  roleCharStats,
-  roleSectionReport,
-  saveRoleSnapshot,
-} from '../role-card.js';
-import {
-  convertCardToRoleMarkdown,
-  createLorebookManager,
-  inspectImportedCardWarnings,
-  readSillyTavernCard,
-} from '../lorebook.js';
-import { manualDirCommand } from '../state-acl.mjs';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
 import { createSlangAdminRoutes } from './slang-admin-routes.js';
-import { filterRealFriends } from '../contacts-filter.js';
-import { sendImageFile } from './image-response.js';
-
-const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
-const AGY_DEFAULT_EFFORT = 'low';
-
-import {
-  MAX_UI_CUSTOM_BG_BYTES,
-  UI_CUSTOM_BG_TYPES,
-  DEFAULT_UI_PREFS,
-  DEFAULT_UI_SIDEBAR,
-  normalizeUiOptics,
-  normalizeUiSidebar,
-  normalizeUiPrefs,
-  sniffUiBgMagic,
-  findPersistedUiBgFile,
-  atomicWriteBinaryFile,
-} from './console-admin-ui-prefs.js';
+import { DEFAULT_UI_SIDEBAR, normalizeUiSidebar } from './console-admin-ui-prefs.js';
+import { postRestart } from '../v5/admin-restart.js';
+import { handleUiPrefs } from '../v5/admin-appearance.js';
 const DEFAULT_UI_OPTICS = Object.freeze({
-  refract: 1.20,
-  disp: 0.32,
-  rim: 0.82,
-  svgScale: 22,
-  curvature: 1.00,
-  vibrancy: 1.35,
-  frost: 8,
-  cardOpacity: 64,
+    refract: 1.2,
+    disp: 0.32,
+    rim: 0.82,
+    svgScale: 22,
+    curvature: 1.0,
+    vibrancy: 1.35,
+    frost: 8,
+    cardOpacity: 64,
 });
 export { DEFAULT_UI_OPTICS, DEFAULT_UI_SIDEBAR, normalizeUiSidebar };
-
 /**
  * 创建控制台管理与 OneBot 配置路由处理器。
  * @param {object} ctx - 共享桥接上下文（可变状态实时读取 ctx 属性）
  */
 function resolveWindowsDefaultBrowserExe() {
-  if (process.platform !== 'win32') return '';
-  const expandWinEnv = (s) => String(s || '').replace(/%([^%]+)%/g, (_m, k) => process.env[k] || '');
-  const regKeys = [
-    'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoiceLatest\\ProgId',
-    'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoiceLatest\\ProgId',
-    'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice',
-    'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice',
-  ];
-  for (const regKey of regKeys) {
-    try {
-      const q1 = execFileSync(
-        'reg.exe',
-        ['query', regKey, '/v', 'ProgId'],
-        { encoding: 'utf8', windowsHide: true, timeout: 1500 },
-      );
-      const m1 = /\bProgId\s+REG_(?:SZ|EXPAND_SZ)\s+([^\r\n]+)/i.exec(q1);
-      const progId = String(m1?.[1] || '').trim();
-      if (progId && !/[\s\\/]/.test(progId)) {
-        const q2 = execFileSync(
-          'reg.exe',
-          ['query', `HKCR\\${progId}\\shell\\open\\command`, '/ve'],
-          { encoding: 'utf8', windowsHide: true, timeout: 1500 },
-        );
-        const m2 = /REG_(?:SZ|EXPAND_SZ)\s+([^\r\n]+)/i.exec(q2);
-        const cmdRaw = String(m2?.[1] || '').trim();
-        const exeMatch = /"([^"]+?\.exe)"/i.exec(cmdRaw) || /^([^\s"]+?\.exe)\b/i.exec(cmdRaw);
-        const exePath = expandWinEnv(exeMatch?.[1] || '').trim();
-        if (exePath && fs.existsSync(exePath)) return exePath;
-      }
-    } catch {}
-  }
-  const fallbacks = [
-    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
-  ].filter(Boolean);
-  for (const p of fallbacks) {
-    try {
-      if (fs.existsSync(p)) return p;
-    } catch {}
-  }
-  return '';
-}
-
-export function resolveAllowedLocalOpenUrl(raw) {
-  const txt = String(raw || '').trim();
-  if (!txt || txt.length > 512 || /[\r\n]/.test(txt)) return '';
-  try {
-    const parsed = new URL(txt);
-    const host = parsed.hostname.toLowerCase();
-    if (parsed.protocol !== 'http:') return '';
-    if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) return '';
-    return parsed.href;
-  } catch {
-    return '';
-  }
-}
-
-export function createConsoleAdminRoutes(ctx) {
-  let wallpaperHandler = null;
-  const getWallpaperHandler = () => {
-    if (!wallpaperHandler) wallpaperHandler = createWallpaperRoutes(ctx);
-    return wallpaperHandler;
-  };
-  return async function handleConsoleAdminRoutes(req, _res, url, { readBody, sendJson }) {
-    const cfg = ctx.cfg;
-    const ROOT = ctx.ROOT;
-    const STATE_DIR = ctx.STATE_DIR;
-    const api = ctx.api;
-    const bot = ctx.bot;
-    const isAgyBackend = Boolean(ctx.isAgyBackend);
-    const readConfigObject = ctx.readConfigObject;
-    const readJsonSafe = ctx.readJsonSafe;
-    const atomicWriteJson = ctx.atomicWriteJson;
-    const atomicWriteText = ctx.atomicWriteText;
-    const unwrap = ctx.unwrap;
-    const withTimeout = ctx.withTimeout;
-    const DSH_CONTROL_TIMEOUT_MS = ctx.DSH_CONTROL_TIMEOUT_MS;
-    const log = ctx.log;
-
-    if (!ctx._soulMarketHandler) {
-      ctx._soulMarketHandler = createSoulMarketRoutes(ctx);
-    }
-    if (await ctx._soulMarketHandler(req, _res, url, { readBody, sendJson })) return true;
-    if (!ctx._transportsAndRolesHandler) {
-      ctx._transportsAndRolesHandler = createConsoleAdminTransportsAndRolesRoutes(ctx);
-    }
-    if (await ctx._transportsAndRolesHandler(req, _res, url, { readBody, sendJson })) return true;
-
-    if (req.method === 'POST' && url.pathname === '/api/roles/import-card') {
-      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
-        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
-        return true;
-      }
-      const body = await readBody({ maxBytes: 14_000_000 });
-      const parsed = readSillyTavernCard(body?.data ?? body?.card ?? body);
-      if (!parsed || (!parsed.card && (!Array.isArray(parsed.loreEntries) || !parsed.loreEntries.length))) {
-        sendJson({ ok: false, error: '无法解析为有效的 SillyTavern 角色卡 (PNG/JSON) 或世界书' }, 400);
-        return true;
-      }
-      let roleName;
-      try {
-        roleName = ctx.validateRoleName(body?.name || parsed.card?.name || '导入角色');
-      } catch (error) {
-        sendJson({ ok: false, error: error.message }, 400);
-        return true;
-      }
-      let content = '';
-      if (parsed.card) {
+    if (process.platform !== 'win32')
+        return '';
+    const expandWinEnv = (s) => String(s || '').replace(/%([^%]+)%/g, (_m, k) => process.env[k] || '');
+    const regKeys = [
+        'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoiceLatest\\ProgId',
+        'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoiceLatest\\ProgId',
+        'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice',
+        'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice',
+    ];
+    for (const regKey of regKeys) {
         try {
-          const md = convertCardToRoleMarkdown(parsed.card, {
-            userLabel: String(body?.userLabel || '你').trim() || '你',
-          });
-          content = ctx.validateRoleContent(md);
-        } catch (error) {
-          sendJson({ ok: false, error: error.message }, 400);
-          return true;
+            const q1 = execFileSync('reg.exe', ['query', regKey, '/v', 'ProgId'], {
+                encoding: 'utf8',
+                windowsHide: true,
+                timeout: 1500,
+            });
+            const m1 = /\bProgId\s+REG_(?:SZ|EXPAND_SZ)\s+([^\r\n]+)/i.exec(q1);
+            const progId = String(m1?.[1] || '').trim();
+            if (progId && !/[\s\\/]/.test(progId)) {
+                const q2 = execFileSync('reg.exe', ['query', `HKCR\\${progId}\\shell\\open\\command`, '/ve'], {
+                    encoding: 'utf8',
+                    windowsHide: true,
+                    timeout: 1500,
+                });
+                const m2 = /REG_(?:SZ|EXPAND_SZ)\s+([^\r\n]+)/i.exec(q2);
+                const cmdRaw = String(m2?.[1] || '').trim();
+                const exeMatch = /"([^"]+?\.exe)"/i.exec(cmdRaw) || /^([^\s"]+?\.exe)\b/i.exec(cmdRaw);
+                const exePath = expandWinEnv(exeMatch?.[1] || '').trim();
+                if (exePath && fs.existsSync(exePath))
+                    return exePath;
+            }
         }
-        const exists = fs.existsSync(ctx.roleFilePath(roleName));
-        if (exists && body?.overwrite !== true) {
-          sendJson({ ok: false, exists: true, error: `人格「${roleName}」已存在，如需覆盖请传 overwrite=true` }, 409);
-          return true;
+        catch (cause) {
+            fallbackChannel.publish('routes.console-admin:fallback:resolveWindowsDefaultBrowserExe.execFileSync', cause);
         }
-        if (exists) {
-          try {
-            saveRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, roleName, ctx.readRoleContent(roleName), { reason: 'before_import_card' });
-          } catch {}
+    }
+    const fallbacks = [
+        path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+    ].filter(Boolean);
+    for (const p of fallbacks) {
+        try {
+            if (fs.existsSync(p))
+                return p;
         }
-        // 若导入源为 SillyTavern PNG 图片角色卡，自动提取 PNG 原图存入角色头像库，并支持一键同步至 ⭐本人参考图
-        let importedAvatarFile = '';
-        let selfRefSynced = null;
-        const rawInput = body?.data ?? body?.card;
-        if (typeof rawInput === 'string') {
-          const b64Match = /^data:image\/(?:png|webp|jpeg);base64,([A-Za-z0-9+/=\s]+)$/i.exec(rawInput.trim());
-          if (b64Match) {
-            try {
-              const imgBuf = Buffer.from(b64Match[1], 'base64');
-              const effStateDir = STATE_DIR || (ctx.ROLE_SNAPSHOTS_DIR ? path.dirname(ctx.ROLE_SNAPSHOTS_DIR) : path.join(ROOT, 'state'));
-              const sm = createSoulMarketManager({
-                stateDir: effStateDir,
-                rolesDir: path.dirname(ctx.roleFilePath(roleName)),
-                snapshotsDir: ctx.ROLE_SNAPSHOTS_DIR,
-                refImageStore: ctx.refImageStore || null,
-                validateRoleName: ctx.validateRoleName,
-                validateRoleContent: ctx.validateRoleContent,
-                readRoleContent: ctx.readRoleContent,
-                writeRoleContent: ctx.writeRoleContent,
-                atomicWriteJson,
-              });
-              const stored = sm.storeAvatarBytes(imgBuf, 'st-card.png');
-              importedAvatarFile = stored.fileName;
-              const fmParsed = parseRoleFrontmatter(content);
-              content = ctx.validateRoleContent(serializeRoleFrontmatter({
-                schemaVersion: 1,
-                kind: 'character',
-                name: parsed.card?.name || roleName,
-                avatar: stored.fileName,
-                ...(fmParsed.hasFrontmatter ? fmParsed.meta : {}),
-                updatedAt: new Date().toISOString(),
-              }, fmParsed.body, ROLE_FRONTMATTER_FIELD_ORDER));
-              if (body?.syncSelfRef === true && ctx.refImageStore) {
-                const sr = sm.syncRoleAvatarToSelfRef({ roleName, avatarBuffer: imgBuf, avatarFileName: stored.fileName });
-                ctx.clearSelfRefShownSessions?.();
-                selfRefSynced = { synced: true, refId: sr.entry?.id || '' };
-              }
-            } catch {}
-          }
+        catch (cause) {
+            fallbackChannel.publish('routes.console-admin:fallback:resolveWindowsDefaultBrowserExe.access', cause);
         }
-        ctx.writeRoleContent(roleName, content);
-        body.__importedAvatarFile = importedAvatarFile;
-        body.__selfRefSynced = selfRefSynced;
-      }
-      const loreMgr = createLorebookManager({ stateDir: STATE_DIR || path.dirname(ctx.ROLE_SNAPSHOTS_DIR) });
-      let loreSave = { count: 0, added: 0 };
-      if (Array.isArray(parsed.loreEntries) && parsed.loreEntries.length > 0) {
-        loreSave = loreMgr.saveEntriesForRole(roleName, parsed.loreEntries, { merge: body?.mergeLore !== false });
-      }
-      const warnings = [
-        ...inspectImportedCardWarnings(parsed.card),
-        ...(content ? ctx.roleWarnings(content) : []),
-      ];
-      log(`控制台：导入 SillyTavern 角色卡「${roleName}」（spec=${parsed.card?.spec || 'lore_only'}, 世界书新增 ${loreSave.added || 0} 条）`);
-      sendJson({
-        ok: true,
-        role: roleName,
-        hasCard: Boolean(parsed.card),
-        spec: parsed.card?.spec || 'lore_only',
-        chars: content.length,
-        hasAvatar: Boolean(body?.__importedAvatarFile),
-        avatarFile: body?.__importedAvatarFile || '',
-        selfRefSync: body?.__selfRefSynced || null,
-        loreImportedCount: loreSave.added || 0,
-        loreTotalCount: loreSave.count || 0,
-        warnings,
-      });
-      return true;
     }
-
-    if (req.method === 'GET' && url.pathname === '/api/roles/lorebook') {
-      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
-        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
-        return true;
-      }
-      const rawRole = String(url.searchParams.get('role') || 'global').trim() || 'global';
-      let roleName = 'global';
-      if (rawRole !== 'global') {
-        try { roleName = ctx.validateRoleName(rawRole); } catch (error) { sendJson({ ok: false, error: error.message }, 400); return true; }
-      }
-      const loreMgr = createLorebookManager({ stateDir: STATE_DIR || path.dirname(ctx.ROLE_SNAPSHOTS_DIR) });
-      const entries = loreMgr.loadEntriesForRole(roleName);
-      sendJson({ ok: true, role: roleName, count: entries.length, entries });
-      return true;
+    return '';
+}
+export function resolveAllowedLocalOpenUrl(raw) {
+    const txt = String(raw || '').trim();
+    if (!txt || txt.length > 512 || /[\r\n]/.test(txt))
+        return '';
+    try {
+        const parsed = new URL(txt);
+        const host = parsed.hostname.toLowerCase();
+        if (parsed.protocol !== 'http:')
+            return '';
+        if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host))
+            return '';
+        return parsed.href;
     }
-
-    if (req.method === 'POST' && url.pathname === '/api/roles/lorebook') {
-      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
-        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
-        return true;
-      }
-      const body = await readBody({ maxBytes: 4_000_000 });
-      const rawRole = String(body?.role || 'global').trim() || 'global';
-      let roleName = 'global';
-      if (rawRole !== 'global') {
-        try { roleName = ctx.validateRoleName(rawRole); } catch (error) { sendJson({ ok: false, error: error.message }, 400); return true; }
-      }
-      const loreMgr = createLorebookManager({ stateDir: STATE_DIR || path.dirname(ctx.ROLE_SNAPSHOTS_DIR) });
-      const rawEntries = Array.isArray(body?.entries) ? body.entries : (body?.data ?? body);
-      const saved = loreMgr.saveEntriesForRole(roleName, rawEntries, { merge: body?.merge === true });
-      log(`控制台：保存角色「${roleName}」世界书（共 ${saved.count} 条，新增 ${saved.added} 条）`);
-      sendJson({ ok: true, role: roleName, count: saved.count, added: saved.added });
-      return true;
+    catch {
+        return '';
     }
-
-    // ── 仿真提示词 ────────────────────────────────────────────────────────
-    if (req.method === 'GET' && url.pathname === '/api/preset/sim-prompt') {
-      const preset = ctx.knownPresetName(url.searchParams.get('preset'));
-      if (!preset) { sendJson({ ok: false, error: `未知预设（只支持 ${Object.values(ctx.PRESET_NAMES).join(' / ')}）` }, 400); return true; }
-      try {
-        const { prefix } = ctx.readPresetPromptText(preset);
-        sendJson({
-          ok: true,
-          content: prefix,
-          chars: prefix.length,
-          bytes: Buffer.byteLength(prefix, 'utf8'),
-          warnings: ctx.presetPromptWarnings(prefix),
-          status: ctx.presetStatus(preset),
-          presets: Object.values(ctx.PRESET_NAMES).map((n) => ctx.presetStatus(n)),
-        });
-      } catch (error) {
-        sendJson({ ok: false, error: error?.message ?? '读取预设失败', status: ctx.presetStatus(preset) }, 500);
-      }
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/preset/sim-prompt') {
-      const body = await readBody();
-      const preset = ctx.knownPresetName(body.preset);
-      if (!preset) { sendJson({ ok: false, error: `未知预设（只支持 ${Object.values(ctx.PRESET_NAMES).join(' / ')}）` }, 400); return true; }
-      const normalized = String(body.content ?? '').replace(/\r\n/g, '\n').trim();
-      if (!normalized || normalized.length < 50) {
-        sendJson({ ok: false, error: '沙箱仿真提示词不能为空或过短' }, 400);
-        return true;
-      }
-      try {
-        const { prefix } = ctx.readPresetPromptText(preset);
-        if (normalized === prefix.trim()) {
-          sendJson({ ok: true, unchanged: true, chars: prefix.length, warnings: [], synced: true, requiresRestart: false, status: ctx.presetStatus(preset) });
-          return true;
+}
+export function createConsoleAdminRoutes(ctx) {
+    let wallpaperHandler = null;
+    const getWallpaperHandler = () => {
+        if (!wallpaperHandler)
+            wallpaperHandler = createWallpaperRoutes(ctx);
+        return wallpaperHandler;
+    };
+    return async function handleConsoleAdminRoutes(req, _res, url, { readBody, sendJson }) {
+        const cfg = ctx.cfg;
+        const ROOT = ctx.ROOT;
+        const STATE_DIR = ctx.STATE_DIR;
+        const api = ctx.api;
+        const bot = ctx.bot;
+        const readConfigObject = ctx.readConfigObject;
+        const readJsonSafe = ctx.readJsonSafe;
+        const atomicWriteJson = ctx.atomicWriteJson;
+        const atomicWriteText = ctx.atomicWriteText;
+        const unwrap = ctx.unwrap;
+        const withTimeout = ctx.withTimeout;
+        const DSH_CONTROL_TIMEOUT_MS = ctx.DSH_CONTROL_TIMEOUT_MS;
+        const log = ctx.log;
+        if (!ctx._soulMarketHandler) {
+            ctx._soulMarketHandler = createSoulMarketRoutes(ctx);
         }
-        ctx.backupPresetFile(preset);
-        atomicWriteText(ctx.catAgentsMdPath(), `${normalized}\n`);
-        ctx.invalidateRolePresetCache?.();
-        log(`控制台：已更新猫猫沙箱仿真提示词 cat-workspace/AGENTS.md（${normalized.length} 字符，下一轮生效）`);
-        sendJson({ ok: true, chars: normalized.length, warnings: [], synced: true, requiresRestart: false, status: ctx.presetStatus(preset) });
-      } catch (error) {
-        sendJson({ ok: false, error: `保存失败：${error?.message ?? error}` }, 500);
-      }
-      return true;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/preset/sim-prompt/backups') {
-      const preset = ctx.knownPresetName(url.searchParams.get('preset'));
-      if (!preset) { sendJson({ ok: false, error: '未知预设' }, 400); return true; }
-      sendJson({ ok: true, backups: ctx.listPresetBackups(preset) });
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/preset/sim-prompt/restore') {
-      const body = await readBody();
-      const preset = ctx.knownPresetName(body.preset);
-      if (!preset) { sendJson({ ok: false, error: '未知预设' }, 400); return true; }
-      try {
-        const requested = String(body.file ?? '').trim();
-        const candidates = ctx.listPresetBackups(preset).map((x) => x.file);
-        const target = requested || candidates[0];
-        if (!target || !candidates.includes(target)) { sendJson({ ok: false, error: '没有可用的备份' }, 400); return true; }
-        const restored = fs.readFileSync(path.join(ctx.PRESET_BACKUP_DIR, target), 'utf8');
-        ctx.backupPresetFile(preset);
-        atomicWriteText(ctx.catAgentsMdPath(), restored);
-        ctx.invalidateRolePresetCache?.();
-        log(`控制台：猫猫沙箱仿真提示词已还原自备份 ${target}`);
-        sendJson({ ok: true, restoredFrom: target, requiresRestart: false });
-      } catch (error) {
-        sendJson({ ok: false, error: error?.message ?? '还原失败' }, 500);
-      }
-      return true;
-    }
-
-    // ── 黑话库管理（委托至独立子模块 src/routes/slang-admin-routes.js） ────
-    if (!ctx._slangAdminHandler) {
-      ctx._slangAdminHandler = createSlangAdminRoutes(ctx);
-    }
-    if (await ctx._slangAdminHandler(req, _res, url, { readBody, sendJson })) return true;
-
-    // ── 白名单可视化编辑 ──────────────────────────────────────────────────
-    if (url.pathname === '/api/whitelist/proactive-groups' && req.method === 'GET') {
-      ctx.seedContactsCacheFromDisk();
-      const rawGroups = Array.isArray(cfg.allow?.groups) ? cfg.allow.groups.map(String) : [];
-      const curSelected = Array.isArray(cfg.proactiveGroupIds) ? cfg.proactiveGroupIds.map(String) : [];
-      const groups = [...new Set(rawGroups)].map((id) => {
-        const lookupKey = /^(?:qq|wechat):group:/i.test(id) ? id : `qq:group:${id}`;
-        const meta = ctx.resolveSessionDisplayMeta(lookupKey) || ctx.resolveSessionDisplayMeta(`group:${id}`);
-        const enabled = curSelected.includes(id)
-          || (/^\d+$/.test(id) && curSelected.includes(`qq:group:${id}`))
-          || (/^qq:group:(\d+)$/i.test(id) && curSelected.includes(id.slice(9)));
-        return {
-          id,
-          name: meta?.groupName || '',
-          enabled,
+        if (await ctx._soulMarketHandler(req, _res, url, { readBody, sendJson }))
+            return true;
+        if (!ctx._transportsAndRolesHandler) {
+            ctx._transportsAndRolesHandler = createConsoleAdminTransportsAndRolesRoutes(ctx);
+        }
+        if (await ctx._transportsAndRolesHandler(req, _res, url, { readBody, sendJson }))
+            return true;
+        if (req.method === 'POST' && url.pathname === '/api/roles/import-card')
+            return postRolesImportCard({ req, sendJson, readBody, ctx, STATE_DIR, ROOT, atomicWriteJson, log });
+        if (req.method === 'GET' && url.pathname === '/api/roles/lorebook')
+            return getRolesLorebook({ req, sendJson, url, ctx, STATE_DIR });
+        if (req.method === 'POST' && url.pathname === '/api/roles/lorebook')
+            return postRolesLorebook({ req, sendJson, readBody, ctx, STATE_DIR, log });
+        // ── 仿真提示词 ────────────────────────────────────────────────────────
+        if (req.method === 'GET' && url.pathname === '/api/preset/sim-prompt')
+            return getPresetSimPrompt({ ctx, url, sendJson });
+        if (req.method === 'POST' && url.pathname === '/api/preset/sim-prompt')
+            return postPresetSimPrompt({ readBody, ctx, sendJson, atomicWriteText, log });
+        if (req.method === 'GET' && url.pathname === '/api/preset/sim-prompt/backups')
+            return getPresetSimPromptBackups({ ctx, url, sendJson });
+        if (req.method === 'POST' && url.pathname === '/api/preset/sim-prompt/restore')
+            return postPresetSimPromptRestore({ readBody, ctx, sendJson, atomicWriteText, log });
+        // ── 黑话库管理（委托至独立子模块 src/routes/slang-admin-routes.js） ────
+        if (!ctx._slangAdminHandler) {
+            ctx._slangAdminHandler = createSlangAdminRoutes(ctx);
+        }
+        if (await ctx._slangAdminHandler(req, _res, url, { readBody, sendJson }))
+            return true;
+        const input = {
+            ctx,
+            req,
+            _res,
+            url,
+            readBody,
+            sendJson,
+            cfg,
+            ROOT,
+            STATE_DIR,
+            api,
+            bot,
+            readConfigObject,
+            readJsonSafe,
+            atomicWriteJson,
+            atomicWriteText,
+            unwrap,
+            withTimeout,
+            DSH_CONTROL_TIMEOUT_MS,
+            log,
+            getWallpaperHandler,
         };
-      });
-      sendJson({ ok: true, masterEnabled: cfg.socialV2?.proactive?.enabled === true, groups });
-      return true;
-    }
-    if (url.pathname === '/api/whitelist/proactive-groups' && req.method === 'POST') {
-      const body = await readBody();
-      const id = String(body?.groupId ?? '').trim();
-      const allowGroups = Array.isArray(cfg.allow?.groups) ? cfg.allow.groups.map(String) : [];
-      const bareGid = id.replace(/^(?:qq|wechat):(?:group:)?/i, '');
-      const gPlat = /^wechat:/i.test(id) ? 'wechat' : 'qq';
-      const groupPermitted = allowGroups.includes(id) || (bareGid && typeof ctx.allowed === 'function' && ctx.allowed('group', bareGid, cfg, gPlat));
-      if (!id || !groupPermitted || typeof body?.enabled !== 'boolean') {
-        sendJson({ ok: false, error: '请选择当前准入列表中的群并指定开关状态' }, 400);
-        return true;
-      }
-      const selected = new Set(Array.isArray(cfg.proactiveGroupIds) ? cfg.proactiveGroupIds.map(String) : []);
-      if (body.enabled) selected.add(id);
-      else {
-        selected.delete(id);
-        if (/^\d+$/.test(id)) selected.delete(`qq:group:${id}`);
-        if (/^qq:group:(\d+)$/i.test(id)) selected.delete(id.slice(9));
-      }
-      const configFile = path.join(ROOT, 'config.json');
-      const file = readConfigObject(configFile);
-      file.proactiveGroupIds = [...selected];
-      atomicWriteJson(configFile, file);
-      cfg.proactiveGroupIds = file.proactiveGroupIds;
-      const targetKeys = /^(?:qq|wechat):group:/i.test(id)
-        ? [id, ...(id.toLowerCase().startsWith('qq:group:') ? [`group:${id.slice(9)}`] : [])]
-        : [`qq:group:${id}`, `group:${id}`];
-      if (!body.enabled) {
-        for (const k of targetKeys) ctx.cancelProactiveCheckV2(k);
-      } else {
-        ctx.scheduleProactiveCheckV2(targetKeys[0]);
-      }
-      sendJson({ ok: true, enabled: body.enabled });
-      return true;
-    }
-    if (req.method === 'GET' && url.pathname === '/api/whitelist') {
-      const baseMode = cfg.accessMode === 'blacklist' ? 'blacklist' : 'whitelist';
-      sendJson({
-        allow: cfg.allow ?? { private: [], groups: [] },
-        deny: cfg.deny ?? { private: [], groups: [] },
-        ownerQQ: cfg.ownerQQ ?? null,
-        adminQQs: Array.isArray(cfg.adminQQs) ? cfg.adminQQs : [],
-        accessMode: baseMode,
-        groupAccessMode: (cfg.groupAccessMode ?? baseMode) === 'blacklist' ? 'blacklist' : 'whitelist',
-        privateAccessMode: (cfg.privateAccessMode ?? baseMode) === 'blacklist' ? 'blacklist' : 'whitelist',
-      });
-      return true;
-    }
-    if (req.method === 'POST' && url.pathname === '/api/whitelist') {
-      const body = await readBody();
-      const normalizeWlList = (arr, expectedKind) => {
-        if (!Array.isArray(arr)) return undefined;
-        const out = [];
-        const seen = new Set();
-        for (const x of arr) {
-          const s = String(x ?? '').trim();
-          if (!s) continue;
-          if (/^\d+$/.test(s)) {
+        if (url.pathname === '/api/whitelist/proactive-groups')
+            return proactiveGroups(input);
+        if (req.method === 'GET' && url.pathname === '/api/whitelist')
+            return getWhitelist({ cfg, sendJson });
+        if (req.method === 'POST' && url.pathname === '/api/whitelist') {
+            return updateAccess(input);
+        }
+        return handleSocialAndSecurity(input);
+    };
+}
+const normalizeWlList = (arr, expectedKind) => {
+    if (!Array.isArray(arr))
+        return undefined;
+    const out = [];
+    const seen = new Set();
+    for (const x of arr) {
+        const s = String(x ?? '').trim();
+        if (!s)
+            continue;
+        if (/^\d+$/.test(s)) {
             const n = Number(s);
-            if (!Number.isSafeInteger(n) || n <= 0) continue;
+            if (!Number.isSafeInteger(n) || n <= 0)
+                continue;
             const key = String(n);
             if (!seen.has(key)) {
-              seen.add(key);
-              out.push(n);
+                seen.add(key);
+                out.push(n);
             }
             continue;
-          }
-          const m = /^(qq|wechat):(?:(group|private):)?(\d+)$/i.exec(s);
-          if (m) {
+        }
+        const m = /^(qq|wechat):(?:(group|private):)?(\d+)$/i.exec(s);
+        if (m) {
             const plat = m[1].toLowerCase();
             const kind = m[2] ? m[2].toLowerCase() : '';
             const n = Number(m[3]);
-            if (!Number.isSafeInteger(n) || n <= 0) continue;
-            if (kind && expectedKind && kind !== expectedKind) continue;
+            if (!Number.isSafeInteger(n) || n <= 0)
+                continue;
+            if (kind && expectedKind && kind !== expectedKind)
+                continue;
             const val = kind ? `${plat}:${kind}:${n}` : `${plat}:${n}`;
             if (!seen.has(val)) {
-              seen.add(val);
-              out.push(val);
+                seen.add(val);
+                out.push(val);
             }
-          }
         }
-        return out;
-      };
-      const configFile = path.join(ROOT, 'config.json');
-      const file = readConfigObject(configFile);
-      const allow = {
-        private: normalizeWlList(body.allow?.private, 'private') ?? (file.allow?.private ?? []),
-        groups: normalizeWlList(body.allow?.groups, 'group') ?? (file.allow?.groups ?? []),
-      };
-      const deny = {
-        private: normalizeWlList(body.deny?.private, 'private') ?? (file.deny?.private ?? []),
-        groups: normalizeWlList(body.deny?.groups, 'group') ?? (file.deny?.groups ?? []),
-      };
-      let ownerQQ = cfg.ownerQQ ?? null;
-      if (body.ownerQQ !== undefined) {
+    }
+    return out;
+};
+async function proactiveGroups({ url, req, ctx, cfg, sendJson, readBody, ROOT, readConfigObject, atomicWriteJson, }) {
+    // ── 白名单可视化编辑 ──────────────────────────────────────────────────
+    if (url.pathname === '/api/whitelist/proactive-groups' && req.method === 'GET') {
+        ctx.seedContactsCacheFromDisk();
+        const rawGroups = Array.isArray(cfg.allow?.groups) ? cfg.allow.groups.map(String) : [];
+        const curSelected = Array.isArray(cfg.proactiveGroupIds) ? cfg.proactiveGroupIds.map(String) : [];
+        const groups = [...new Set(rawGroups)].map((id) => {
+            const lookupKey = /^(?:qq|wechat):group:/i.test(id) ? id : `qq:group:${id}`;
+            const meta = ctx.resolveSessionDisplayMeta(lookupKey) || ctx.resolveSessionDisplayMeta(`group:${id}`);
+            const enabled = curSelected.includes(id) ||
+                (/^\d+$/.test(id) && curSelected.includes(`qq:group:${id}`)) ||
+                (/^qq:group:(\d+)$/i.test(id) && curSelected.includes(id.slice(9)));
+            return {
+                id,
+                name: meta?.groupName || '',
+                enabled,
+            };
+        });
+        sendJson({ ok: true, masterEnabled: cfg.socialV2?.proactive?.enabled === true, groups });
+        return true;
+    }
+    if (url.pathname === '/api/whitelist/proactive-groups' && req.method === 'POST') {
+        const body = await readBody();
+        const id = String(body?.groupId ?? '').trim();
+        const allowGroups = Array.isArray(cfg.allow?.groups) ? cfg.allow.groups.map(String) : [];
+        const bareGid = id.replace(/^(?:qq|wechat):(?:group:)?/i, '');
+        const gPlat = /^wechat:/i.test(id) ? 'wechat' : 'qq';
+        const groupPermitted = allowGroups.includes(id) || (bareGid && typeof ctx.allowed === 'function' && ctx.allowed('group', bareGid, cfg, gPlat));
+        if (!id || !groupPermitted || typeof body?.enabled !== 'boolean') {
+            sendJson({ ok: false, error: '请选择当前准入列表中的群并指定开关状态' }, 400);
+            return true;
+        }
+        const selected = new Set(Array.isArray(cfg.proactiveGroupIds) ? cfg.proactiveGroupIds.map(String) : []);
+        if (body.enabled)
+            selected.add(id);
+        else {
+            selected.delete(id);
+            if (/^\d+$/.test(id))
+                selected.delete(`qq:group:${id}`);
+            if (/^qq:group:(\d+)$/i.test(id))
+                selected.delete(id.slice(9));
+        }
+        const configFile = path.join(ROOT, 'config.json');
+        const file = readConfigObject(configFile);
+        file.proactiveGroupIds = [...selected];
+        atomicWriteJson(configFile, file);
+        cfg.proactiveGroupIds = file.proactiveGroupIds;
+        const targetKeys = /^(?:qq|wechat):group:/i.test(id)
+            ? [id, ...(id.toLowerCase().startsWith('qq:group:') ? [`group:${id.slice(9)}`] : [])]
+            : [`qq:group:${id}`, `group:${id}`];
+        if (!body.enabled) {
+            for (const k of targetKeys)
+                ctx.cancelProactiveCheckV2(k);
+        }
+        else {
+            ctx.scheduleProactiveCheckV2(targetKeys[0]);
+        }
+        sendJson({ ok: true, enabled: body.enabled });
+        return true;
+    }
+    return false;
+}
+async function updateAccess({ readBody, ROOT, readConfigObject, cfg, ctx, sendJson, atomicWriteJson, log }) {
+    const body = await readBody();
+    const configFile = path.join(ROOT, 'config.json');
+    const file = readConfigObject(configFile);
+    const allow = {
+        private: normalizeWlList(body.allow?.private, 'private') ?? file.allow?.private ?? [],
+        groups: normalizeWlList(body.allow?.groups, 'group') ?? file.allow?.groups ?? [],
+    };
+    const deny = {
+        private: normalizeWlList(body.deny?.private, 'private') ?? file.deny?.private ?? [],
+        groups: normalizeWlList(body.deny?.groups, 'group') ?? file.deny?.groups ?? [],
+    };
+    let ownerQQ = cfg.ownerQQ ?? null;
+    if (body.ownerQQ !== undefined) {
         try {
-          ownerQQ = ctx.normalizeOwnerQQ(body.ownerQQ);
-        } catch (error) {
-          sendJson({ ok: false, error: error?.message ?? 'ownerQQ 无效' }, 400);
-          return true;
+            ownerQQ = ctx.normalizeOwnerQQ(body.ownerQQ);
         }
-      }
-      let adminQQs = Array.isArray(cfg.adminQQs) ? cfg.adminQQs : [];
-      if (body.adminQQs !== undefined) {
+        catch (failure) {
+            const error = failure;
+            sendJson({ ok: false, error: error?.message ?? 'ownerQQ 无效' }, 400);
+            return true;
+        }
+    }
+    let adminQQs = Array.isArray(cfg.adminQQs) ? cfg.adminQQs : [];
+    if (body.adminQQs !== undefined) {
         try {
-          adminQQs = typeof ctx.normalizeAdminQQs === 'function'
-            ? ctx.normalizeAdminQQs(body.adminQQs, ownerQQ, { strict: true })
-            : [];
-        } catch (error) {
-          sendJson({ ok: false, error: error?.message ?? 'adminQQs 无效' }, 400);
-          return true;
+            adminQQs = typeof ctx.normalizeAdminQQs === 'function' ? ctx.normalizeAdminQQs(body.adminQQs, ownerQQ, { strict: true }) : [];
         }
-      } else if (ownerQQ != null) {
+        catch (failure) {
+            const error = failure;
+            sendJson({ ok: false, error: error?.message ?? 'adminQQs 无效' }, 400);
+            return true;
+        }
+    }
+    else if (ownerQQ != null) {
         adminQQs = adminQQs.filter((x) => String(x) !== String(ownerQQ));
-      }
-      const normMode = (v, fb) => (v !== undefined ? (String(v).trim().toLowerCase() === 'blacklist' ? 'blacklist' : 'whitelist') : fb);
-      const prevBase = cfg.accessMode === 'blacklist' ? 'blacklist' : 'whitelist';
-      const baseFallback = normMode(body.accessMode, prevBase);
-      const groupAccessMode = normMode(body.groupAccessMode, body.accessMode !== undefined ? baseFallback : normMode(cfg.groupAccessMode, prevBase));
-      const privateAccessMode = normMode(body.privateAccessMode, body.accessMode !== undefined ? baseFallback : normMode(cfg.privateAccessMode, prevBase));
-      const accessMode = body.accessMode !== undefined ? baseFallback : (groupAccessMode === privateAccessMode ? groupAccessMode : prevBase);
-      const nextAccessCfg = { ...cfg, allow, deny, ownerQQ, adminQQs, accessMode, groupAccessMode, privateAccessMode };
-      file.allow = allow;
-      file.deny = deny;
-      file.ownerQQ = ownerQQ;
-      file.adminQQs = adminQQs;
-      file.accessMode = accessMode;
-      file.groupAccessMode = groupAccessMode;
-      file.privateAccessMode = privateAccessMode;
-      const allowedGroups = new Set(allow.groups.map(String));
-      const isProactiveGroupAllowed = (id) => {
+    }
+    const normMode = (v, fb) => v !== undefined ? (String(v).trim().toLowerCase() === 'blacklist' ? 'blacklist' : 'whitelist') : fb;
+    const prevBase = cfg.accessMode === 'blacklist' ? 'blacklist' : 'whitelist';
+    const baseFallback = normMode(body.accessMode, prevBase);
+    const groupAccessMode = normMode(body.groupAccessMode, body.accessMode !== undefined ? baseFallback : normMode(cfg.groupAccessMode, prevBase));
+    const privateAccessMode = normMode(body.privateAccessMode, body.accessMode !== undefined ? baseFallback : normMode(cfg.privateAccessMode, prevBase));
+    const accessMode = body.accessMode !== undefined ? baseFallback : groupAccessMode === privateAccessMode ? groupAccessMode : prevBase;
+    const nextAccessCfg = {
+        ...cfg,
+        allow,
+        deny,
+        ownerQQ,
+        adminQQs,
+        accessMode,
+        groupAccessMode,
+        privateAccessMode,
+    };
+    file.allow = allow;
+    file.deny = deny;
+    file.ownerQQ = ownerQQ;
+    file.adminQQs = adminQQs;
+    file.accessMode = accessMode;
+    file.groupAccessMode = groupAccessMode;
+    file.privateAccessMode = privateAccessMode;
+    const allowedGroups = new Set(allow.groups.map(String));
+    const isProactiveGroupAllowed = (id) => {
         if (groupAccessMode === 'blacklist' && typeof ctx.allowed === 'function') {
-          const bare = String(id || '').replace(/^(?:qq|wechat):(?:group:)?/i, '');
-          const plat = /^wechat:/i.test(String(id || '')) ? 'wechat' : 'qq';
-          return Boolean(bare && ctx.allowed('group', bare, nextAccessCfg, plat));
+            const bare = String(id || '').replace(/^(?:qq|wechat):(?:group:)?/i, '');
+            const plat = /^wechat:/i.test(String(id || '')) ? 'wechat' : 'qq';
+            return Boolean(bare && ctx.allowed('group', bare, nextAccessCfg, plat));
         }
-        if (allowedGroups.has(id)) return true;
-        if (/^\d+$/.test(id)) return allowedGroups.has(`qq:group:${id}`) || allowedGroups.has(`qq:${id}`);
+        if (allowedGroups.has(id))
+            return true;
+        if (/^\d+$/.test(id))
+            return allowedGroups.has(`qq:group:${id}`) || allowedGroups.has(`qq:${id}`);
         const mq = /^qq:(?:group:)?(\d+)$/i.exec(id);
-        if (mq) return allowedGroups.has(mq[1]) || allowedGroups.has(`qq:group:${mq[1]}`) || allowedGroups.has(`qq:${mq[1]}`);
+        if (mq)
+            return allowedGroups.has(mq[1]) || allowedGroups.has(`qq:group:${mq[1]}`) || allowedGroups.has(`qq:${mq[1]}`);
         const mw = /^wechat:(?:group:)?(\d+)$/i.exec(id);
-        if (mw) return allowedGroups.has(`wechat:group:${mw[1]}`) || allowedGroups.has(`wechat:${mw[1]}`);
+        if (mw)
+            return allowedGroups.has(`wechat:group:${mw[1]}`) || allowedGroups.has(`wechat:${mw[1]}`);
         return false;
-      };
-      const curProactive = Array.isArray(cfg.proactiveGroupIds) ? cfg.proactiveGroupIds.map(String) : [];
-      const removed = curProactive.filter((id) => !isProactiveGroupAllowed(id));
-      if (removed.length) {
+    };
+    const curProactive = Array.isArray(cfg.proactiveGroupIds) ? cfg.proactiveGroupIds.map(String) : [];
+    const removed = curProactive.filter((id) => !isProactiveGroupAllowed(id));
+    if (removed.length) {
         file.proactiveGroupIds = curProactive.filter((id) => isProactiveGroupAllowed(id));
-      }
-      atomicWriteJson(configFile, file);
-      if (removed.length) {
+    }
+    atomicWriteJson(configFile, file);
+    if (removed.length) {
         cfg.proactiveGroupIds = file.proactiveGroupIds;
         for (const id of removed) {
-          if (/^(?:qq|wechat):group:/i.test(id)) {
-            ctx.cancelProactiveCheckV2(id);
-            if (id.toLowerCase().startsWith('qq:group:')) ctx.cancelProactiveCheckV2(`group:${id.slice(9)}`);
-          } else {
-            ctx.cancelProactiveCheckV2(`qq:group:${id}`);
-            ctx.cancelProactiveCheckV2(`group:${id}`);
-          }
+            if (/^(?:qq|wechat):group:/i.test(id)) {
+                ctx.cancelProactiveCheckV2(id);
+                if (id.toLowerCase().startsWith('qq:group:'))
+                    ctx.cancelProactiveCheckV2(`group:${id.slice(9)}`);
+            }
+            else {
+                ctx.cancelProactiveCheckV2(`qq:group:${id}`);
+                ctx.cancelProactiveCheckV2(`group:${id}`);
+            }
         }
-      }
-      cfg.allow = { private: allow.private, groups: allow.groups };
-      cfg.deny = { private: deny.private, groups: deny.groups };
-      cfg.ownerQQ = ownerQQ;
-      cfg.adminQQs = adminQQs;
-      cfg.accessMode = accessMode;
-      cfg.groupAccessMode = groupAccessMode;
-      cfg.privateAccessMode = privateAccessMode;
-      ctx.reconcileSessionPolicies();
-      try { ctx.sqliteMemory?.mergeOwnerAffectionNow?.(); } catch {}
-      log(`控制台：准入设置已更新（群模式: ${groupAccessMode}，私聊模式: ${privateAccessMode}，群白: ${allow.groups.join(',') || '无'}，群黑: ${deny.groups.join(',') || '无'}，主管理员: ${ownerQQ ?? '未设置'}，副管理员: ${adminQQs.join(',') || '无'}）`);
-      sendJson({ ok: true, allow, deny, ownerQQ, adminQQs, accessMode, groupAccessMode, privateAccessMode });
-      return true;
     }
-
-    // ── 安全与客户端钩子策略设置 ────────────────────────────────────────────
-    if (req.method === 'GET' && url.pathname === '/api/security') {
-      const sec = cfg.security ?? {};
-      sendJson({
-        security: {
-          interceptNotify: sec.interceptNotify !== false,
-          interceptNotifyOwner: sec.interceptNotifyOwner !== false,
-          normalSessionPolicy: sec.normalSessionPolicy === 'conservative' ? 'conservative' : 'permissive',
-        },
-        stateDir: {
-          hardened: ctx.stateDirHardened,
-          path: STATE_DIR,
-          manualCommand: process.platform === 'win32'
-            ? manualDirCommand(STATE_DIR)
-            : `chmod 700 "${STATE_DIR}"`,
-        },
-      });
-      return true;
+    cfg.allow = { private: allow.private, groups: allow.groups };
+    cfg.deny = { private: deny.private, groups: deny.groups };
+    cfg.ownerQQ = ownerQQ;
+    cfg.adminQQs = adminQQs;
+    cfg.accessMode = accessMode;
+    cfg.groupAccessMode = groupAccessMode;
+    cfg.privateAccessMode = privateAccessMode;
+    ctx.reconcileSessionPolicies();
+    try {
+        ctx.sqliteMemory?.mergeOwnerAffectionNow?.();
     }
-    if (req.method === 'POST' && url.pathname === '/api/security') {
-      const body = await readBody();
-      if (body.rehardenStateDir === true) {
-        ctx.stateDirHardened = null;
-        ctx.hardenStateDirAcl();
-        sendJson({ ok: ctx.stateDirHardened === true, hardened: ctx.stateDirHardened, path: STATE_DIR });
-        return true;
-      }
-      const configFile = path.join(ROOT, 'config.json');
-      const file = readConfigObject(configFile);
-      const next = { ...(file.security ?? {}) };
-      if (body.interceptNotify !== undefined) {
-        next.interceptNotify = Boolean(body.interceptNotify);
-      } else if (next.interceptNotify === undefined) {
-        next.interceptNotify = true;
-      }
-      if (body.interceptNotifyOwner !== undefined) {
-        next.interceptNotifyOwner = Boolean(body.interceptNotifyOwner);
-      } else if (next.interceptNotifyOwner === undefined) {
-        next.interceptNotifyOwner = true;
-      }
-      if (body.normalSessionPolicy !== undefined) {
-        next.normalSessionPolicy = body.normalSessionPolicy === 'conservative' ? 'conservative' : 'permissive';
-      } else {
-        next.normalSessionPolicy = next.normalSessionPolicy === 'conservative' ? 'conservative' : 'permissive';
-      }
-      file.security = next;
-      atomicWriteJson(configFile, file);
-      cfg.security = { ...(cfg.security ?? {}), ...next };
-      log(`控制台：安全与权限策略已更新（interceptNotify=${cfg.security.interceptNotify}, interceptNotifyOwner=${cfg.security.interceptNotifyOwner}, normalSessionPolicy=${cfg.security.normalSessionPolicy}）`);
-      sendJson({ ok: true, security: cfg.security });
-      return true;
+    catch (cause) {
+        fallbackChannel.publish('routes.console-admin:fallback:handleConsoleAdminRoutes.mergeOwnerAffectionNow', cause);
     }
-
+    log(`控制台：准入设置已更新（群模式: ${groupAccessMode}，私聊模式: ${privateAccessMode}，群白: ${allow.groups.join(',') || '无'}，群黑: ${deny.groups.join(',') || '无'}，主管理员: ${ownerQQ ?? '未设置'}，副管理员: ${adminQQs.join(',') || '无'}）`);
+    sendJson({
+        ok: true,
+        allow,
+        deny,
+        ownerQQ,
+        adminQQs,
+        accessMode,
+        groupAccessMode,
+        privateAccessMode,
+    });
+    return true;
+}
+async function handleSocialAndSecurity(input) {
+    const { req, url, cfg, sendJson, ctx, STATE_DIR, readBody, ROOT, readConfigObject, atomicWriteJson, log, atomicWriteText } = input; // ── 安全与客户端钩子策略设置 ────────────────────────────────────────────
+    if (req.method === 'GET' && url.pathname === '/api/security')
+        return getSecurity({ cfg, sendJson, ctx, STATE_DIR });
+    if (req.method === 'POST' && url.pathname === '/api/security')
+        return postSecurity({
+            readBody,
+            ctx,
+            sendJson,
+            STATE_DIR,
+            ROOT,
+            readConfigObject,
+            atomicWriteJson,
+            cfg,
+            log,
+        });
     // ── 控制台访问令牌 ────────────────────────────────────────────────────
-    if (req.method === 'POST' && url.pathname === '/api/console/token') {
-      const body = await readBody();
-      let newToken = String(body.token ?? '').trim();
-      const generated = !newToken;
-      if (generated) {
-        newToken = crypto.randomBytes(24).toString('hex');
-      }
-      if (newToken.length < 16) {
-        sendJson({ ok: false, error: '控制台访问令牌至少需要 16 位；留空可生成随机令牌' }, 400);
-        return true;
-      }
-      if (newToken.length > 128) {
-        sendJson({ ok: false, error: '控制台访问令牌不能超过 128 位' }, 400);
-        return true;
-      }
-      if (!/^[A-Za-z0-9_-]+$/.test(newToken)) {
-        sendJson({ ok: false, error: '控制台访问令牌只能包含字母、数字、下划线或短横线' }, 400);
-        return true;
-      }
-      const configFile = path.join(ROOT, 'config.json');
-      const file = readConfigObject(configFile);
-      file.consoleToken = generated ? '' : newToken;
-      atomicWriteJson(configFile, file);
-      cfg.consoleToken = generated ? '' : newToken;
-      atomicWriteText(path.join(STATE_DIR, 'console-token'), newToken);
-      ctx.consoleToken = newToken;
-      log(`控制台：访问令牌已${generated ? '重新生成' : '手动修改'}（不记录完整值）`);
-      sendJson({ ok: true, token: newToken, generated });
-      return true;
-    }
-
+    if (req.method === 'POST' && url.pathname === '/api/console/token')
+        return postConsoleToken({
+            readBody,
+            sendJson,
+            ROOT,
+            readConfigObject,
+            atomicWriteJson,
+            cfg,
+            atomicWriteText,
+            STATE_DIR,
+            ctx,
+            log,
+        });
     // ── 测试发送消息（强制走白名单校验） ──────────────────────────────────
     if (req.method === 'POST' && url.pathname === '/api/test-send') {
-      const body = await readBody();
-      const rawKind = body.kind === 'private' ? 'private' : 'group';
-      const rawId = String(body.id ?? '').trim();
-      const rawKey = String(body.key ?? '').trim() || (rawId ? `${rawKind}:${rawId}` : '');
-      const message = String(body.message ?? '').trim();
-      if (!message) { sendJson({ ok: false, error: '消息不能为空' }, 400); return true; }
-      const target = validateRouteSessionTarget(rawKey, body.platform ?? body.channel, ctx);
-      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
-      const { kind, id, key, platform } = target;
-      const testGuard = evaluateReplyGuard(message, {
+        return sendTestMessage(input);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/social/state')
+        return postSocialState({ readBody, sendJson, ctx, log });
+    // ── 一代仿真群友配置 ──────────────────────────────────────────────────
+    if (req.method === 'GET' && url.pathname === '/api/social')
+        return getSocial({ ctx, sendJson, cfg });
+    if (req.method === 'POST' && url.pathname === '/api/social')
+        return postSocial({ readBody, ROOT, readConfigObject, atomicWriteJson, cfg, log, sendJson });
+    if (req.method === 'POST' && url.pathname === '/api/social/flush') {
+        const body = await readBody();
+        await ctx.flushSummaries(body.key || null);
+        sendJson({ ok: true });
+        return true;
+    }
+    return handleWorkspace(input);
+}
+async function sendTestMessage({ readBody, sendJson, ctx, cfg, bot, log }) {
+    const body = await readBody();
+    const rawKind = body.kind === 'private' ? 'private' : 'group';
+    const rawId = String(body.id ?? '').trim();
+    const rawKey = String(body.key ?? '').trim() || (rawId ? `${rawKind}:${rawId}` : '');
+    const message = String(body.message ?? '').trim();
+    if (!message) {
+        sendJson({ ok: false, error: '消息不能为空' }, 400);
+        return true;
+    }
+    const target = validateRouteSessionTarget(rawKey, body.platform ?? body.channel, ctx);
+    if (!target.ok) {
+        sendJson({ ok: false, error: target.error }, target.status);
+        return true;
+    }
+    const { kind, id, key, platform } = target;
+    const testGuard = evaluateReplyGuard(message, {
         shouldAudit: ctx.shouldAuditKey ? ctx.shouldAuditKey(key) : true,
         hasKnownTokenFragment: ctx.hasKnownTokenFragment,
-      });
-      if (!testGuard.allowed || SENSITIVE_RE.test(message)) { sendJson({ ok: false, error: '消息含敏感信息或内部协议泄露，已阻止发送' }, 403); return true; }
-      if (!ctx.allowed(kind, id, cfg, platform)) { sendJson({ ok: false, error: `目标不在白名单内（${key}），请先加入白名单` }, 403); return true; }
-      if (!ctx.modeAllowed(key, kind, id, cfg, ctx.currentMode, platform)) {
+    });
+    if (!testGuard.allowed || SENSITIVE_RE.test(message)) {
+        sendJson({ ok: false, error: '消息含敏感信息或内部协议泄露，已阻止发送' }, 403);
+        return true;
+    }
+    if (!ctx.allowed(kind, id, cfg, platform)) {
+        sendJson({ ok: false, error: `目标不在白名单内（${key}），请先加入白名单` }, 403);
+        return true;
+    }
+    if (!ctx.modeAllowed(key, kind, id, cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: `当前模式（${ctx.currentMode}）不允许向 ${key} 发送测试消息` }, 403);
         return true;
-      }
-      try {
+    }
+    try {
         const safeMessage = ctx.escapeCqText(ctx.redactKnownTokensOnly(message));
         const targetBot = ctx.getBotForKey ? ctx.getBotForKey(key) : bot;
         const result = kind === 'private'
-          ? await targetBot.sendPrivateMessage(id, text(safeMessage))
-          : await targetBot.sendGroupMessage(id, text(safeMessage));
+            ? await targetBot.sendPrivateMessage(id, text(safeMessage))
+            : await targetBot.sendGroupMessage(id, text(safeMessage));
         log(`控制台：测试发送 ${key} 成功`);
-        sendJson({ ok: true, key, platform, kind, id, message_id: result?.message_id ?? result });
-      } catch (error) {
+        sendJson({
+            ok: true,
+            key,
+            platform,
+            kind,
+            id,
+            message_id: result?.message_id ?? result,
+        });
+    }
+    catch (failure) {
+        const error = failure;
         sendJson({ ok: false, error: `发送失败: ${error?.message ?? error}` }, 500);
-      }
-      return true;
     }
-
-    if (req.method === 'POST' && url.pathname === '/api/social/state') {
-      const body = await readBody();
-      const key = String(body.key ?? '').trim();
-      if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
-      const phase = body.phase;
-      if (phase === 'active') {
-        ctx.enterActive(key);
-        log(`控制台：手动将 ${key} 设为活跃`);
-        sendJson({ ok: true, key, phase: 'active' });
-      } else if (phase === 'idle') {
-        ctx.leaveActive(key);
-        log(`控制台：手动将 ${key} 设为观望`);
-        sendJson({ ok: true, key, phase: 'idle' });
-      } else {
-        sendJson({ ok: false, error: 'phase 必须是 active 或 idle' }, 400);
-      }
-      return true;
-    }
-
-    // ── 一代仿真群友配置 ──────────────────────────────────────────────────
-    if (req.method === 'GET' && url.pathname === '/api/social') {
-      const stats = {};
-      for (const [k, e] of ctx.social.pendingSummaries.entries()) stats[k] = e.items.length;
-      const states = {};
-      const keys = new Set([...ctx.social.states.keys(), ...ctx.social.recentMessages.keys()]);
-      for (const k of keys) {
-        const st = ctx.social.states.get(k);
-        states[k] = { phase: st?.phase ?? 'idle' };
-      }
-      sendJson({ config: cfg.social, pendingSummaries: stats, states });
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/social') {
-      const body = await readBody();
-      const configFile = path.join(ROOT, 'config.json');
-      const file = readConfigObject(configFile);
-      const prevSocial = (file.social && typeof file.social === 'object' && !Array.isArray(file.social)) ? file.social : {};
-      const numKeys = ['activeCheckMinMs', 'activeCheckMaxMs', 'activeReplyDelayMinMs', 'activeReplyDelayMaxMs', 'activeDurationMinMs', 'activeDurationMaxMs', 'idleWindowMs', 'idleRetryWaitMs', 'proactiveIdleThresholdMs', 'proactiveCheckMinMs', 'proactiveCheckMaxMs', 'maxReplyChars', 'burstIntervalMinMs', 'burstIntervalMaxMs', 'longGapMinMs', 'longGapMaxMs'];
-      const probKeys = ['triggerProbability', 'idleRetryProbability', 'proactiveProbability', 'skipProbability', 'surrenderProbability', 'longGapProbability'];
-      const boolKeys = ['enabled', 'activeDurationEnabled', 'proactiveEnabled', 'burstEnabled'];
-      const allowedKeys = new Set([...numKeys, ...probKeys, ...boolKeys, 'contextWindow', 'mustReplyKeywords']);
-      const merged = {};
-      for (const [k, v] of Object.entries(prevSocial)) {
-        if (allowedKeys.has(k)) merged[k] = v;
-      }
-      if (body && typeof body === 'object' && !Array.isArray(body)) {
-        for (const k of numKeys) {
-          if (body[k] !== undefined) {
-            const n = Number(body[k]);
-            if (Number.isFinite(n) && n >= 0) merged[k] = n;
-          } else if (merged[k] !== undefined) {
-            const n = Number(merged[k]);
-            if (Number.isFinite(n) && n >= 0) merged[k] = n;
-            else delete merged[k];
-          }
-        }
-        for (const k of probKeys) {
-          const srcVal = body[k] !== undefined ? body[k] : merged[k];
-          if (srcVal !== undefined) {
-            const n = Number(srcVal);
-            if (Number.isFinite(n)) merged[k] = Math.min(1, Math.max(0, n));
-            else if (prevSocial[k] !== undefined && Number.isFinite(Number(prevSocial[k]))) {
-              merged[k] = Math.min(1, Math.max(0, Number(prevSocial[k])));
-            } else {
-              delete merged[k];
-            }
-          }
-        }
-        const rawWin = body.contextWindow !== undefined ? body.contextWindow : merged.contextWindow;
-        if (rawWin !== undefined) {
-          const n = Number(rawWin);
-          if (Number.isFinite(n)) {
-            merged.contextWindow = Math.min(100, Math.max(1, Math.round(n)));
-          } else if (prevSocial.contextWindow !== undefined && Number.isFinite(Number(prevSocial.contextWindow))) {
-            merged.contextWindow = Math.min(100, Math.max(1, Math.round(Number(prevSocial.contextWindow))));
-          } else {
-            delete merged.contextWindow;
-          }
-        }
-        for (const k of boolKeys) {
-          if (body[k] !== undefined) merged[k] = Boolean(body[k]);
-          else if (merged[k] !== undefined) merged[k] = Boolean(merged[k]);
-        }
-        if (Array.isArray(body.mustReplyKeywords)) {
-          merged.mustReplyKeywords = body.mustReplyKeywords.map(String);
-        }
-      }
-      for (const [minK, maxK] of [['activeCheckMinMs', 'activeCheckMaxMs'], ['activeReplyDelayMinMs', 'activeReplyDelayMaxMs'], ['activeDurationMinMs', 'activeDurationMaxMs'], ['proactiveCheckMinMs', 'proactiveCheckMaxMs'], ['burstIntervalMinMs', 'burstIntervalMaxMs'], ['longGapMinMs', 'longGapMaxMs']]) {
-        if (merged[minK] !== undefined && merged[maxK] !== undefined && Number(merged[minK]) > Number(merged[maxK])) {
-          [merged[minK], merged[maxK]] = [merged[maxK], merged[minK]];
-        }
-      }
-      file.social = merged;
-      atomicWriteJson(configFile, file);
-      cfg.social = { ...cfg.social, ...merged };
-      log('控制台：社交配置已更新');
-      sendJson({ ok: true, config: cfg.social });
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/social/flush') {
-      const body = await readBody();
-      await ctx.flushSummaries(body.key || null);
-      sendJson({ ok: true });
-      return true;
-    }
-
-    // ── 工作区全局重置 / 打开浏览器 / 重启热重载 ─────────────────────────
-    if (req.method === 'POST' && url.pathname === '/api/workspace/reset') {
-      ctx.sessionEpoch += 1;
-      let archivedCount = 0;
-      let stoppedCount = 0;
-      try {
-        const list = unwrap(await withTimeout(api.sessions.list({}), DSH_CONTROL_TIMEOUT_MS, 'sessions.list'), 'session.list');
-        const stateDir = path.resolve(STATE_DIR);
-        const statePrefix = path.normalize(stateDir + path.sep);
-        const normPath = (p) => path.normalize(String(p ?? '').replace(/\//g, path.sep));
-        const isUnderState = (cwd) => process.platform === 'win32'
-          ? cwd.toLowerCase().startsWith(statePrefix.toLowerCase())
-          : cwd.startsWith(statePrefix);
-        for (const item of list.items ?? []) {
-          if (item.origin === 'subagent' || item.parentSessionId) continue;
-          const cwd = normPath(item.cwd);
-          if (isUnderState(cwd)) {
-            try { await withTimeout(api.stopSessionWork(item.sessionId), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); stoppedCount += 1; }
-            catch (error) { log(`⚠️ 停止旧会话失败 ${item.sessionId}：${error?.message ?? error}；请在 DSH 检查旧任务`); }
-            try { await withTimeout(api.workspace.archiveSession({ sessionId: item.sessionId }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'); archivedCount += 1; } catch {}
-          }
-        }
-      } catch {}
-      for (const entry of ctx.pending.values()) {
-        clearTimeout(entry.timer);
-        ctx.cancelPendingEntry(entry).catch(() => {});
-      }
-      ctx.pending.clear();
-      ctx.queued.clear();
-      ctx.queuedHintAt.clear();
-      ctx.sessionPromises.clear();
-      ctx.drainAllPromptQueues('工作区已清空');
-      ctx.social.states.clear();
-      ctx.social.recentMessages.clear();
-      ctx.messageMediaStore.clear();
-      ctx.seenForwardIds.clear();
-      ctx.social.pendingSummaries.clear();
-      ctx.social.silentContext.clear();
-      ctx.social.silentTurns.clear();
-      ctx.social.exitingSessions.clear();
-      ctx.slangWindows.clear();
-      ctx.slangExtractionCooldowns.clear();
-      ctx.slangSubmitTimes.clear();
-      ctx.cancelAllSocialTimers();
-      ctx.clearAllSocialV2Timers();
-      ctx.socialV2.conversations.clear();
-      ctx.CONVERSATION_TOKENS.clear();
-      ctx.KNOWN_AGENT_TOKENS.clear();
-      ctx.saveSocialV2State();
-      ctx.state.sessions = {};
-      ctx.state.sessionPolicies = {};
-      ctx.reverse.clear();
-      ctx.collectors.clear();
-      ctx.sendToolSucceededSessions.clear();
-      ctx.pendingSendToolCalls.clear();
-      ctx.v2TurnStartAt.clear();
-      ctx.toolCallNames.clear();
-      ctx.saveState();
-      try { fs.writeFileSync(ctx.ACTIVITY_LOG, ''); } catch {}
-      log(`控制台：已清空 QQ 聊天工作区（停止 ${stoppedCount} 个、归档 ${archivedCount} 个会话，映射与活动日志已清空）`);
-      sendJson({ ok: true, archivedCount, stoppedCount });
-      return true;
-    }
-
+    return true;
+}
+async function handleWorkspace(input) {
+    const { req, url, ctx, unwrap, withTimeout, api, DSH_CONTROL_TIMEOUT_MS, STATE_DIR, log, sendJson, readBody } = input; // ── 工作区全局重置 / 打开浏览器 / 重启热重载 ─────────────────────────
+    if (req.method === 'POST' && url.pathname === '/api/workspace/reset')
+        return postWorkspaceReset({
+            ctx,
+            unwrap,
+            withTimeout,
+            api,
+            DSH_CONTROL_TIMEOUT_MS,
+            STATE_DIR,
+            log,
+            sendJson,
+        });
     if (req.method === 'POST' && url.pathname === '/api/open-browser') {
-      const body = await readBody().catch(() => ({}));
-      const defaultUrl = ctx.consoleToken
-        ? `http://127.0.0.1:${ctx.boundBridgePort}/?token=${encodeURIComponent(ctx.consoleToken)}`
-        : `http://127.0.0.1:${ctx.boundBridgePort}/`;
-      const targetUrl = resolveAllowedLocalOpenUrl(body?.url) || defaultUrl;
-      if (process.platform === 'win32') {
-        const launchPsFallback = () => {
-          try {
-            spawnDetached('powershell.exe', [
-              '-NoProfile',
-              '-NonInteractive',
-              '-WindowStyle',
-              'Hidden',
-              '-Command',
-              'Start-Process -FilePath $env:HAKIMI_OPEN_URL',
-            ], {
-              detached: true,
-              stdio: 'ignore',
-              windowsHide: true,
-              env: { ...process.env, HAKIMI_OPEN_URL: targetUrl },
-            }).unref();
-          } catch {}
-        };
-        const browserExe = resolveWindowsDefaultBrowserExe();
-        if (browserExe) {
-          try {
-            const bChild = spawnDetached(browserExe, [targetUrl], {
-              detached: true,
-              stdio: 'ignore',
-            });
-            bChild.on('error', launchPsFallback);
-            bChild.unref();
-          } catch {
-            launchPsFallback();
-          }
-        } else {
-          launchPsFallback();
-        }
-      } else if (process.platform === 'darwin') {
-        spawnDetached('open', [targetUrl], { detached: true, stdio: 'ignore' }).unref();
-      } else {
-        spawnDetached('xdg-open', [targetUrl], { detached: true, stdio: 'ignore' }).unref();
-      }
-      log(`[open-browser] 已尝试在系统默认浏览器打开控制台 (127.0.0.1:${ctx.boundBridgePort})`);
-      sendJson({ ok: true, port: ctx.boundBridgePort, url: targetUrl });
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/restart') {
-      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
-        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
-        return true;
-      }
-      if (url.searchParams.get('inPlace') === '1') {
-        try { ctx.saveState(); } catch {}
-        try { ctx.saveSocialV2State({ immediate: true }); } catch {}
-        try {
-          const fresh = readConfigObject(path.join(ROOT, 'config.json'));
-          if (fresh.onebot) {
-            cfg.onebot = normalizeOneBotConfig(fresh.onebot);
-            await bot.reconfigure(cfg.onebot);
-            ctx.onebotHealth.connected = Boolean(bot.isConnected);
-          }
-          if (fresh.onebot?.launcher !== undefined || fresh.onebotLauncher !== undefined) {
-            cfg.onebotLauncher = normalizeOneBotLauncherConfig(fresh.onebot?.launcher ?? fresh.onebotLauncher ?? cfg.onebotLauncher);
-          }
-          if (fresh.bilibili) {
-            cfg.bilibili = normalizeBiliConfig(fresh.bilibili);
-            ctx.scheduleBiliWatch();
-          }
-          if (fresh.socialV2?.voice && Object.prototype.hasOwnProperty.call(fresh.socialV2.voice, 'ffmpegPath')) {
-            if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
-            if (!cfg.socialV2.voice || typeof cfg.socialV2.voice !== 'object') cfg.socialV2.voice = {};
-            cfg.socialV2.voice.ffmpegPath = normalizeFfmpegPathInput(fresh.socialV2.voice.ffmpegPath);
-          }
-          resetFfmpegProbeCache();
-          await ctx.checkDsh();
-        } catch (err) {
-          log('控制台热重载提示:', err?.message ?? err);
-        }
-        sendJson({ ok: true, inPlace: true, bootId: PROCESS_BOOT_ID, message: '已在当前面板进程内完成热重载与重连！' });
-        return true;
-      }
-      const noSelfSpawn = url.searchParams.get('noSelfSpawn') === '1';
-      const effStateDir = STATE_DIR || path.join(ROOT, 'state');
-      const hasLiveSidecar = Boolean(process.env.QQ_CAT_SIDECAR_MODE && readLiveSidecarGuardian(effStateDir).alive);
-      const isSupervised = process.env.QQ_CAT_SUPERVISED === '1';
-      const willSelfSpawn = !noSelfSpawn && !hasLiveSidecar && !process.env.ANTIGRAVITY_SIDECAR_WEB_PORT && !isSupervised;
-      const ownerState = globalThis.__qqCatBridgeOwnerState || null;
-      if (ownerState) ownerState.restarting = true;
-      sendJson({
-        ok: true,
-        restarting: true,
-        previousBootId: PROCESS_BOOT_ID,
-        selfRespawn: willSelfSpawn,
-        message: noSelfSpawn ? '正在平滑终止旧桥接进程以供新守护接管…' : '正在重启桥接后台进程，数秒内自动恢复…',
-      });
-      setTimeout(async () => {
-        log('控制台：重启桥接进程');
-        const preservedMcpJson = ownerState?.serializeLiveMcpClients?.() || '';
-        try { await ctx.onebotLauncher?.stop?.(); } catch {}
-        try { await ctx.wechatLauncher?.stop?.(); } catch {}
-        try { ctx.wechatBot?.close?.(); } catch {}
-        try { globalThis.__qqCatGracefulStopSubsystems?.({ closeServers: true }); } catch {}
-        try { ctx.saveState(); } catch (error) { log('重启前保存会话映射失败:', error?.message ?? error); }
-        try { ctx.saveSocialV2State({ immediate: true }); } catch (error) { log('重启前保存二代会话状态失败:', error?.message ?? error); }
-        ctx.releaseLock();
-        if (willSelfSpawn) {
-          try {
-            const codeDir = ctx.CODE_ROOT || CODE_ROOT;
-            const nextBridge = path.join(codeDir, 'src', 'bridge.js');
-            const nodeRuntime = resolveNodeRuntimeExecutable();
-            spawnReplacementBridgeDetached({
-              nextBridgePath: nextBridge,
-              dataDir: ROOT,
-              nodeRuntime,
-              spawnFn: ctx.spawnDetached || spawnDetached,
-              delayMs: 280,
-              extraEnv: {
-                QQ_CAT_OWNER_KIND: 'self-restart',
-                QQ_CAT_OWNER_PID: '0',
-                QQ_CAT_OWNER_PPID: '0',
-                QQ_CAT_ATTACHED_MCP_JSON: preservedMcpJson,
-              },
-            });
-          } catch (err) {
-            log('重启桥接自拉起失败:', err?.message ?? err);
-          }
-        }
-        process.exit(0);
-      }, 120);
-      return true;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/companion/status') {
-      const cs = ctx.companionState;
-      if (!cs) {
-        sendJson({ ok: false, error: '心情与日程引擎尚未初始化' }, 503);
-        return true;
-      }
-      sendJson({ ok: true, ...cs.getSnapshot() });
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/companion/config') {
-      const body = await readBody();
-      const incoming = (body && typeof body.config === 'object' && body.config) ? body.config : body;
-      const nextComp = normalizeCompanionConfig({ ...cfg.companion, ...incoming });
-      const configFile = path.join(ROOT, 'config.json');
-      const file = readConfigObject(configFile);
-      file.companion = nextComp;
-      atomicWriteJson(configFile, file);
-      cfg.companion = nextComp;
-      log?.(`控制台：已保存心情与日程配置 (mood=${nextComp.moodEnabled}, schedule=${nextComp.scheduleEnabled}, inject=${nextComp.injectPrompt}, halfLife=${nextComp.moodHalfLifeHours}h)`);
-      const snap = ctx.companionState?.getSnapshot?.() || { config: nextComp };
-      sendJson({ ok: true, ...snap });
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/companion/mood') {
-      const cs = ctx.companionState;
-      if (!cs) {
-        sendJson({ ok: false, error: '心情与日程引擎尚未初始化' }, 503);
-        return true;
-      }
-      const body = await readBody();
-      const preset = String(body?.preset || '').trim().toLowerCase();
-      let snap;
-      if (preset === 'happy') {
-        snap = cs.setMood({ valence: 62, arousal: 72, reason: '管理员调节：兴高采烈' });
-      } else if (preset === 'calm') {
-        snap = cs.setMood({ valence: 12, arousal: 48, reason: '管理员调节：平静自然' });
-      } else if (preset === 'sleepy') {
-        snap = cs.setMood({ valence: 8, arousal: 20, reason: '管理员调节：犯困打盹' });
-      } else if (preset === 'annoyed') {
-        snap = cs.setMood({ valence: -35, arousal: 66, reason: '管理员调节：有点烦躁' });
-      } else {
-        snap = cs.setMood({
-          valence: body?.valence,
-          arousal: body?.arousal,
-          reason: String(body?.reason || '管理员手动调节').slice(0, 80),
-        });
-      }
-      sendJson({ ok: true, ...snap });
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/companion/schedule/regenerate') {
-      const cs = ctx.companionState;
-      if (!cs) {
-        sendJson({ ok: false, error: '心情与日程引擎尚未初始化' }, 503);
-        return true;
-      }
-      const snap = cs.regenerateSchedule();
-      log?.(`控制台：已重新生成今日生活日程 (${snap.schedule?.dateStr || ''})`);
-      sendJson({ ok: true, ...snap });
-      return true;
-    }
-
-    // ── AGY 每日日程管理接口（仅控制台管理员） ──────────────────────────────
-    if (url.pathname.startsWith('/api/agy-schedule/')) {
-      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
-        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
-        return true;
-      }
-      const sch = ctx.agyDailySchedule;
-      if (!sch) {
-        sendJson({ ok: false, error: 'AGY 每日日程引擎尚未初始化' }, 503);
-        return true;
-      }
-      if (req.method === 'GET' && url.pathname === '/api/agy-schedule/status') {
-        const nowSlot = sch.getCurrentSlot();
-        const tmrDate = getBeijingParts(Date.now(), 1).dateStr;
-        const tomorrow = sch.getDay(tmrDate);
-        const cfgObj = sch.getConfig();
-        sendJson({
-          ok: true,
-          config: cfgObj,
-          today: nowSlot.day,
-          tomorrow,
-          currentSlot: nowSlot.current,
-          timeStr: nowSlot.timeStr,
-          recentDays: sch.listRecentDays(7).map((d) => ({ date: d.date, weekday: d.weekday, dayTypeName: d.dayTypeName })),
-        });
-        return true;
-      }
-      if (req.method === 'POST' && url.pathname === '/api/agy-schedule/config') {
-        const body = await readBody();
-        const incoming = (body && typeof body.config === 'object' && body.config) ? body.config : body;
-        const next = sch.updateConfig(incoming || {});
-        log?.(`控制台：已更新 AGY 每日日程配置 (enabled=${next.enabled}, linkImageStudio=${next.linkImageStudio}, generateHour=${next.generateHour})`);
-        sendJson({ ok: true, config: next });
-        return true;
-      }
-      if (req.method === 'POST' && url.pathname === '/api/agy-schedule/generate') {
-        try {
-          const body = await readBody();
-          const dayArg = String(body?.day || 'today').trim().toLowerCase();
-          const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(dayArg)
-            ? dayArg
-            : getBeijingParts(Date.now(), dayArg === 'tomorrow' ? 1 : 0).dateStr;
-          const generated = await sch.generateDay({
-            dateStr,
-            specialRequest: String(body?.specialRequest || '').trim(),
-            dayTypeId: String(body?.dayTypeId || '').trim(),
-            force: true,
-          });
-          sendJson({ ok: true, date: dateStr, day: generated });
-        } catch (err) {
-          sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
-        }
-        return true;
-      }
-      if (req.method === 'POST' && url.pathname === '/api/agy-schedule/save-day') {
-        try {
-          const body = await readBody();
-          const saved = sch.saveDay(body?.date, body || {});
-          log?.(`控制台：已保存 ${saved.date} 手动编辑日程`);
-          sendJson({ ok: true, day: saved });
-        } catch (err) {
-          sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
-        }
-        return true;
-      }
-      sendJson({ ok: false, error: '未知的日程管理接口' }, 404);
-      return true;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/group-styles') {
-      const gm = ctx.groupStyleManager;
-      if (!gm) {
-        sendJson({ ok: false, error: '群风格学习引擎尚未初始化' }, 503);
-        return true;
-      }
-      const scope = String(url.searchParams.get('scope') ?? '').trim();
-      const status = String(url.searchParams.get('status') ?? '').trim();
-      const candidates = typeof ctx.getBiliShareCandidates === 'function'
-        ? ctx.getBiliShareCandidates().filter((c) => c.kind === 'group')
-        : (Array.isArray(cfg.allow?.groups) ? cfg.allow.groups : []).map((g) => ({
-            key: `group:${g}`,
-            kind: 'group',
-            id: String(g),
-            displayName: String(g),
-            label: `QQ群 · group:${g}`,
-          }));
-      sendJson({
-        ok: true,
-        config: normalizeGroupStyleConfig(cfg.groupStyle),
-        stats: gm.getStats(),
-        items: gm.list({ scope, status }),
-        groups: candidates,
-      });
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/group-styles/config') {
-      const body = await readBody();
-      const incoming = (body && typeof body.config === 'object' && body.config) ? body.config : body;
-      const nextGs = normalizeGroupStyleConfig({ ...cfg.groupStyle, ...incoming });
-      const configFile = path.join(ROOT, 'config.json');
-      const file = readConfigObject(configFile);
-      file.groupStyle = nextGs;
-      atomicWriteJson(configFile, file);
-      cfg.groupStyle = nextGs;
-      log?.(`控制台：已保存按群风格学习配置 (enabled=${nextGs.enabled})`);
-      sendJson({ ok: true, config: nextGs, stats: ctx.groupStyleManager?.getStats?.() });
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/group-styles/learn') {
-      const gm = ctx.groupStyleManager;
-      if (!gm) {
-        sendJson({ ok: false, error: '群风格学习引擎尚未初始化' }, 503);
-        return true;
-      }
-      const body = await readBody();
-      const scope = String(body?.scope || '').trim();
-      const messages = typeof ctx.getGroupRecentMessagesForStyle === 'function'
-        ? ctx.getGroupRecentMessagesForStyle(scope)
-        : [];
-      const roleName = typeof ctx.getRoleName === 'function' ? ctx.getRoleName(scope) : '哈基米';
-      const res = await gm.learnFromMessages({
-        scope,
-        messages,
-        chatJsonFn: ctx.learnStyleChatJsonFn,
-        roleName,
-      });
-      sendJson({
-        ...res,
-        stats: gm.getStats(),
-        items: gm.list({ scope }),
-      }, res.ok ? 200 : 400);
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/group-styles/add') {
-      const gm = ctx.groupStyleManager;
-      if (!gm) {
-        sendJson({ ok: false, error: '群风格学习引擎尚未初始化' }, 503);
-        return true;
-      }
-      const body = await readBody();
-      const res = gm.addManual({
-        scope: body?.scope,
-        situation: body?.situation,
-        expression: body?.expression,
-        sample: body?.sample,
-        autoApprove: body?.autoApprove === true,
-      });
-      sendJson({ ...res, stats: gm.getStats() }, res.ok ? 200 : 400);
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/group-styles/review') {
-      const gm = ctx.groupStyleManager;
-      if (!gm) {
-        sendJson({ ok: false, error: '群风格学习引擎尚未初始化' }, 503);
-        return true;
-      }
-      const body = await readBody();
-      const id = String(body?.id || '').trim();
-      const action = String(body?.action || '').trim().toLowerCase();
-      let res;
-      if (action === 'approve') res = gm.setStatus(id, STYLE_STATUS.APPROVED);
-      else if (action === 'reject') res = gm.setStatus(id, STYLE_STATUS.REJECTED);
-      else if (action === 'pending') res = gm.setStatus(id, STYLE_STATUS.PENDING);
-      else if (action === 'delete') res = gm.remove(id);
-      else res = { ok: false, error: `未知审核动作: ${action}` };
-      sendJson({ ...res, stats: gm.getStats() }, res.ok ? 200 : 400);
-      return true;
-    }
-
-    // ── 控制台外观偏好与自定义背景图后端持久化（仅控制台管理员） ────────────
-    if (url.pathname === '/api/ui-prefs' || url.pathname.startsWith('/api/ui-prefs/')) {
-      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
-        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
-        return true;
-      }
-      if (url.pathname.startsWith('/api/ui-prefs/wallpaper')) {
-        return await getWallpaperHandler()(req, _res, url, { readBody, sendJson });
-      }
-      const uiPrefsPath = path.join(STATE_DIR, 'ui-prefs.json');
-
-      if (req.method === 'GET' && url.pathname === '/api/ui-prefs') {
-        const fileExists = fs.existsSync(uiPrefsPath);
-        const raw = fileExists ? readJsonSafe(uiPrefsPath, null) : null;
-        const persisted = Boolean(fileExists && raw && typeof raw === 'object' && !Array.isArray(raw));
-        const prefs = normalizeUiPrefs(persisted ? raw : {}, DEFAULT_UI_PREFS);
-        const optics = normalizeUiOptics(persisted ? raw?.optics : {}, DEFAULT_UI_OPTICS);
-        const wallpaper = normalizeWallpaperPrefs(persisted ? raw?.wallpaper : {}, DEFAULT_WALLPAPER_PREFS);
-        const sidebar = normalizeUiSidebar(persisted ? raw?.sidebar : {}, DEFAULT_UI_SIDEBAR);
-        const bgInfo = findPersistedUiBgFile(STATE_DIR);
-        sendJson({
-          ok: true,
-          persisted,
-          updatedAt: persisted ? (Number(raw.updatedAt) || 0) : 0,
-          hasCustomBg: Boolean(bgInfo),
-          bgExt: bgInfo?.ext || '',
-          bgMime: bgInfo?.mime || '',
-          bgBytes: bgInfo?.bytes || 0,
-          bgUpdatedAt: bgInfo?.mtimeMs || 0,
-          prefs,
-          optics,
-          wallpaper,
-          sidebar,
-        });
-        return true;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/ui-prefs') {
-        const body = await readBody();
-        const hasPrefsObj = Boolean(body && typeof body.prefs === 'object' && !Array.isArray(body.prefs));
-        const bodyKeys = (body && typeof body === 'object' && !Array.isArray(body)) ? Object.keys(body) : [];
-        const hasSubPrefsOnly = Boolean(
-          !hasPrefsObj
-          && bodyKeys.length > 0
-          && bodyKeys.every((k) => k === 'optics' || k === 'wallpaper' || k === 'sidebar' || k === 'featureToggles')
-        );
-        const incomingPrefs = hasPrefsObj ? body.prefs : (hasSubPrefsOnly ? {} : (body || {}));
-        const incomingOptics = (body && typeof body.optics === 'object' && !Array.isArray(body.optics))
-          ? body.optics
-          : (hasPrefsObj && typeof body.prefs.optics === 'object' && !Array.isArray(body.prefs.optics) ? body.prefs.optics : {});
-        const prevRaw = fs.existsSync(uiPrefsPath) ? readJsonSafe(uiPrefsPath, null) : null;
-        const prevPrefs = normalizeUiPrefs(prevRaw || {}, DEFAULT_UI_PREFS);
-        const prevOptics = normalizeUiOptics(prevRaw?.optics || {}, DEFAULT_UI_OPTICS);
-        const prevWallpaper = normalizeWallpaperPrefs(prevRaw?.wallpaper || {}, DEFAULT_WALLPAPER_PREFS);
-        const prevSidebar = normalizeUiSidebar(prevRaw?.sidebar || {}, DEFAULT_UI_SIDEBAR);
-        const nextPrefs = normalizeUiPrefs(incomingPrefs, prevPrefs);
-        const nextOptics = normalizeUiOptics(incomingOptics, prevOptics);
-        const nextWallpaper = (body && typeof body.wallpaper === 'object' && !Array.isArray(body.wallpaper))
-          ? normalizeWallpaperPrefs(body.wallpaper, prevWallpaper)
-          : prevWallpaper;
-        const nextSidebar = (body && typeof body.sidebar === 'object' && !Array.isArray(body.sidebar))
-          ? normalizeUiSidebar(body.sidebar, prevSidebar)
-          : prevSidebar;
-        if (body && body.featureToggles && typeof body.featureToggles === 'object' && !Array.isArray(body.featureToggles)) {
-          const ft = body.featureToggles;
-          const configFile = path.join(ROOT, 'config.json');
-          const file = readConfigObject(configFile);
-          let cfgDirty = false;
-          let biliToggleApplied = false;
-          const applyBoolFlag = (key, applyFn) => {
-            if (typeof ft[key] !== 'boolean') return;
-            applyFn(ft[key]);
-            cfgDirty = true;
-          };
-          applyBoolFlag('bilibili', (en) => {
-            cfg.bilibili = { ...(cfg.bilibili ?? {}), enabled: en };
-            file.bilibili = { ...(file.bilibili ?? {}), enabled: en };
-            biliToggleApplied = true;
-            try { ctx.scheduleBiliWatch?.(); } catch {}
-          });
-          applyBoolFlag('douyin', (en) => {
-            cfg.douyin = { ...(cfg.douyin ?? {}), enabled: en };
-            file.douyin = { ...(file.douyin ?? {}), enabled: en };
-            try {
-              if (!en) ctx.douyinWatch?.stopAutonomousWatch?.('侧栏关闭抖音开关', { pauseBrowser: false });
-              ctx.douyinWatch?.syncChatPoller?.();
-            } catch {}
-          });
-          applyBoolFlag('ncm', (en) => {
-            cfg.ncm = { ...(cfg.ncm ?? {}), enabled: en };
-            file.ncm = { ...(file.ncm ?? {}), enabled: en };
-            try { ctx.ncmTogether?.syncProcessHook?.(); } catch {}
-          });
-          applyBoolFlag('slang', (en) => {
-            cfg.slang = { ...(cfg.slang ?? {}), enabled: en };
-            file.slang = { ...(file.slang ?? {}), enabled: en };
-          });
-          applyBoolFlag('wechat', (en) => {
-            cfg.wechat = { ...(cfg.wechat ?? {}), enabled: en };
-            file.wechat = { ...(file.wechat ?? {}), enabled: en };
-            if (!en) { try { ctx.whaleWechatAdapter?.stopAll?.(); } catch {} }
-          });
-          if (cfgDirty) atomicWriteJson(configFile, file);
-          if (biliToggleApplied) {
-            const refreshFn = ctx.refreshClientLsOnebotMcp
-              || ((opts) => import('../client-ls-runner.js').then((m) => m.refreshClientLsOnebotMcp?.(opts)));
-            Promise.resolve(refreshFn({
-              fetchImpl: ctx.fetchImpl || fetch,
-              log,
-              ...(ctx.homeDir ? { homeDir: ctx.homeDir } : {}),
-            })).catch(() => {});
-          }
-        }
-        const updatedAt = Date.now();
-        atomicWriteJson(uiPrefsPath, {
-          ...nextPrefs,
-          optics: nextOptics,
-          wallpaper: nextWallpaper,
-          sidebar: nextSidebar,
-          updatedAt,
-        });
-        const bgInfo = findPersistedUiBgFile(STATE_DIR);
-        sendJson({
-          ok: true,
-          persisted: true,
-          updatedAt,
-          hasCustomBg: Boolean(bgInfo),
-          prefs: nextPrefs,
-          optics: nextOptics,
-          wallpaper: nextWallpaper,
-          sidebar: nextSidebar,
-        });
-        return true;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/api/ui-prefs/bg') {
-        const bgInfo = findPersistedUiBgFile(STATE_DIR);
-        const rawPrefs = fs.existsSync(uiPrefsPath) ? readJsonSafe(uiPrefsPath, null) : null;
-        const prefs = normalizeUiPrefs(rawPrefs || {}, DEFAULT_UI_PREFS);
-        const wantRaw = url.searchParams.get('raw') === '1';
-        if (!bgInfo) {
-          if (wantRaw && typeof _res?.writeHead === 'function') {
-            _res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-            _res.end(JSON.stringify({ ok: false, hasBg: false, error: '尚未设置自定义背景' }));
-            return true;
-          }
-          sendJson({ ok: true, hasBg: false, mimeType: '', ext: '', bytes: 0, fileName: '', dataUrl: '' });
-          return true;
-        }
-        const extraMeta = { hasBg: true, updatedAt: bgInfo.mtimeMs };
-        try {
-          await sendImageFile({
-            req, res: _res, path: bgInfo.filePath, url, sendJson, extraMeta,
-            cacheControl: 'no-store', maxBytes: MAX_UI_CUSTOM_BG_BYTES,
-            asJson: !(wantRaw && typeof _res?.writeHead === 'function'),
-            inline: url.searchParams.get('chunked') !== '1' && !url.searchParams.has('chunk'),
-            detectMime: header => {
-              const sniff = sniffUiBgMagic(header);
-              if (!sniff) return '';
-              extraMeta.ext = sniff.ext;
-              extraMeta.fileName = prefs.fileName || 'ui-custom-bg.' + sniff.ext;
-              return sniff.mime;
-            },
-          });
-        } catch {
-          sendJson({ ok: true, hasBg: false, mimeType: '', ext: '', bytes: 0, fileName: '', dataUrl: '' });
-        }
-        return true;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/ui-prefs/bg') {
-        const body = await readBody({ maxBytes: 14_000_000 });
-        const rawDataUrl = typeof body?.dataUrl === 'string' ? body.dataUrl.trim() : '';
-        if (!rawDataUrl) {
-          sendJson({ ok: false, error: 'dataUrl 不能为空' }, 400);
-          return true;
-        }
-        const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\r\n\s]+)$/i.exec(rawDataUrl);
-        if (!match) {
-          sendJson({ ok: false, error: '仅支持 PNG / JPG / WebP / GIF 格式的 Base64 DataURL 图片' }, 400);
-          return true;
-        }
-        const declaredMime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
-        const cleanB64 = match[2].replace(/\s+/g, '');
-        if (!cleanB64 || cleanB64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleanB64)) {
-          sendJson({ ok: false, error: '图片 Base64 编码格式无效' }, 400);
-          return true;
-        }
-        const approxBytes = Math.floor((cleanB64.length * 3) / 4) - (cleanB64.endsWith('==') ? 2 : (cleanB64.endsWith('=') ? 1 : 0));
-        if (approxBytes > MAX_UI_CUSTOM_BG_BYTES) {
-          sendJson({ ok: false, error: '自定义背景图片不能超过 8MB' }, 413);
-          return true;
-        }
-        const buf = Buffer.from(cleanB64, 'base64');
-        if (!buf.length) {
-          sendJson({ ok: false, error: '图片内容不能为空' }, 400);
-          return true;
-        }
-        if (buf.length > MAX_UI_CUSTOM_BG_BYTES) {
-          sendJson({ ok: false, error: '自定义背景图片不能超过 8MB' }, 413);
-          return true;
-        }
-        const sniff = sniffUiBgMagic(buf);
-        if (!sniff) {
-          sendJson({ ok: false, error: '图片文件头魔数校验未通过，仅支持真实 PNG / JPG / WebP / GIF 图片' }, 400);
-          return true;
-        }
-        if (sniff.mime !== declaredMime) {
-          sendJson({ ok: false, error: `图片声明类型 (${declaredMime}) 与文件头实际格式 (${sniff.mime}) 不一致` }, 400);
-          return true;
-        }
-        const targetBgPath = path.join(STATE_DIR, `ui-custom-bg.${sniff.ext}`);
-        atomicWriteBinaryFile(targetBgPath, buf);
-        for (const item of UI_CUSTOM_BG_TYPES) {
-          if (item.ext === sniff.ext) continue;
-          try { fs.rmSync(path.join(STATE_DIR, `ui-custom-bg.${item.ext}`), { force: true }); } catch {}
-        }
-        const prevRaw = fs.existsSync(uiPrefsPath) ? readJsonSafe(uiPrefsPath, null) : null;
-        const prevPrefs = normalizeUiPrefs(prevRaw || {}, DEFAULT_UI_PREFS);
-        const prevOptics = normalizeUiOptics(prevRaw?.optics || {}, DEFAULT_UI_OPTICS);
-        const prevWallpaper = normalizeWallpaperPrefs(prevRaw?.wallpaper || {}, DEFAULT_WALLPAPER_PREFS);
-        const prevSidebar = normalizeUiSidebar(prevRaw?.sidebar || {}, DEFAULT_UI_SIDEBAR);
-        const incomingPrefs = (body && typeof body.prefs === 'object' && !Array.isArray(body.prefs)) ? body.prefs : {};
-        const incomingOptics = (body && typeof body.optics === 'object' && !Array.isArray(body.optics))
-          ? body.optics
-          : (typeof incomingPrefs.optics === 'object' && !Array.isArray(incomingPrefs.optics) ? incomingPrefs.optics : {});
-        const nextSidebar = (body && typeof body.sidebar === 'object' && !Array.isArray(body.sidebar))
-          ? normalizeUiSidebar(body.sidebar, prevSidebar)
-          : prevSidebar;
-        const nextFileName = typeof body?.fileName === 'string'
-          ? body.fileName
-          : (typeof incomingPrefs.fileName === 'string' ? incomingPrefs.fileName : (prevPrefs.fileName || `ui-custom-bg.${sniff.ext}`));
-        const nextPrefs = normalizeUiPrefs({ ...incomingPrefs, fileName: nextFileName }, prevPrefs);
-        const nextOptics = normalizeUiOptics(incomingOptics, prevOptics);
-        const nextWallpaper = normalizeWallpaperPrefs({ ...prevWallpaper, mode: 'upload', itemId: '' }, prevWallpaper);
-        const updatedAt = Date.now();
-        atomicWriteJson(uiPrefsPath, {
-          ...nextPrefs,
-          optics: nextOptics,
-          wallpaper: nextWallpaper,
-          sidebar: nextSidebar,
-          updatedAt,
-        });
-        log?.(`控制台：已保存自定义背景图片 (${sniff.ext}, ${Math.round(buf.length / 1024)} KB)`);
-        sendJson({
-          ok: true,
-          hasBg: true,
-          hasCustomBg: true,
-          ext: sniff.ext,
-          mimeType: sniff.mime,
-          bytes: buf.length,
-          fileName: nextPrefs.fileName,
-          updatedAt,
-          prefs: nextPrefs,
-          optics: nextOptics,
-          wallpaper: nextWallpaper,
-          sidebar: nextSidebar,
-        });
-        return true;
-      }
-
-      if (
-        (req.method === 'POST' && url.pathname === '/api/ui-prefs/bg/clear')
-        || (req.method === 'DELETE' && url.pathname === '/api/ui-prefs/bg')
-      ) {
-        let removedCount = 0;
-        for (const item of UI_CUSTOM_BG_TYPES) {
-          const fp = path.join(STATE_DIR, `ui-custom-bg.${item.ext}`);
-          try {
-            if (fs.existsSync(fp)) {
-              fs.rmSync(fp, { force: true });
-              removedCount += 1;
+        const body = await readBody().catch(() => ({}));
+        const defaultUrl = ctx.consoleToken
+            ? `http://127.0.0.1:${ctx.boundBridgePort}/?token=${encodeURIComponent(ctx.consoleToken)}`
+            : `http://127.0.0.1:${ctx.boundBridgePort}/`;
+        const targetUrl = resolveAllowedLocalOpenUrl(body?.url) || defaultUrl;
+        if (process.platform === 'win32') {
+            const browserExe = resolveWindowsDefaultBrowserExe();
+            const launchPsFallback = () => {
+                try {
+                    spawnDetached('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', 'Start-Process -FilePath $env:HAKIMI_OPEN_URL'], {
+                        detached: true,
+                        stdio: 'ignore',
+                        windowsHide: true,
+                        env: { ...process.env, HAKIMI_OPEN_URL: targetUrl },
+                    }).unref();
+                }
+                catch (cause) {
+                    fallbackChannel.publish('routes.console-admin:cleanup:launchPsFallback.unref', cause);
+                }
+            };
+            if (browserExe) {
+                try {
+                    const bChild = spawnDetached(browserExe, [targetUrl], {
+                        detached: true,
+                        stdio: 'ignore',
+                    });
+                    bChild.on('error', launchPsFallback);
+                    bChild.unref();
+                }
+                catch {
+                    launchPsFallback();
+                }
             }
-          } catch {}
+            else {
+                launchPsFallback();
+            }
         }
-        let nextWallpaper = normalizeWallpaperPrefs({ mode: 'none', itemId: '' }, DEFAULT_WALLPAPER_PREFS);
-        if (fs.existsSync(uiPrefsPath)) {
-          const prevRaw = readJsonSafe(uiPrefsPath, null);
-          const nextPrefs = normalizeUiPrefs({ ...(prevRaw || {}), fileName: '' }, DEFAULT_UI_PREFS);
-          const prevOptics = normalizeUiOptics(prevRaw?.optics || {}, DEFAULT_UI_OPTICS);
-          const prevWallpaper = normalizeWallpaperPrefs(prevRaw?.wallpaper || {}, DEFAULT_WALLPAPER_PREFS);
-          const prevSidebar = normalizeUiSidebar(prevRaw?.sidebar || {}, DEFAULT_UI_SIDEBAR);
-          nextWallpaper = normalizeWallpaperPrefs({ ...prevWallpaper, mode: 'none', itemId: '' }, prevWallpaper);
-          atomicWriteJson(uiPrefsPath, {
-            ...nextPrefs,
-            optics: prevOptics,
-            wallpaper: nextWallpaper,
-            sidebar: prevSidebar,
-            updatedAt: Date.now(),
-          });
+        else if (process.platform === 'darwin') {
+            spawnDetached('open', [targetUrl], { detached: true, stdio: 'ignore' }).unref();
         }
-        if (removedCount > 0) {
-          log?.('控制台：已清除自定义背景图片并恢复默认背景');
+        else {
+            spawnDetached('xdg-open', [targetUrl], { detached: true, stdio: 'ignore' }).unref();
         }
-        sendJson({ ok: true, cleared: removedCount > 0, hasCustomBg: false, wallpaper: nextWallpaper });
+        log(`[open-browser] 已尝试在系统默认浏览器打开控制台 (127.0.0.1:${ctx.boundBridgePort})`);
+        sendJson({ ok: true, port: ctx.boundBridgePort, url: targetUrl });
         return true;
-      }
-
-      sendJson({ ok: false, error: '未知的外观偏好接口' }, 404);
-      return true;
     }
-
+    return handleCompanionAndStyles(input);
+}
+function handleCompanionAndStyles(input) {
+    const { req, url, sendJson, ctx, readConfigObject, ROOT, cfg, bot, log, STATE_DIR, readBody, atomicWriteJson } = input;
+    if (req.method === 'POST' && url.pathname === '/api/restart')
+        return postRestart({ req, sendJson, url, ctx, readConfigObject, ROOT, cfg, bot, log, STATE_DIR });
+    if (req.method === 'GET' && url.pathname === '/api/companion/status') {
+        const cs = ctx.companionState;
+        if (!cs) {
+            sendJson({ ok: false, error: '心情与日程引擎尚未初始化' }, 503);
+            return true;
+        }
+        sendJson({ ok: true, ...cs.getSnapshot() });
+        return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/companion/config')
+        return postCompanionConfig({ readBody, cfg, ROOT, readConfigObject, atomicWriteJson, log, ctx, sendJson });
+    if (req.method === 'POST' && url.pathname === '/api/companion/mood')
+        return postCompanionMood({ ctx, sendJson, readBody });
+    if (req.method === 'POST' && url.pathname === '/api/companion/schedule/regenerate')
+        return postCompanionScheduleRegenerate({ ctx, sendJson, log });
+    // ── AGY 每日日程管理接口（仅控制台管理员） ──────────────────────────────
+    if (url.pathname.startsWith('/api/agy-schedule/'))
+        return handleAgySchedule({ req, sendJson, ctx, url, readBody, log });
+    if (req.method === 'GET' && url.pathname === '/api/group-styles')
+        return getGroupStyles({ ctx, sendJson, url, cfg });
+    if (req.method === 'POST' && url.pathname === '/api/group-styles/config')
+        return postGroupStylesConfig({ readBody, cfg, ROOT, readConfigObject, atomicWriteJson, log, sendJson, ctx });
+    if (req.method === 'POST' && url.pathname === '/api/group-styles/learn')
+        return postGroupStylesLearn({ ctx, sendJson, readBody });
+    if (req.method === 'POST' && url.pathname === '/api/group-styles/add')
+        return postGroupStylesAdd({ ctx, sendJson, readBody });
+    if (req.method === 'POST' && url.pathname === '/api/group-styles/review')
+        return postGroupStylesReview({ ctx, sendJson, readBody });
+    // ── 控制台外观偏好与自定义背景图后端持久化（仅控制台管理员） ────────────
+    if (url.pathname === '/api/ui-prefs' || url.pathname.startsWith('/api/ui-prefs/'))
+        return handleUiPrefs({ ...input, DEFAULT_UI_OPTICS });
     return false;
-  };
 }

@@ -1,182 +1,136 @@
-/**
- * 会话级运行态统一注册表与有界 LRU 字典治理 (src/bridge/session-registry.js)
- *
- * 解决痛点：
- * 1. 收拢 bridge.js 顶层及子运行时（mux-and-notice-runtime / v2-media-and-voice-actions）按 sessionKey / sessionId 维护的 Map、Set 与定时器字典；
- * 2. 提供一键 cleanupSession({ key, sessionId }) 与 registerCleanupHooks()，根治 /reset 或自动换新时漏删
- *    activeTurnReadOnlyLeases、pendingWakeLeaseTimers、activeWaits、forwardMediaRefs、fastStreamStates、selfSentMessageIds 等内存与定时器泄漏；
- * 3. 提供 O(1) 有界 LRU 写入与定时 sweepBoundedStores()，防止长周期大群挂机键无限膨胀。
- */
-
-export function setBoundedMapEntry(map, key, value, maxEntries = 2000) {
-  if (!(map instanceof Map)) return value;
-  if (map.has(key)) map.delete(key);
-  map.set(key, value);
-  const cap = Math.max(16, Number(maxEntries) || 2000);
-  while (map.size > cap) {
-    const oldest = map.keys().next().value;
-    if (oldest === undefined) break;
-    map.delete(oldest);
-  }
-  return value;
+import { fallbackChannel } from '../runtime-error-telemetry.js';
+function trim(store, cap) {
+    const before = store.size;
+    for (const key of store.keys()) {
+        if (store.size <= cap)
+            break;
+        store.delete(key);
+    }
+    return before - store.size;
 }
-
-export function addBoundedSetEntry(set, item, maxEntries = 8000) {
-  if (!(set instanceof Set)) return item;
-  if (set.has(item)) set.delete(item);
-  set.add(item);
-  const cap = Math.max(32, Number(maxEntries) || 8000);
-  while (set.size > cap) {
-    const oldest = set.values().next().value;
-    if (oldest === undefined) break;
-    set.delete(oldest);
-  }
-  return item;
-}
-
 export function trimMapToCap(map, maxEntries = 2000) {
-  if (!(map instanceof Map)) return 0;
-  const cap = Math.max(16, Number(maxEntries) || 2000);
-  let evicted = 0;
-  while (map.size > cap) {
-    const oldest = map.keys().next().value;
-    if (oldest === undefined) break;
-    map.delete(oldest);
-    evicted += 1;
-  }
-  return evicted;
+    return map instanceof Map ? trim(map, Math.max(16, Number(maxEntries) || 2000)) : 0;
 }
-
 export function trimSetToCap(set, maxEntries = 8000) {
-  if (!(set instanceof Set)) return 0;
-  const cap = Math.max(32, Number(maxEntries) || 8000);
-  let evicted = 0;
-  while (set.size > cap) {
-    const oldest = set.values().next().value;
-    if (oldest === undefined) break;
-    set.delete(oldest);
-    evicted += 1;
-  }
-  return evicted;
+    return set instanceof Set ? trim(set, Math.max(32, Number(maxEntries) || 8000)) : 0;
 }
-
-function clearStoredTimersOrWaiters(rawVal, { isTimerMap = false, isWaitMap = false } = {}) {
-  if (!rawVal) return;
-  if (isTimerMap) {
-    try { clearTimeout(rawVal); } catch {}
-    if (typeof rawVal === 'object' && rawVal.timer) {
-      try { clearTimeout(rawVal.timer); } catch {}
+export function setBoundedMapEntry(map, key, value, maxEntries = 2000) {
+    if (map instanceof Map) {
+        map.delete(key);
+        map.set(key, value);
+        if (map.size > 16)
+            trimMapToCap(map, maxEntries);
     }
-    return;
-  }
-  if (isWaitMap) {
-    const items = Array.isArray(rawVal)
-      ? rawVal
-      : (rawVal instanceof Set ? [...rawVal] : [rawVal]);
-    for (const item of items) {
-      if (!item) continue;
-      try { if (item.timer) clearTimeout(item.timer); } catch {}
-      try { if (item.quietTimer) clearTimeout(item.quietTimer); } catch {}
-      try { if (typeof item.cancel === 'function') item.cancel('session_cleanup'); } catch {}
-    }
-  }
+    return value;
 }
-
-export function createSessionRegistry({
-  byKeyMaps = [],
-  byKeySets = [],
-  bySessionIdMaps = [],
-  bySessionIdSets = [],
-  boundedStores = [],
-  onCleanupKey = [],
-  onCleanupSessionId = [],
-} = {}) {
-  const keyHooks = Array.isArray(onCleanupKey) ? [...onCleanupKey].filter((fn) => typeof fn === 'function') : [];
-  const sessionIdHooks = Array.isArray(onCleanupSessionId) ? [...onCleanupSessionId].filter((fn) => typeof fn === 'function') : [];
-
-  function registerCleanupHooks({ onCleanupKey: fnKey = null, onCleanupSessionId: fnSid = null } = {}) {
-    if (typeof fnKey === 'function' && !keyHooks.includes(fnKey)) keyHooks.push(fnKey);
-    if (typeof fnSid === 'function' && !sessionIdHooks.includes(fnSid)) sessionIdHooks.push(fnSid);
-  }
-
-  function cleanupSession({ key = '', sessionId = '', preserveTransport = false } = {}) {
-    let removed = 0;
-    if (key) {
-      for (const entry of byKeyMaps) {
-        const m = entry?.store || entry;
-        const isTransport = entry?.isTransport === true;
-        if (preserveTransport && isTransport) continue;
-        if (m && typeof m.delete === 'function') {
-          if ((entry?.isTimerMap || entry?.isWaitMap) && typeof m.get === 'function' && m.has?.(key)) {
-            clearStoredTimersOrWaiters(m.get(key), entry);
-          }
-          if (m.delete(key)) removed += 1;
+export function addBoundedSetEntry(set, item, maxEntries = 8000) {
+    if (set instanceof Set) {
+        set.delete(item);
+        set.add(item);
+        if (set.size > 32)
+            trimSetToCap(set, maxEntries);
+    }
+    return item;
+}
+function clearResource(value, entry) {
+    if (!value)
+        return;
+    if (entry.isTimerMap) {
+        clearTimeout(value);
+        clearTimeout(value.timer);
+    }
+    else if (entry.isWaitMap) {
+        const list = Array.isArray(value) || value instanceof Set ? value : [value];
+        for (const item of list) {
+            clearTimeout(item?.timer);
+            clearTimeout(item?.quietTimer);
+            try {
+                item?.cancel?.('session_cleanup');
+            }
+            catch (cause) {
+                /* Continue cleaning the remaining waiters. */
+                fallbackChannel.publish('bridge.session-registry:cleanup:clearResource.cancel', cause);
+            }
         }
-      }
-      for (const entry of byKeySets) {
-        const s = entry?.store || entry;
-        if (s && typeof s.delete === 'function' && s.delete(key)) removed += 1;
-      }
-      for (const hook of keyHooks) {
-        try {
-          const n = Number(hook(key, { sessionId, preserveTransport }));
-          if (Number.isFinite(n) && n > 0) removed += n;
-        } catch {}
-      }
     }
-    if (sessionId) {
-      for (const entry of bySessionIdMaps) {
-        const m = entry?.store || entry;
-        if (m && typeof m.delete === 'function' && m.delete(sessionId)) removed += 1;
-      }
-      for (const entry of bySessionIdSets) {
-        const s = entry?.store || entry;
-        if (s && typeof s.delete === 'function' && s.delete(sessionId)) removed += 1;
-      }
-      for (const hook of sessionIdHooks) {
-        try {
-          const n = Number(hook(sessionId, { key, preserveTransport }));
-          if (Number.isFinite(n) && n > 0) removed += n;
-        } catch {}
-      }
+}
+function dispose(stores, key, preserveTransport = false) {
+    let removed = 0;
+    for (const item of stores) {
+        if (!item)
+            continue;
+        const entry = 'store' in item ? item : { store: item };
+        if (entry.isTransport && preserveTransport)
+            continue;
+        const store = entry.store;
+        if (store instanceof Map)
+            clearResource(store.get(key), entry);
+        if (store?.delete(key))
+            removed++;
     }
     return removed;
-  }
-
-  function sweepBoundedStores() {
-    let totalEvicted = 0;
-    for (const item of boundedStores) {
-      if (!item || !item.store) continue;
-      const cap = Number(item.maxEntries) || 2000;
-      if (item.store instanceof Map) {
-        totalEvicted += trimMapToCap(item.store, cap);
-      } else if (item.store instanceof Set) {
-        totalEvicted += trimSetToCap(item.store, cap);
-      }
+}
+function notify(hooks, id, context) {
+    let removed = 0;
+    for (const hook of hooks) {
+        try {
+            const n = Number(hook(id, context));
+            if (Number.isFinite(n) && n > 0)
+                removed += n;
+        }
+        catch (cause) {
+            /* Independent cleanup handlers. */
+            fallbackChannel.publish('bridge.session-registry:fallback:notify.hook', cause);
+        }
     }
-    return totalEvicted;
-  }
-
-  function getStats() {
-    return {
-      byKeyMapCount: byKeyMaps.length,
-      byKeySetCount: byKeySets.length,
-      bySessionIdMapCount: bySessionIdMaps.length,
-      bySessionIdSetCount: bySessionIdSets.length,
-      keyHookCount: keyHooks.length,
-      sessionIdHookCount: sessionIdHooks.length,
-      boundedStoreSizes: boundedStores.map((item, idx) => ({
-        name: item.name || `store_${idx}`,
-        size: item.store?.size ?? 0,
-        maxEntries: item.maxEntries || 2000,
-      })),
-    };
-  }
-
-  return {
-    registerCleanupHooks,
-    cleanupSession,
-    sweepBoundedStores,
-    getStats,
-  };
+    return removed;
+}
+export function createSessionRegistry({ byKeyMaps = [], byKeySets = [], bySessionIdMaps = [], bySessionIdSets = [], boundedStores = [], onCleanupKey = [], onCleanupSessionId = [], } = {}) {
+    const keyHooks = onCleanupKey.filter((fn) => typeof fn === 'function');
+    const sessionIdHooks = onCleanupSessionId.filter((fn) => typeof fn === 'function');
+    function registerCleanupHooks({ onCleanupKey: key, onCleanupSessionId: sid, } = {}) {
+        if (typeof key === 'function' && !keyHooks.includes(key))
+            keyHooks.push(key);
+        if (typeof sid === 'function' && !sessionIdHooks.includes(sid))
+            sessionIdHooks.push(sid);
+    }
+    function cleanupSession({ key = '', sessionId = '', preserveTransport = false } = {}) {
+        let count = 0;
+        if (key) {
+            count += dispose(byKeyMaps, key, preserveTransport) + dispose(byKeySets, key);
+            count += notify(keyHooks, key, { sessionId, preserveTransport });
+        }
+        if (sessionId) {
+            count += dispose(bySessionIdMaps, sessionId) + dispose(bySessionIdSets, sessionId);
+            count += notify(sessionIdHooks, sessionId, { key, preserveTransport });
+        }
+        return count;
+    }
+    function sweepBoundedStores() {
+        let removed = 0;
+        for (const entry of boundedStores) {
+            if (!entry?.store)
+                continue;
+            const cap = Number(entry.maxEntries) || 2000;
+            removed +=
+                entry.store instanceof Map ? trimMapToCap(entry.store, cap) : trimSetToCap(entry.store, cap);
+        }
+        return removed;
+    }
+    function getStats() {
+        return {
+            byKeyMapCount: byKeyMaps.length,
+            byKeySetCount: byKeySets.length,
+            bySessionIdMapCount: bySessionIdMaps.length,
+            bySessionIdSetCount: bySessionIdSets.length,
+            keyHookCount: keyHooks.length,
+            sessionIdHookCount: sessionIdHooks.length,
+            boundedStoreSizes: boundedStores.map((item, i) => ({
+                name: item.name || 'store_' + i,
+                size: item.store?.size ?? 0,
+                maxEntries: item.maxEntries || 2000,
+            })),
+        };
+    }
+    return { registerCleanupHooks, cleanupSession, sweepBoundedStores, getStats };
 }

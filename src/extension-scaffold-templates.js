@@ -1,7 +1,6 @@
 /**
  * 热插拔扩展插件脚手架模板生成器 (src/extension-scaffold-templates.js)
  */
-
 export const EXAMPLE_EXTENSION_SOURCE = `// 示例热插拔扩展模板：将本文件重命名为 ping.mjs 即可自动在无密钥沙箱子进程中热加载生效！
 export default {
   id: 'example-ping',
@@ -39,33 +38,27 @@ export default {
   },
 };
 `;
-
-export function buildExtensionScaffoldFiles({ cleanId, cleanName, cleanDesc, cleanAuthor, modNorm }) {
-  const cmdName = `/${cleanId}`;
-  const defaultMenuGroup = modNorm?.module === 'ops'
-    ? '群管运维'
-    : (modNorm?.module === 'behavior' ? '娱乐互动' : '实用工具');
-  const manifest = {
-    id: cleanId,
-    name: cleanName,
-    version: '1.0.0',
-    description: cleanDesc,
-    module: modNorm.module,
-    capsuleId: cleanId,
-    capsuleLabel: cleanName,
-    tags: [modNorm.moduleLabel],
-    menuGroup: defaultMenuGroup,
-    menuCommands: [
-      { cmd: cmdName, usage: `${cmdName} [参数]`, desc: cleanDesc, scope: 'all' },
-    ],
-    author: cleanAuthor,
-    license: 'MIT',
-    api: 1,
-    minPluginVersion: '3.2.0',
-    capabilities: [],
-  };
-
-  const indexSource = `/**
+export function buildExtensionScaffoldFiles({ cleanId, cleanName, cleanDesc, cleanAuthor, modNorm, }) {
+    const cmdName = `/${cleanId}`;
+    const defaultMenuGroup = modNorm?.module === 'ops' ? '群管运维' : modNorm?.module === 'behavior' ? '娱乐互动' : '实用工具';
+    const manifest = {
+        id: cleanId,
+        name: cleanName,
+        version: '1.0.0',
+        description: cleanDesc,
+        module: modNorm.module,
+        capsuleId: cleanId,
+        capsuleLabel: cleanName,
+        tags: [modNorm.moduleLabel],
+        menuGroup: defaultMenuGroup,
+        menuCommands: [{ cmd: cmdName, usage: `${cmdName} [参数]`, desc: cleanDesc, scope: 'all' }],
+        author: cleanAuthor,
+        license: 'MIT',
+        api: 1,
+        minPluginVersion: '3.2.0',
+        capabilities: [],
+    };
+    const indexSource = `/**
  * ${cleanName} (${cleanId})
  * 所属模块：${modNorm.moduleLabel} (${modNorm.module})
  */
@@ -99,8 +92,7 @@ export default {
   },
 };
 `;
-
-  const readmeSource = `# ${cleanName}
+    const readmeSource = `# ${cleanName}
 
 - 插件 ID：\`${cleanId}\`
 - 所属模块：\`${modNorm.module}\`（${modNorm.moduleLabel}）
@@ -114,8 +106,7 @@ ${cleanDesc}
 
 在聊天中发送 \`${cmdName}\` 测试 0-Token 秒回，或在「调试与运维 → 扩展插件」中调试配置。
 `;
-
-  const mitLicense = `MIT License
+    const mitLicense = `MIT License
 
 Copyright (c) ${new Date().getFullYear()} ${cleanAuthor}
 
@@ -133,6 +124,5 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 `;
-
-  return { manifest, indexSource, readmeSource, mitLicense };
+    return { manifest, indexSource, readmeSource, mitLicense };
 }

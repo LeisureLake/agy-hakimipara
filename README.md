@@ -1,8 +1,8 @@
-# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v4.9.10-blue)
+# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v5.0.0--beta.1-blue)
 
 <p align="left">
   <img src="assets/author-avatar.jpg" width="76" height="76" alt="Bilibili 陆嘉静" style="border-radius:16px;vertical-align:middle;margin-right:12px" />
-  <b>作者：Bilibili 陆嘉静 · 当前版本：v4.9.10</b>
+  <b>作者：Bilibili 陆嘉静 · 当前版本：v5.0.0-beta.1</b>
 </p>
 
 > **在 Google Antigravity 客户端里开一座哈基米乐园（HAKIMI☆PARA）**  
@@ -203,8 +203,20 @@ agy-hakimipara/
 ## 🧪 开发与测试
 
 ```bash
-# 运行完整离线自动化测试套件（OneBot 协议栈 + AGY 会话流 + 安全守卫 + 核心单测）
+# 5.0 独立包自检，验证安装文件、桌面预加载脚本及会话路由
+npm run check:runtime
+
+# 独立包不附带 195 个旧版测试脚本。缺失时开发命令会报错退出，不会用自检冒充回归。
+# 如已持有原始 Git 仓库，可在当前终端设置 HAKIMI_TEST_GIT_REPO 指向本地仓库。
+# PowerShell 示例   $env:HAKIMI_TEST_GIT_REPO = (Resolve-Path ../agyhakimipara).Path
+npm run test:onebot
+npm run test:agy
 npm test
+
+# 设置后仅从本地 Git 正式标签 v4.9.10 读取套件和夹具，临时复制程序运行，结束后清理。
+# 全量回归还需本地含提交 0169d308a15d46ef653d45cd5d1766f4657e8663 的扩展库对象、
+# 可用 Python 3 和符号链接支持。Windows 发布验收仍建议使用源码工程的专用验证器。
+# 不设置该变量时，调度器使用开发目录内已有测试。npm run check 同样需要完整开发目录。
 
 # 运行发布前敏感信息与隐私扫描
 npm run privacy-scan

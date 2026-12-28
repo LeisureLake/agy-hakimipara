@@ -10,400 +10,416 @@
  * - 视频原声音轨录制落盘（供 Gemini 原生收听）与 CDP 原生窗口最小化/还原
  * - 受控站内社交操作（严格由上层白名单与每日账本护栏门控，遇验证/歧义立即中止）
  */
-
+import { fallbackChannel } from '../runtime-error-telemetry.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
-import {
-  DOUYIN_IM_SELECTORS,
-  IM_FIBER_HELPERS_JS,
-  buildDouyinImDomHelpersJs,
-} from '../douyin-im-dom.js';
-
+import { DOUYIN_IM_SELECTORS, buildDouyinImDomHelpersJs } from '../douyin-im-dom.js';
 export { DOUYIN_IM_SELECTORS, buildDouyinImDomHelpersJs };
-
 const WS_DEBUG_KEY = `${'webSocket'}${'DebuggerUrl'}`;
 const IM_DOM_HELPERS_JS = buildDouyinImDomHelpersJs();
-
 const ALLOWED_BROWSER_BASENAMES = new Set([
-  'msedge.exe',
-  'chrome.exe',
-  'chromium.exe',
-  'msedge',
-  'microsoft-edge',
-  'google-chrome',
-  'chromium',
-  'microsoft edge',
-  'google chrome',
+    'msedge.exe',
+    'chrome.exe',
+    'chromium.exe',
+    'msedge',
+    'microsoft-edge',
+    'google-chrome',
+    'chromium',
+    'microsoft edge',
+    'google chrome',
 ]);
-
 const DOUYIN_HOME_URL = 'https://www.douyin.com/?recommend=1';
 const DOUYIN_VIDEO_URL_RE = /^https:\/\/(?:www\.)?douyin\.com\/video\/(\d+)(?:[/?#].*)?$/i;
-
 export function isAllowedDouyinPageUrl(rawUrl = '') {
-  const s = String(rawUrl || '').trim();
-  if (!s || s === 'about:blank') return true;
-  try {
-    const u = new URL(s);
-    if (u.protocol !== 'https:') return false;
-    return u.hostname === 'douyin.com'
-      || u.hostname.endsWith('.douyin.com')
-      || u.hostname === 'live.bilibili.com';
-  } catch {
-    return false;
-  }
+    const s = String(rawUrl || '').trim();
+    if (!s || s === 'about:blank')
+        return true;
+    try {
+        const u = new URL(s);
+        if (u.protocol !== 'https:')
+            return false;
+        return u.hostname === 'douyin.com' || u.hostname.endsWith('.douyin.com') || u.hostname === 'live.bilibili.com';
+    }
+    catch {
+        return false;
+    }
 }
-
 export const DOUYIN_CHAT_POPUP_URL = new URL('/chat?isPopup=1', DOUYIN_HOME_URL).href;
-
 export function isDouyinChatPageUrl(rawUrl = '') {
-  const s = String(rawUrl || '').trim();
-  if (!s || s === 'about:blank' || !isAllowedDouyinPageUrl(s)) return false;
-  try {
-    const u = new URL(s);
-    const host = u.hostname.toLowerCase();
-    if (!host.endsWith('douyin.com')) return false;
-    return /^\/chat(?:\/|$)/i.test(u.pathname || '');
-  } catch {
-    return false;
-  }
+    const s = String(rawUrl || '').trim();
+    if (!s || s === 'about:blank' || !isAllowedDouyinPageUrl(s))
+        return false;
+    try {
+        const u = new URL(s);
+        const host = u.hostname.toLowerCase();
+        if (!host.endsWith('douyin.com'))
+            return false;
+        return /^\/chat(?:\/|$)/i.test(u.pathname || '');
+    }
+    catch {
+        return false;
+    }
 }
-
-export function selectDouyinCdpTarget(
-  targets = [],
-  { role = 'media', preferredId = '', allowChatFallback = false } = {},
-) {
-  const list = Array.isArray(targets) ? targets.filter(Boolean) : [];
-  if (!list.length) return null;
-  if (role === 'chat') {
-    const chatPages = list.filter((t) => t.type === 'page' && isAllowedDouyinPageUrl(t.url) && isDouyinChatPageUrl(t.url));
-    const chatFrames = list.filter((t) => t.type === 'iframe' && isAllowedDouyinPageUrl(t.url) && isDouyinChatPageUrl(t.url));
-    return (preferredId && chatPages.find((t) => t.id === preferredId))
-      || chatPages[0]
-      || (preferredId && chatFrames.find((t) => t.id === preferredId))
-      || chatFrames[0]
-      || null;
-  }
-  const allowedPages = list.filter((t) => t.type === 'page' && isAllowedDouyinPageUrl(t.url));
-  const mediaPages = allowedPages.filter((t) => !isDouyinChatPageUrl(t.url));
-  const hit = (preferredId && mediaPages.find((t) => t.id === preferredId))
-    || mediaPages.find((t) => t.url && t.url !== 'about:blank')
-    || mediaPages[0]
-    || null;
-  if (hit) return hit;
-  if (allowChatFallback) {
-    return (preferredId && allowedPages.find((t) => t.id === preferredId))
-      || allowedPages[0]
-      || null;
-  }
-  return null;
-}
-
-export function normalizeDouyinVideoUrl(rawUrl = '') {
-  const s = String(rawUrl || '').trim();
-  const m = DOUYIN_VIDEO_URL_RE.exec(s);
-  if (!m) return '';
-  return `https://www.douyin.com/video/${m[1]}`;
-}
-
-export function normalizeLiveRoomUrl(rawUrl = '') {
-  const s = String(rawUrl || '').trim();
-  if (!s) return null;
-  let u;
-  try {
-    u = new URL(s);
-  } catch {
+export function selectDouyinCdpTarget(targets = [], { role = 'media', preferredId = '', allowChatFallback = false } = {}) {
+    const list = Array.isArray(targets) ? targets.filter(Boolean) : [];
+    if (!list.length)
+        return null;
+    if (role === 'chat') {
+        const chatPages = list.filter((t) => t.type === 'page' && isAllowedDouyinPageUrl(t.url) && isDouyinChatPageUrl(t.url));
+        const chatFrames = list.filter((t) => t.type === 'iframe' && isAllowedDouyinPageUrl(t.url) && isDouyinChatPageUrl(t.url));
+        return ((preferredId && chatPages.find((t) => t.id === preferredId)) ||
+            chatPages[0] ||
+            (preferredId && chatFrames.find((t) => t.id === preferredId)) ||
+            chatFrames[0] ||
+            null);
+    }
+    const allowedPages = list.filter((t) => t.type === 'page' && isAllowedDouyinPageUrl(t.url));
+    const mediaPages = allowedPages.filter((t) => !isDouyinChatPageUrl(t.url));
+    const hit = (preferredId && mediaPages.find((t) => t.id === preferredId)) ||
+        mediaPages.find((t) => t.url && t.url !== 'about:blank') ||
+        mediaPages[0] ||
+        null;
+    if (hit)
+        return hit;
+    if (allowChatFallback) {
+        return (preferredId && allowedPages.find((t) => t.id === preferredId)) || allowedPages[0] || null;
+    }
     return null;
-  }
-  if (u.protocol !== 'https:') return null;
-  const host = u.hostname.toLowerCase();
-  if (host === 'live.douyin.com') {
-    const m = /^\/(\d{3,24})(?:\/|$)/.exec(u.pathname || '');
-    if (!m) return null;
-    return {
-      platform: 'douyin',
-      roomId: m[1],
-      url: `https://live.douyin.com/${m[1]}`,
-    };
-  }
-  if (host === 'live.bilibili.com') {
-    const m = /^\/(?:blanc\/)?(\d{1,16})(?:\/|$)/.exec(u.pathname || '');
-    if (!m) return null;
-    return {
-      platform: 'bilibili',
-      roomId: m[1],
-      url: `https://live.bilibili.com/${m[1]}`,
-    };
-  }
-  return null;
 }
-
+export function normalizeDouyinVideoUrl(rawUrl = '') {
+    const s = String(rawUrl || '').trim();
+    const m = DOUYIN_VIDEO_URL_RE.exec(s);
+    if (!m)
+        return '';
+    return `https://www.douyin.com/video/${m[1]}`;
+}
+export function normalizeLiveRoomUrl(rawUrl = '') {
+    const s = String(rawUrl || '').trim();
+    if (!s)
+        return null;
+    let u;
+    try {
+        u = new URL(s);
+    }
+    catch {
+        return null;
+    }
+    if (u.protocol !== 'https:')
+        return null;
+    const host = u.hostname.toLowerCase();
+    if (host === 'live.douyin.com') {
+        const m = /^\/(\d{3,24})(?:\/|$)/.exec(u.pathname || '');
+        if (!m)
+            return null;
+        return {
+            platform: 'douyin',
+            roomId: m[1],
+            url: `https://live.douyin.com/${m[1]}`,
+        };
+    }
+    if (host === 'live.bilibili.com') {
+        const m = /^\/(?:blanc\/)?(\d{1,16})(?:\/|$)/.exec(u.pathname || '');
+        if (!m)
+            return null;
+        return {
+            platform: 'bilibili',
+            roomId: m[1],
+            url: `https://live.bilibili.com/${m[1]}`,
+        };
+    }
+    return null;
+}
 export function extractDouyinSecUid(raw = '') {
-  const s = String(raw || '').trim();
-  if (!s) return '';
-  const urlMatch = /\/user\/([A-Za-z0-9_-]{16,160})/i.exec(s);
-  if (urlMatch) return urlMatch[1];
-  if (/^MS4wLjABAAAA[A-Za-z0-9_-]{12,150}$/.test(s)) return s;
-  if (/^[A-Za-z0-9_-]{28,160}$/.test(s) && !/^(?:https?|douyin|video)/i.test(s)) return s;
-  return '';
+    const s = String(raw || '').trim();
+    if (!s)
+        return '';
+    const urlMatch = /\/user\/([A-Za-z0-9_-]{16,160})/i.exec(s);
+    if (urlMatch)
+        return urlMatch[1];
+    if (/^MS4wLjABAAAA[A-Za-z0-9_-]{12,150}$/.test(s))
+        return s;
+    if (/^[A-Za-z0-9_-]{28,160}$/.test(s) && !/^(?:https?|douyin|video)/i.test(s))
+        return s;
+    return '';
 }
-
 export function classifyDouyinConversationId(convId = '') {
-  const s = String(convId || '').trim();
-  if (s.startsWith('0:1:')) return 'private';
-  if (s.startsWith('0:2:')) return 'group';
-  return '';
+    const s = String(convId || '').trim();
+    if (s.startsWith('0:1:'))
+        return 'private';
+    if (s.startsWith('0:2:'))
+        return 'group';
+    return '';
 }
-
 export function normalizeMentionInputs(mentions = []) {
-  if (!Array.isArray(mentions) || !mentions.length) return [];
-  const out = [];
-  const seen = new Set();
-  for (const item of mentions) {
-    const rawName = typeof item === 'string' ? item : (item?.name || item?.nickname || '');
-    const name = String(rawName || '').trim().replace(/^@+/, '').trim().slice(0, 60);
-    const secUid = typeof item === 'object' && item ? extractDouyinSecUid(item.secUid || '') : '';
-    if (!name) continue;
-    const dedupeKey = secUid ? `uid:${secUid}` : `name:${name}`;
-    if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
-    out.push({ name, secUid });
-    if (out.length >= 3) break;
-  }
-  return out;
+    if (!Array.isArray(mentions) || !mentions.length)
+        return [];
+    const out = [];
+    const seen = new Set();
+    for (const item of mentions) {
+        const rawName = typeof item === 'string' ? item : item?.name || item?.nickname || '';
+        const name = String(rawName || '')
+            .trim()
+            .replace(/^@+/, '')
+            .trim()
+            .slice(0, 60);
+        const secUid = typeof item === 'object' && item ? extractDouyinSecUid(item.secUid || '') : '';
+        if (!name)
+            continue;
+        const dedupeKey = secUid ? `uid:${secUid}` : `name:${name}`;
+        if (seen.has(dedupeKey))
+            continue;
+        seen.add(dedupeKey);
+        out.push({ name, secUid });
+        if (out.length >= 3)
+            break;
+    }
+    return out;
 }
-
 export function parseMentionSegments(rawText = '', explicitMentions = []) {
-  const str = String(rawText ?? '');
-  const normExplicit = normalizeMentionInputs(explicitMentions);
-  const explicitByName = new Map(normExplicit.map((m) => [m.name, m]));
-  const tokenRe = /@\{([^@{}\r\n]{1,60})\}/g;
-
-  const inlineNameSet = new Set();
-  for (const m of str.matchAll(tokenRe)) {
-    const nm = String(m[1] || '').trim().replace(/^@+/, '').trim();
-    if (nm) inlineNameSet.add(nm);
-  }
-
-  let workStr = str;
-  const prefixSegs = [];
-  let mentionCount = 0;
-  for (const m of normExplicit) {
-    if (inlineNameSet.has(m.name) || mentionCount >= 3) continue;
-    const escaped = m.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const leadRe = new RegExp(`^\\s*@${escaped}(?:\\s+|$)`);
-    if (leadRe.test(workStr)) {
-      workStr = workStr.replace(leadRe, '');
+    const str = String(rawText ?? '');
+    const normExplicit = normalizeMentionInputs(explicitMentions);
+    const explicitByName = new Map(normExplicit.map((m) => [m.name, m]));
+    const tokenRe = /@\{([^@{}\r\n]{1,60})\}/g;
+    const inlineNameSet = new Set();
+    for (const m of str.matchAll(tokenRe)) {
+        const nm = String(m[1] || '')
+            .trim()
+            .replace(/^@+/, '')
+            .trim();
+        if (nm)
+            inlineNameSet.add(nm);
     }
-    prefixSegs.push({ type: 'mention', name: m.name, secUid: m.secUid || '' });
-    prefixSegs.push({ type: 'text', text: ' ' });
-    mentionCount += 1;
-  }
-
-  const inlineSegs = [];
-  let lastIdx = 0;
-  let match;
-  tokenRe.lastIndex = 0;
-  while ((match = tokenRe.exec(workStr)) !== null) {
-    if (match.index > lastIdx) {
-      inlineSegs.push({ type: 'text', text: workStr.slice(lastIdx, match.index) });
+    let workStr = str;
+    const prefixSegs = [];
+    let mentionCount = 0;
+    for (const m of normExplicit) {
+        if (inlineNameSet.has(m.name) || mentionCount >= 3)
+            continue;
+        const escaped = m.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const leadRe = new RegExp(`^\\s*@${escaped}(?:\\s+|$)`);
+        if (leadRe.test(workStr)) {
+            workStr = workStr.replace(leadRe, '');
+        }
+        prefixSegs.push({ type: 'mention', name: m.name, secUid: m.secUid || '' });
+        prefixSegs.push({ type: 'text', text: ' ' });
+        mentionCount += 1;
     }
-    const mName = String(match[1] || '').trim().replace(/^@+/, '').trim();
-    if (mName && mentionCount < 3) {
-      const hit = explicitByName.get(mName);
-      inlineSegs.push({ type: 'mention', name: mName, secUid: hit?.secUid || '' });
-      mentionCount += 1;
-    } else if (mName) {
-      inlineSegs.push({ type: 'text', text: `@${mName} ` });
+    const inlineSegs = [];
+    let lastIdx = 0;
+    let match;
+    tokenRe.lastIndex = 0;
+    while ((match = tokenRe.exec(workStr)) !== null) {
+        if (match.index > lastIdx) {
+            inlineSegs.push({ type: 'text', text: workStr.slice(lastIdx, match.index) });
+        }
+        const mName = String(match[1] || '')
+            .trim()
+            .replace(/^@+/, '')
+            .trim();
+        if (mName && mentionCount < 3) {
+            const hit = explicitByName.get(mName);
+            inlineSegs.push({ type: 'mention', name: mName, secUid: hit?.secUid || '' });
+            mentionCount += 1;
+        }
+        else if (mName) {
+            inlineSegs.push({ type: 'text', text: `@${mName} ` });
+        }
+        lastIdx = match.index + match[0].length;
     }
-    lastIdx = match.index + match[0].length;
-  }
-  const tailText = workStr.slice(lastIdx);
-  if (tailText) inlineSegs.push({ type: 'text', text: tailText });
-
-  const merged = [...prefixSegs, ...inlineSegs];
-  return merged.length ? merged : (str ? [{ type: 'text', text: str }] : []);
+    const tailText = workStr.slice(lastIdx);
+    if (tailText)
+        inlineSegs.push({ type: 'text', text: tailText });
+    const merged = [...prefixSegs, ...inlineSegs];
+    return merged.length ? merged : str ? [{ type: 'text', text: str }] : [];
 }
-
 export function isAllowedBrowserBinaryPath(candidate = '') {
-  const p = String(candidate || '').trim();
-  if (!p) return false;
-  const base = path.basename(p).toLowerCase();
-  if (!ALLOWED_BROWSER_BASENAMES.has(base)) return false;
-  try {
-    const st = fs.statSync(p);
-    return st.isFile();
-  } catch {
-    return false;
-  }
+    const p = String(candidate || '').trim();
+    if (!p)
+        return false;
+    const base = path.basename(p).toLowerCase();
+    if (!ALLOWED_BROWSER_BASENAMES.has(base))
+        return false;
+    try {
+        const st = fs.statSync(p);
+        return st.isFile();
+    }
+    catch {
+        return false;
+    }
 }
-
 /**
  * 探测本机可用的 Edge / Chrome 浏览器路径（仅返回白名单二进制文件）。
  */
 export function detectSystemBrowserBinary(preferredPath = '') {
-  if (preferredPath && isAllowedBrowserBinaryPath(preferredPath)) {
-    return path.resolve(preferredPath);
-  }
-  const candidates = [];
-  if (process.platform === 'win32') {
-    const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
-    const pf = process.env.ProgramFiles || 'C:\\Program Files';
-    const localApp = process.env.LocalAppData || path.join(os.homedir(), 'AppData', 'Local');
-    candidates.push(
-      path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      path.join(localApp, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    );
-  } else if (process.platform === 'darwin') {
-    candidates.push(
-      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    );
-  } else {
-    candidates.push(
-      '/usr/bin/microsoft-edge',
-      '/usr/bin/google-chrome',
-      '/usr/bin/chromium',
-      '/usr/bin/chromium-browser',
-    );
-  }
-  for (const c of candidates) {
-    if (isAllowedBrowserBinaryPath(c)) return c;
-  }
-  return '';
-}
-
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
-class CdpSessionClient {
-  constructor(wsUrl) {
-    this.wsUrl = wsUrl;
-    this.ws = null;
-    this.nextId = 1;
-    this.pending = new Map();
-    this.closed = false;
-  }
-
-  async connect(timeoutMs = 8000) {
-    if (this.ws && this.ws.readyState === 1 && !this.closed) return;
-    if (typeof WebSocket !== 'function') {
-      throw new Error('当前 Node 运行时缺少全局 WebSocket 支持（需要 Node 22+）');
+    if (preferredPath && isAllowedBrowserBinaryPath(preferredPath)) {
+        return path.resolve(preferredPath);
     }
-    await new Promise((resolve, reject) => {
-      const ws = new WebSocket(this.wsUrl);
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        try { ws.close(); } catch {}
-        reject(new Error('CDP WebSocket 连接超时'));
-      }, timeoutMs);
-
-      ws.addEventListener('open', () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        this.ws = ws;
+    const candidates = [];
+    if (process.platform === 'win32') {
+        const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+        const pf = process.env.ProgramFiles || 'C:\\Program Files';
+        const localApp = process.env.LocalAppData || path.join(os.homedir(), 'AppData', 'Local');
+        candidates.push(path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'), path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'), path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'), path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'), path.join(localApp, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+    }
+    else if (process.platform === 'darwin') {
+        candidates.push('/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+    }
+    else {
+        candidates.push('/usr/bin/microsoft-edge', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser');
+    }
+    for (const c of candidates) {
+        if (isAllowedBrowserBinaryPath(c))
+            return c;
+    }
+    return '';
+}
+function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+}
+class CdpSessionClient {
+    wsUrl;
+    ws;
+    nextId;
+    pending;
+    closed;
+    constructor(wsUrl) {
+        this.wsUrl = wsUrl;
+        this.ws = null;
+        this.nextId = 1;
+        this.pending = new Map();
         this.closed = false;
-        resolve();
-      });
-      ws.addEventListener('error', (ev) => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          reject(new Error(ev?.message || 'CDP WebSocket 连接失败'));
+    }
+    async connect(timeoutMs = 8000) {
+        if (this.ws && this.ws.readyState === 1 && !this.closed)
+            return;
+        if (typeof WebSocket !== 'function') {
+            throw new Error('当前 Node 运行时缺少全局 WebSocket 支持（需要 Node 22+）');
         }
-      });
-      ws.addEventListener('close', () => {
-        if (this.ws && this.ws !== ws) return;
+        await new Promise((resolve, reject) => {
+            const ws = new WebSocket(this.wsUrl);
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (settled)
+                    return;
+                settled = true;
+                try {
+                    ws.close();
+                }
+                catch (cause) {
+                    fallbackChannel.publish('douyin.cdp-helpers-and-capture:cleanup:connect.close', cause);
+                }
+                reject(new Error('CDP WebSocket 连接超时'));
+            }, timeoutMs);
+            ws.addEventListener('open', () => {
+                if (settled)
+                    return;
+                settled = true;
+                clearTimeout(timer);
+                this.ws = ws;
+                this.closed = false;
+                resolve();
+            });
+            ws.addEventListener('error', (ev) => {
+                if (!settled) {
+                    settled = true;
+                    clearTimeout(timer);
+                    reject(new Error(ev?.message || 'CDP WebSocket 连接失败'));
+                }
+            });
+            ws.addEventListener('close', () => {
+                if (this.ws && this.ws !== ws)
+                    return;
+                this.closed = true;
+                for (const entry of this.pending.values()) {
+                    clearTimeout(entry.timer);
+                    entry.reject(new Error('CDP 连接已关闭'));
+                }
+                this.pending.clear();
+            });
+            ws.addEventListener('message', (ev) => {
+                if (this.ws !== ws)
+                    return;
+                try {
+                    const msg = JSON.parse(String(ev.data || ''));
+                    if (msg.id && this.pending.has(msg.id)) {
+                        const p = this.pending.get(msg.id);
+                        this.pending.delete(msg.id);
+                        clearTimeout(p.timer);
+                        if (msg.error) {
+                            p.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+                        }
+                        else {
+                            p.resolve(msg.result ?? {});
+                        }
+                    }
+                }
+                catch (cause) {
+                    fallbackChannel.publish('douyin.cdp-helpers-and-capture:write:connect.delete', cause);
+                }
+            });
+        });
+    }
+    send(method, params = {}, timeoutMs = 15000) {
+        if (!this.ws || this.ws.readyState !== 1 || this.closed) {
+            return Promise.reject(new Error('CDP 会话未连接'));
+        }
+        const id = this.nextId++;
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                this.pending.delete(id);
+                reject(new Error(`CDP 调用超时: ${method}`));
+            }, timeoutMs);
+            this.pending.set(id, { resolve: (reply) => resolve(reply), reject, timer });
+            try {
+                this.ws.send(JSON.stringify({ id, method, params }));
+            }
+            catch (err) {
+                this.pending.delete(id);
+                clearTimeout(timer);
+                reject(err);
+            }
+        });
+    }
+    async evalJs(expr, { awaitPromise = true, userGesture = false, timeoutMs = 15000 } = {}) {
+        let res;
+        try {
+            res = await this.send('Runtime.evaluate', {
+                expression: expr,
+                returnByValue: true,
+                awaitPromise,
+                userGesture,
+            }, timeoutMs);
+        }
+        catch (err) {
+            if (/CDP 调用超时/.test(err?.message || '')) {
+                this.close();
+            }
+            throw err;
+        }
+        if (res?.exceptionDetails) {
+            const desc = res.exceptionDetails?.exception?.description || res.exceptionDetails?.text || '页面脚本执行异常';
+            throw new Error(String(desc).slice(0, 200));
+        }
+        return res?.result?.value;
+    }
+    close() {
         this.closed = true;
         for (const entry of this.pending.values()) {
-          clearTimeout(entry.timer);
-          entry.reject(new Error('CDP 连接已关闭'));
+            clearTimeout(entry.timer);
+            entry.reject(new Error('CDP 连接已关闭'));
         }
         this.pending.clear();
-      });
-      ws.addEventListener('message', (ev) => {
-        if (this.ws !== ws) return;
         try {
-          const msg = JSON.parse(String(ev.data || ''));
-          if (msg.id && this.pending.has(msg.id)) {
-            const p = this.pending.get(msg.id);
-            this.pending.delete(msg.id);
-            clearTimeout(p.timer);
-            if (msg.error) {
-              p.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-            } else {
-              p.resolve(msg.result ?? {});
-            }
-          }
-        } catch {}
-      });
-    });
-  }
-
-  send(method, params = {}, timeoutMs = 15000) {
-    if (!this.ws || this.ws.readyState !== 1 || this.closed) {
-      return Promise.reject(new Error('CDP 会话未连接'));
+            this.ws?.close();
+        }
+        catch (cause) {
+            fallbackChannel.publish('douyin.cdp-helpers-and-capture:cleanup:close', cause);
+        }
+        this.ws = null;
     }
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`CDP 调用超时: ${method}`));
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      try {
-        this.ws.send(JSON.stringify({ id, method, params }));
-      } catch (err) {
-        this.pending.delete(id);
-        clearTimeout(timer);
-        reject(err);
-      }
-    });
-  }
-
-  async evalJs(expr, { awaitPromise = true, userGesture = false, timeoutMs = 15000 } = {}) {
-    let res;
-    try {
-      res = await this.send('Runtime.evaluate', {
-        expression: expr,
-        returnByValue: true,
-        awaitPromise,
-        userGesture,
-      }, timeoutMs);
-    } catch (err) {
-      if (/CDP 调用超时/.test(err?.message || '')) {
-        this.close();
-      }
-      throw err;
-    }
-    if (res?.exceptionDetails) {
-      const desc = res.exceptionDetails?.exception?.description || res.exceptionDetails?.text || '页面脚本执行异常';
-      throw new Error(String(desc).slice(0, 200));
-    }
-    return res?.result?.value;
-  }
-
-  close() {
-    this.closed = true;
-    for (const entry of this.pending.values()) {
-      clearTimeout(entry.timer);
-      entry.reject(new Error('CDP 连接已关闭'));
-    }
-    this.pending.clear();
-    try { this.ws?.close(); } catch {}
-    this.ws = null;
-  }
 }
-
 // 按视口可见交集面积选出当前屏幕正中央的活跃 <video>，过滤无源零高度占位节点，避免误操作滚出视口的旧 <video> 或发现页空占位标签
 const PICK_ACTIVE_VIDEO_JS = `(() => {
   const isPlayable = (v) => {
@@ -431,7 +447,6 @@ const PICK_ACTIVE_VIDEO_JS = `(() => {
   }
   return best || videos.find(v => !v.paused && v.readyState >= 2) || videos[0] || null;
 })()`;
-
 const PAGE_STATE_EXPR = `(() => {
   const active = ${PICK_ACTIVE_VIDEO_JS};
   const vh = window.innerHeight || 800;
@@ -590,11 +605,10 @@ const PAGE_STATE_EXPR = `(() => {
     loginRequired,
   };
 })()`;
-
 function buildStoryboardCaptureExpr(seconds = 3, frames = 6) {
-  const safeSec = Math.min(12, Math.max(1, Number(seconds) || 3));
-  const safeFrames = Math.min(8, Math.max(1, Math.round(Number(frames) || 6)));
-  return `(async () => {
+    const safeSec = Math.min(12, Math.max(1, Number(seconds) || 3));
+    const safeFrames = Math.min(8, Math.max(1, Math.round(Number(frames) || 6)));
+    return `(async () => {
     const video = ${PICK_ACTIVE_VIDEO_JS};
     if (!video || !video.videoWidth || !video.videoHeight) {
       return { ok: false, reason: 'no_active_video' };
@@ -639,10 +653,9 @@ function buildStoryboardCaptureExpr(seconds = 3, frames = 6) {
     }
   })()`;
 }
-
 function buildSingleFrameCaptureExpr(maxWidth = 560) {
-  const safeW = Math.min(960, Math.max(240, Math.round(Number(maxWidth) || 560)));
-  return `(() => {
+    const safeW = Math.min(960, Math.max(240, Math.round(Number(maxWidth) || 560)));
+    return `(() => {
     const video = ${PICK_ACTIVE_VIDEO_JS};
     if (!video || !video.videoWidth || !video.videoHeight || video.readyState < 2) {
       return { ok: false, reason: 'no_active_video' };
@@ -666,11 +679,10 @@ function buildSingleFrameCaptureExpr(maxWidth = 560) {
     }
   })()`;
 }
-
 function buildLiteFrameCaptureExpr(maxWidth = 440, quality = 0.62) {
-  const safeW = Math.min(960, Math.max(240, Math.round(Number(maxWidth) || 440)));
-  const safeQ = Math.min(0.92, Math.max(0.35, Number(quality) || 0.62));
-  return `(() => {
+    const safeW = Math.min(960, Math.max(240, Math.round(Number(maxWidth) || 440)));
+    const safeQ = Math.min(0.92, Math.max(0.35, Number(quality) || 0.62));
+    return `(() => {
     const video = ${PICK_ACTIVE_VIDEO_JS};
     const state = video ? {
       hasVideo: true,
@@ -711,10 +723,9 @@ function buildLiteFrameCaptureExpr(maxWidth = 440, quality = 0.62) {
     }
   })()`;
 }
-
 function buildAudioCaptureExpr(seconds = 8) {
-  const safeSec = Math.min(10, Math.max(1, Math.round(Number(seconds) || 8)));
-  return `(async () => {
+    const safeSec = Math.min(10, Math.max(1, Math.round(Number(seconds) || 8)));
+    return `(async () => {
     const video = ${PICK_ACTIVE_VIDEO_JS};
     if (!video) return { ok: false, reason: 'no_active_video' };
     if (video.paused) {
@@ -768,21 +779,57 @@ function buildAudioCaptureExpr(seconds = 8) {
     }
   })()`;
 }
-
 /**
  * 创建专用抖音浏览器 CDP 控制器。
  */
-
-export {
-  WS_DEBUG_KEY,
-  IM_DOM_HELPERS_JS,
-  DOUYIN_HOME_URL,
-  sleep,
-  CdpSessionClient,
-  PICK_ACTIVE_VIDEO_JS,
-  PAGE_STATE_EXPR,
-  buildStoryboardCaptureExpr,
-  buildSingleFrameCaptureExpr,
-  buildLiteFrameCaptureExpr,
-  buildAudioCaptureExpr,
-};
+export { WS_DEBUG_KEY, IM_DOM_HELPERS_JS, DOUYIN_HOME_URL, sleep, CdpSessionClient, PICK_ACTIVE_VIDEO_JS, PAGE_STATE_EXPR, buildStoryboardCaptureExpr, buildSingleFrameCaptureExpr, buildLiteFrameCaptureExpr, buildAudioCaptureExpr, };
+function pruneOldAudioCache(mediaCacheDir, keepCount = 20) {
+    try {
+        const entries = fs
+            .readdirSync(mediaCacheDir)
+            .filter((name) => /^aud_[0-9a-f]{12,40}\.webm$/i.test(name))
+            .map((name) => {
+            const full = path.join(mediaCacheDir, name);
+            const st = fs.statSync(full);
+            return { full, mtimeMs: st.mtimeMs || 0 };
+        })
+            .sort((a, b) => b.mtimeMs - a.mtimeMs);
+        for (const stale of entries.slice(keepCount)) {
+            try {
+                fs.unlinkSync(stale.full);
+            }
+            catch (cause) {
+                fallbackChannel.publish('douyin.cdp-helpers-and-capture:cleanup:pruneOldAudioCache.unlinkSync', cause);
+            }
+        }
+    }
+    catch (cause) {
+        fallbackChannel.publish('douyin.cdp-helpers-and-capture:cleanup:pruneOldAudioCache.unlinkSync', cause);
+    }
+}
+export function saveCapturedAudio(mediaCacheDir, base64, safeSec, state) {
+    const buf = Buffer.from(String(base64), 'base64');
+    if (buf.length <= 256 || buf.length > 8 * 1024 * 1024) {
+        return {
+            ok: false,
+            reason: 'invalid_audio_size',
+            state,
+            error: `采集到的视频音频体积异常 (${buf.length} bytes)`,
+        };
+    }
+    fs.mkdirSync(mediaCacheDir, { recursive: true });
+    // 文件名严格对齐 guard-hook.mjs 的 ALLOWED_NATIVE_MEDIA_FILE_RE（aud_<hex>.webm）
+    const fileName = `aud_${crypto.randomBytes(8).toString('hex')}.webm`;
+    const filePath = path.join(mediaCacheDir, fileName);
+    fs.writeFileSync(filePath, buf);
+    pruneOldAudioCache(mediaCacheDir, 20);
+    return {
+        ok: true,
+        filePath,
+        fileName,
+        mimeType: 'audio/webm',
+        bytes: buf.length,
+        durationSec: safeSec,
+        state,
+    };
+}

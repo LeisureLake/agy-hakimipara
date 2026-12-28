@@ -6,32 +6,26 @@
  * 2. `token_daily_rollups`：按日 (`YYYY-MM-DD`) + 按群/私聊 (`session_key`) + 按模型自动聚合 Token 消耗与预估账单；
  * 3. `task_queue`：持久化 `fast` / `slow` 双通道后台任务队列（崩溃可恢复、指数退避重试、优先级出队）。
  */
+import { fallbackChannel } from './runtime-error-telemetry.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-
 function toBeijingDateStr(ts = Date.now()) {
-  const ms = (Number(ts) || Date.now()) + 8 * 3600_000;
-  return new Date(ms).toISOString().slice(0, 10);
+    const ms = (Number(ts) || Date.now()) + 8 * 3600_000;
+    return new Date(ms).toISOString().slice(0, 10);
 }
-
-export function createRuntimeDb({
-  stateDir = '',
-  dbPath = '',
-  log = () => {},
-} = {}) {
-  const resolvedPath = dbPath
-    ? path.resolve(String(dbPath))
-    : (stateDir ? path.join(path.resolve(String(stateDir)), 'runtime.db') : ':memory:');
-
-  if (resolvedPath !== ':memory:') {
-    fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
-  }
-
-  const db = new DatabaseSync(resolvedPath);
-  let closed = false;
-
-  db.exec(`
+function openRuntimeStorage({ stateDir = '', dbPath = '', log = () => { }, } = {}) {
+    const resolvedPath = dbPath
+        ? path.resolve(String(dbPath))
+        : stateDir
+            ? path.join(path.resolve(String(stateDir)), 'runtime.db')
+            : ':memory:';
+    if (resolvedPath !== ':memory:') {
+        fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+    }
+    const db = new DatabaseSync(resolvedPath);
+    let closed = false;
+    db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
     PRAGMA busy_timeout = 3000;
@@ -88,8 +82,7 @@ export function createRuntimeDb({
     CREATE INDEX IF NOT EXISTS idx_task_queue_poll ON task_queue(lane, status, next_run_at ASC, priority DESC, id ASC);
     CREATE INDEX IF NOT EXISTS idx_task_queue_dedupe ON task_queue(dedupe_key, status);
   `);
-
-  const stmtUpsertSession = db.prepare(`
+    const stmtUpsertSession = db.prepare(`
     INSERT INTO kv_session_states(session_key, state_json, unread_count, last_incoming_at, updated_at)
     VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(session_key) DO UPDATE SET
@@ -98,8 +91,7 @@ export function createRuntimeDb({
       last_incoming_at = excluded.last_incoming_at,
       updated_at = excluded.updated_at
   `);
-
-  const stmtUpsertTokenRollup = db.prepare(`
+    const stmtUpsertTokenRollup = db.prepare(`
     INSERT INTO token_daily_rollups(
       day, session_key, model, turns, input_tokens, cache_read_tokens, cache_write_tokens,
       output_tokens, reasoning_tokens, estimated_cost, updated_at
@@ -115,141 +107,174 @@ export function createRuntimeDb({
       estimated_cost = ROUND(token_daily_rollups.estimated_cost + excluded.estimated_cost, 6),
       updated_at = excluded.updated_at
   `);
-
-  function upsertSessionState(sessionKey, stateObj, nowMs = Date.now()) {
-    if (closed) return false;
-    const key = String(sessionKey || '').trim();
-    if (!key || !stateObj || typeof stateObj !== 'object') return false;
-    const unreadCount = Array.isArray(stateObj.unread) ? stateObj.unread.length : 0;
-    const lastIn = Number(stateObj.lastIncomingAt) || 0;
-    stmtUpsertSession.run(key, JSON.stringify(stateObj), unreadCount, lastIn, nowMs);
-    return true;
-  }
-
-  function upsertSessionStatesBatch(conversationsObj = {}, meta = null, nowMs = Date.now(), { pruneMissing = true } = {}) {
-    if (closed) return 0;
-    let count = 0;
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const entries = Object.entries(conversationsObj || {});
-      for (const [key, st] of entries) {
-        if (upsertSessionState(key, st, nowMs)) count += 1;
-      }
-      if (pruneMissing) {
-        if (entries.length === 0) {
-          db.exec('DELETE FROM kv_session_states;');
-        } else {
-          const keepSet = new Set(entries.map(([k]) => String(k || '').trim()).filter(Boolean));
-          const existingRows = db.prepare(`SELECT session_key FROM kv_session_states`).all();
-          const stmtDel = db.prepare(`DELETE FROM kv_session_states WHERE session_key = ?`);
-          for (const row of existingRows) {
-            if (!keepSet.has(row.session_key)) {
-              stmtDel.run(row.session_key);
+    return {
+        get closed() {
+            return closed;
+        },
+        set closed(value) {
+            closed = value;
+        },
+        stmtUpsertSession,
+        db,
+        log,
+        stmtUpsertTokenRollup,
+        resolvedPath,
+    };
+}
+function createSessionQueries(store) {
+    const { stmtUpsertSession, db, log } = store;
+    function upsertSessionState(sessionKey, stateObj, nowMs = Date.now()) {
+        if (store.closed)
+            return false;
+        const key = String(sessionKey || '').trim();
+        if (!key || !stateObj || typeof stateObj !== 'object')
+            return false;
+        const unreadCount = Array.isArray(stateObj.unread) ? stateObj.unread.length : 0;
+        const lastIn = Number(stateObj.lastIncomingAt) || 0;
+        stmtUpsertSession.run(key, JSON.stringify(stateObj), unreadCount, lastIn, nowMs);
+        return true;
+    }
+    function upsertSessionStatesBatch(conversationsObj = {}, meta = null, nowMs = Date.now(), { pruneMissing = true } = {}) {
+        if (store.closed)
+            return 0;
+        let count = 0;
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            const entries = Object.entries(conversationsObj || {});
+            for (const [key, st] of entries) {
+                if (upsertSessionState(key, st, nowMs))
+                    count += 1;
             }
-          }
-        }
-      }
-      if (meta && typeof meta === 'object') {
-        db.prepare(`
+            if (pruneMissing) {
+                if (entries.length === 0) {
+                    db.exec('DELETE FROM kv_session_states;');
+                }
+                else {
+                    const keepSet = new Set(entries.map(([k]) => String(k || '').trim()).filter(Boolean));
+                    const existingRows = db.prepare(`SELECT session_key FROM kv_session_states`).all();
+                    const stmtDel = db.prepare(`DELETE FROM kv_session_states WHERE session_key = ?`);
+                    for (const row of existingRows) {
+                        if (!keepSet.has(String(row.session_key))) {
+                            stmtDel.run(String(row.session_key));
+                        }
+                    }
+                }
+            }
+            if (meta && typeof meta === 'object') {
+                db.prepare(`
           INSERT INTO runtime_meta(meta_key, meta_json, updated_at)
           VALUES ('social_v2_meta', ?, ?)
           ON CONFLICT(meta_key) DO UPDATE SET meta_json = excluded.meta_json, updated_at = excluded.updated_at
         `).run(JSON.stringify(meta), nowMs);
-      }
-      db.exec('COMMIT');
-    } catch (err) {
-      try { db.exec('ROLLBACK'); } catch {}
-      log(`[runtime-db] 批量同步会话状态失败: ${err?.message ?? err}`);
-      return 0;
+            }
+            db.exec('COMMIT');
+        }
+        catch (err) {
+            try {
+                db.exec('ROLLBACK');
+            }
+            catch (cause) {
+                fallbackChannel.publish('runtime-db:fallback:upsertSessionStatesBatch.exec', cause);
+            }
+            log(`[runtime-db] 批量同步会话状态失败: ${err instanceof Error ? err.message : err}`);
+            return 0;
+        }
+        return count;
     }
-    return count;
-  }
-
-  function getSessionState(sessionKey) {
-    if (closed) return null;
-    const row = db.prepare(`SELECT state_json FROM kv_session_states WHERE session_key = ?`).get(String(sessionKey || '').trim());
-    if (!row?.state_json) return null;
-    try { return JSON.parse(row.state_json); } catch { return null; }
-  }
-
-  function loadAllSessionStates() {
-    if (closed) return { meta: null, conversations: {}, count: 0, updatedAt: 0 };
-    const conversations = {};
-    let maxUpdatedAt = 0;
-    let validCount = 0;
-    const rows = db.prepare(`SELECT session_key, state_json, updated_at FROM kv_session_states`).all();
-    for (const r of rows) {
-      try {
-        conversations[r.session_key] = JSON.parse(r.state_json);
-        validCount += 1;
-        const ts = Number(r.updated_at) || 0;
-        if (ts > maxUpdatedAt) maxUpdatedAt = ts;
-      } catch {}
+    function getSessionState(sessionKey) {
+        if (store.closed)
+            return null;
+        const row = db
+            .prepare(`SELECT state_json FROM kv_session_states WHERE session_key = ?`)
+            .get(String(sessionKey || '').trim());
+        if (!row?.state_json)
+            return null;
+        try {
+            return JSON.parse(String(row.state_json));
+        }
+        catch {
+            return null;
+        }
     }
-    let meta = null;
-    const metaRow = db.prepare(`SELECT meta_json, updated_at FROM runtime_meta WHERE meta_key = 'social_v2_meta'`).get();
-    if (metaRow?.meta_json) {
-      try {
-        meta = JSON.parse(metaRow.meta_json);
-        const ts = Number(metaRow.updated_at) || 0;
-        if (ts > maxUpdatedAt) maxUpdatedAt = ts;
-      } catch {}
+    function loadAllSessionStates() {
+        if (store.closed)
+            return { meta: null, conversations: {}, count: 0, updatedAt: 0 };
+        const conversations = {};
+        let maxUpdatedAt = 0;
+        let validCount = 0;
+        const rows = db.prepare(`SELECT session_key, state_json, updated_at FROM kv_session_states`).all();
+        for (const r of rows) {
+            try {
+                conversations[String(r.session_key)] = JSON.parse(String(r.state_json));
+                validCount += 1;
+                const ts = Number(r.updated_at) || 0;
+                if (ts > maxUpdatedAt)
+                    maxUpdatedAt = ts;
+            }
+            catch (cause) {
+                fallbackChannel.publish('runtime-db:lookup:loadAllSessionStates.parse', cause);
+            }
+        }
+        let meta = null;
+        const metaRow = db
+            .prepare(`SELECT meta_json, updated_at FROM runtime_meta WHERE meta_key = 'social_v2_meta'`)
+            .get();
+        if (metaRow?.meta_json) {
+            try {
+                meta = JSON.parse(String(metaRow.meta_json));
+                const ts = Number(metaRow.updated_at) || 0;
+                if (ts > maxUpdatedAt)
+                    maxUpdatedAt = ts;
+            }
+            catch (cause) {
+                fallbackChannel.publish('runtime-db:lookup:loadAllSessionStates.parse', cause);
+            }
+        }
+        return { meta, conversations, count: validCount, updatedAt: maxUpdatedAt };
     }
-    return { meta, conversations, count: validCount, updatedAt: maxUpdatedAt };
-  }
-
-  function deleteSessionState(sessionKey) {
-    if (closed) return false;
-    const res = db.prepare(`DELETE FROM kv_session_states WHERE session_key = ?`).run(String(sessionKey || '').trim());
-    return (Number(res.changes) || 0) > 0;
-  }
-
-  function clearAllSessionStates() {
-    if (closed) return;
-    db.exec(`DELETE FROM kv_session_states; DELETE FROM runtime_meta WHERE meta_key = 'social_v2_meta';`);
-  }
-
-  function recordTokenTurn({
-    sessionKey = 'unknown',
-    model = 'unknown',
-    turns = 1,
-    inputTokens = 0,
-    cacheReadTokens = 0,
-    cacheWriteTokens = 0,
-    outputTokens = 0,
-    reasoningTokens = 0,
-    estimatedCost = 0,
-    at = Date.now(),
-  } = {}) {
-    if (closed) return false;
-    const day = toBeijingDateStr(at);
-    const key = String(sessionKey || 'unknown').trim() || 'unknown';
-    const mod = String(model || 'unknown').trim() || 'unknown';
-    stmtUpsertTokenRollup.run(
-      day,
-      key,
-      mod,
-      Math.max(0, Math.round(Number(turns) || 0)),
-      Math.max(0, Math.round(Number(inputTokens) || 0)),
-      Math.max(0, Math.round(Number(cacheReadTokens) || 0)),
-      Math.max(0, Math.round(Number(cacheWriteTokens) || 0)),
-      Math.max(0, Math.round(Number(outputTokens) || 0)),
-      Math.max(0, Math.round(Number(reasoningTokens) || 0)),
-      Math.max(0, Number(estimatedCost) || 0),
-      Number(at) || Date.now(),
-    );
-    return true;
-  }
-
-  function queryDailyBill({ days = 14, sessionKey = '' } = {}) {
-    if (closed) return { days: [], bySession: [], totals: {} };
-    const safeDays = Math.min(365, Math.max(1, Math.round(Number(days) || 14)));
-    const cutoffMs = Date.now() - (safeDays - 1) * 86_400_000;
-    const minDay = toBeijingDateStr(cutoffMs);
-    const filterKey = String(sessionKey || '').trim();
-
-    const byDay = filterKey
-      ? db.prepare(`
+    function deleteSessionState(sessionKey) {
+        if (store.closed)
+            return false;
+        const res = db
+            .prepare(`DELETE FROM kv_session_states WHERE session_key = ?`)
+            .run(String(sessionKey || '').trim());
+        return (Number(res.changes) || 0) > 0;
+    }
+    function clearAllSessionStates() {
+        if (store.closed)
+            return;
+        db.exec(`DELETE FROM kv_session_states; DELETE FROM runtime_meta WHERE meta_key = 'social_v2_meta';`);
+    }
+    return {
+        upsertSessionState,
+        upsertSessionStatesBatch,
+        getSessionState,
+        loadAllSessionStates,
+        deleteSessionState,
+        clearAllSessionStates,
+    };
+}
+function createBillingQueries(store) {
+    const { stmtUpsertTokenRollup, db } = store;
+    function recordTokenTurn({ sessionKey = 'unknown', model = 'unknown', turns = 1, inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, outputTokens = 0, reasoningTokens = 0, estimatedCost = 0, at = Date.now(), } = {}) {
+        if (store.closed)
+            return false;
+        const day = toBeijingDateStr(at);
+        const key = String(sessionKey || 'unknown').trim() || 'unknown';
+        const mod = String(model || 'unknown').trim() || 'unknown';
+        stmtUpsertTokenRollup.run(day, key, mod, Math.max(0, Math.round(Number(turns) || 0)), Math.max(0, Math.round(Number(inputTokens) || 0)), Math.max(0, Math.round(Number(cacheReadTokens) || 0)), Math.max(0, Math.round(Number(cacheWriteTokens) || 0)), Math.max(0, Math.round(Number(outputTokens) || 0)), Math.max(0, Math.round(Number(reasoningTokens) || 0)), Math.max(0, Number(estimatedCost) || 0), Number(at) || Date.now());
+        return true;
+    }
+    function queryDailyBill({ days = 14, sessionKey = '' } = {}) {
+        if (store.closed)
+            return { days: [], bySession: [], totals: {} };
+        const safeDays = Math.min(365, Math.max(1, Math.round(Number(days) || 14)));
+        const cutoffMs = Date.now() - (safeDays - 1) * 86_400_000;
+        const minDay = toBeijingDateStr(cutoffMs);
+        const filterKey = String(sessionKey || '').trim();
+        const byDay = filterKey
+            ? db
+                .prepare(`
           SELECT day,
                  SUM(turns) AS turns,
                  SUM(input_tokens) AS inputTokens,
@@ -262,8 +287,10 @@ export function createRuntimeDb({
           WHERE day >= ? AND session_key = ?
           GROUP BY day
           ORDER BY day DESC
-        `).all(minDay, filterKey)
-      : db.prepare(`
+        `)
+                .all(minDay, filterKey)
+            : db
+                .prepare(`
           SELECT day,
                  SUM(turns) AS turns,
                  SUM(input_tokens) AS inputTokens,
@@ -276,9 +303,10 @@ export function createRuntimeDb({
           WHERE day >= ?
           GROUP BY day
           ORDER BY day DESC
-        `).all(minDay);
-
-    const bySession = db.prepare(`
+        `)
+                .all(minDay);
+        const bySession = db
+            .prepare(`
       SELECT session_key AS sessionKey,
              SUM(turns) AS turns,
              SUM(input_tokens) AS inputTokens,
@@ -291,247 +319,287 @@ export function createRuntimeDb({
       GROUP BY session_key
       ORDER BY (SUM(input_tokens) + SUM(cache_read_tokens) + SUM(output_tokens)) DESC
       LIMIT 100
-    `).all(minDay);
-
-    let totalTurns = 0;
-    let totalInput = 0;
-    let totalCacheRead = 0;
-    let totalOutput = 0;
-    let totalCost = 0;
-    for (const r of byDay) {
-      totalTurns += Number(r.turns) || 0;
-      totalInput += Number(r.inputTokens) || 0;
-      totalCacheRead += Number(r.cacheReadTokens) || 0;
-      totalOutput += Number(r.outputTokens) || 0;
-      totalCost += Number(r.estimatedCost) || 0;
+    `)
+            .all(minDay);
+        let totalTurns = 0;
+        let totalInput = 0;
+        let totalCacheRead = 0;
+        let totalOutput = 0;
+        let totalCost = 0;
+        for (const r of byDay) {
+            totalTurns += Number(r.turns) || 0;
+            totalInput += Number(r.inputTokens) || 0;
+            totalCacheRead += Number(r.cacheReadTokens) || 0;
+            totalOutput += Number(r.outputTokens) || 0;
+            totalCost += Number(r.estimatedCost) || 0;
+        }
+        const cacheHitRate = totalInput + totalCacheRead > 0
+            ? Math.round((totalCacheRead / (totalInput + totalCacheRead)) * 1000) / 10
+            : 0;
+        return {
+            minDay,
+            days: byDay,
+            bySession,
+            totals: {
+                turns: totalTurns,
+                inputTokens: totalInput,
+                cacheReadTokens: totalCacheRead,
+                outputTokens: totalOutput,
+                cacheHitRatePct: cacheHitRate,
+                estimatedCost: Math.round(totalCost * 1e6) / 1e6,
+            },
+        };
     }
-    const cacheHitRate = (totalInput + totalCacheRead) > 0
-      ? Math.round((totalCacheRead / (totalInput + totalCacheRead)) * 1000) / 10
-      : 0;
-
-    return {
-      minDay,
-      days: byDay,
-      bySession,
-      totals: {
-        turns: totalTurns,
-        inputTokens: totalInput,
-        cacheReadTokens: totalCacheRead,
-        outputTokens: totalOutput,
-        cacheHitRatePct: cacheHitRate,
-        estimatedCost: Math.round(totalCost * 1e6) / 1e6,
-      },
-    };
-  }
-
-  function resetTokenRollups() {
-    if (closed) return;
-    db.exec(`DELETE FROM token_daily_rollups;`);
-  }
-
-  function enqueueTask({
-    lane = 'slow',
-    taskType,
-    scope = '',
-    dedupeKey = '',
-    payload = {},
-    priority = 50,
-    maxAttempts = 3,
-    delayMs = 0,
-    nowMs = Date.now(),
-  } = {}) {
-    if (closed) return { ok: false, error: 'closed' };
-    const cleanLane = lane === 'fast' ? 'fast' : 'slow';
-    const cleanType = String(taskType || '').trim();
-    if (!cleanType) return { ok: false, error: 'taskType is required' };
-    const cleanDedupe = String(dedupeKey || '').trim();
-
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      if (cleanDedupe) {
-        const existing = db.prepare(`
+    function resetTokenRollups() {
+        if (store.closed)
+            return;
+        db.exec(`DELETE FROM token_daily_rollups;`);
+    }
+    return { recordTokenTurn, queryDailyBill, resetTokenRollups };
+}
+function createQueueIntake(store) {
+    const { db } = store;
+    function enqueueTask({ lane = 'slow', taskType = '', scope = '', dedupeKey = '', payload = {}, priority = 50, maxAttempts = 3, delayMs = 0, nowMs = Date.now(), } = {}) {
+        if (store.closed)
+            return { ok: false, error: 'closed' };
+        const cleanLane = lane === 'fast' ? 'fast' : 'slow';
+        const cleanType = String(taskType || '').trim();
+        if (!cleanType)
+            return { ok: false, error: 'taskType is required' };
+        const cleanDedupe = String(dedupeKey || '').trim();
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            if (cleanDedupe) {
+                const existing = db
+                    .prepare(`
           SELECT id, status FROM task_queue
           WHERE dedupe_key = ? AND status IN ('pending', 'running')
           LIMIT 1
-        `).get(cleanDedupe);
-        if (existing?.id) {
-          db.exec('COMMIT');
-          return { ok: true, id: Number(existing.id), deduplicated: true };
-        }
-      }
-
-      const nextRunAt = nowMs + Math.max(0, Math.round(Number(delayMs) || 0));
-      const res = db.prepare(`
+        `)
+                    .get(cleanDedupe);
+                if (existing?.id) {
+                    db.exec('COMMIT');
+                    return { ok: true, id: Number(existing.id), deduplicated: true };
+                }
+            }
+            const nextRunAt = nowMs + Math.max(0, Math.round(Number(delayMs) || 0));
+            const res = db
+                .prepare(`
         INSERT INTO task_queue(
           lane, task_type, scope, dedupe_key, payload_json, priority, status,
           attempts, max_attempts, next_run_at, created_at, updated_at
         )
         VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)
-      `).run(
-        cleanLane,
-        cleanType,
-        String(scope || '').trim(),
-        cleanDedupe,
-        JSON.stringify(payload ?? {}),
-        Math.round(Number(priority) || 50),
-        Math.max(1, Math.min(10, Math.round(Number(maxAttempts) || 3))),
-        nextRunAt,
-        nowMs,
-        nowMs,
-      );
-      db.exec('COMMIT');
-      return { ok: true, id: Number(res.lastInsertRowid), deduplicated: false };
-    } catch (err) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw err;
+      `)
+                .run(cleanLane, cleanType, String(scope || '').trim(), cleanDedupe, JSON.stringify(payload ?? {}), Math.round(Number(priority) || 50), Math.max(1, Math.min(10, Math.round(Number(maxAttempts) || 3))), nextRunAt, nowMs, nowMs);
+            db.exec('COMMIT');
+            return { ok: true, id: Number(res.lastInsertRowid), deduplicated: false };
+        }
+        catch (err) {
+            try {
+                db.exec('ROLLBACK');
+            }
+            catch (cause) {
+                fallbackChannel.publish('runtime-db:fallback:enqueueTask.exec', cause);
+            }
+            throw err;
+        }
     }
-  }
-
-  function claimNextTask({ lane = 'slow', nowMs = Date.now() } = {}) {
-    if (closed) return null;
-    const cleanLane = lane === 'fast' ? 'fast' : 'slow';
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const row = db.prepare(`
+    function claimNextTask({ lane = 'slow', nowMs = Date.now() } = {}) {
+        if (store.closed)
+            return null;
+        const cleanLane = lane === 'fast' ? 'fast' : 'slow';
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            const row = db
+                .prepare(`
         SELECT * FROM task_queue
         WHERE lane = ? AND status = 'pending' AND next_run_at <= ?
         ORDER BY priority DESC, next_run_at ASC, id ASC
         LIMIT 1
-      `).get(cleanLane, nowMs);
-      if (!row) {
-        db.exec('COMMIT');
-        return null;
-      }
-      const attempts = (Number(row.attempts) || 0) + 1;
-      db.prepare(`
+      `)
+                .get(cleanLane, nowMs);
+            if (!row) {
+                db.exec('COMMIT');
+                return null;
+            }
+            const attempts = (Number(row.attempts) || 0) + 1;
+            db.prepare(`
         UPDATE task_queue SET status = 'running', attempts = ?, updated_at = ?
         WHERE id = ?
       `).run(attempts, nowMs, row.id);
-      db.exec('COMMIT');
-      let payload = {};
-      try { payload = JSON.parse(row.payload_json || '{}'); } catch {}
-      return {
-        id: Number(row.id),
-        lane: row.lane,
-        taskType: row.task_type,
-        scope: row.scope,
-        dedupeKey: row.dedupe_key,
-        payload,
-        priority: Number(row.priority) || 50,
-        attempts,
-        maxAttempts: Number(row.max_attempts) || 3,
-      };
-    } catch (err) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw err;
+            db.exec('COMMIT');
+            let payload = {};
+            try {
+                payload = JSON.parse(String(row.payload_json || '{}'));
+            }
+            catch (cause) {
+                fallbackChannel.publish('runtime-db:lookup:claimNextTask.parse', cause);
+            }
+            return {
+                id: Number(row.id),
+                lane: row.lane,
+                taskType: row.task_type,
+                scope: row.scope,
+                dedupeKey: row.dedupe_key,
+                payload,
+                priority: Number(row.priority) || 50,
+                attempts,
+                maxAttempts: Number(row.max_attempts) || 3,
+            };
+        }
+        catch (err) {
+            try {
+                db.exec('ROLLBACK');
+            }
+            catch (cause) {
+                fallbackChannel.publish('runtime-db:fallback:claimNextTask.exec', cause);
+            }
+            throw err;
+        }
     }
-  }
-
-  function completeTask(id, result = null, nowMs = Date.now()) {
-    if (closed) return false;
-    const res = db.prepare(`
+    return { enqueueTask, claimNextTask };
+}
+function createTaskCompletion(store) {
+    const { db } = store;
+    function completeTask(id, result = null, nowMs = Date.now()) {
+        if (store.closed)
+            return false;
+        const res = db
+            .prepare(`
       UPDATE task_queue
       SET status = 'completed', result_json = ?, last_error = '', updated_at = ?
       WHERE id = ?
-    `).run(result !== null && result !== undefined ? JSON.stringify(result) : '', nowMs, Number(id));
-    return (Number(res.changes) || 0) > 0;
-  }
-
-  function failTask(id, errorMsg = '', { backoffBaseMs = 2000, nowMs = Date.now() } = {}) {
-    if (closed) return { requeued: false, dead: false };
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const row = db.prepare(`SELECT attempts, max_attempts FROM task_queue WHERE id = ?`).get(Number(id));
-      if (!row) {
-        db.exec('COMMIT');
-        return { requeued: false, dead: false };
-      }
-      const attempts = Number(row.attempts) || 1;
-      const maxAttempts = Number(row.max_attempts) || 3;
-      const cleanErr = String(errorMsg || 'task failed').slice(0, 500);
-      if (attempts < maxAttempts) {
-        const nextRun = nowMs + Math.min(300_000, backoffBaseMs * (2 ** Math.max(0, attempts - 1)));
-        db.prepare(`
+    `)
+            .run(result !== null && result !== undefined ? JSON.stringify(result) : '', nowMs, Number(id));
+        return (Number(res.changes) || 0) > 0;
+    }
+    function failTask(id, errorMsg = '', { backoffBaseMs = 2000, nowMs = Date.now() } = {}) {
+        if (store.closed)
+            return { requeued: false, dead: false };
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            const row = db.prepare(`SELECT attempts, max_attempts FROM task_queue WHERE id = ?`).get(Number(id));
+            if (!row) {
+                db.exec('COMMIT');
+                return { requeued: false, dead: false };
+            }
+            const attempts = Number(row.attempts) || 1;
+            const maxAttempts = Number(row.max_attempts) || 3;
+            const cleanErr = String(errorMsg || 'task failed').slice(0, 500);
+            if (attempts < maxAttempts) {
+                const nextRun = nowMs + Math.min(300_000, backoffBaseMs * 2 ** Math.max(0, attempts - 1));
+                db.prepare(`
           UPDATE task_queue
           SET status = 'pending', next_run_at = ?, last_error = ?, updated_at = ?
           WHERE id = ?
         `).run(nextRun, cleanErr, nowMs, Number(id));
-        db.exec('COMMIT');
-        return { requeued: true, dead: false, nextRunAt: nextRun };
-      }
-      db.prepare(`
+                db.exec('COMMIT');
+                return { requeued: true, dead: false, nextRunAt: nextRun };
+            }
+            db.prepare(`
         UPDATE task_queue
         SET status = 'failed', last_error = ?, updated_at = ?
         WHERE id = ?
       `).run(cleanErr, nowMs, Number(id));
-      db.exec('COMMIT');
-      return { requeued: false, dead: true };
-    } catch (err) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw err;
+            db.exec('COMMIT');
+            return { requeued: false, dead: true };
+        }
+        catch (err) {
+            try {
+                db.exec('ROLLBACK');
+            }
+            catch (cause) {
+                fallbackChannel.publish('runtime-db:fallback:failTask.exec', cause);
+            }
+            throw err;
+        }
     }
-  }
-
-  function recoverStaleRunningTasks({ staleAfterMs = 120_000, nowMs = Date.now() } = {}) {
-    if (closed) return 0;
-    const cutoff = nowMs - Math.max(1000, Number(staleAfterMs) || 120_000);
-    const res = db.prepare(`
+    return { completeTask, failTask };
+}
+export function createRuntimeDb(options = {}) {
+    const store = openRuntimeStorage(options);
+    const sessionQueries = createSessionQueries(store);
+    const billingQueries = createBillingQueries(store);
+    const queueIntake = createQueueIntake(store);
+    const taskCompletion = createTaskCompletion(store);
+    const { db, resolvedPath } = store;
+    const { upsertSessionState, upsertSessionStatesBatch, getSessionState, loadAllSessionStates, deleteSessionState, clearAllSessionStates, } = sessionQueries;
+    const { recordTokenTurn, queryDailyBill, resetTokenRollups } = billingQueries;
+    const { enqueueTask, claimNextTask } = queueIntake;
+    const { completeTask, failTask } = taskCompletion;
+    function recoverStaleRunningTasks({ staleAfterMs = 120_000, nowMs = Date.now() } = {}) {
+        if (store.closed)
+            return 0;
+        const cutoff = nowMs - Math.max(1000, Number(staleAfterMs) || 120_000);
+        const res = db
+            .prepare(`
       UPDATE task_queue
       SET status = 'pending', next_run_at = ?, updated_at = ?
       WHERE status = 'running' AND updated_at < ?
-    `).run(nowMs, nowMs, cutoff);
-    return Number(res.changes) || 0;
-  }
-
-  function getQueueStats() {
-    if (closed) return { fast: {}, slow: {}, journalMode: 'closed' };
-    const rows = db.prepare(`
+    `)
+            .run(nowMs, nowMs, cutoff);
+        return Number(res.changes) || 0;
+    }
+    function getQueueStats() {
+        if (store.closed)
+            return { fast: {}, slow: {}, journalMode: 'closed' };
+        const rows = db
+            .prepare(`
       SELECT lane, status, COUNT(*) AS cnt
       FROM task_queue
       GROUP BY lane, status
-    `).all();
-    const out = {
-      fast: { pending: 0, running: 0, completed: 0, failed: 0 },
-      slow: { pending: 0, running: 0, completed: 0, failed: 0 },
-    };
-    for (const r of rows) {
-      const bucket = out[r.lane] || (out[r.lane] = {});
-      bucket[r.status] = Number(r.cnt) || 0;
+    `)
+            .all();
+        const out = {
+            fast: { pending: 0, running: 0, completed: 0, failed: 0 },
+            slow: { pending: 0, running: 0, completed: 0, failed: 0 },
+        };
+        for (const r of rows) {
+            if (r.lane !== 'fast' && r.lane !== 'slow')
+                continue;
+            const bucket = out[r.lane];
+            if (typeof r.status === 'string' && Object.hasOwn(bucket, r.status))
+                bucket[r.status] = Number(r.cnt) || 0;
+        }
+        const jm = db.prepare(`PRAGMA journal_mode`).get();
+        const sessCnt = db.prepare(`SELECT COUNT(*) AS cnt FROM kv_session_states`).get();
+        return {
+            ...out,
+            sessionRows: Number(sessCnt?.cnt) || 0,
+            journalMode: String(jm?.journal_mode || '').toLowerCase(),
+            dbPath: resolvedPath,
+        };
     }
-    const jm = db.prepare(`PRAGMA journal_mode`).get();
-    const sessCnt = db.prepare(`SELECT COUNT(*) AS cnt FROM kv_session_states`).get();
+    function close() {
+        if (store.closed)
+            return;
+        store.closed = true;
+        try {
+            db.close();
+        }
+        catch (cause) {
+            fallbackChannel.publish('runtime-db:cleanup:close', cause);
+        }
+    }
     return {
-      ...out,
-      sessionRows: Number(sessCnt?.cnt) || 0,
-      journalMode: String(jm?.journal_mode || '').toLowerCase(),
-      dbPath: resolvedPath,
+        dbPath: resolvedPath,
+        upsertSessionState,
+        upsertSessionStatesBatch,
+        getSessionState,
+        loadAllSessionStates,
+        deleteSessionState,
+        clearAllSessionStates,
+        recordTokenTurn,
+        queryDailyBill,
+        resetTokenRollups,
+        enqueueTask,
+        claimNextTask,
+        completeTask,
+        failTask,
+        recoverStaleRunningTasks,
+        getQueueStats,
+        getRawDb: () => (store.closed ? null : db),
+        close,
     };
-  }
-
-  function close() {
-    if (closed) return;
-    closed = true;
-    try { db.close(); } catch {}
-  }
-
-  return {
-    dbPath: resolvedPath,
-    upsertSessionState,
-    upsertSessionStatesBatch,
-    getSessionState,
-    loadAllSessionStates,
-    deleteSessionState,
-    clearAllSessionStates,
-    recordTokenTurn,
-    queryDailyBill,
-    resetTokenRollups,
-    enqueueTask,
-    claimNextTask,
-    completeTask,
-    failTask,
-    recoverStaleRunningTasks,
-    getQueueStats,
-    getRawDb: () => (closed ? null : db),
-    close,
-  };
 }

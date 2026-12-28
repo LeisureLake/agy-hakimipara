@@ -1,0 +1,376 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn as spawnDetached } from 'node:child_process';
+import { AGY_BACKEND_MODES, buildIsolatedAgyLoginCommand, buildWindowsDetachedLoginSpawnSpec, DEFAULT_AGY_MODEL, inspectBotAgyHomeCredentials, normalizeMaxConcurrentTurns, resolveDefaultBotAgyHome, resolveEffectiveBotAgyHome, syncBotAgyHomeCredentials, validateSafeAgyBinaryPath, validateSafeBotAgyHomePath, } from '../agy-client.js';
+import { isExternalChatBackendMode, maskExternalApiConfig, normalizeExternalApiConfig, probeExternalChatModels, testExternalChatConnectivity, } from '../external-chat-backend.js';
+export async function postAgyConfig(route) {
+    const { req, sendJson, readBody, api, cfg, ROOT, readConfigObject, ctx, atomicWriteJson, log } = route;
+    if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+    }
+    const body = await readBody();
+    const settings = validateAgyPreferences({ api, cfg, ROOT, readConfigObject, sendJson }, body);
+    if (!settings)
+        return true;
+    const { prevBackendMode, nextBackendMode, configFile, file, rawBin, nextIsoEnabled, normalizedCustomPath, effectiveBotHome, defaultIsoHome, } = settings;
+    const prevExtCfg = api.getExternalApiConfig?.({ maskSecret: false }) || normalizeExternalApiConfig(cfg.agy?.externalApi);
+    const nextExtCfg = body.externalApi && typeof body.externalApi === 'object' && !Array.isArray(body.externalApi)
+        ? normalizeExternalApiConfig(body.externalApi, prevExtCfg)
+        : prevExtCfg;
+    if (nextExtCfg.openaiApiKey)
+        ctx.rememberProtectedCredential?.(nextExtCfg.openaiApiKey);
+    if (nextExtCfg.geminiApiKey)
+        ctx.rememberProtectedCredential?.(nextExtCfg.geminiApiKey);
+    const resolvedBin = ctx.safeResolveAgyBinary(rawBin);
+    const nextAgy = {
+        ...(file.agy ?? {}),
+        backendMode: nextBackendMode,
+        binaryPath: rawBin,
+        botAgyHomeEnabled: nextIsoEnabled,
+        botAgyHomePath: normalizedCustomPath,
+        botAgyHome: effectiveBotHome,
+        externalApi: nextExtCfg,
+    };
+    if (body.maxConcurrentTurns !== undefined) {
+        const nextMax = normalizeMaxConcurrentTurns(body.maxConcurrentTurns, 2);
+        nextAgy.maxConcurrentTurns = nextMax;
+        if (!cfg.agy || typeof cfg.agy !== 'object')
+            cfg.agy = {};
+        cfg.agy.maxConcurrentTurns = nextMax;
+        api.setMaxConcurrentTurns?.(nextMax);
+    }
+    const { activeDshProvider, activeDshModel } = selectDshModel(nextBackendMode, nextExtCfg, cfg);
+    file.agy = nextAgy;
+    file.dsh = { ...(file.dsh ?? {}), provider: activeDshProvider, model: activeDshModel };
+    atomicWriteJson(configFile, file);
+    if (!cfg.agy || typeof cfg.agy !== 'object')
+        cfg.agy = {};
+    cfg.agy.backendMode = nextBackendMode;
+    cfg.agy.binaryPath = resolvedBin;
+    cfg.agy.botAgyHomeEnabled = nextIsoEnabled;
+    cfg.agy.botAgyHomePath = normalizedCustomPath;
+    cfg.agy.botAgyHome = effectiveBotHome;
+    cfg.agy.externalApi = nextExtCfg;
+    cfg.dsh = { ...(cfg.dsh ?? {}), provider: activeDshProvider, model: activeDshModel };
+    api.setExternalApiConfig?.(nextExtCfg, { replace: true });
+    api.setBackendMode(nextBackendMode);
+    api.binaryPath = resolvedBin;
+    api.setBotAgyHome?.(effectiveBotHome);
+    if (prevBackendMode !== nextBackendMode ||
+        prevExtCfg.openaiModel !== nextExtCfg.openaiModel ||
+        prevExtCfg.geminiModel !== nextExtCfg.geminiModel) {
+        ctx.modelSelectionEpoch = (Number(ctx.modelSelectionEpoch) || 0) + 1;
+    }
+    let credentialSync = null;
+    if (nextIsoEnabled && effectiveBotHome && body.autoSyncCredentials === true) {
+        const existingCreds = inspectBotAgyHomeCredentials(effectiveBotHome);
+        if (!existingCreds.interactiveOnly && (!existingCreds.hasCredentials || body.syncCredentials === true)) {
+            const syncRes = syncBotAgyHomeCredentials({
+                targetHomeDir: effectiveBotHome,
+                dataDir: ROOT,
+                workspaceDir: cfg.agy?.workspaceDir || path.join(ROOT, 'cat-workspace'),
+            });
+            if (syncRes.ok) {
+                credentialSync = {
+                    syncedCount: syncRes.syncedCount,
+                    hasCredentials: syncRes.hasCredentials,
+                    desktopHasCredentials: syncRes.desktopHasCredentials,
+                    syncedAt: syncRes.syncedAt,
+                };
+                log(`控制台：已为独立隔离目录同步桌面端登录凭据 (synced=${syncRes.syncedCount}, hasCreds=${syncRes.hasCredentials})`);
+            }
+        }
+    }
+    const ls = await api.refreshClientLsStatus({ force: true });
+    await api.refreshQuotaFallbackState?.({ force: true });
+    await ctx.checkDsh();
+    const live = api.getLiveStatus?.() || {};
+    const targetHomeForStatus = effectiveBotHome || defaultIsoHome;
+    const targetCreds = inspectBotAgyHomeCredentials(targetHomeForStatus);
+    const desktopCreds = inspectBotAgyHomeCredentials(os.homedir());
+    const loginCommand = buildIsolatedAgyLoginCommand({
+        binaryPath: resolvedBin || rawBin || '',
+        botAgyHome: targetHomeForStatus,
+    });
+    log(`控制台：已更新 AI 推理引擎 -> mode=${nextBackendMode}, active=${live.backend}, isolatedHome=${nextIsoEnabled ? 'on' : 'off'}, clientLs=${ls.connected ? ls.address : 'offline'}, cli=${live.binaryExists ? 'ready' : 'missing'}, quota=${live.quotaPercent ?? 'n/a'}%/${live.quotaThresholdPercent ?? 0}%`);
+    sendJson({
+        ok: true,
+        backendMode: nextBackendMode,
+        activeBackend: live.backend,
+        clientLsConnected: Boolean(ls.connected),
+        clientLsAddress: ls.address || '',
+        binaryPath: rawBin,
+        resolvedBinaryPath: live.binaryPath || resolvedBin,
+        configuredPath: rawBin,
+        binaryExists: Boolean(live.binaryExists),
+        maxConcurrentTurns: cfg.agy.maxConcurrentTurns ?? 2,
+        externalApi: maskExternalApiConfig(nextExtCfg),
+        quotaFallbackActive: Boolean(live.quotaFallbackActive),
+        quotaFallbackBackend: live.quotaFallbackBackend || '',
+        quotaFallbackReason: live.quotaFallbackReason || '',
+        quotaPercent: live.quotaPercent ?? null,
+        quotaThresholdPercent: live.quotaThresholdPercent ?? 0,
+        quotaSource: live.quotaSource || '',
+        botAgyHomeEnabled: nextIsoEnabled,
+        botAgyHome: effectiveBotHome,
+        botAgyHomePath: normalizedCustomPath,
+        botAgyHomeDefault: defaultIsoHome,
+        credentialSync,
+        botAgyHomeStatus: describeHome(nextIsoEnabled, effectiveBotHome, targetHomeForStatus, targetCreds, desktopCreds, loginCommand),
+    });
+    return true;
+}
+export async function postAgyExternalTest({ req, sendJson, readBody, api, cfg, ctx, url, }) {
+    if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+    }
+    const body = await readBody();
+    const prevExt = api.getExternalApiConfig?.({ maskSecret: false }) || normalizeExternalApiConfig(cfg.agy?.externalApi);
+    const draftSrc = body?.externalApi && typeof body.externalApi === 'object' && !Array.isArray(body.externalApi)
+        ? body.externalApi
+        : body || {};
+    const mergedExt = normalizeExternalApiConfig(draftSrc, prevExt);
+    const rawProv = String(body?.provider ||
+        draftSrc?.provider ||
+        (api.backendMode === 'gemini-api' ? 'gemini-api' : 'openai-compat')).trim();
+    const provider = rawProv === 'gemini-api' ? 'gemini-api' : 'openai-compat';
+    const fetchFn = ctx.proxyAwareFetch || ctx.fetchImpl || fetch;
+    // 只读模型目录，不依赖旧模型可用，也不发起计费的对话请求。
+    if (url.pathname === '/api/agy/external-models' ||
+        (body?.modelsOnly === true && provider === 'openai-compat')) {
+        const result = await probeExternalChatModels(mergedExt, provider, {
+            fetchImpl: fetchFn,
+            timeoutMs: 6000,
+        });
+        sendJson({ ok: result.probed, models: result.probed ? result.models : [] }, 200);
+        return true;
+    }
+    const testRes = await testExternalChatConnectivity(mergedExt, provider, {
+        fetchImpl: fetchFn,
+        timeoutMs: 15_000,
+    });
+    let models = undefined;
+    if (testRes.ok && body?.probeModels === true) {
+        const probed = await probeExternalChatModels(mergedExt, provider, {
+            fetchImpl: fetchFn,
+            timeoutMs: 6000,
+        });
+        models = probed.models;
+    }
+    sendJson({
+        ...testRes,
+        ...(models ? { models } : {}),
+        externalApi: maskExternalApiConfig(mergedExt),
+    }, 200);
+    return true;
+}
+export async function postAgyBotHomeSync({ req, sendJson, readBody, cfg, ROOT, api, log, }) {
+    if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+    }
+    const body = await readBody();
+    const iso = resolveEffectiveBotAgyHome(cfg.agy || {}, { dataDir: ROOT });
+    const rawTarget = body?.botAgyHomePath !== undefined
+        ? String(body.botAgyHomePath ?? '').trim()
+        : iso.effectiveHome || iso.customPath || '';
+    const targetCandidate = rawTarget || iso.defaultHome;
+    const syncRes = syncBotAgyHomeCredentials({
+        targetHomeDir: targetCandidate,
+        dataDir: ROOT,
+        workspaceDir: cfg.agy?.workspaceDir || path.join(ROOT, 'cat-workspace'),
+    });
+    if (!syncRes.ok) {
+        sendJson({ ok: false, error: syncRes.error || '凭据同步失败' }, 400);
+        return true;
+    }
+    if (api.botAgyHome && path.resolve(api.botAgyHome) === path.resolve(syncRes.targetHomeDir)) {
+        api._modelsCache = null;
+        api._modelsFetchedAt = 0;
+        for (const [sid, entry] of [...(api._warmPool?.entries?.() || [])]) {
+            if (!entry?.busy)
+                api._closeWarmProcess?.(sid);
+        }
+    }
+    const targetCreds = inspectBotAgyHomeCredentials(syncRes.targetHomeDir);
+    const desktopCreds = inspectBotAgyHomeCredentials(os.homedir());
+    const live = api.getLiveStatus?.() || {};
+    const loginCommand = buildIsolatedAgyLoginCommand({
+        binaryPath: live.binaryPath || cfg.agy?.binaryPath || '',
+        botAgyHome: syncRes.targetHomeDir,
+    });
+    log(`控制台：手动同步桌面端登录凭据至 botAgyHome (files=${syncRes.syncedCount}, hasCredentials=${syncRes.hasCredentials})`);
+    sendJson({
+        ok: true,
+        syncedCount: syncRes.syncedCount,
+        syncedFiles: syncRes.syncedFiles,
+        syncedAt: syncRes.syncedAt,
+        hasCredentials: syncRes.hasCredentials,
+        desktopHasCredentials: syncRes.desktopHasCredentials,
+        botAgyHomeStatus: {
+            isolated: iso.enabled,
+            effectiveHome: iso.effectiveHome,
+            targetHome: syncRes.targetHomeDir,
+            exists: targetCreds.exists,
+            interactiveOnly: targetCreds.interactiveOnly,
+            requiresInteractiveLogin: targetCreds.requiresInteractiveLogin,
+            hasCredentials: targetCreds.hasCredentials,
+            credentialFilesCount: targetCreds.credentialFiles.length,
+            credentialFiles: targetCreds.credentialFiles,
+            hasThirdPartyPluginsOrHooks: targetCreds.hasThirdPartyPluginsOrHooks,
+            lastSyncedAt: targetCreds.lastSyncedAt,
+            desktopHasCredentials: desktopCreds.hasCredentials,
+            desktopCredentialFilesCount: desktopCreds.credentialFiles.length,
+            loginCommand,
+        },
+    });
+    return true;
+}
+export async function postAgyBotHomeLogin({ req, sendJson, readBody, cfg, ROOT, api, log, }) {
+    if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+    }
+    const body = await readBody();
+    const iso = resolveEffectiveBotAgyHome(cfg.agy || {}, { dataDir: ROOT });
+    const rawTarget = body?.botAgyHomePath !== undefined
+        ? String(body.botAgyHomePath ?? '').trim()
+        : iso.effectiveHome || iso.customPath || '';
+    const check = validateSafeBotAgyHomePath(rawTarget || iso.defaultHome, {
+        dataDir: ROOT,
+        workspaceDir: cfg.agy?.workspaceDir || path.join(ROOT, 'cat-workspace'),
+    });
+    if (!check.ok || !check.value) {
+        sendJson({ ok: false, error: check.error || '隔离目录路径无效' }, 400);
+        return true;
+    }
+    const targetHome = check.value;
+    fs.mkdirSync(path.join(targetHome, '.gemini'), { recursive: true, mode: 0o700 });
+    const live = api.getLiveStatus?.() || {};
+    const binPath = live.binaryPath || cfg.agy?.binaryPath || '';
+    const loginCommand = buildIsolatedAgyLoginCommand({
+        binaryPath: binPath,
+        botAgyHome: targetHome,
+    });
+    if (!live.binaryExists || !binPath) {
+        sendJson({
+            ok: false,
+            error: '未检测到本机 agy CLI 可执行文件，请先安装 agy CLI 或在上方填写路径',
+            loginCommand,
+        }, 400);
+        return true;
+    }
+    let launched = false;
+    try {
+        if (process.platform === 'win32') {
+            const winSpec = buildWindowsDetachedLoginSpawnSpec(loginCommand);
+            spawnDetached(winSpec.command, winSpec.args, winSpec.options).unref();
+            launched = true;
+        }
+        else if (process.platform === 'darwin') {
+            const osaScript = `tell application "Terminal"\nactivate\ndo script ${JSON.stringify(loginCommand)}\nend tell`;
+            spawnDetached('osascript', ['-e', osaScript], {
+                detached: true,
+                stdio: 'ignore',
+            }).unref();
+            launched = true;
+        }
+    }
+    catch {
+        launched = false;
+    }
+    log(`控制台：请求在隔离目录拉起终端引导 agy login (launched=${launched})`);
+    sendJson({
+        ok: true,
+        launched,
+        fallbackCopy: !launched,
+        targetHome,
+        loginCommand,
+    });
+    return true;
+}
+function validateAgyPreferences({ api, cfg, ROOT, readConfigObject, sendJson, }, body) {
+    const validModes = AGY_BACKEND_MODES;
+    const prevBackendMode = api.backendMode || cfg.agy?.backendMode || 'auto';
+    const nextBackendMode = validModes.includes(String(body.backendMode || '').trim())
+        ? String(body.backendMode).trim()
+        : prevBackendMode;
+    const configFile = path.join(ROOT, 'config.json');
+    const file = readConfigObject(configFile);
+    const savedFileBin = String(file.agy?.binaryPath ?? '').trim();
+    const rawBin = body.binaryPath !== undefined ? String(body.binaryPath ?? '').trim() : savedFileBin;
+    const requiresExistingBin = nextBackendMode === 'agy-cli' && Boolean(rawBin && /[\\/]/.test(rawBin));
+    const binCheck = validateSafeAgyBinaryPath(rawBin, { checkExists: requiresExistingBin });
+    if (!binCheck.ok) {
+        sendJson({ ok: false, error: binCheck.error }, 400);
+        return null;
+    }
+    const prevIso = resolveEffectiveBotAgyHome(cfg.agy || {}, { dataDir: ROOT });
+    const defaultIsoHome = resolveDefaultBotAgyHome(ROOT);
+    let nextIsoEnabled = prevIso.enabled;
+    if (body.botAgyHomeEnabled !== undefined) {
+        nextIsoEnabled = Boolean(body.botAgyHomeEnabled);
+    }
+    else if (body.botAgyHome !== undefined && body.botAgyHomePath === undefined) {
+        nextIsoEnabled = Boolean(String(body.botAgyHome ?? '').trim());
+    }
+    let rawCustomHome = prevIso.customPath;
+    if (body.botAgyHomePath !== undefined) {
+        rawCustomHome = String(body.botAgyHomePath ?? '').trim();
+    }
+    else if (body.botAgyHome !== undefined) {
+        rawCustomHome = String(body.botAgyHome ?? '').trim();
+    }
+    const homeCheck = validateSafeBotAgyHomePath(rawCustomHome, {
+        dataDir: ROOT,
+        workspaceDir: cfg.agy?.workspaceDir || path.join(ROOT, 'cat-workspace'),
+    });
+    if (!homeCheck.ok) {
+        sendJson({ ok: false, error: homeCheck.error }, 400);
+        return null;
+    }
+    const normalizedCustomPath = homeCheck.value && homeCheck.value !== defaultIsoHome ? rawCustomHome : '';
+    const effectiveBotHome = nextIsoEnabled ? homeCheck.value || defaultIsoHome : '';
+    return {
+        prevBackendMode,
+        nextBackendMode,
+        configFile,
+        file,
+        rawBin,
+        nextIsoEnabled,
+        normalizedCustomPath,
+        effectiveBotHome,
+        defaultIsoHome,
+    };
+}
+function selectDshModel(nextBackendMode, nextExtCfg, cfg) {
+    const extModeActive = isExternalChatBackendMode(nextBackendMode);
+    const activeDshProvider = extModeActive ? nextBackendMode : 'antigravity';
+    const activeDshModel = nextBackendMode === 'openai-compat'
+        ? nextExtCfg.openaiModel
+        : nextBackendMode === 'gemini-api'
+            ? nextExtCfg.geminiModel
+            : cfg.agy?.model || DEFAULT_AGY_MODEL;
+    return { activeDshProvider, activeDshModel };
+}
+function describeHome(nextIsoEnabled, effectiveBotHome, targetHomeForStatus, targetCreds, desktopCreds, loginCommand) {
+    return {
+        isolated: nextIsoEnabled,
+        effectiveHome: effectiveBotHome,
+        targetHome: targetHomeForStatus,
+        exists: targetCreds.exists,
+        interactiveOnly: targetCreds.interactiveOnly,
+        requiresInteractiveLogin: targetCreds.requiresInteractiveLogin,
+        hasCredentials: targetCreds.hasCredentials,
+        credentialFilesCount: targetCreds.credentialFiles.length,
+        credentialFiles: targetCreds.credentialFiles,
+        hasThirdPartyPluginsOrHooks: targetCreds.hasThirdPartyPluginsOrHooks,
+        lastSyncedAt: targetCreds.lastSyncedAt,
+        desktopHasCredentials: desktopCreds.hasCredentials,
+        desktopCredentialFilesCount: desktopCreds.credentialFiles.length,
+        loginCommand,
+    };
+}

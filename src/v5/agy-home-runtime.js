@@ -1,0 +1,97 @@
+import { fallbackChannel } from '../runtime-error-telemetry.js';
+import { mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { CODE_ROOT } from '../runtime-paths.js';
+import { applySystemProxyToEnv } from '../system-proxy.js';
+/** Create a new process environment. Never modify the running bridge's environment. */
+export function buildAgyCliEnv(options = {}) {
+    const env = { ...(options.baseEnv ?? process.env) };
+    if ((options.platform ?? process.platform) === 'win32') {
+        const disable = 'AGY_CLI_DISABLE_AUTO_UPDATE';
+        for (const key of Object.keys(env)) {
+            if (key.toUpperCase() === disable && key !== disable)
+                delete env[key];
+        }
+        env[disable] = 'true';
+    }
+    if (options.dataDir)
+        env.QQ_CAT_DATA_DIR ||= resolve(options.dataDir);
+    env.QQ_CAT_CODE_DIR ||= CODE_ROOT;
+    const home = options.botAgyHome;
+    const profile = typeof home === 'string' ? home : home?.enabled ? home.effectiveHome : '';
+    const target = (profile || env.BOT_AGY_HOME || '').trim();
+    if (target) {
+        const root = resolve(target);
+        const desktop = (env.HOME || env.USERPROFILE || homedir()).trim();
+        if (desktop && resolve(desktop) !== root)
+            env.QQ_CAT_REAL_HOME ||= resolve(desktop);
+        try {
+            mkdirSync(root, { recursive: true, mode: 0o700 });
+        }
+        catch (cause) {
+            // Keep the isolated paths even if creation fails. The CLI must not use the desktop home.
+            fallbackChannel.publish('v5.agy-home-runtime:write:buildAgyCliEnv.mkdirSync', cause);
+        }
+        Object.assign(env, {
+            HOME: root,
+            USERPROFILE: root,
+            AGY_HOME: root,
+            BOT_AGY_HOME: root,
+            XDG_CONFIG_HOME: join(root, '.config'),
+            XDG_DATA_HOME: join(root, '.local', 'share'),
+        });
+    }
+    if (options.boundKey)
+        env.QQ_BRIDGE_SELF_KEY = options.boundKey;
+    if (options.boundToken)
+        env.QQ_BRIDGE_AGENT_TOKEN = options.boundToken;
+    if (options.mcpProfile)
+        env.QQ_MCP_PROFILE = options.mcpProfile;
+    if (options.mcpAllowedCategories)
+        env.QQ_MCP_ALLOWED_CATEGORIES = options.mcpAllowedCategories;
+    if (options.injectSystemProxy !== false)
+        applySystemProxyToEnv(env, { includeNodeUseEnvProxy: true });
+    return env;
+}
+const posix = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
+const windows = (s) => '"' + s.replace(/[`"$]/g, (c) => '`' + c) + '"';
+/** Build the interactive login command for an isolated profile. The user completes sign-in. */
+export function buildIsolatedAgyLoginCommand({ binaryPath = '', botAgyHome = '', platform = process.platform, } = {}) {
+    const win = platform === 'win32';
+    const exe = String(binaryPath || '').trim() || (win ? 'agy.exe' : 'agy');
+    const home = String(botAgyHome || '').trim();
+    if (win) {
+        if (!home)
+            return windows(exe) + ' login';
+        const prefix = ['HOME', 'USERPROFILE', 'AGY_HOME', 'BOT_AGY_HOME']
+            .map((key) => '$env:' + key + '=' + windows(home))
+            .join('; ');
+        return prefix + '; & ' + windows(exe) + ' login';
+    }
+    const login = posix(exe) + ' login';
+    if (!home)
+        return login;
+    const escaped = posix(home);
+    return [
+        'HOME=' + escaped,
+        'XDG_CONFIG_HOME=' + posix(join(home, '.config')),
+        'AGY_HOME=' + escaped,
+        'BOT_AGY_HOME=' + escaped,
+        login,
+    ].join(' ');
+}
+export function buildWindowsDetachedLoginSpawnSpec(loginCommand = '') {
+    const encoded = Buffer.from(String(loginCommand || ''), 'utf16le').toString('base64');
+    return {
+        command: 'cmd.exe',
+        args: ['/d', '/s', '/c', `"start "" powershell.exe -NoExit -NoProfile -EncodedCommand ${encoded}"`],
+        options: {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: false,
+            windowsVerbatimArguments: true,
+        },
+        encodedCommand: encoded,
+    };
+}

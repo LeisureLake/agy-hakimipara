@@ -25,47 +25,44 @@ import { createQzoneRoutes } from './qzone.js';
 import { createDesktopPetRoutes } from './desktop-pet.js';
 import { createWhaleWeChatRoutes } from './whale-wechat-routes.js';
 import { createConsoleOpsHubRoutes } from './console-ops-hub.js';
-
-/**
- * 按模块顺序组合 HTTP 子路由分发器；命中任一子路由则返回 `true`，未命中返回 `false` 交由主处理器处理。
- * @param {object} ctx
- */
-export function createBridgeRouter(ctx) {
-  const handlers = [
-    createMemoryV2Routes(ctx),
-    createUsageAndSystemRoutes(ctx),
-    createSharedMemoryAndGenericRoutes(ctx),
-    createBilibiliRoutes(ctx),
-    createDouyinRoutes(ctx),
-    createMusicRoutes(ctx),
-    createNcmTogetherRoutes(ctx),
-    createExtensionsAndStickersRoutes(ctx),
-    createRemoteTaskRoutes(ctx),
-    createJoinRequestRoutes(ctx),
-    createQzoneRoutes(ctx),
-    createDesktopPetRoutes(ctx),
-    createWhaleWeChatRoutes(ctx),
-    createConsoleOpsHubRoutes(ctx),
-    ...(ctx?.enableFullBridgeRoutes === true
-      ? [
-          createSoulMarketRoutes(ctx),
-          createConsoleAdminRoutes(ctx),
-          createSessionsAndLiveRoutes(ctx),
-          createSocialV2CoreRoutes(ctx),
-          createSocialV2MediaRoutes(ctx),
-          createTrpgRoutes(ctx),
-          createTabletopRoutes(ctx),
-          createFactCheckRoutes(ctx),
-          createIdiomAnalyzerRoutes(ctx),
-          createReminderRoutes(ctx),
-        ]
-      : []),
-  ];
-
-  return async function dispatchBridgeRoute(req, res, url, helpers) {
-    for (const handle of handlers) {
-      if (await handle(req, res, url, helpers)) return true;
-    }
-    return false;
-  };
+// The bridge facade supplies domain-specific projections of the same live objects.
+export function createBridgeRouter(facade) {
+    const ctx = facade;
+    const handlers = [
+        createMemoryV2Routes(ctx),
+        createUsageAndSystemRoutes(ctx),
+        createSharedMemoryAndGenericRoutes(ctx),
+        createBilibiliRoutes(ctx),
+        createDouyinRoutes(ctx),
+        createMusicRoutes(ctx),
+        createNcmTogetherRoutes(ctx),
+        createExtensionsAndStickersRoutes(ctx),
+        createRemoteTaskRoutes(ctx),
+        createJoinRequestRoutes(ctx),
+        createQzoneRoutes(ctx),
+        createDesktopPetRoutes(ctx),
+        createWhaleWeChatRoutes(ctx),
+        createConsoleOpsHubRoutes(ctx),
+        ...(ctx?.enableFullBridgeRoutes === true
+            ? [
+                createSoulMarketRoutes(ctx),
+                createConsoleAdminRoutes(ctx),
+                createSessionsAndLiveRoutes(ctx),
+                createSocialV2CoreRoutes(ctx),
+                createSocialV2MediaRoutes(ctx),
+                createTrpgRoutes(ctx),
+                createTabletopRoutes(ctx),
+                createFactCheckRoutes(ctx),
+                createIdiomAnalyzerRoutes(ctx),
+                createReminderRoutes(ctx),
+            ]
+            : []),
+    ];
+    return async function dispatchBridgeRoute(req, res, url, helpers) {
+        for (const handle of handlers) {
+            if (await handle(req, res, url, helpers))
+                return true;
+        }
+        return false;
+    };
 }

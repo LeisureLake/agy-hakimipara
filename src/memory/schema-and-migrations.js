@@ -1,12 +1,11 @@
+import { fallbackChannel } from '../runtime-error-telemetry.js';
 /**
  * 猫的记忆 SQLite 表结构初始化、PRAGMA 性能调优与增量列迁移 (src/memory/schema-and-migrations.js)
  * 自 src/memory-sqlite.js 拆分解耦，保持 100% 行为与列兼容性。
  */
 import fs from 'node:fs';
 import path from 'node:path';
-
-export function initSqliteMemorySchema(db, log = () => {}) {
-  db.exec(`
+const EVENT_AND_FACT_SCHEMA = `
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
     PRAGMA busy_timeout = 5000;
@@ -74,7 +73,8 @@ export function initSqliteMemorySchema(db, log = () => {}) {
     CREATE TRIGGER IF NOT EXISTS trg_facts_ad AFTER DELETE ON memory_facts BEGIN
       INSERT INTO memory_facts_fts(memory_facts_fts, rowid, content, scope) VALUES ('delete', old.id, old.content, old.scope);
     END;
-    CREATE TABLE IF NOT EXISTS member_profiles (
+`;
+const PROFILE_AND_RELATION_SCHEMA = `    CREATE TABLE IF NOT EXISTS member_profiles (
       group_id TEXT NOT NULL,
       user_id TEXT NOT NULL,
       nickname TEXT NOT NULL DEFAULT '',
@@ -138,7 +138,8 @@ export function initSqliteMemorySchema(db, log = () => {}) {
     CREATE INDEX IF NOT EXISTS idx_relations_owner ON member_relations(owner_uid, scope);
 
     CREATE TABLE IF NOT EXISTS personality_growth (scope TEXT PRIMARY KEY, state TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS memory_audits (
+`;
+const RECALL_AND_AUDIT_SCHEMA = `    CREATE TABLE IF NOT EXISTS memory_audits (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       action TEXT NOT NULL,
       target_type TEXT NOT NULL,
@@ -187,7 +188,8 @@ export function initSqliteMemorySchema(db, log = () => {}) {
     );
     CREATE INDEX IF NOT EXISTS idx_mem_emb_model ON memory_embeddings(model, updated_at DESC);
 
-    CREATE TABLE IF NOT EXISTS member_affection_logs (
+`;
+const AFFECTION_AND_MAINTENANCE_SCHEMA = `    CREATE TABLE IF NOT EXISTS member_affection_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       scope TEXT NOT NULL DEFAULT '',
       group_id TEXT NOT NULL DEFAULT '',
@@ -243,21 +245,36 @@ export function initSqliteMemorySchema(db, log = () => {}) {
       processed_batches INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL DEFAULT 0
     );
-  `);
-
-  function ensureColumns(table, columnDefs) {
-    const cols = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((r) => r.name));
+  `;
+// Preserve statement order and the single sqlite3_exec call for fresh and existing databases.
+const BASE_SCHEMA = EVENT_AND_FACT_SCHEMA +
+    PROFILE_AND_RELATION_SCHEMA +
+    RECALL_AND_AUDIT_SCHEMA +
+    AFFECTION_AND_MAINTENANCE_SCHEMA;
+export function initSqliteMemorySchema(db, log = () => { }) {
+    db.exec(BASE_SCHEMA);
+    migrateEventAndFactColumns(db);
+    rebuildMissingEventIndex(db, log);
+    migrateMemberProfiles(db);
+    migrateFactSearchTrigger(db);
+    installHistoryAndSearchSchema(db);
+}
+function ensureColumns(db, table, columnDefs) {
+    const cols = new Set(db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all()
+        .map((r) => r.name));
     for (const [col, def] of columnDefs) {
-      if (!cols.has(col)) {
-        db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
-      }
+        if (!cols.has(col)) {
+            db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+        }
     }
-  }
-
-  // Old records have no trustworthy direct-vs-quoted provenance.
-  ensureColumns('raw_events', [['habit_evidence', 'INTEGER NOT NULL DEFAULT 0']]);
-  ensureColumns('memory_embeddings', [['vector_blob', 'BLOB']]);
-  db.exec(`
+}
+function migrateEventAndFactColumns(db) {
+    // Old records have no trustworthy direct-vs-quoted provenance.
+    ensureColumns(db, 'raw_events', [['habit_evidence', 'INTEGER NOT NULL DEFAULT 0']]);
+    ensureColumns(db, 'memory_embeddings', [['vector_blob', 'BLOB']]);
+    db.exec(`
     CREATE TRIGGER IF NOT EXISTS trg_mem_emb_json_sync
     AFTER UPDATE OF vector_json ON memory_embeddings
     WHEN OLD.vector_blob IS NOT NULL AND NEW.vector_blob IS OLD.vector_blob AND NEW.vector_json <> OLD.vector_json
@@ -265,89 +282,99 @@ export function initSqliteMemorySchema(db, log = () => {}) {
       UPDATE memory_embeddings SET vector_blob = NULL WHERE fact_id = NEW.fact_id;
     END;
   `);
-
-  ensureColumns('memory_facts', [
-    ['category', "TEXT NOT NULL DEFAULT '其他'"],
-    ['fact_key', "TEXT NOT NULL DEFAULT ''"],
-    ['event_date', "TEXT NOT NULL DEFAULT ''"],
-    ['owner_uid', "TEXT NOT NULL DEFAULT ''"],
-    ['visibility', "TEXT NOT NULL DEFAULT 'public'"],
-    ['no_inject', 'INTEGER NOT NULL DEFAULT 0'],
-    ['first_era', 'INTEGER NOT NULL DEFAULT 0'],
-    ['archived', 'INTEGER NOT NULL DEFAULT 0'],
-    ['superseded_by', 'INTEGER NOT NULL DEFAULT 0'],
-    ['hooks', "TEXT NOT NULL DEFAULT ''"],
-    ['quote', "TEXT NOT NULL DEFAULT ''"],
-    ['intrinsic_weight', 'INTEGER NOT NULL DEFAULT 0'],
-    ['valence', 'REAL NOT NULL DEFAULT 0'],
-    ['rolled_into', 'INTEGER NOT NULL DEFAULT 0'],
-    ['topic_approved', 'INTEGER NOT NULL DEFAULT 0'],
-    ['topic_blocked', 'INTEGER NOT NULL DEFAULT 0'],
-    ['topic_sent_at', 'INTEGER NOT NULL DEFAULT 0'],
-    ['topic_echo_at', 'INTEGER NOT NULL DEFAULT 0'],
-    ['ending_approved', 'INTEGER NOT NULL DEFAULT 0'],
-  ]);
-
-  try {
-    const rawTotal = Number(db.prepare(`SELECT COUNT(*) AS c FROM raw_events`).get()?.c) || 0;
-    if (rawTotal > 0) {
-      const ftsTotal = Number(db.prepare(`SELECT COUNT(*) AS c FROM raw_events_fts`).get()?.c) || 0;
-      if (ftsTotal === 0) {
-        db.exec(`INSERT INTO raw_events_fts(raw_events_fts) VALUES('rebuild');`);
-      }
+    ensureColumns(db, 'memory_facts', [
+        ['category', "TEXT NOT NULL DEFAULT '其他'"],
+        ['fact_key', "TEXT NOT NULL DEFAULT ''"],
+        ['event_date', "TEXT NOT NULL DEFAULT ''"],
+        ['owner_uid', "TEXT NOT NULL DEFAULT ''"],
+        ['visibility', "TEXT NOT NULL DEFAULT 'public'"],
+        ['no_inject', 'INTEGER NOT NULL DEFAULT 0'],
+        ['first_era', 'INTEGER NOT NULL DEFAULT 0'],
+        ['archived', 'INTEGER NOT NULL DEFAULT 0'],
+        ['superseded_by', 'INTEGER NOT NULL DEFAULT 0'],
+        ['hooks', "TEXT NOT NULL DEFAULT ''"],
+        ['quote', "TEXT NOT NULL DEFAULT ''"],
+        ['intrinsic_weight', 'INTEGER NOT NULL DEFAULT 0'],
+        ['valence', 'REAL NOT NULL DEFAULT 0'],
+        ['rolled_into', 'INTEGER NOT NULL DEFAULT 0'],
+        ['topic_approved', 'INTEGER NOT NULL DEFAULT 0'],
+        ['topic_blocked', 'INTEGER NOT NULL DEFAULT 0'],
+        ['topic_sent_at', 'INTEGER NOT NULL DEFAULT 0'],
+        ['topic_echo_at', 'INTEGER NOT NULL DEFAULT 0'],
+        ['ending_approved', 'INTEGER NOT NULL DEFAULT 0'],
+    ]);
+}
+function rebuildMissingEventIndex(db, log) {
+    try {
+        const rawTotal = Number(db.prepare(`SELECT COUNT(*) AS c FROM raw_events`).get()?.c) || 0;
+        if (rawTotal > 0) {
+            const ftsTotal = Number(db.prepare(`SELECT COUNT(*) AS c FROM raw_events_fts`).get()?.c) || 0;
+            if (ftsTotal === 0) {
+                db.exec(`INSERT INTO raw_events_fts(raw_events_fts) VALUES('rebuild');`);
+            }
+        }
     }
-  } catch (err) {
-    log(`[memory-sqlite] 回填 raw_events_fts 失败: ${err?.message ?? err}`);
-  }
-
-  ensureColumns('member_profiles', [
-    ['aliases_json', "TEXT NOT NULL DEFAULT '[]'"],
-    ['relation', "TEXT NOT NULL DEFAULT ''"],
-    ['relation_source', "TEXT NOT NULL DEFAULT ''"],
-    ['summary_source', "TEXT NOT NULL DEFAULT ''"],
-    ['dm_nickname', "TEXT NOT NULL DEFAULT ''"],
-    ['dm_relation', "TEXT NOT NULL DEFAULT ''"],
-    ['dm_relation_source', "TEXT NOT NULL DEFAULT ''"],
-    ['dm_summary', "TEXT NOT NULL DEFAULT ''"],
-    ['dm_summary_source', "TEXT NOT NULL DEFAULT ''"],
-    ['jokes_json', "TEXT NOT NULL DEFAULT '[]'"],
-    ['archived_jokes_json', "TEXT NOT NULL DEFAULT '[]'"],
-    ['affinity_locked', 'INTEGER NOT NULL DEFAULT 0'],
-    ['nickname_locked', 'INTEGER NOT NULL DEFAULT 0'],
-    ['affinity_note', "TEXT NOT NULL DEFAULT ''"],
-    ['affinity_updated_at', 'INTEGER NOT NULL DEFAULT 0'],
-    ['trust', 'REAL NOT NULL DEFAULT 0'],
-    ['intimacy', 'REAL NOT NULL DEFAULT 0'],
-    ['streak_days', 'INTEGER NOT NULL DEFAULT 0'],
-    ['last_interaction_date', "TEXT NOT NULL DEFAULT ''"],
-    ['emotion_imprint_json', "TEXT NOT NULL DEFAULT '{}'"],
-    ['milestones_json', "TEXT NOT NULL DEFAULT '[]'"],
-    ['first_met_at', 'INTEGER NOT NULL DEFAULT 0'],
-    ['consolidated_at', 'INTEGER NOT NULL DEFAULT 0'],
-    ['profile_gen', "TEXT NOT NULL DEFAULT ''"],
-  ]);
-
-  // 为每条画像实例分配不可复用的随机代际标识（同一事务执行回填与触发器创建，防止并发连接在间隙写入空代次行）
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    db.exec(`
+    catch (err) {
+        log(`[memory-sqlite] 回填 raw_events_fts 失败: ${err instanceof Error ? err.message : err}`);
+    }
+}
+function migrateMemberProfiles(db) {
+    ensureColumns(db, 'member_profiles', [
+        ['aliases_json', "TEXT NOT NULL DEFAULT '[]'"],
+        ['relation', "TEXT NOT NULL DEFAULT ''"],
+        ['relation_source', "TEXT NOT NULL DEFAULT ''"],
+        ['summary_source', "TEXT NOT NULL DEFAULT ''"],
+        ['dm_nickname', "TEXT NOT NULL DEFAULT ''"],
+        ['dm_relation', "TEXT NOT NULL DEFAULT ''"],
+        ['dm_relation_source', "TEXT NOT NULL DEFAULT ''"],
+        ['dm_summary', "TEXT NOT NULL DEFAULT ''"],
+        ['dm_summary_source', "TEXT NOT NULL DEFAULT ''"],
+        ['jokes_json', "TEXT NOT NULL DEFAULT '[]'"],
+        ['archived_jokes_json', "TEXT NOT NULL DEFAULT '[]'"],
+        ['affinity_locked', 'INTEGER NOT NULL DEFAULT 0'],
+        ['nickname_locked', 'INTEGER NOT NULL DEFAULT 0'],
+        ['affinity_note', "TEXT NOT NULL DEFAULT ''"],
+        ['affinity_updated_at', 'INTEGER NOT NULL DEFAULT 0'],
+        ['trust', 'REAL NOT NULL DEFAULT 0'],
+        ['intimacy', 'REAL NOT NULL DEFAULT 0'],
+        ['streak_days', 'INTEGER NOT NULL DEFAULT 0'],
+        ['last_interaction_date', "TEXT NOT NULL DEFAULT ''"],
+        ['emotion_imprint_json', "TEXT NOT NULL DEFAULT '{}'"],
+        ['milestones_json', "TEXT NOT NULL DEFAULT '[]'"],
+        ['first_met_at', 'INTEGER NOT NULL DEFAULT 0'],
+        ['consolidated_at', 'INTEGER NOT NULL DEFAULT 0'],
+        ['profile_gen', "TEXT NOT NULL DEFAULT ''"],
+    ]);
+    // 为每条画像实例分配不可复用的随机代际标识（同一事务执行回填与触发器创建，防止并发连接在间隙写入空代次行）
+    db.exec('BEGIN IMMEDIATE');
+    try {
+        db.exec(`
       UPDATE member_profiles SET profile_gen = lower(hex(randomblob(8))) WHERE profile_gen = '';
       CREATE TRIGGER IF NOT EXISTS trg_member_profiles_gen AFTER INSERT ON member_profiles WHEN NEW.profile_gen = '' BEGIN
         UPDATE member_profiles SET profile_gen = lower(hex(randomblob(8))) WHERE rowid = NEW.rowid;
       END;
     `);
-    db.exec('COMMIT');
-  } catch (err) {
-    try { db.exec('ROLLBACK'); } catch {}
-    throw err;
-  }
-
-  // 旧库只替换一次触发器。计数和时间戳变化无需重写 FTS，保留已有分词数据。
-  const updateTrigger = db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_facts_au'").get();
-  if (!updateTrigger?.sql?.includes('old.content IS NOT new.content')) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      db.exec(`
+        db.exec('COMMIT');
+    }
+    catch (err) {
+        try {
+            db.exec('ROLLBACK');
+        }
+        catch (cause) {
+            fallbackChannel.publish('memory.schema-and-migrations:fallback:initSqliteMemorySchema.exec', cause);
+        }
+        throw err;
+    }
+}
+function migrateFactSearchTrigger(db) {
+    // 旧库只替换一次触发器。计数和时间戳变化无需重写 FTS，保留已有分词数据。
+    const updateTrigger = db
+        .prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_facts_au'")
+        .get();
+    if (!String(updateTrigger?.sql ?? '').includes('old.content IS NOT new.content')) {
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            db.exec(`
         DROP TRIGGER IF EXISTS trg_facts_au;
         CREATE TRIGGER trg_facts_au AFTER UPDATE ON memory_facts
             WHEN old.content IS NOT new.content OR old.scope IS NOT new.scope OR old.id IS NOT new.id BEGIN
@@ -355,14 +382,16 @@ export function initSqliteMemorySchema(db, log = () => {}) {
           INSERT INTO memory_facts_fts(rowid, content, scope) VALUES (new.id, new.content, new.scope);
         END;
       `);
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
+            db.exec('COMMIT');
+        }
+        catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+        }
     }
-  }
-
-  db.exec(`
+}
+function installHistoryAndSearchSchema(db) {
+    db.exec(`
     CREATE TABLE IF NOT EXISTS memory_kv_meta (
       meta_key TEXT PRIMARY KEY,
       meta_value TEXT NOT NULL DEFAULT '',
@@ -474,117 +503,143 @@ export function initSqliteMemorySchema(db, log = () => {}) {
     END;
   `);
 }
-
-export function createBackupAndRunStartupMigrations({
-  db,
-  stateDir,
-  isClosed,
-  schemaVersion,
-  buildCjkFtsTerms,
-  sanitizeDisplayName,
-  log = () => {},
-}) {
-  function getSchemaVersion() {
-    if (isClosed()) return 0;
+export function createBackupAndRunStartupMigrations({ db, stateDir, isClosed, schemaVersion, buildCjkFtsTerms, sanitizeDisplayName, log = () => { }, }) {
+    function getSchemaVersion() {
+        if (isClosed())
+            return 0;
+        try {
+            return Number(db.prepareCached('PRAGMA user_version').get()?.user_version) || 0;
+        }
+        catch {
+            return 0;
+        }
+    }
+    function createHotBackup({ reason = 'manual', maxBackups = 3 } = {}) {
+        if (isClosed())
+            return { ok: false, error: 'closed' };
+        try {
+            const backupsDir = path.join(stateDir, 'backups');
+            fs.mkdirSync(backupsDir, { recursive: true });
+            const curVer = getSchemaVersion();
+            const safeReason = String(reason || 'manual')
+                .replace(/[^a-zA-Z0-9_-]+/g, '_')
+                .slice(0, 32) || 'manual';
+            const fileName = `memory-v2.v${curVer}-${Date.now()}-${safeReason}.bak.sqlite`;
+            const backupPath = path.join(backupsDir, fileName);
+            const escapedPath = backupPath.replace(/'/g, "''");
+            db.exec(`VACUUM INTO '${escapedPath}';`);
+            const cap = Math.max(1, Math.min(20, Math.round(Number(maxBackups) || 3)));
+            const files = fs
+                .readdirSync(backupsDir)
+                .filter((f) => /^memory-v2\..*\.bak\.sqlite$/i.test(f))
+                .map((f) => {
+                const full = path.join(backupsDir, f);
+                let mtimeMs = 0;
+                try {
+                    mtimeMs = fs.statSync(full).mtimeMs || 0;
+                }
+                catch (cause) {
+                    fallbackChannel.publish('memory.schema-and-migrations:lookup:createHotBackup.statSync', cause);
+                }
+                return { name: f, full, mtimeMs };
+            })
+                .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+            for (const stale of files.slice(cap)) {
+                try {
+                    fs.rmSync(stale.full, { force: true });
+                }
+                catch (cause) {
+                    fallbackChannel.publish('memory.schema-and-migrations:cleanup:createHotBackup.rmSync', cause);
+                }
+            }
+            return { ok: true, backupPath, schemaVersion: curVer };
+        }
+        catch (err) {
+            log(`[memory-sqlite] 热备份失败: ${err instanceof Error ? err.message : err}`);
+            return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+    }
     try {
-      return Number(db.prepareCached('PRAGMA user_version').get()?.user_version) || 0;
-    } catch {
-      return 0;
+        const prevSchemaVer = getSchemaVersion();
+        if (prevSchemaVer < schemaVersion) {
+            const existingDataCount = (Number(db.prepareCached('SELECT COUNT(*) AS c FROM raw_events').get()?.c) || 0) +
+                (Number(db.prepareCached('SELECT COUNT(*) AS c FROM memory_facts').get()?.c) || 0) +
+                (Number(db.prepareCached('SELECT COUNT(*) AS c FROM member_profiles').get()?.c) || 0);
+            if (existingDataCount > 0) {
+                createHotBackup({ reason: `migrate_v${prevSchemaVer}_to_v${schemaVersion}` });
+            }
+            db.exec('BEGIN IMMEDIATE');
+            try {
+                db.exec('DELETE FROM raw_events_seg_fts; DELETE FROM memory_facts_seg_fts;');
+                const insRawSeg = db.prepareCached('INSERT INTO raw_events_seg_fts(rowid, terms) VALUES (?, ?)');
+                for (const ev of db.prepareCached('SELECT id, nickname, text FROM raw_events').all()) {
+                    const terms = buildCjkFtsTerms(`${ev.nickname || ''} ${ev.text || ''}`);
+                    if (terms)
+                        insRawSeg.run(ev.id, terms);
+                }
+                const insFactSeg = db.prepareCached('INSERT INTO memory_facts_seg_fts(rowid, terms) VALUES (?, ?)');
+                for (const fc of db.prepareCached('SELECT id, fact_key, hooks, content FROM memory_facts').all()) {
+                    const terms = buildCjkFtsTerms(`${fc.fact_key || ''} ${fc.hooks || ''} ${fc.content || ''}`);
+                    if (terms)
+                        insFactSeg.run(fc.id, terms);
+                }
+                db.exec(`PRAGMA user_version = ${schemaVersion};`);
+                db.exec('COMMIT');
+            }
+            catch (migErr) {
+                try {
+                    db.exec('ROLLBACK');
+                }
+                catch (cause) {
+                    fallbackChannel.publish('memory.schema-and-migrations:fallback:createBackupAndRunStartupMigrations.exec', cause);
+                }
+                throw migErr;
+            }
+        }
     }
-  }
-  function createHotBackup({ reason = 'manual', maxBackups = 3 } = {}) {
-    if (isClosed()) return { ok: false, error: 'closed' };
+    catch (err) {
+        log(`[memory-sqlite] Schema v${schemaVersion} 迁移/CJK FTS 回填失败: ${err instanceof Error ? err.message : err}`);
+    }
     try {
-      const backupsDir = path.join(stateDir, 'backups');
-      fs.mkdirSync(backupsDir, { recursive: true });
-      const curVer = getSchemaVersion();
-      const safeReason = String(reason || 'manual').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32) || 'manual';
-      const fileName = `memory-v2.v${curVer}-${Date.now()}-${safeReason}.bak.sqlite`;
-      const backupPath = path.join(backupsDir, fileName);
-      const escapedPath = backupPath.replace(/'/g, "''");
-      db.exec(`VACUUM INTO '${escapedPath}';`);
-      const cap = Math.max(1, Math.min(20, Math.round(Number(maxBackups) || 3)));
-      const files = fs.readdirSync(backupsDir)
-        .filter((f) => /^memory-v2\..*\.bak\.sqlite$/i.test(f))
-        .map((f) => {
-          const full = path.join(backupsDir, f);
-          let mtimeMs = 0;
-          try { mtimeMs = fs.statSync(full).mtimeMs || 0; } catch {}
-          return { name: f, full, mtimeMs };
-        })
-        .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
-      for (const stale of files.slice(cap)) {
-        try { fs.rmSync(stale.full, { force: true }); } catch {}
-      }
-      return { ok: true, backupPath, schemaVersion: curVer };
-    } catch (err) {
-      log(`[memory-sqlite] 热备份失败: ${err?.message ?? err}`);
-      return { ok: false, error: err?.message ?? String(err) };
-    }
-  }
-  try {
-    const prevSchemaVer = getSchemaVersion();
-    if (prevSchemaVer < schemaVersion) {
-      const existingDataCount = (
-        (Number(db.prepareCached('SELECT COUNT(*) AS c FROM raw_events').get()?.c) || 0)
-        + (Number(db.prepareCached('SELECT COUNT(*) AS c FROM memory_facts').get()?.c) || 0)
-        + (Number(db.prepareCached('SELECT COUNT(*) AS c FROM member_profiles').get()?.c) || 0)
-      );
-      if (existingDataCount > 0) {
-        createHotBackup({ reason: `migrate_v${prevSchemaVer}_to_v${schemaVersion}` });
-      }
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        db.exec('DELETE FROM raw_events_seg_fts; DELETE FROM memory_facts_seg_fts;');
-        const insRawSeg = db.prepareCached('INSERT INTO raw_events_seg_fts(rowid, terms) VALUES (?, ?)');
-        for (const ev of db.prepareCached('SELECT id, nickname, text FROM raw_events').all()) {
-          const terms = buildCjkFtsTerms(`${ev.nickname || ''} ${ev.text || ''}`);
-          if (terms) insRawSeg.run(ev.id, terms);
+        const dirtyEvents = db
+            .prepareCached(`SELECT id, group_id, user_id, nickname FROM raw_events WHERE nickname <> ''`)
+            .all();
+        const stmtFixEventNick = db.prepareCached(`UPDATE raw_events SET nickname = ? WHERE id = ?`);
+        const fixedByMember = new Map();
+        for (const r of dirtyEvents) {
+            if (/[\u0000-\u001F\u007F-\u009F\uFFFD]/.test(String(r.nickname || ''))) {
+                const cn = sanitizeDisplayName(r.nickname, 40);
+                if (cn !== r.nickname) {
+                    stmtFixEventNick.run(cn, r.id);
+                    if (cn && r.group_id && r.user_id) {
+                        fixedByMember.set(`${r.group_id}:${r.user_id}`, {
+                            gid: String(r.group_id),
+                            uid: String(r.user_id),
+                            nick: cn,
+                        });
+                    }
+                }
+            }
         }
-        const insFactSeg = db.prepareCached('INSERT INTO memory_facts_seg_fts(rowid, terms) VALUES (?, ?)');
-        for (const fc of db.prepareCached('SELECT id, fact_key, hooks, content FROM memory_facts').all()) {
-          const terms = buildCjkFtsTerms(`${fc.fact_key || ''} ${fc.hooks || ''} ${fc.content || ''}`);
-          if (terms) insFactSeg.run(fc.id, terms);
+        const stmtSetCleanNick = db.prepareCached(`UPDATE member_profiles SET nickname = ? WHERE group_id = ? AND user_id = ?`);
+        for (const item of fixedByMember.values()) {
+            stmtSetCleanNick.run(item.nick, item.gid, item.uid);
         }
-        db.exec(`PRAGMA user_version = ${schemaVersion};`);
-        db.exec('COMMIT');
-      } catch (migErr) {
-        try { db.exec('ROLLBACK'); } catch {}
-        throw migErr;
-      }
-    }
-  } catch (err) {
-    log(`[memory-sqlite] Schema v${schemaVersion} 迁移/CJK FTS 回填失败: ${err?.message ?? err}`);
-  }
-  try {
-    const dirtyEvents = db.prepareCached(`SELECT id, group_id, user_id, nickname FROM raw_events WHERE nickname <> ''`).all();
-    const stmtFixEventNick = db.prepareCached(`UPDATE raw_events SET nickname = ? WHERE id = ?`);
-    const fixedByMember = new Map();
-    for (const r of dirtyEvents) {
-      if (/[\u0000-\u001F\u007F-\u009F\uFFFD]/.test(String(r.nickname || ''))) {
-        const cn = sanitizeDisplayName(r.nickname, 40);
-        if (cn !== r.nickname) {
-          stmtFixEventNick.run(cn, r.id);
-          if (cn && r.group_id && r.user_id) {
-            fixedByMember.set(`${r.group_id}:${r.user_id}`, { gid: r.group_id, uid: r.user_id, nick: cn });
-          }
+        const dirtyProfs = db
+            .prepareCached(`SELECT group_id, user_id, nickname, dm_nickname FROM member_profiles`)
+            .all();
+        const stmtFixNick = db.prepareCached(`UPDATE member_profiles SET nickname = ?, dm_nickname = ? WHERE group_id = ? AND user_id = ?`);
+        for (const r of dirtyProfs) {
+            const stripLegacyTail = (s) => sanitizeDisplayName(String(s || '').replace(/\$[\u00A0-\u00FF]+$/g, ''), 40);
+            const cn = stripLegacyTail(r.nickname);
+            const cdn = stripLegacyTail(r.dm_nickname);
+            if (cn !== (r.nickname || '') || cdn !== (r.dm_nickname || '')) {
+                stmtFixNick.run(cn, cdn, r.group_id, r.user_id);
+            }
         }
-      }
     }
-    const stmtSetCleanNick = db.prepareCached(`UPDATE member_profiles SET nickname = ? WHERE group_id = ? AND user_id = ?`);
-    for (const item of fixedByMember.values()) {
-      stmtSetCleanNick.run(item.nick, item.gid, item.uid);
+    catch (cause) {
+        fallbackChannel.publish('memory.schema-and-migrations:fallback:createBackupAndRunStartupMigrations.all', cause);
     }
-    const dirtyProfs = db.prepareCached(`SELECT group_id, user_id, nickname, dm_nickname FROM member_profiles`).all();
-    const stmtFixNick = db.prepareCached(`UPDATE member_profiles SET nickname = ?, dm_nickname = ? WHERE group_id = ? AND user_id = ?`);
-    for (const r of dirtyProfs) {
-      const stripLegacyTail = (s) => sanitizeDisplayName(String(s || '').replace(/\$[\u00A0-\u00FF]+$/g, ''), 40);
-      const cn = stripLegacyTail(r.nickname);
-      const cdn = stripLegacyTail(r.dm_nickname);
-      if (cn !== (r.nickname || '') || cdn !== (r.dm_nickname || '')) {
-        stmtFixNick.run(cn, cdn, r.group_id, r.user_id);
-      }
-    }
-  } catch {}
-  return { getSchemaVersion, createHotBackup };
+    return { getSchemaVersion, createHotBackup };
 }

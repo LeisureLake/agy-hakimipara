@@ -6,17 +6,12 @@
  * - 鼠标静止 >=1.5s 或系统闲置 >=15s：220ms (~4.5Hz) 静默退避，消除后台常驻 ~93% IPC 与系统调用
  * - 远场移动状态：64ms (~15Hz) 平滑追踪
  */
-export function computeAdaptiveCursorPollIntervalMs({
-  shown = true,
-  petHidden = false,
-  interactive = false,
-  focused = false,
-  nearWindow = false,
-  stationaryMs = 0,
-  idleSec = 0,
-} = {}) {
-  if (!shown || petHidden) return 250;
-  if (interactive || focused || nearWindow) return 16;
-  if (idleSec >= 15 || stationaryMs >= 1500) return 220;
-  return 64;
+export function computeAdaptiveCursorPollIntervalMs({ shown = true, petHidden = false, interactive = false, focused = false, nearWindow = false, stationaryMs = 0, idleSec = 0, } = {}) {
+    if (!shown || petHidden)
+        return 250;
+    if (interactive || focused || nearWindow)
+        return 16;
+    if (idleSec >= 15 || stationaryMs >= 1500)
+        return 220;
+    return 64;
 }

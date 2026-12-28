@@ -3,26 +3,32 @@ function hookLgSliderReactiveProps(input) {
   input._lgValueHooked = true;
   try {
     const proto = Object.getPrototypeOf(input);
-    const valDesc = (proto && Object.getOwnPropertyDescriptor(proto, 'value'))
-      || (typeof HTMLInputElement !== 'undefined' && Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'));
+    const valDesc =
+      (proto && Object.getOwnPropertyDescriptor(proto, 'value')) ||
+      (typeof HTMLInputElement !== 'undefined' && Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'));
     if (valDesc && typeof valDesc.get === 'function' && typeof valDesc.set === 'function') {
       Object.defineProperty(input, 'value', {
         configurable: true,
         enumerable: true,
-        get() { return valDesc.get.call(this); },
+        get() {
+          return valDesc.get.call(this);
+        },
         set(v) {
           valDesc.set.call(this, v);
           setLgSliderPct(this);
         },
       });
     }
-    const disDesc = (proto && Object.getOwnPropertyDescriptor(proto, 'disabled'))
-      || (typeof HTMLInputElement !== 'undefined' && Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'disabled'));
+    const disDesc =
+      (proto && Object.getOwnPropertyDescriptor(proto, 'disabled')) ||
+      (typeof HTMLInputElement !== 'undefined' && Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'disabled'));
     if (disDesc && typeof disDesc.get === 'function' && typeof disDesc.set === 'function') {
       Object.defineProperty(input, 'disabled', {
         configurable: true,
         enumerable: true,
-        get() { return disDesc.get.call(this); },
+        get() {
+          return disDesc.get.call(this);
+        },
         set(v) {
           disDesc.set.call(this, v);
           const wrap = this.closest?.('.lg-lens-slider');
@@ -30,7 +36,9 @@ function hookLgSliderReactiveProps(input) {
         },
       });
     }
-  } catch {}
+  } catch {
+    globalThis.noteFallback?.('updater-shared:fallback:hookLgSliderReactiveProps.getPrototypeOf');
+  }
 }
 var lgSliderResizeObs = null;
 function syncLgSliderWidth(wrap, { useRect = false } = {}) {
@@ -47,7 +55,6 @@ function syncLgSliderWidth(wrap, { useRect = false } = {}) {
   if (w > 4) wrap.style.setProperty('--slider-w', w.toFixed(2) + 'px');
   else if (!wrap.style.getPropertyValue?.('--slider-w')) wrap.style.setProperty('--slider-w', '200px');
 }
-
 function observeLgSliderWidth(wrap) {
   if (!wrap || wrap._lgWidthObserved) return;
   wrap._lgWidthObserved = true;
@@ -56,7 +63,7 @@ function observeLgSliderWidth(wrap) {
       lgSliderResizeObs = new ResizeObserver((entries) => {
         for (const entry of entries) {
           const cr = entry.contentRect;
-          if (cr && Number.isFinite(cr.width) && cr.width > 4 && entry.target?.style?.setProperty) {
+          if (cr && Number.isFinite(cr.width) && cr.width > 4 && typeof entry.target?.style?.setProperty === 'function') {
             entry.target.style.setProperty('--slider-w', cr.width.toFixed(2) + 'px');
           } else {
             syncLgSliderWidth(entry.target);
@@ -64,10 +71,13 @@ function observeLgSliderWidth(wrap) {
         }
       });
     }
-    try { lgSliderResizeObs.observe(wrap); } catch {}
+    try {
+      lgSliderResizeObs.observe(wrap);
+    } catch {
+      globalThis.noteFallback?.('updater-shared:fallback:observeLgSliderWidth.observe');
+    }
   }
 }
-
 function ensureLgThumbMirror(thumb) {
   if (!thumb) return;
   const hasMirror = Array.isArray(thumb.children)
@@ -86,7 +96,6 @@ function ensureLgThumbMirror(thumb) {
     thumb.appendChild(mirror);
   }
 }
-
 function upgradeLgGlassSliders(root = document) {
   if (!root || typeof root.querySelectorAll !== 'function') return;
   const inputs = root.querySelectorAll('input[type="range"].lg-slider');
@@ -97,8 +106,9 @@ function upgradeLgGlassSliders(root = document) {
     if (input.parentElement?.classList?.contains('lg-lens-slider')) {
       const existingWrap = input.parentElement;
       existingWrap.classList.toggle('is-disabled', Boolean(input.disabled));
-      let thumb = (Array.isArray(existingWrap.children) && existingWrap.children.find((c) => c?.classList?.contains?.('lg-lens-thumb')))
-        || existingWrap.querySelector?.('.lg-lens-thumb');
+      let thumb =
+        (Array.isArray(existingWrap.children) && existingWrap.children.find((c) => c?.classList?.contains?.('lg-lens-thumb'))) ||
+        existingWrap.querySelector?.('.lg-lens-thumb');
       if (!thumb) {
         const track = document.createElement('div');
         track.className = 'lg-lens-track';
@@ -154,7 +164,6 @@ function upgradeLgGlassSliders(root = document) {
     observeLgSliderWidth(w);
   }
 }
-
 function setLgSliderPct(el) {
   if (!el) return;
   const min = el.min !== '' && el.min != null ? Number(el.min) : 0;
@@ -183,252 +192,16 @@ function setLgSliderPct(el) {
     }
   }
 }
-
 // ── Apple Liquid Glass 果冻折射透镜滑块 60fps Hooke 物理引擎（v3.5.0-beta.27 P2-1: 110ms/330ms 非对称临界阻尼成形消融 + 滞后 gelSpring + 归一化动量倾斜 + 指数橡皮筋越界阻尼）──
-(() => {
-  const states = new WeakMap();
-  const activeSet = new Set();
-  const pressedSet = new Set();
-  let rafId = 0;
-  let lastTs = 0;
-  let activeDragHost = null;
-  let lastKeyNavTs = 0;
-  // c = 2*sqrt(k) 严格临界阻尼：按下 ~110ms 快速隆起零缩放超调，松手 ~330ms 从容消融
-  const K_SCALE = 560;
-  const D_SCALE = 47.3;
-  const K_PRESS_FORM = 1850;
-  const D_PRESS_FORM = 86.0;
-  const K_PRESS_SUB = 210;
-  const D_PRESS_SUB = 29.0;
-  const K_GEL = 240;
-  const D_GEL = 31.0;
-  const K_SKEW = 255;
-  const D_SKEW = 14.8;
-  const K_OVER = 360;
-  const D_OVER = 23.5;
-  const MAX_OVER_PX = 8.0;
-  const OVER_TAU_PX = 32.0;
-  function isBypassed() {
-    const root = document.documentElement;
-    if (!root) return false;
-    if (root.classList?.contains('spring-reduced-motion')) return true;
-    const variant = root.dataset ? root.dataset.themeVariant : root.getAttribute?.('data-theme-variant');
-    if (typeof variant === 'string' && variant.startsWith('google-')) return true;
-    if (typeof __reducedMotionQuery !== 'undefined' && __reducedMotionQuery && __reducedMotionQuery.matches) return true;
-    return false;
-  }
-  function isNoMagnetic() {
-    const root = document.documentElement;
-    return Boolean(root && ((root.dataset && root.dataset.noMagnetic === '1') || root.getAttribute?.('data-no-magnetic') === '1'));
-  }
-  function getHost(target) {
-    const input = target?.closest?.('input[type="range"].lg-slider');
-    if (!input) return null;
-    const wrap = input.closest?.('.lg-lens-slider') || input;
-    return { input, wrap };
-  }
-  function getState(wrap, input) {
-    let st = states.get(wrap);
-    if (!st) {
-      st = {
-        sx: 1, sy: 1, vx: 0, vy: 0,
-        tx: 1, ty: 1,
-        skew: 0, vSkew: 0, tSkew: 0,
-        track: 1, vTrack: 0, tTrack: 1,
-        pressP: 0, vPress: 0, tPress: 0,
-        gel: 0, vGel: 0, tGel: 0,
-        overX: 0, vOverX: 0, tOverX: 0,
-        hovered: false, active: false,
-        lastVal: Number(input?.value) || 0,
-        lastCommittedVal: String(input?.value ?? ''),
-        pointerId: null,
-        mouseHoverNoButtonAt: 0,
-        lastInputTs: 0,
-        snapRect: null,
-        lastSubsiding: false,
-        lastVars: Object.create(null),
-      };
-      states.set(wrap, st);
-    }
-    return st;
-  }
-  function syncTargets(st) {
-    const noMag = isNoMagnetic();
-    if (st.active) {
-      const overRatio = Math.min(1, Math.abs(st.tOverX) / MAX_OVER_PX);
-      st.tPress = 1;
-      st.tx = 1.52 + overRatio * 0.16;
-      st.ty = 1.46 - overRatio * 0.18;
-      st.tTrack = 1.18 - overRatio * 0.06;
-      st.tSkew = noMag ? 0 : -(st.tOverX / MAX_OVER_PX) * 5.5;
-    } else if (st.hovered && !noMag) {
-      st.tPress = 0;
-      st.tOverX = 0;
-      st.tSkew = 0;
-      st.tx = 1.06;
-      st.ty = 1.05;
-      st.tTrack = 1.08;
-    } else {
-      st.tPress = 0;
-      st.tOverX = 0;
-      st.tSkew = 0;
-      st.tx = 1;
-      st.ty = 1;
-      st.tTrack = 1;
-    }
-  }
-  function setWrapVar(wrap, st, prop, val) {
-    if (st.lastVars[prop] === val) return;
-    st.lastVars[prop] = val;
-    wrap.style.setProperty(prop, val);
-  }
-  const qRangeScale = (v) => (Math.abs(v - 1) < 0.0015 ? '1.0000' : (Math.round(v * 500) / 500).toFixed(4));
-  const qRangeUnit = (v) => (v <= 0.002 ? '0.0000' : (v >= 0.998 && v <= 1.002 ? '1.0000' : (Math.round(v * 250) / 250).toFixed(4)));
-  const qRangeSkew = (v) => (Math.abs(v) < 0.04 ? '0deg' : (Math.round(v * 20) / 20).toFixed(2) + 'deg');
-  const qRangePx = (v) => (Math.abs(v) < 0.02 ? '0px' : (Math.round(v * 50) / 50).toFixed(2) + 'px');
-  function writeWrapVars(wrap, st) {
-    const overClamped = Math.max(-12, Math.min(12, st.overX));
-    const overRatio = Math.min(1, Math.abs(overClamped) / MAX_OVER_PX);
-    const pr = Math.max(0, Math.min(1.02, st.pressP));
-    const gelClamped = Math.max(0, Math.min(0.24, st.gel));
-    const thumbChroma = Math.min(1.45, pr * 0.88 + Math.min(0.62, Math.max(Math.abs(st.skew) / 9, gelClamped * 2.8)) + overRatio * 0.25);
-    setWrapVar(wrap, st, '--thumb-sx', qRangeScale(Math.max(0.76, Math.min(1.85, st.sx))));
-    setWrapVar(wrap, st, '--thumb-sy', qRangeScale(Math.max(0.72, Math.min(1.68, st.sy))));
-    setWrapVar(wrap, st, '--thumb-skew', qRangeSkew(Math.max(-18, Math.min(18, st.skew))));
-    setWrapVar(wrap, st, '--track-sy', qRangeScale(Math.max(0.90, Math.min(1.36, st.track))));
-    setWrapVar(wrap, st, '--press-p', qRangeUnit(pr));
-    setWrapVar(wrap, st, '--thumb-gel', qRangeUnit(gelClamped));
-    setWrapVar(wrap, st, '--thumb-chroma', thumbChroma <= 0.005 ? '0' : (Math.round(thumbChroma * 100) / 100).toFixed(2));
-    if (Math.abs(st.skew) > 0.15) setWrapVar(wrap, st, '--thumb-dir', st.skew <= 0 ? '1' : '-1');
-    setWrapVar(wrap, st, '--over-x', qRangePx(overClamped));
-    setWrapVar(wrap, st, '--track-over-x', qRangePx(overClamped * 0.36));
-    setWrapVar(wrap, st, '--track-sx', qRangeScale(1 + overRatio * 0.022));
-    const nextSubsiding = Boolean(!st.active && pr > 0.015);
-    if (st.lastSubsiding !== nextSubsiding) {
-      st.lastSubsiding = nextSubsiding;
-      wrap.classList?.toggle?.('is-subsiding', nextSubsiding);
-    }
-  }
-  function resetWrapNeutral(wrap, st) {
-    st.sx = 1; st.sy = 1; st.tx = 1; st.ty = 1; st.vx = 0; st.vy = 0;
-    st.skew = 0; st.vSkew = 0; st.tSkew = 0;
-    st.track = 1; st.vTrack = 0; st.tTrack = 1;
-    st.pressP = 0; st.vPress = 0; st.tPress = 0;
-    st.gel = 0; st.vGel = 0; st.tGel = 0;
-    st.overX = 0; st.vOverX = 0; st.tOverX = 0;
-    wrap.classList?.remove?.('is-subsiding');
-    writeWrapVars(wrap, st);
-  }
-  function kick(wrap) {
-    if (isBypassed()) {
-      const st = states.get(wrap);
-      if (st) resetWrapNeutral(wrap, st);
-      return;
-    }
-    activeSet.add(wrap);
-    if (!rafId) {
-      lastTs = performance.now();
-      rafId = requestAnimationFrame(step);
-    }
-  }
-  function step(now) {
-    if (isBypassed()) {
-      for (const wrap of [...activeSet]) {
-        const st = states.get(wrap);
-        if (st && wrap.isConnected) resetWrapNeutral(wrap, st);
-      }
-      activeSet.clear();
-      rafId = 0;
-      return;
-    }
-    const dt = Math.min(0.032, Math.max(0.004, (now - lastTs) / 1000 || 0.016));
-    const sub = dt * 0.25;
-    const noMag = isNoMagnetic();
-    lastTs = now;
-    for (const wrap of [...activeSet]) {
-      if (!wrap.isConnected) { activeSet.delete(wrap); continue; }
-      const st = states.get(wrap);
-      if (!st) { activeSet.delete(wrap); continue; }
-      const baseSx = (st.hovered && !noMag) ? 1.06 : 1;
-      const baseSy = (st.hovered && !noMag) ? 1.05 : 1;
-      const baseTr = (st.hovered && !noMag) ? 1.08 : 1;
-      for (let i = 0; i < 4; i += 1) {
-        const kPr = st.tPress > st.pressP ? K_PRESS_FORM : K_PRESS_SUB;
-        const dPr = st.tPress > st.pressP ? D_PRESS_FORM : D_PRESS_SUB;
-        st.vPress += ((st.tPress - st.pressP) * kPr - st.vPress * dPr) * sub;
-        st.pressP += st.vPress * sub;
-        st.vGel += ((st.tGel - st.gel) * K_GEL - st.vGel * D_GEL) * sub;
-        st.gel += st.vGel * sub;
-        st.tGel *= Math.max(0, 1 - 14 * sub);
-        st.vOverX += ((st.tOverX - st.overX) * K_OVER - st.vOverX * D_OVER) * sub;
-        st.overX += st.vOverX * sub;
-        const overRatio = Math.min(1, Math.abs(st.overX) / MAX_OVER_PX);
-        const pr = Math.max(0, Math.min(1.02, st.pressP));
-        const gelNow = noMag ? 0 : Math.max(0, Math.min(0.24, st.gel));
-        const tsx = baseSx + (1.52 - baseSx) * pr + gelNow + overRatio * 0.16;
-        const tsy = baseSy + (1.46 - baseSy) * pr - gelNow * 0.65 - overRatio * 0.18;
-        const tTr = baseTr + (1.18 - baseTr) * pr - overRatio * 0.06;
-        st.vx += ((tsx - st.sx) * K_SCALE - st.vx * D_SCALE) * sub;
-        st.vy += ((tsy - st.sy) * K_SCALE - st.vy * D_SCALE) * sub;
-        st.vTrack += ((tTr - st.track) * K_SCALE - st.vTrack * D_SCALE) * sub;
-        st.vSkew += ((st.tSkew - st.skew) * K_SKEW - st.vSkew * D_SKEW) * sub;
-        st.sx += st.vx * sub;
-        st.sy += st.vy * sub;
-        st.track += st.vTrack * sub;
-        st.skew += st.vSkew * sub;
-      }
-      syncTargets(st);
-      writeWrapVars(wrap, st);
-      const settled = Math.abs(st.tx - st.sx) < 0.002 && Math.abs(st.vx) < 0.01
-        && Math.abs(st.ty - st.sy) < 0.002 && Math.abs(st.vy) < 0.01
-        && Math.abs(st.tSkew - st.skew) < 0.05 && Math.abs(st.vSkew) < 0.12
-        && Math.abs(st.tTrack - st.track) < 0.002 && Math.abs(st.vTrack) < 0.01
-        && Math.abs(st.tPress - st.pressP) < 0.003 && Math.abs(st.vPress) < 0.015
-        && Math.abs(st.gel) < 0.002 && Math.abs(st.vGel) < 0.015
-        && Math.abs(st.tOverX - st.overX) < 0.04 && Math.abs(st.vOverX) < 0.12;
-      if (settled) {
-        st.sx = st.tx; st.sy = st.ty; st.skew = st.tSkew; st.track = st.tTrack;
-        st.pressP = st.tPress; st.gel = 0; st.tGel = 0; st.overX = st.tOverX;
-        st.vx = 0; st.vy = 0; st.vSkew = 0; st.vTrack = 0; st.vPress = 0; st.vGel = 0; st.vOverX = 0;
-        writeWrapVars(wrap, st);
-        activeSet.delete(wrap);
-      }
-    }
-    rafId = activeSet.size > 0 ? requestAnimationFrame(step) : 0;
-  }
-  document.addEventListener('mouseover', (e) => {
-    const host = getHost(e.target);
-    if (!host || host.input.disabled || host.wrap.contains(e.relatedTarget)) return;
-    const st = getState(host.wrap, host.input);
-    st.hovered = true;
-    host.wrap.classList.add('is-hovered');
-    if (!st.active) {
-      syncTargets(st);
-    }
-    kick(host.wrap);
-  });
-  document.addEventListener('mouseout', (e) => {
-    const host = getHost(e.target);
-    if (!host || host.wrap.contains(e.relatedTarget)) return;
-    const st = getState(host.wrap, host.input);
-    st.hovered = false;
-    host.wrap.classList.remove('is-hovered');
-    if (!st.active) {
-      syncTargets(st);
-    }
-    kick(host.wrap);
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Home' || e.key === 'End' || e.key === 'PageUp' || e.key === 'PageDown') {
-      lastKeyNavTs = performance.now();
-    }
-  }, true);
+function bindRangeMotion(engine) {
+  const { releaseAllActive } = engine;
+  engine.bindHover();
   document.addEventListener('pointerdown', (e) => {
     if (e.button !== undefined && e.button !== 0) return;
-    const host = getHost(e.target);
+    const host = engine.getHost(e.target);
     if (!host || host.input.disabled) return;
     syncLgSliderWidth(host.wrap, { useRect: true });
-    const st = getState(host.wrap, host.input);
+    const st = engine.getState(host.wrap, host.input);
     st.snapRect = host.wrap.getBoundingClientRect?.() || null;
     st.lastCommittedVal = String(host.input.value ?? '');
     st.pointerId = e.pointerId ?? null;
@@ -437,10 +210,12 @@ function setLgSliderPct(el) {
       if (e.pointerId !== undefined && typeof host.input.setPointerCapture === 'function') {
         host.input.setPointerCapture(e.pointerId);
       }
-    } catch {}
-    activeDragHost = host;
+    } catch {
+      globalThis.noteFallback?.('updater-shared:fallback:setPointerCapture');
+    }
+    engine.activeDragHost = host;
     if (typeof window !== 'undefined') window.__lgRangeDragging = true;
-    pressedSet.add(host.wrap);
+    engine.pressedSet.add(host.wrap);
     st.active = true;
     st.tOverX = 0;
     st.lastVal = Number(host.input.value) || 0;
@@ -448,345 +223,129 @@ function setLgSliderPct(el) {
     st.lastSubsiding = false;
     host.wrap.classList.remove('is-subsiding');
     host.wrap.classList.add('is-active');
-    syncTargets(st);
-    kick(host.wrap);
+    engine.syncTargets(st);
+    engine.kick(host.wrap);
   });
-  window.addEventListener('pointermove', (e) => {
-    // 嵌入式 WebView / iframe 中拖出边界松手可能丢失 pointerup，检测到鼠标左键已松开 (buttons & 1 === 0) 时立即解除粘连拖拽
-    if (e.pointerType === 'mouse' && typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
-      if (activeDragHost || pressedSet.size > 0) {
-        releaseAllActive();
-      }
-      const hoverHost = getHost(e.target);
-      if (hoverHost && !hoverHost.input.disabled) {
-        const hst = getState(hoverHost.wrap, hoverHost.input);
-        hst.mouseHoverNoButtonAt = performance.now();
-        if (!hst.active) hst.lastCommittedVal = String(hoverHost.input.value ?? '');
-      }
-      return;
-    }
-    if (!activeDragHost) return;
-    const { wrap, input } = activeDragHost;
-    const st = states.get(wrap);
-    if (!st || !st.active || !wrap.isConnected || input.disabled) return;
-    if (isBypassed()) return;
-    const rect = st.snapRect || wrap.getBoundingClientRect?.();
-    if (!rect || rect.width <= 4) return;
-    const relX = e.clientX - rect.left;
-    let excess = 0;
-    let sign = 0;
-    if (relX < 0) {
-      excess = -relX;
-      sign = -1;
-    } else if (relX > rect.width) {
-      excess = relX - rect.width;
-      sign = 1;
-    }
-    const nextOver = excess > 0
-      ? sign * MAX_OVER_PX * (1 - Math.exp(-excess / OVER_TAU_PX))
-      : 0;
-    if (Math.abs(nextOver - st.tOverX) > 0.02) {
-      st.tOverX = nextOver;
-      if (sign < 0) setWrapVar(wrap, st, '--track-origin-x', '100%');
-      else if (sign > 0) setWrapVar(wrap, st, '--track-origin-x', '0%');
-      syncTargets(st);
-      kick(wrap);
-    }
-  }, { passive: true });
-  const releaseAllActive = (opts) => {
-    const resetNativeDrag = Boolean(opts && typeof opts === 'object' && opts.resetNativeDrag === true);
-    if (activeDragHost?.input) {
-      const stCur = states.get(activeDragHost.wrap);
-      if (stCur && stCur.pointerId !== null) {
-        try { activeDragHost.input.releasePointerCapture?.(stCur.pointerId); } catch {}
-        stCur.pointerId = null;
-      }
-      if (stCur) stCur.lastCommittedVal = String(activeDragHost.input.value ?? '');
-    }
-    activeDragHost = null;
-    if (typeof window !== 'undefined') window.__lgRangeDragging = false;
-    if (resetNativeDrag && typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
-      document.querySelectorAll('input[type="range"].lg-slider').forEach((inp) => {
-        if (!inp || inp.disabled) return;
-        try {
-          inp.disabled = true;
-          inp.disabled = false;
-        } catch {}
-        const w = inp.closest?.('.lg-lens-slider');
-        const stW = w ? states.get(w) : null;
-        if (stW) {
-          stW.lastCommittedVal = String(inp.value ?? '');
-          stW.active = false;
-          stW.pointerId = null;
+  window.addEventListener(
+    'pointermove',
+    (e) => {
+      // 嵌入式 WebView / iframe 中拖出边界松手可能丢失 pointerup，检测到鼠标左键已松开 (buttons & 1 === 0) 时立即解除粘连拖拽
+      if (e.pointerType === 'mouse' && typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
+        if (engine.activeDragHost || engine.pressedSet.size > 0) {
+          releaseAllActive();
         }
-      });
-    }
-    if (pressedSet.size === 0) return;
-    const list = [...pressedSet];
-    pressedSet.clear();
-    for (const wrap of list) {
-      const st = states.get(wrap);
-      wrap.classList.remove('is-active');
-      if (!st) continue;
-      st.active = false;
-      st.snapRect = null;
-      st.pointerId = null;
-      st.tOverX = 0;
-      st.tGel = 0;
-      syncTargets(st);
-      kick(wrap);
-    }
-  };
+        const hoverHost = engine.getHost(e.target);
+        if (hoverHost && !hoverHost.input.disabled) {
+          const hst = engine.getState(hoverHost.wrap, hoverHost.input);
+          hst.mouseHoverNoButtonAt = performance.now();
+          if (!hst.active) hst.lastCommittedVal = String(hoverHost.input.value ?? '');
+        }
+        return;
+      }
+      if (!engine.activeDragHost) return;
+      const { wrap, input } = engine.activeDragHost;
+      const st = engine.states.get(wrap);
+      if (!st || !st.active || !wrap.isConnected || input.disabled) return;
+      if (engine.isBypassed()) return;
+      const rect = st.snapRect || wrap.getBoundingClientRect?.();
+      if (!rect || rect.width <= 4) return;
+      const relX = e.clientX - rect.left;
+      let excess = 0;
+      let sign = 0;
+      if (relX < 0) {
+        excess = -relX;
+        sign = -1;
+      } else if (relX > rect.width) {
+        excess = relX - rect.width;
+        sign = 1;
+      }
+      const nextOver = excess > 0 ? sign * engine.MAX_OVER_PX * (1 - Math.exp(-excess / engine.OVER_TAU_PX)) : 0;
+      if (Math.abs(nextOver - st.tOverX) > 0.02) {
+        st.tOverX = nextOver;
+        if (sign < 0) engine.setWrapVar(wrap, st, '--track-origin-x', '100%');
+        else if (sign > 0) engine.setWrapVar(wrap, st, '--track-origin-x', '0%');
+        engine.syncTargets(st);
+        engine.kick(wrap);
+      }
+    },
+    { passive: true },
+  );
+  bindRangeRelease(engine);
+}
+function bindRangeRelease(engine) {
+  const { releaseAllActive } = engine;
   window.addEventListener('pointerup', releaseAllActive);
   window.addEventListener('pointercancel', releaseAllActive);
   window.addEventListener('blur', releaseAllActive);
   document.addEventListener('lostpointercapture', releaseAllActive);
-  document.addEventListener('input', (e) => {
-    const host = getHost(e.target);
-    if (!host) return;
-    const st = getState(host.wrap, host.input);
-    const now = performance.now();
-    // 阻断 Chromium/Blink 原生 range 在丢失 mouseup 后未按左键仍跟随鼠标移动（自动吸附）的异常 input 事件
-    if (!activeDragHost && !st.active && e.isTrusted !== false
-      && (now - (st.mouseHoverNoButtonAt || 0)) < 120
-      && (now - lastKeyNavTs) > 260) {
-      const restoreVal = st.lastCommittedVal;
-      if (restoreVal !== '' && restoreVal !== undefined) {
-        host.input.value = restoreVal;
+  document.addEventListener(
+    'input',
+    (e) => {
+      const host = engine.getHost(e.target);
+      if (!host) return;
+      const st = engine.getState(host.wrap, host.input);
+      const now = performance.now();
+      // 阻断 Chromium/Blink 原生 range 在丢失 mouseup 后未按左键仍跟随鼠标移动（自动吸附）的异常 input 事件
+      if (!engine.activeDragHost && !st.active && e.isTrusted !== false && now - (st.mouseHoverNoButtonAt || 0) < 120 && now - engine.lastKeyNavTs > 260) {
+        const restoreVal = st.lastCommittedVal;
+        if (restoreVal !== '' && restoreVal !== undefined) {
+          host.input.value = restoreVal;
+        }
+        try {
+          host.input.disabled = true;
+          host.input.disabled = false;
+          host.input.blur?.();
+        } catch {
+          globalThis.noteFallback?.('updater-shared:fallback:blur');
+        }
+        setLgSliderPct(host.input);
+        e.stopImmediatePropagation?.();
+        return;
       }
-      try {
-        host.input.disabled = true;
-        host.input.disabled = false;
-        host.input.blur?.();
-      } catch {}
+      st.lastCommittedVal = String(host.input.value ?? '');
       setLgSliderPct(host.input);
-      e.stopImmediatePropagation?.();
-      return;
-    }
-    st.lastCommittedVal = String(host.input.value ?? '');
-    setLgSliderPct(host.input);
-    const min = Number(host.input.min);
-    const max = Number(host.input.max);
-    const lo = Number.isFinite(min) ? min : 0;
-    const hi = Number.isFinite(max) ? max : 100;
-    const span = hi > lo ? (hi - lo) : 100;
-    const cur = Number(host.input.value) || 0;
-    const normDelta = (cur - st.lastVal) / span;
-    const absNorm = Math.abs(normDelta);
-    const dtIn = Math.max(0.008, (now - (st.lastInputTs || now)) / 1000);
-    st.lastVal = cur;
-    st.lastInputTs = now;
-    if (absNorm > 0.00001 && !isBypassed()) {
-      const pctStep = absNorm * 100;
-      const normSpeed = Math.min(6.5, absNorm / dtIn);
-      const dir = normDelta > 0 ? -1 : 1;
-      if (!isNoMagnetic()) {
-        st.tGel = Math.min(0.22, st.tGel + 0.055 + pctStep * 0.006 + normSpeed * 0.020);
-        st.vGel += Math.min(2.4, 0.42 + pctStep * 0.14 + normSpeed * 0.28);
-        st.vSkew += dir * Math.min(135, 24 + pctStep * 10.5 + normSpeed * 18);
+      const min = Number(host.input.min);
+      const max = Number(host.input.max);
+      const lo = Number.isFinite(min) ? min : 0;
+      const hi = Number.isFinite(max) ? max : 100;
+      const span = hi > lo ? hi - lo : 100;
+      const cur = Number(host.input.value) || 0;
+      const normDelta = (cur - st.lastVal) / span;
+      const absNorm = Math.abs(normDelta);
+      const dtIn = Math.max(0.008, (now - (st.lastInputTs || now)) / 1000);
+      st.lastVal = cur;
+      st.lastInputTs = now;
+      if (absNorm > 0.00001 && !engine.isBypassed()) {
+        const pctStep = absNorm * 100;
+        const normSpeed = Math.min(6.5, absNorm / dtIn);
+        const dir = normDelta > 0 ? -1 : 1;
+        if (!engine.isNoMagnetic()) {
+          st.tGel = Math.min(0.22, st.tGel + 0.055 + pctStep * 0.006 + normSpeed * 0.02);
+          st.vGel += Math.min(2.4, 0.42 + pctStep * 0.14 + normSpeed * 0.28);
+          st.vSkew += dir * Math.min(135, 24 + pctStep * 10.5 + normSpeed * 18);
+        }
+        engine.kick(host.wrap);
       }
-      kick(host.wrap);
-    }
-  }, true);
+    },
+    true,
+  );
   if (typeof window !== 'undefined') {
     window.__lgSliderEngine = {
-      getState: (wrap) => states.get(wrap),
-      isRunning: () => rafId !== 0,
-      activeCount: () => activeSet.size,
+      getState: (wrap) => engine.states.get(wrap),
+      isRunning: () => engine.rafId !== 0,
+      activeCount: () => engine.activeSet.size,
       releaseAll: releaseAllActive,
       syncValue: (wrap, input) => {
-        const st = states.get(wrap);
-        if (!st || st.active || activeDragHost?.wrap === wrap) return;
+        const st = engine.states.get(wrap);
+        if (!st || st.active || engine.activeDragHost?.wrap === wrap) return;
         st.lastCommittedVal = String(input?.value ?? '');
         st.lastVal = Number(input?.value) || 0;
       },
     };
   }
   upgradeLgGlassSliders(document);
-})();
-
-function syncWakeSliderLabels() {
-  const probSlider = document.getElementById('v2ProbSlider');
-  const probLabel = document.getElementById('v2ProbSliderVal');
-  if (probSlider && probLabel) {
-    setLgSliderPct(probSlider);
-    const pct = Math.max(0, Math.min(30, Math.round(Number(probSlider.value) || 0)));
-    probLabel.textContent = `${pct}%`;
-    probLabel.title = pct === 0 ? '0%（仅点名唤醒）' : `${pct}%（约每 ${Math.max(1, Math.round(100 / pct))} 句接 1 次）`;
-  }
-  const hourSlider = document.getElementById('v2HourLimitSlider');
-  const hourLabel = document.getElementById('v2HourLimitSliderVal');
-  if (hourSlider && hourLabel) {
-    setLgSliderPct(hourSlider);
-    const lim = Math.max(5, Math.min(60, Math.round(Number(hourSlider.value) || 12)));
-    const directFloor = Math.max(lim * 3, 60);
-    hourLabel.textContent = `${lim} 次/时`;
-    hourLabel.title = `${lim} 次/时（@ 独立保底 ${directFloor} 次）`;
-  }
-  const stickerSlider = document.getElementById('v2StickerProbSlider');
-  const stickerLabel = document.getElementById('v2StickerProbSliderVal');
-  if (stickerSlider && stickerLabel) {
-    setLgSliderPct(stickerSlider);
-    const pct = Math.max(0, Math.min(100, Math.round(Number(stickerSlider.value) ?? 100)));
-    stickerLabel.textContent = `${pct}%`;
-    stickerLabel.title = pct === 0
-      ? '0%（已硬性禁发表情包）'
-      : (pct >= 100 ? '100%（不限，按语境自主发）' : `${pct}%（最多 ${pct}% 回复回合允许配表情）`);
-  }
-  const concSlider = document.getElementById('v2ConcurrencySlider');
-  const concLabel = document.getElementById('v2ConcurrencySliderVal');
-  const concNote = document.getElementById('v2ConcurrencyRiskNote');
-  if (concSlider && concLabel) {
-    setLgSliderPct(concSlider);
-    const rawConcVal = concSlider.value === '' ? 2 : Number(concSlider.value);
-    const conc = rawConcVal === 0 ? 0 : (Number.isFinite(rawConcVal) && rawConcVal > 0 ? Math.min(16, Math.max(1, Math.round(rawConcVal))) : 2);
-    const setConcTone = (el, cls) => {
-      if (!el) return;
-      el.classList.remove('apple-fg-red', 'apple-fg-amber', 'apple-fg-blue');
-      if (cls) el.classList.add(cls);
-      el.style.color = '';
-    };
-    if (conc === 0) {
-      concLabel.textContent = '0（∞ 不限）';
-      concLabel.title = '0（∞ 无限制 · 高风险）';
-      setConcTone(concLabel, 'apple-fg-red');
-      if (concNote) {
-        concNote.textContent = '🚨 无限制并发（0）：所有群聊与私聊消息立即并行唤醒，极易触发上游 API 429 限流/熔断与高额度消耗！';
-        setConcTone(concNote, 'apple-fg-red');
-      }
-    } else if (conc <= 2) {
-      concLabel.textContent = `${conc} 路并发`;
-      concLabel.title = `${conc} 路并发（推荐默认，超限自动排队）`;
-      setConcTone(concLabel, 'apple-fg-blue');
-      if (concNote) {
-        concNote.textContent = `默认 ${conc} 路并发最稳：多群或群聊+私聊超出时自动排队依次回复，不会丢消息。`;
-        setConcTone(concNote, '');
-      }
-    } else if (conc <= 6) {
-      concLabel.textContent = `${conc} 路并发`;
-      concLabel.title = `${conc} 路并发（注意限流风险）`;
-      setConcTone(concLabel, 'apple-fg-amber');
-      if (concNote) {
-        concNote.textContent = `⚠️ 风险提示：并发调高至 ${conc} 路会加快多群响应，但会提高瞬时 Token 消耗与触发上游 429 限流的概率，建议按实际活跃群数适度设置。`;
-        setConcTone(concNote, 'apple-fg-amber');
-      }
-    } else {
-      concLabel.textContent = `${conc} 路并发`;
-      concLabel.title = `${conc} 路并发（高风险）`;
-      setConcTone(concLabel, 'apple-fg-red');
-      if (concNote) {
-        concNote.textContent = `🚨 高并发风险警告：同时并发 ${conc} 个会话极易触发上游 API 429 限流/熔断保护并快速消耗周额度，仅建议临时测试或高配额度下使用！`;
-        setConcTone(concNote, 'apple-fg-red');
-      }
-    }
-  }
-  syncSmartChimeSliderLabels();
 }
-
-function syncSmartChimeSliderLabels() {
-  const pctPairs = [
-    ['v2ScChimeProb', 'v2ScChimeProbVal'],
-    ['v2ScPrivVoiceProb', 'v2ScPrivVoiceProbVal'],
-    ['v2ScGroupVoiceProb', 'v2ScGroupVoiceProbVal'],
-    ['v2ScPrivStickerProb', 'v2ScPrivStickerProbVal'],
-    ['v2ScGroupStickerProb', 'v2ScGroupStickerProbVal'],
-  ];
-  for (const [sid, vid] of pctPairs) {
-    const sEl = document.getElementById(sid);
-    const vEl = document.getElementById(vid);
-    if (sEl) setLgSliderPct(sEl);
-    if (sEl && vEl) {
-      const pct = Math.max(0, Math.min(100, Math.round(Number(sEl.value) || 0)));
-      vEl.textContent = `${pct}%`;
-    }
-  }
-  const thEl = document.getElementById('v2ScTopicThreshold');
-  const thValEl = document.getElementById('v2ScTopicThresholdVal');
-  if (thEl) setLgSliderPct(thEl);
-  if (thEl && thValEl) {
-    const th = Math.max(0, Math.min(1, Number(thEl.value) || 0));
-    thValEl.textContent = th === 0 ? '0' : th.toFixed(2);
-  }
-}
-
-function collectSmartChimeFormPayload() {
-  const readPctProb = (id, defPct) => {
-    const el = document.getElementById(id);
-    const raw = (el && el.value !== '' && Number.isFinite(Number(el.value))) ? Number(el.value) : defPct;
-    return Math.min(1, Math.max(0, Math.round(raw) / 100));
-  };
-  const readClampInt = (id, defVal, min, max) => {
-    const el = document.getElementById(id);
-    const raw = (el && el.value !== '' && Number.isFinite(Number(el.value))) ? Number(el.value) : defVal;
-    return Math.min(max, Math.max(min, Math.round(raw)));
-  };
-  const thEl = document.getElementById('v2ScTopicThreshold');
-  const thRaw = (thEl && thEl.value !== '' && Number.isFinite(Number(thEl.value))) ? Number(thEl.value) : 0.25;
-  return {
-    autoAsrEnabled: document.getElementById('v2AutoAsrEnabled')?.checked !== false,
-    chimeProbability: readPctProb('v2ScChimeProb', 20),
-    topicRelevanceThreshold: Math.min(1, Math.max(0, Math.round(thRaw * 100) / 100)),
-    privateAutoVoiceProb: readPctProb('v2ScPrivVoiceProb', 0),
-    groupAutoVoiceProb: readPctProb('v2ScGroupVoiceProb', 0),
-    privateAutoStickerProb: readPctProb('v2ScPrivStickerProb', 25),
-    groupAutoStickerProb: readPctProb('v2ScGroupStickerProb', 20),
-    chimeCooldownSec: readClampInt('v2ScCooldownSec', 30, 0, 3600),
-    nonOwnerHourlyCap: readClampInt('v2ScNonOwnerHourlyCap', 15, 0, 500),
-    streakMaxReplies: readClampInt('v2ScStreakMax', 6, 0, 50),
-    streakWindowSec: readClampInt('v2ScStreakWindowSec', 180, 10, 3600),
-    burstMaxReplies: readClampInt('v2ScBurstMax', 10, 0, 200),
-    burstWindowSec: readClampInt('v2ScBurstWindowSec', 120, 10, 3600),
-    noOwnerStreakBrake: readClampInt('v2ScNoOwnerBrake', 6, 0, 200),
-    autoVoiceMaxChars: readClampInt('v2ScAutoVoiceMaxChars', 60, 5, 300),
-    nightQuietStartHour: readClampInt('v2ScNightStart', 1, 0, 24),
-    nightQuietEndHour: readClampInt('v2ScNightEnd', 8, 0, 24),
-  };
-}
-
-function fillSmartChimeForm(scRaw) {
-  const sc = (scRaw && typeof scRaw === 'object') ? scRaw : {};
-  const asrEl = document.getElementById('v2AutoAsrEnabled');
-  if (asrEl) asrEl.checked = sc.autoAsrEnabled !== false;
-  const setSliderPctVal = (id, prob, defPct) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    const pct = Number.isFinite(Number(prob)) ? Math.round(Math.min(1, Math.max(0, Number(prob))) * 100) : defPct;
-    el.value = String(pct);
-  };
-  setSliderPctVal('v2ScChimeProb', sc.chimeProbability, 20);
-  setSliderPctVal('v2ScPrivVoiceProb', sc.privateAutoVoiceProb, 0);
-  setSliderPctVal('v2ScGroupVoiceProb', sc.groupAutoVoiceProb, 0);
-  setSliderPctVal('v2TtsPrivAutoVoiceProb', sc.privateAutoVoiceProb, 0);
-  setSliderPctVal('v2TtsGroupAutoVoiceProb', sc.groupAutoVoiceProb, 0);
-  setSliderPctVal('v2ScPrivStickerProb', sc.privateAutoStickerProb, 25);
-  setSliderPctVal('v2ScGroupStickerProb', sc.groupAutoStickerProb, 20);
-  const thEl = document.getElementById('v2ScTopicThreshold');
-  if (thEl) {
-    const th = Number.isFinite(Number(sc.topicRelevanceThreshold))
-      ? Math.min(1, Math.max(0, Number(sc.topicRelevanceThreshold)))
-      : 0.25;
-    thEl.value = String(th);
-  }
-  const setNumVal = (id, val, defVal) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.value = String(Number.isFinite(Number(val)) ? Math.round(Number(val)) : defVal);
-  };
-  setNumVal('v2ScCooldownSec', sc.chimeCooldownSec, 30);
-  setNumVal('v2ScNonOwnerHourlyCap', sc.nonOwnerHourlyCap, 15);
-  setNumVal('v2ScStreakMax', sc.streakMaxReplies, 6);
-  setNumVal('v2ScStreakWindowSec', sc.streakWindowSec, 180);
-  setNumVal('v2ScBurstMax', sc.burstMaxReplies, 10);
-  setNumVal('v2ScBurstWindowSec', sc.burstWindowSec, 120);
-  setNumVal('v2ScNoOwnerBrake', sc.noOwnerStreakBrake, 6);
-  setNumVal('v2ScAutoVoiceMaxChars', sc.autoVoiceMaxChars, 60);
-  setNumVal('v2TtsAutoVoiceMaxChars', sc.autoVoiceMaxChars, 60);
-  setNumVal('v2ScNightStart', sc.nightQuietStartHour, 1);
-  setNumVal('v2ScNightEnd', sc.nightQuietEndHour, 8);
-  syncSmartChimeSliderLabels();
-  if (typeof syncTtsSliderLabels === 'function') syncTtsSliderLabels();
-}
-
+bindRangeMotion(new RangeMotion());
 function collectWakeSlidersPayload(forceSyncMode = true) {
   const probSlider = document.getElementById('v2ProbSlider');
   const hourSlider = document.getElementById('v2HourLimitSlider');
@@ -795,9 +354,7 @@ function collectWakeSlidersPayload(forceSyncMode = true) {
   if (!probSlider || !hourSlider) return null;
   const prob = Number((Number(probSlider.value) / 100).toFixed(2));
   const hourLimit = Math.max(5, Math.min(60, Math.round(Number(hourSlider.value) || 12)));
-  const stickerProb = stickerSlider
-    ? Math.min(1, Math.max(0, Number((Number(stickerSlider.value) / 100).toFixed(2))))
-    : null;
+  const stickerProb = stickerSlider ? Math.min(1, Math.max(0, Number((Number(stickerSlider.value) / 100).toFixed(2)))) : null;
   const syncMergedStickerProb = stickerProb === 0 && document.documentElement?.dataset?.devMode !== '1';
   if (syncMergedStickerProb) {
     const pctStr = String(Math.round(stickerProb * 100));
@@ -807,14 +364,15 @@ function collectWakeSlidersPayload(forceSyncMode = true) {
     if (grpEl) grpEl.value = pctStr;
     syncSmartChimeSliderLabels();
   }
-  const concVal = concSlider && concSlider.value !== ''
-    ? (() => {
-        const raw = Number(concSlider.value);
-        if (!Number.isFinite(raw)) return 2;
-        const r = Math.round(raw);
-        return r <= 0 ? 0 : Math.min(16, Math.max(1, r));
-      })()
-    : null;
+  const concVal =
+    concSlider && concSlider.value !== ''
+      ? (() => {
+          const raw = Number(concSlider.value);
+          if (!Number.isFinite(raw)) return 2;
+          const r = Math.round(raw);
+          return r <= 0 ? 0 : Math.min(16, Math.max(1, r));
+        })()
+      : null;
   return {
     prob,
     hourLimit,
@@ -841,88 +399,12 @@ function cancelWakeSlidersAutoSave() {
   }
 }
 if (typeof window !== 'undefined') window.__cancelWakeSlidersAutoSave = cancelWakeSlidersAutoSave;
-function scheduleWakeSlidersAutoSave() {
-  if (typeof window !== 'undefined' && window.__v2HydratingForm) return;
-  if (__v2WakeSlidersAutoSaveTimer) clearTimeout(__v2WakeSlidersAutoSaveTimer);
-  const msgEl = document.getElementById('v2SliderMsg');
-  if (msgEl) {
-    msgEl.textContent = '自动保存中…';
-    msgEl.className = 'meta';
-  }
-  __v2WakeSlidersAutoSaveTimer = setTimeout(async () => {
-    __v2WakeSlidersAutoSaveTimer = null;
-    const snap = collectWakeSlidersPayload(true);
-    if (!snap) return;
-    try {
-      const r = await api('/api/socialV2/config', 'POST', snap.body);
-      if (r && r.ok) {
-        const resolvedPreset = typeof r?.config?.activePreset === 'string' ? r.config.activePreset : '';
-        if (typeof syncV2PresetCards === 'function') syncV2PresetCards(resolvedPreset);
-        else if (typeof markV2ManualPresetState === 'function') markV2ManualPresetState();
-        if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
-        if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
-        if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
-          window.__lgAppleMotion.showAutoSaveWhisper('section-social-v2');
-        }
-        const stkText = snap.stickerProb !== null ? ` · 表情 ${Math.round(snap.stickerProb * 100)}%` : '';
-        const concText = snap.concVal !== null ? (snap.concVal === 0 ? ' · 并发不限' : ` · 并发 ${snap.concVal} 路`) : '';
-        if (msgEl) {
-          msgEl.textContent = `✅ 已自动保存：接话 ${Math.round(snap.prob * 100)}% · ${snap.hourLimit} 次/时${stkText}${concText}`;
-          msgEl.className = 'meta ok';
-        }
-      } else if (msgEl) {
-        msgEl.textContent = '❌ ' + (r?.error || '自动保存失败');
-        msgEl.className = 'meta err';
-      }
-    } catch (err) {
-      if (msgEl) {
-        msgEl.textContent = '❌ ' + (err?.message ?? err);
-        msgEl.className = 'meta err';
-      }
-    }
-  }, 260);
-}
-document.getElementById('v2ProbSlider')?.addEventListener('input', function () {
-  const recInput = document.getElementById('v2RecProb');
-  if (recInput) recInput.value = (Number(this.value) / 100).toFixed(2);
-  syncWakeSliderLabels();
-  if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
-});
 document.getElementById('v2ProbSlider')?.addEventListener('change', scheduleWakeSlidersAutoSave);
-document.getElementById('v2HourLimitSlider')?.addEventListener('input', function () {
-  const hourInput = document.getElementById('v2MaxWakeHour');
-  if (hourInput) hourInput.value = String(this.value);
-  syncWakeSliderLabels();
-  if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
-});
 document.getElementById('v2HourLimitSlider')?.addEventListener('change', scheduleWakeSlidersAutoSave);
-document.getElementById('v2StickerProbSlider')?.addEventListener('input', function () {
-  const pct = Math.max(0, Math.min(100, Math.round(Number(this.value) || 0)));
-  const spInput = document.getElementById('v2StickerSendProb');
-  if (spInput) spInput.value = (pct / 100).toFixed(2);
-  if (document.documentElement?.dataset?.devMode !== '1') {
-    const privEl = document.getElementById('v2ScPrivStickerProb');
-    const grpEl = document.getElementById('v2ScGroupStickerProb');
-    if (privEl) privEl.value = String(pct);
-    if (grpEl) grpEl.value = String(pct);
-  }
-  syncWakeSliderLabels();
-  if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
-});
 document.getElementById('v2StickerProbSlider')?.addEventListener('change', scheduleWakeSlidersAutoSave);
-document.getElementById('v2ConcurrencySlider')?.addEventListener('input', function () {
-  syncWakeSliderLabels();
-});
 document.getElementById('v2ConcurrencySlider')?.addEventListener('change', scheduleWakeSlidersAutoSave);
 (function bindSmartChimeControls() {
-  const sliderIds = [
-    'v2ScChimeProb',
-    'v2ScTopicThreshold',
-    'v2ScPrivVoiceProb',
-    'v2ScGroupVoiceProb',
-    'v2ScPrivStickerProb',
-    'v2ScGroupStickerProb',
-  ];
+  const sliderIds = ['v2ScChimeProb', 'v2ScTopicThreshold', 'v2ScPrivVoiceProb', 'v2ScGroupVoiceProb', 'v2ScPrivStickerProb', 'v2ScGroupStickerProb'];
   const numIds = [
     'v2ScCooldownSec',
     'v2ScNonOwnerHourlyCap',
@@ -957,7 +439,9 @@ document.getElementById('v2ConcurrencySlider')?.addEventListener('change', sched
             msgEl.className = 'meta ok';
           }
         }
-      } catch {}
+      } catch {
+        globalThis.noteFallback?.('updater-shared:fallback:scheduleQuickSave.collectSmartChimeFormPayload');
+      }
     }, 280);
   };
   for (const sid of sliderIds) {
@@ -1021,7 +505,6 @@ document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', asyn
 });
 // Prevent a contact-list response already in flight from resurrecting cleared entries.
 const contactCacheViewEpoch = { qq: 0, wechat: 0 };
-
 function invalidateContactCacheView(platform, scope) {
   contactCacheViewEpoch[platform]++;
   const drop = (map) => {
@@ -1044,14 +527,16 @@ function renderContactCacheState(panel, paused) {
     el.textContent = `好友同步：${state.contacts ? '已暂停' : '开启'}；群聊同步：${state.groups ? '已暂停' : '开启'}。`;
   }
 }
-document.querySelectorAll('[data-contact-cache-panel]').forEach(panel => {
+document.querySelectorAll('[data-contact-cache-panel]').forEach((panel) => {
   panel.addEventListener('toggle', async () => {
     if (!panel.open) return;
     const version = contactCachePanelVersion.get(panel) || 0;
     try {
       const result = await api('/api/contacts/cache');
       if (result?.ok && version === (contactCachePanelVersion.get(panel) || 0)) renderContactCacheState(panel, result.paused);
-    } catch {}
+    } catch {
+      globalThis.noteFallback?.('updater-shared:fallback:api');
+    }
   });
 });
 async function handleContactCacheAction(button) {
@@ -1061,14 +546,23 @@ async function handleContactCacheAction(button) {
   const status = panel?.querySelector('[data-contact-cache-status]');
   const scope = scopeEl?.value;
   const action = button.dataset.contactCacheAction;
-  if (!['qq', 'wechat'].includes(platform) || !['all', 'contacts', 'groups'].includes(scope) || !['clear', 'resume'].includes(action) || panel.getAttribute('aria-busy') === 'true') return;
+  if (
+    !panel ||
+    (platform !== 'qq' && platform !== 'wechat') ||
+    (scope !== 'all' && scope !== 'contacts' && scope !== 'groups') ||
+    !action ||
+    !['clear', 'resume'].includes(action) ||
+    panel.getAttribute('aria-busy') === 'true'
+  )
+    return;
   const label = platform === 'qq' ? 'QQ' : '微信';
   const range = { all: '好友和群聊', contacts: '好友', groups: '群聊' }[scope];
-  const controls = panel.querySelectorAll('button, select');
+  const controls = Array.from(panel.querySelectorAll('button, select'));
   panel.setAttribute('aria-busy', 'true');
   for (const control of controls) control.disabled = true;
   try {
-    if (action === 'clear' && !await uiConfirm(`清理插件本地的 ${label}${range}缓存，并暂停同步？不会修改好友关系、群成员身份、聊天记录、身份绑定或白名单。`)) return;
+    if (action === 'clear' && !(await uiConfirm(`清理插件本地的 ${label}${range}缓存，并暂停同步？不会修改好友关系、群成员身份、聊天记录、身份绑定或白名单。`)))
+      return;
     const result = await api(`/api/contacts/cache/${action}`, 'POST', { platform, scope });
     if (!result?.ok) throw new Error(result?.error || '操作未完成');
     contactCachePanelVersion.set(panel, (contactCachePanelVersion.get(panel) || 0) + 1);
@@ -1078,9 +572,7 @@ async function handleContactCacheAction(button) {
       // The paged endpoint only reads local data; don't request a full sync.
       void loadWechatDiscoveredChats({ page: 1 });
     }
-    if (status) status.textContent = action === 'clear'
-      ? `已清理 ${label}${range}缓存并暂停同步。`
-      : `已恢复 ${label}${range}同步，可手动重新拉取名单。`;
+    if (status) status.textContent = action === 'clear' ? `已清理 ${label}${range}缓存并暂停同步。` : `已恢复 ${label}${range}同步，可手动重新拉取名单。`;
   } catch (error) {
     if (status) status.textContent = `操作失败：${error?.message || '请重试'}`;
   } finally {
@@ -1088,545 +580,49 @@ async function handleContactCacheAction(button) {
     for (const control of controls) control.disabled = false;
   }
 }
-document.querySelectorAll('[data-contact-cache-action]').forEach(button => {
+document.querySelectorAll('[data-contact-cache-action]').forEach((button) => {
   button.addEventListener('click', () => void handleContactCacheAction(button));
 });
 async function fetchContactsQuietly({ manual = false } = {}) {
-  const requestEpoch = { ...contactCacheViewEpoch };
-  const btn = document.getElementById('obLoadContactsBtn');
-  const msg = document.getElementById('obContactsMsg');
-  if (manual && btn) btn.disabled = true;
-  if (manual && msg) {
-    msg.textContent = '正在从 OneBot 机器人读取群与好友列表…';
-    msg.className = 'meta';
-  }
-  try {
-    const r = await api('/api/onebot/contacts');
-    if (!r || !r.ok) {
-      if (manual && msg) {
-        msg.textContent = '⚠️ ' + (r?.error || 'OneBot 尚未连接，当前仅展示已配置白名单与已有会话（也可展开下方手动输入群号）');
-        msg.className = 'meta err';
-      }
-      return;
-    }
-    const namePatch = {};
-    for (const g of (r.groups || [])) {
-      const gid = String(g.group_id || '').trim();
-      if (!gid) continue;
-      const plat = g.platform === 'wechat' ? 'wechat' : 'qq';
-      if (requestEpoch[plat] !== contactCacheViewEpoch[plat]) continue;
-      const metaKey = g.contactKey || `${plat}:${gid}`;
-      obLoadedGroupsMeta.set(metaKey, g);
-      if (g.group_name) {
-        namePatch[`${plat}:group:${gid}`] = g.group_name;
-        if (plat === 'qq') namePatch[`group:${gid}`] = g.group_name;
-      }
-    }
-    for (const f of (r.friends || [])) {
-      const uid = String(f.user_id || '').trim();
-      if (!uid) continue;
-      const plat = f.platform === 'wechat' ? 'wechat' : 'qq';
-      if (requestEpoch[plat] !== contactCacheViewEpoch[plat]) continue;
-      if (plat === 'qq' && r.self && String(r.self.user_id) === uid) continue;
-      if (plat === 'wechat' && r.wechatSelf && String(r.wechatSelf.user_id) === uid) continue;
-      const metaKey = f.contactKey || `${plat}:${uid}`;
-      obLoadedFriendsMeta.set(metaKey, f);
-      const fname = f.remark || f.nickname;
-      if (fname) {
-        namePatch[`${plat}:private:${uid}`] = fname;
-        if (plat === 'qq') namePatch[`private:${uid}`] = fname;
-      }
-    }
-    if (typeof applyLiveSessionNames === 'function' && Object.keys(namePatch).length > 0) {
-      applyLiveSessionNames(namePatch);
-    }
-    if (typeof refreshModelScopeNamesOnly === 'function') {
-      refreshModelScopeNamesOnly();
-    }
-    // 新用户尚未配置任何白名单且暂无会话时，自动切到「全部」视图方便直接拨开关勾选
-    if (typeof maybeSwitchSessionsFilterForEmptySetup === 'function') {
-      maybeSwitchSessionsFilterForEmptySetup();
-    }
-    if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
-    if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
-    if (manual && msg) {
-      const gLen = r.groups?.length || 0;
-      const fLen = r.friends?.length || 0;
-      msg.textContent = `✅ 已同步 ${gLen} 个群聊、${fLen} 位好友（在下方列表切到「未启用」或「全部」即可开启新群白名单）。`;
-      msg.className = 'meta ok';
-    }
-  } catch (err) {
-    if (manual && msg) {
-      msg.textContent = '❌ ' + (err?.message ?? err);
-      msg.className = 'meta err';
-    }
-  } finally {
-    if (manual && btn) btn.disabled = false;
-  }
+  return requestContactCache(manual);
 }
-document.getElementById('openExternalBrowser').addEventListener('click', async function () {
-  const btn = this;
-  btn.disabled = true;
-  const fallbackPort = Number(window.__CAT_SIDECAR__?.bridgePort) || 3120;
-  const fallbackUrl = `http://127.0.0.1:${fallbackPort}/`;
-  const runWithHardTimeout = (promise, ms) => new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      reject(new Error(`操作超时，请在浏览器直接访问 ${fallbackUrl}`));
-    }, ms);
-    Promise.resolve(promise).then(
-      (val) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(val);
-      },
-      (err) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(err);
-      },
-    );
-  });
-  try {
-    if (window.__CAT_MCP_APP__ && typeof window.__catMcpOpenBrowser === 'function') {
-      const mcpRes = await runWithHardTimeout(window.__catMcpOpenBrowser(), 4200);
-      if (!mcpRes || mcpRes.ok === false) {
-        throw new Error(mcpRes?.error || `打开失败，请在浏览器访问 ${mcpRes?.fallbackUrl || fallbackUrl}`);
-      }
-      if (mcpRes.fallbackOpened) {
-        showConsoleToast(`🌐 已尝试在系统浏览器打开 ${mcpRes.url || fallbackUrl}${mcpRes.copied ? '（地址已同步复制到剪贴板）' : ''}`);
-      } else {
-        showConsoleToast('🌐 已在系统默认浏览器免密打开全屏控制台');
-      }
-    } else {
-      const r = await runWithHardTimeout(api('/api/open-browser', 'POST', {}), 5000);
-      if (!r?.ok) throw new Error(r?.error || `打开失败，请在浏览器访问 ${fallbackUrl}`);
-      showConsoleToast('🌐 已在系统默认浏览器免密打开全屏控制台');
-    }
-  } catch (err) {
-    const msg = String(err?.message ?? err);
-    showConsoleToast('⚠️ 打开浏览器失败：' + msg);
-  } finally {
-    btn.disabled = false;
-  }
-});
-
-// ── 插件在线检查更新与一键无损升级交互 ──────────────────────────────────────
-(function initPluginSelfUpdater() {
-  const openBtn = document.getElementById('openUpdaterBtn');
-  const btnLabel = document.getElementById('updateBtnLabel');
-  const badgeDot = document.getElementById('updateBadgeDot');
-  const overlay = document.getElementById('updateModalOverlay');
-  const localVerEl = document.getElementById('updLocalVer');
-  const localChannelBadgeEl = document.getElementById('updLocalChannelBadge');
-  const localMetaEl = document.getElementById('updLocalMeta');
-  const remoteTitleEl = document.getElementById('updRemoteBoxTitle');
-  const remoteVerEl = document.getElementById('updRemoteVer');
-  const remoteMetaEl = document.getElementById('updRemoteMeta');
-  const betaToggleChk = document.getElementById('updBetaEnabledChk');
-  const betaActiveBadgeEl = document.getElementById('updBetaActiveBadge');
-  const channelBranchHintEl = document.getElementById('updChannelBranchHint');
-  const betaBranchRowEl = document.getElementById('updBetaBranchRow');
-  const betaBranchInputEl = document.getElementById('updBetaBranchInput');
-  const saveBetaBranchBtn = document.getElementById('updSaveBetaBranchBtn');
-  const dataDirEl = document.getElementById('updDataDirHint');
-  const progressWrapEl = document.getElementById('updProgressWrap');
-  const progressStageEl = document.getElementById('updProgressStage');
-  const progressSpeedEl = document.getElementById('updProgressSpeed');
-  const progressPctEl = document.getElementById('updProgressPct');
-  const progressBarEl = document.getElementById('updProgressBar');
-  const progressFillEl = document.getElementById('updProgressFill');
-  const progressStepsEl = document.getElementById('updProgressSteps');
-  const statusMsgEl = document.getElementById('updStatusMsg');
-  const checkBtn = document.getElementById('updCheckBtn');
-  const applyBtn = document.getElementById('updApplyBtn');
-  const closeBtn = document.getElementById('updCloseBtn');
-  const bannerEl = document.getElementById('updateAlertBanner');
-  const bannerTitleEl = document.getElementById('updateBannerTitle');
-  const bannerDescEl = document.getElementById('updateBannerDesc');
-  const bannerApplyBtn = document.getElementById('updateBannerApplyBtn');
-  const bannerDetailBtn = document.getElementById('updateBannerDetailBtn');
-  const bannerDismissBtn = document.getElementById('updateBannerDismissBtn');
-  const notifyOwnerChk = document.getElementById('updNotifyOwnerChk');
-  const DISMISS_STORAGE_KEY = 'hakimi_dismissed_update_key';
-  let cachedLocal = null;
-  let updateInProgress = false;
-  let currentRemoteUpdateKey = '';
-  let lastToastedUpdateKey = '';
-  let lastUpdateCheckAt = 0;
-  let activeChannel = 'stable';
-  let stableBranchName = 'main';
-  let betaBranchName = 'beta';
-  let remoteBranchAvailable = true;
-  function readDismissedUpdateKey() {
-    try { return String(localStorage.getItem(DISMISS_STORAGE_KEY) || ''); } catch { return ''; }
-  }
-  function saveDismissedUpdateKey(k) {
-    try { localStorage.setItem(DISMISS_STORAGE_KEY, String(k || '')); } catch {}
-  }
-  function syncChannelUi(updCfg = null) {
-    if (updCfg && typeof updCfg === 'object') {
-      const betaOn = typeof updCfg.betaEnabled === 'boolean'
-        ? updCfg.betaEnabled
-        : updCfg.channel === 'beta';
-      activeChannel = betaOn ? 'beta' : 'stable';
-      stableBranchName = String(updCfg.branch || 'main').trim() || 'main';
-      betaBranchName = String(updCfg.betaBranch || 'beta').trim() || 'beta';
-      if (betaBranchInputEl && document.activeElement !== betaBranchInputEl) {
-        betaBranchInputEl.value = betaBranchName;
-      }
-    }
-    const isBeta = activeChannel === 'beta';
-    const curBranch = isBeta ? betaBranchName : stableBranchName;
-    if (betaToggleChk) {
-      betaToggleChk.checked = isBeta;
-      betaToggleChk.setAttribute('aria-checked', isBeta ? 'true' : 'false');
-    }
-    if (betaActiveBadgeEl) {
-      betaActiveBadgeEl.hidden = !isBeta;
-    }
-    if (channelBranchHintEl) {
-      channelBranchHintEl.innerHTML = isBeta
-        ? `已开启 Beta 尝鲜版更新（当前跟踪分支：<code>${esc(curBranch)}</code>）；关闭此开关即可随时切回正式版 <code>${esc(stableBranchName)}</code>。`
-        : `默认关闭（当前跟随稳定正式版 <code>${esc(curBranch)}</code>）；单独打开后将检查并升级 Beta 分支的抢先测试更新。`;
-    }
-    if (betaBranchRowEl) {
-      betaBranchRowEl.hidden = !isBeta;
-    }
-    if (remoteTitleEl) {
-      remoteTitleEl.textContent = isBeta
-        ? `GitHub 远端最新 Beta 版 (${curBranch})`
-        : `GitHub 远端最新版本 (${curBranch})`;
-    }
-  }
-  const UPD_STEP_ORDER = ['download', 'sync', 'mcp', 'restart'];
-  function mapBackendStageToStep(stage) {
-    const s = String(stage || '').toLowerCase();
-    if (s === 'prepare' || s === 'remote' || s === 'download') return 'download';
-    if (s === 'verify' || s === 'sync' || s === 'deps' || s === 'finalize') return 'sync';
-    if (s === 'mcp') return 'mcp';
-    if (s === 'restart' || s === 'done') return 'restart';
-    return '';
-  }
-  function formatUpdSpeed(bps) {
-    const n = Number(bps) || 0;
-    if (n <= 0) return '0 B/s';
-    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB/s`;
-    if (n >= 1024) return `${Math.round(n / 1024)} KB/s`;
-    return `${Math.round(n)} B/s`;
-  }
-  function formatUpdBytes(bytes) {
-    const n = Number(bytes) || 0;
-    if (n <= 0) return '';
-    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-    if (n >= 1024) return `${Math.round(n / 1024)} KB`;
-    return `${Math.round(n)} B`;
-  }
-  // 更新液态玻璃进度条数值、实时网速、阶段文案与 4 步进度指示点
-  function setUpdateProgress(percent, stageText, { state = 'running', step = '', speedText = '', stalled = false } = {}) {
-    if (!progressWrapEl) return;
-    const pct = Math.min(100, Math.max(0, Math.round(Number(percent) || 0)));
-    progressWrapEl.hidden = false;
-    if (progressStageEl && stageText) progressStageEl.textContent = stageText;
-    if (progressSpeedEl) {
-      if (speedText) {
-        progressSpeedEl.textContent = speedText;
-        progressSpeedEl.hidden = false;
-        progressSpeedEl.classList.toggle('is-stalled', Boolean(stalled));
-      } else {
-        progressSpeedEl.textContent = '';
-        progressSpeedEl.hidden = true;
-        progressSpeedEl.classList.remove('is-stalled');
-      }
-    }
-    if (progressPctEl) progressPctEl.textContent = `${pct}%`;
-    if (progressBarEl) progressBarEl.setAttribute('aria-valuenow', String(pct));
-    if (progressFillEl) {
-      progressFillEl.style.width = `${pct}%`;
-      progressFillEl.classList.toggle('is-done', state === 'done');
-      progressFillEl.classList.toggle('is-error', state === 'error');
-    }
-    if (progressStepsEl) {
-      const activeIdx = step ? UPD_STEP_ORDER.indexOf(step) : -1;
-      progressStepsEl.querySelectorAll('[data-upd-step]').forEach((el) => {
-        const idx = UPD_STEP_ORDER.indexOf(el.dataset.updStep);
-        const isDone = state === 'done' || (activeIdx >= 0 && idx >= 0 && idx < activeIdx);
-        const isActive = state === 'running' && activeIdx >= 0 && idx === activeIdx;
-        el.classList.toggle('is-done', isDone);
-        el.classList.toggle('is-active', isActive);
-      });
-    }
-  }
-  function resetUpdateProgress() {
-    if (!progressWrapEl) return;
-    progressWrapEl.hidden = true;
-    if (progressStageEl) progressStageEl.textContent = '准备更新…';
-    if (progressSpeedEl) {
-      progressSpeedEl.textContent = '';
-      progressSpeedEl.hidden = true;
-      progressSpeedEl.classList.remove('is-stalled');
-    }
-    if (progressPctEl) progressPctEl.textContent = '0%';
-    if (progressBarEl) progressBarEl.setAttribute('aria-valuenow', '0');
-    if (progressFillEl) {
-      progressFillEl.style.width = '0%';
-      progressFillEl.classList.remove('is-done', 'is-error');
-    }
-  }
-  function fmtVer(ver) {
-    const clean = String(ver || '2.0.0').trim().replace(/^v/i, '').split('+')[0];
-    if (!clean) return '2.0';
-    if (clean.includes('-')) return clean;
-    const parts = clean.split('.');
-    return (parts.length === 3 && parts[2] === '0') ? (parts[0] + '.' + parts[1]) : (clean || '2.0');
-  }
-  function renderLocalInfo(info, dataDir) {
-    if (!info) return;
-    cachedLocal = info;
-    const disp = info.displayVersion || fmtVer(info.version);
-    const isLocalBeta = info.channel === 'beta' || /-(?:beta|alpha|rc|preview)\b/i.test(String(info.version || ''));
-    const shaPart = info.shortSha ? ` · ${info.shortSha}` : '';
-    localVerEl.textContent = `v${disp}${shaPart}`;
-    if (localChannelBadgeEl) {
-      localChannelBadgeEl.hidden = !isLocalBeta;
-      localChannelBadgeEl.textContent = info.branch && info.branch !== 'main' ? `Beta · ${info.branch}` : 'Beta';
-    }
-    const brandVerTxt = isLocalBeta && !disp.toLowerCase().includes('beta') ? `v${disp}·β` : `v${disp}`;
-    const brandBadge = document.getElementById('brandVerBadge');
-    if (brandBadge) brandBadge.textContent = brandVerTxt;
-    const footerBadge = document.getElementById('footerVerBadge');
-    if (footerBadge) footerBadge.textContent = brandVerTxt;
-    const msgBits = [];
-    if (info.commitMessage) msgBits.push(info.commitMessage);
-    if (info.commitDate) msgBits.push(new Date(info.commitDate).toLocaleString('zh-CN', { hour12: false }));
-    localMetaEl.textContent = msgBits.join(' ｜ ') || (info.repo || '本地安装');
-    if (dataDir) {
-      dataDirEl.textContent = `📂 独立数据目录（更新期间自动保护）：${dataDir}`;
-    }
-    if (!openBtn.classList.contains('has-update')) {
-      btnLabel.textContent = brandVerTxt;
-    }
-  }
-  async function runUpdateCheck({ silent = false, channelOverride = '' } = {}) {
-    const reqChannel = channelOverride === 'beta' || channelOverride === 'stable' ? channelOverride : '';
-    if (!silent) {
-      checkBtn.disabled = true;
-      const chanText = (reqChannel || activeChannel) === 'beta' ? 'Beta 尝鲜通道' : '正式版通道';
-      statusMsgEl.textContent = `⏳ 正在连接 GitHub 检查 ${chanText} 最新版本…`;
-      statusMsgEl.className = 'meta';
-    }
-    try {
-      const qs = reqChannel ? `?channel=${encodeURIComponent(reqChannel)}` : '';
-      const r = await api(`/api/system/update-check${qs}`);
-      if (!r || !r.ok) throw new Error(r?.error || '检查更新失败');
-      lastUpdateCheckAt = Date.now();
-      if (r.updaterConfig) {
-        syncChannelUi(r.updaterConfig);
-      } else if (r.channel) {
-        activeChannel = r.channel === 'beta' ? 'beta' : 'stable';
-        syncChannelUi();
-      }
-      renderLocalInfo(r.local);
-      if (notifyOwnerChk) {
-        notifyOwnerChk.checked = r.notifyOwnerQQ === true;
-      }
-      const isBetaChan = (r.channel || activeChannel) === 'beta';
-      const chanPrefix = isBetaChan ? 'Beta ' : '';
-      const locDisp = r.local?.displayVersion || fmtVer(r.local?.version);
-      if (r.branchExists === false) {
-        remoteBranchAvailable = false;
-        currentRemoteUpdateKey = '';
-        openBtn.classList.remove('has-update');
-        badgeDot.hidden = true;
-        if (bannerEl) bannerEl.hidden = true;
-        remoteVerEl.textContent = '暂未发布';
-        const targetBr = r.branch || betaBranchName || 'beta';
-        remoteMetaEl.textContent = `远端仓库尚未推送 ${targetBr} 分支`;
-        applyBtn.disabled = true;
-        applyBtn.textContent = `🧪 远端暂无 ${targetBr} 分支`;
-        if (!silent) {
-          statusMsgEl.textContent = `🧪 远端仓库暂未开设或推送「${targetBr}」分支；后续将测试更新推送到该分支后即可在此一键尝鲜（随时可切回正式版）。`;
-          statusMsgEl.className = 'meta';
-        }
-        return;
-      }
-      remoteBranchAvailable = true;
-      if (!updateInProgress) applyBtn.disabled = false;
-      const rem = r.remote || {};
-      const remDisp = rem.displayVersion ? rem.displayVersion : (rem.version ? fmtVer(rem.version) : '');
-      const remVerLabel = remDisp ? `v${remDisp}` : '未知版本';
-      remoteVerEl.textContent = `${remVerLabel}${rem.shortSha ? ' · ' + rem.shortSha : ''}`;
-      const remBits = [];
-      if (rem.commitMessage) remBits.push(rem.commitMessage);
-      if (rem.commitDate) remBits.push(new Date(rem.commitDate).toLocaleString('zh-CN', { hour12: false }));
-      remoteMetaEl.textContent = remBits.join(' ｜ ') || rem.repo || '';
-      if (r.hasUpdate) {
-        currentRemoteUpdateKey = `${isBetaChan ? 'beta' : 'stable'}:${remDisp ? `v${remDisp}` : 'commit'}@${rem.shortSha || ''}`;
-        openBtn.classList.add('has-update');
-        badgeDot.hidden = false;
-        btnLabel.textContent = remDisp
-          ? (isBetaChan ? `发现 Beta v${remDisp}` : (r.versionBump ? `发现新版 v${remDisp}` : `发现更新 v${remDisp}`))
-          : `发现${chanPrefix}更新 (${rem.shortSha || '新提交'})`;
-        applyBtn.textContent = remDisp
-          ? `🚀 立即升级至 ${chanPrefix}v${remDisp} 并热重启`
-          : `🚀 立即升级至最新 ${chanPrefix}版本并热重启`;
-        if (bannerEl) {
-          const isDismissed = readDismissedUpdateKey() === currentRemoteUpdateKey;
-          if (bannerTitleEl) {
-            bannerTitleEl.textContent = isBetaChan
-              ? `🧪 发现插件 Beta 尝鲜更新 ${remDisp ? `v${remDisp}` : ''}（${rem.shortSha || '最新测试提交'}）`
-              : (remDisp
-                ? (r.versionBump
-                  ? `🚀 发现插件新版本 v${remDisp}（当前本机 v${locDisp}）`
-                  : `🔔 发现 v${remDisp} 新补丁（${rem.shortSha || '最新提交'}）`)
-                : `🔔 发现新提交（${rem.shortSha || '最新提交'}）`);
-          }
-          if (bannerDescEl) {
-            const summary = rem.commitMessage ? `更新内容：${rem.commitMessage}` : '点击右侧按钮即可一键无损热更新';
-            const datePart = rem.commitDate ? ` · ${new Date(rem.commitDate).toLocaleString('zh-CN', { hour12: false })}` : '';
-            bannerDescEl.textContent = `${summary}${datePart}（独立数据目录白名单与猫猫记忆 100% 保留）`;
-          }
-          bannerEl.hidden = isDismissed;
-          if (!isDismissed && lastToastedUpdateKey !== currentRemoteUpdateKey && typeof showConsoleToast === 'function') {
-            lastToastedUpdateKey = currentRemoteUpdateKey;
-            showConsoleToast(isBetaChan
-              ? `🧪 发现 Beta 尝鲜版更新 ${remDisp ? `v${remDisp}` : `(${rem.shortSha || '最新'})`}，点击顶部横幅或右上角按钮即可体验！`
-              : (remDisp
-                ? `🚀 发现插件新版本 v${remDisp}，点击顶部横幅或右上角按钮即可一键热更新！`
-                : `🚀 发现 GitHub 新提交 (${rem.shortSha || '最新'})，点击顶部横幅或右上角按钮即可一键热更新！`));
-          }
-        }
-        if (!silent) {
-          statusMsgEl.textContent = isBetaChan
-            ? `🧪 发现 Beta 尝鲜更新 ${remDisp ? `v${remDisp} ` : ''}(${rem.shortSha || ''})：${rem.commitMessage || '点击下方按钮即可一键升级尝鲜'}`
-            : (remDisp
-              ? (r.versionBump
-                ? `🔔 发现新版本 v${remDisp}：${rem.commitMessage || '点击下方按钮即可一键无损升级'}`
-                : `🔔 发现 v${remDisp} 新补丁 (${rem.shortSha || ''})：${rem.commitMessage || '点击下方按钮即可一键无损升级'}`)
-              : `🔔 发现新提交 (${rem.shortSha || ''})：${rem.commitMessage || '点击下方按钮即可一键无损升级'}`);
-          statusMsgEl.className = 'meta ok';
-        }
-      } else {
-        currentRemoteUpdateKey = '';
-        openBtn.classList.remove('has-update');
-        badgeDot.hidden = true;
-        if (bannerEl) bannerEl.hidden = true;
-        const isLocBeta = cachedLocal?.channel === 'beta' || /-(?:beta|alpha|rc|preview)\b/i.test(String(cachedLocal?.version || ''));
-        btnLabel.textContent = isLocBeta && !locDisp.toLowerCase().includes('beta') ? `v${locDisp}·β` : `v${locDisp}`;
-        if (r.canSwitchToStable) {
-          applyBtn.textContent = remDisp ? `↩ 切回正式版 v${remDisp} 并热重启` : '↩ 切回正式版并热重启';
-          if (!silent) {
-            statusMsgEl.textContent = `↩ 当前本机运行的是 Beta 测试版（v${locDisp}），点击下方按钮可一键无损切回稳定正式版${remDisp ? ` v${remDisp}` : ''}。`;
-            statusMsgEl.className = 'meta ok';
-          }
-        } else {
-          applyBtn.textContent = isBetaChan ? '🔄 强制从 Beta 分支覆盖重装' : '🔄 强制从 GitHub 覆盖重装';
-          if (!silent) {
-            statusMsgEl.textContent = r.aheadOfRemote
-              ? `✨ 当前本机版本 (v${locDisp}) 领先于远端 ${isBetaChan ? 'Beta' : '正式版'} 分支（本地新提交尚未推送）`
-              : `✅ 当前 v${locDisp} 已是 GitHub ${isBetaChan ? 'Beta 尝鲜通道' : '正式版通道'}最新版本！`;
-            statusMsgEl.className = 'meta ok';
-          }
-        }
-      }
-    } catch (err) {
-      if (!silent) {
-        statusMsgEl.textContent = '❌ 检查失败：' + (err?.message ?? err);
-        statusMsgEl.className = 'meta err';
-      }
-    } finally {
-      if (!silent) checkBtn.disabled = false;
-    }
-  }
-  betaToggleChk?.addEventListener('change', async () => {
-    if (updateInProgress) {
-      betaToggleChk.checked = activeChannel === 'beta';
-      return;
-    }
-    const enableBeta = Boolean(betaToggleChk.checked);
-    const nextChannel = enableBeta ? 'beta' : 'stable';
-    activeChannel = nextChannel;
-    syncChannelUi();
-    resetUpdateProgress();
-    betaToggleChk.disabled = true;
-    try {
-      const saved = await api('/api/system/update-channel', 'POST', { betaEnabled: enableBeta });
-      if (saved?.ok && saved.updaterConfig) {
-        syncChannelUi(saved.updaterConfig);
-        if (typeof showConsoleToast === 'function') {
-          showConsoleToast(enableBeta
-            ? `🧪 已开启 Beta 尝鲜版更新（跟踪分支: ${saved.updaterConfig.betaBranch}）`
-            : `🛡️ 已关闭 Beta 尝鲜版开关（恢复跟随正式版: ${saved.updaterConfig.branch}）`);
-        }
-      }
-    } catch (err) {
-      if (typeof showConsoleToast === 'function') {
-        showConsoleToast('⚠️ 保存 Beta 开关失败：' + (err?.message ?? err));
-      }
-    } finally {
-      betaToggleChk.disabled = false;
-    }
-    void runUpdateCheck({ silent: false, channelOverride: nextChannel });
-  });
-  saveBetaBranchBtn?.addEventListener('click', async () => {
-    if (updateInProgress) return;
-    const nextBetaBranch = String(betaBranchInputEl?.value || '').trim() || 'beta';
-    saveBetaBranchBtn.disabled = true;
-    try {
-      const r = await api('/api/system/update-channel', 'POST', {
-        betaEnabled: true,
-        betaBranch: nextBetaBranch,
-      });
-      if (!r?.ok) throw new Error(r?.error || '保存分支失败');
-      syncChannelUi(r.updaterConfig);
-      if (typeof showConsoleToast === 'function') {
-        showConsoleToast(`🧪 Beta 跟踪分支已更新为：${r.updaterConfig?.betaBranch || nextBetaBranch}`);
-      }
-      void runUpdateCheck({ silent: false, channelOverride: 'beta' });
-    } catch (err) {
-      statusMsgEl.textContent = '❌ ' + (err?.message ?? err);
-      statusMsgEl.className = 'meta err';
-    } finally {
-      saveBetaBranchBtn.disabled = false;
-    }
-  });
+function bindUpdateDialog(ui) {
+  const { openBtn, notifyOwnerChk } = ui;
   openBtn.addEventListener('click', async () => {
     document.getElementById('lgVolumetric')?.classList?.remove('is-playing');
-    if (!updateInProgress) resetUpdateProgress();
-    if (cachedLocal) {
-      renderLocalInfo(cachedLocal);
+    if (!ui.updateInProgress) ui.resetUpdateProgress();
+    if (ui.cachedLocal) {
+      ui.renderLocalInfo(ui.cachedLocal);
     } else if (typeof lastKnownStatus === 'object' && lastKnownStatus?.pluginVersion) {
-      renderLocalInfo(lastKnownStatus.pluginVersion, lastKnownStatus.dataDir);
+      ui.renderLocalInfo(lastKnownStatus.pluginVersion, lastKnownStatus.dataDir);
     }
-    overlay.classList.add('open');
-    if (!cachedLocal) {
+    ui.overlay.classList.add('open');
+    if (!ui.cachedLocal) {
       try {
         const st = await api('/api/status');
-        if (st?.pluginVersion) renderLocalInfo(st.pluginVersion, st.dataDir);
-      } catch {}
+        if (st?.pluginVersion) ui.renderLocalInfo(st.pluginVersion, st.dataDir);
+      } catch {
+        globalThis.noteFallback?.('updater-shared:fallback:initPluginSelfUpdater.api');
+      }
     }
-    if (!updateInProgress) void runUpdateCheck({ silent: false });
+    if (!ui.updateInProgress) void ui.runUpdateCheck({ silent: false });
   });
-  closeBtn.addEventListener('click', () => overlay.classList.remove('open'));
-  overlay.addEventListener('click', (ev) => {
-    if (ev.target === overlay) overlay.classList.remove('open');
+  ui.closeBtn.addEventListener('click', () => ui.overlay.classList.remove('open'));
+  ui.overlay.addEventListener('click', (ev) => {
+    if (ev.target === ui.overlay) ui.overlay.classList.remove('open');
   });
-  checkBtn.addEventListener('click', () => {
-    if (!updateInProgress) resetUpdateProgress();
-    void runUpdateCheck({ silent: false });
+  ui.checkBtn.addEventListener('click', () => {
+    if (!ui.updateInProgress) ui.resetUpdateProgress();
+    void ui.runUpdateCheck({ silent: false });
   });
-  bannerDetailBtn?.addEventListener('click', () => openBtn.click());
-  bannerApplyBtn?.addEventListener('click', () => {
-    overlay.classList.add('open');
-    if (!updateInProgress && remoteBranchAvailable) applyBtn.click();
+  ui.bannerDetailBtn?.addEventListener('click', () => openBtn.click());
+  ui.bannerApplyBtn?.addEventListener('click', () => {
+    ui.overlay.classList.add('open');
+    if (!ui.updateInProgress && ui.remoteBranchAvailable) ui.applyBtn.click();
   });
-  bannerDismissBtn?.addEventListener('click', () => {
-    if (currentRemoteUpdateKey) saveDismissedUpdateKey(currentRemoteUpdateKey);
-    if (bannerEl) bannerEl.hidden = true;
+  ui.bannerDismissBtn?.addEventListener('click', () => {
+    if (ui.currentRemoteUpdateKey) ui.saveDismissedUpdateKey(ui.currentRemoteUpdateKey);
+    if (ui.bannerEl) ui.bannerEl.hidden = true;
     if (typeof showConsoleToast === 'function') {
       showConsoleToast('已隐藏此版本横幅（右上角更新按钮仍保留提示）');
     }
@@ -1638,255 +634,92 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       if (r?.ok && typeof showConsoleToast === 'function') {
         showConsoleToast(enabled ? '📩 已开启新版本 QQ 私聊提醒' : '🔕 已关闭新版本 QQ 私聊提醒');
       }
-    } catch {}
+    } catch {
+      globalThis.noteFallback?.('updater-shared:fallback:initPluginSelfUpdater.api');
+    }
   });
-  applyBtn.addEventListener('click', async () => {
-    if (!remoteBranchAvailable) return;
-    updateInProgress = true;
-    applyBtn.disabled = true;
-    checkBtn.disabled = true;
-    let displayPct = 6;
-    let displayStage = 'download';
-    let lastSeenBytes = 0;
-    let lastServerDataAt = 0;
-    let lastByteChangeAt = Date.now();
-    const isBetaApply = activeChannel === 'beta';
-    const targetApplyBranch = isBetaApply
-      ? (String(betaBranchInputEl?.value || '').trim() || betaBranchName || 'beta')
-      : (stableBranchName || 'main');
-    setUpdateProgress(displayPct, `正在连接更新服务（${isBetaApply ? `Beta: ${targetApplyBranch}` : `正式版: ${targetApplyBranch}`}）…`, { state: 'running', step: 'download', speedText: '连接测速中…' });
-    statusMsgEl.textContent = `⏳ 正在从 GitHub (${targetApplyBranch}) 下载最新代码、校验完整性并同步插件目录（约需 5~25 秒，请勿关闭）…`;
-    statusMsgEl.className = 'meta';
-    let pollStopped = false;
-    let progressPollInFlight = false;
-    const progressPollTimer = setInterval(async () => {
-      if (pollStopped || progressPollInFlight || document.hidden) return;
-      progressPollInFlight = true;
-      try {
-        const pr = await api('/api/system/update-progress');
-        const p = pr?.progress;
-        if (!p) return;
-        const now = Date.now();
-        const backendPct = Number(p.percent) || 0;
-        const step = mapBackendStageToStep(p.stage) || displayStage;
-        displayStage = step;
-        const bytesNow = Number(p.downloadedBytes) || 0;
-        const srvDataAt = Number(p.lastDataAt) || 0;
-        if (bytesNow > lastSeenBytes || srvDataAt > lastServerDataAt) {
-          lastSeenBytes = Math.max(lastSeenBytes, bytesNow);
-          lastServerDataAt = Math.max(lastServerDataAt, srvDataAt);
-          lastByteChangeAt = now;
-        }
-        const isNetStage = p.stage === 'remote' || p.stage === 'download';
-        const stallMs = now - lastByteChangeAt;
-        const stalled = isNetStage && p.stage === 'download' && stallMs >= 6000;
-        if (backendPct > displayPct) {
-          displayPct = backendPct;
-        } else if (p.stage === 'download' && !stalled && displayPct < 58 && Number(p.speedBps) > 0) {
-          displayPct += 1;
-        }
-        let speedText = '';
-        if (isNetStage) {
-          if (stalled) {
-            speedText = `0 B/s · 网络疑似停滞 (${Math.floor(stallMs / 1000)}s)`;
-          } else if (Number(p.speedBps) > 0) {
-            const dlTxt = formatUpdBytes(bytesNow);
-            const totTxt = Number(p.totalBytes) > 0 ? formatUpdBytes(p.totalBytes) : '';
-            const sizeTxt = dlTxt ? (totTxt ? `${dlTxt} / ${totTxt}` : dlTxt) : '';
-            speedText = sizeTxt ? `${formatUpdSpeed(p.speedBps)} · ${sizeTxt}` : formatUpdSpeed(p.speedBps);
-          } else {
-            speedText = '连接测速中…';
-          }
-        }
-        if (p.stage === 'error') {
-          setUpdateProgress(displayPct, p.detail || '更新失败', { state: 'error', step });
-        } else {
-          setUpdateProgress(displayPct, p.detail || '正在处理更新…', { state: 'running', step, speedText, stalled });
-        }
-      } catch {}
-    }, 350);
+}
+async function waitForBridgeRestart(ui, r, displayPct) {
+  // 等待旧子进程退出并由守护器拉起新版桥接进程（校验 bootId 变化）后自动刷新页面，消除前端旧缓存
+  const prevBootId = String(r.previousBootId || '').trim();
+  let restarted = false;
+  for (let i = 0; i < 20; i += 1) {
+    await new Promise((res) => setTimeout(res, 1000));
+    if (displayPct < 99) {
+      displayPct = Math.min(99, displayPct + 1);
+      ui.setUpdateProgress(displayPct, '等待新版桥接进程上线…', { state: 'running', step: 'restart' });
+    }
     try {
-      let r = await api('/api/system/update-apply', 'POST', {
-        restart: true,
-        async: true,
-        betaEnabled: activeChannel === 'beta',
-        channel: activeChannel,
-        branch: targetApplyBranch,
-      });
-      if (!r || !r.ok) throw new Error(r?.error || '在线更新失败');
-
-      // 异步受理模式：轮询 /api/system/update-progress 直至落盘完成、热重启或报错，彻底绕开 MCP SDK 60 秒单次工具调用超时
-      if (r.accepted === true) {
-        const asyncStartAt = Date.now();
-        const maxAsyncWaitMs = 300_000;
-        const acceptedBootId = String(r.previousBootId || '').trim();
-        let resolvedFromAsync = null;
-        while (!resolvedFromAsync && (Date.now() - asyncStartAt) < maxAsyncWaitMs) {
-          await new Promise((res) => setTimeout(res, 500));
-          try {
-            const pr = await api('/api/system/update-progress');
-            const p = pr?.progress;
-            if (p) {
-              if (p.stage === 'error' || p.ok === false) {
-                throw new Error(p.error || p.detail || '在线更新失败');
-              }
-              if (p.stage === 'restart' || p.stage === 'done' || p.ok === true) {
-                resolvedFromAsync = {
-                  ok: true,
-                  current: p.result?.current || null,
-                  previousBootId: p.result?.previousBootId || acceptedBootId,
-                  restarting: p.result?.restarting !== false,
-                };
-                break;
-              }
-              // 若后台已快速重启，新进程内存中的 progress 为空闲态，则通过 bootId 变化确认已成功重启
-              if (p.running === false && p.stage === 'idle' && (Date.now() - asyncStartAt) > 2500) {
-                const verCheck = await api('/api/system/version').catch(() => null);
-                const nextBoot = String(verCheck?.bootId || '').trim();
-                if (verCheck?.ok && acceptedBootId && nextBoot && nextBoot !== acceptedBootId) {
-                  resolvedFromAsync = {
-                    ok: true,
-                    current: verCheck.local || null,
-                    previousBootId: acceptedBootId,
-                    restarting: true,
-                  };
-                  break;
-                }
-              }
-            }
-          } catch (pollErr) {
-            if (pollErr && !pollErr.isMcpChannelError && /在线更新失败|更新失败|校验|解压|拉取/.test(String(pollErr.message || ''))) {
-              throw pollErr;
-            }
-            // 桥接重启瞬态断连：检查是否已在重启窗口内，交由下方 bootId 等待循环收尾
-            if ((Date.now() - asyncStartAt) > 4000) {
-              const verCheck = await api('/api/system/version').catch(() => null);
-              const nextBoot = String(verCheck?.bootId || '').trim();
-              if (verCheck?.ok && acceptedBootId && nextBoot && nextBoot !== acceptedBootId) {
-                resolvedFromAsync = {
-                  ok: true,
-                  current: verCheck.local || null,
-                  previousBootId: acceptedBootId,
-                  restarting: true,
-                };
-                break;
-              }
-            }
-          }
+      const verRes = await api('/api/system/version');
+      const nextBootId = String(verRes?.bootId || '').trim();
+      const isNewProcess = prevBootId && nextBootId ? nextBootId !== prevBootId : i >= 4;
+      if (verRes?.ok && verRes.local && isNewProcess) {
+        if (verRes.updaterConfig) ui.syncChannelUi(verRes.updaterConfig);
+        ui.renderLocalInfo(verRes.local);
+        ui.openBtn.classList.remove('has-update');
+        ui.badgeDot.hidden = true;
+        if (ui.bannerEl) ui.bannerEl.hidden = true;
+        ui.btnLabel.textContent = `v${verRes.local.version}${verRes.local.channel === 'beta' ? '·β' : ''}${verRes.local.shortSha ? ' (' + verRes.local.shortSha + ')' : ''}`;
+        ui.setUpdateProgress(100, `热重启完成（v${verRes.local.version}），正在刷新界面…`, {
+          state: 'done',
+          step: 'restart',
+        });
+        ui.statusMsgEl.textContent = `✅ 热重启完成！当前已运行最新版 v${verRes.local.version} (${verRes.local.shortSha || ''})，正在自动刷新控制台…`;
+        showConsoleToast('🎉 插件已完成在线热更新，正在自动刷新界面…');
+        const canReloadInPlace = typeof window.__catMcpReloadInPlace === 'function';
+        if (!canReloadInPlace) {
+          await refresh();
         }
-        if (!resolvedFromAsync) {
-          throw new Error('在线更新等待超时（超过 5 分钟），请检查网络或手动刷新查看状态');
-        }
-        r = resolvedFromAsync;
-      }
-
-      pollStopped = true;
-      clearInterval(progressPollTimer);
-
-      displayPct = Math.max(displayPct, 96);
-      setUpdateProgress(displayPct, '更新写入完成，正在平滑热重启…', { state: 'running', step: 'restart' });
-      statusMsgEl.textContent = `🎉 已更新至 v${r.current?.version || '2.0.0'} (${r.current?.shortSha || ''})！正在等待后台桥接平滑热重启（约 3~5 秒）…`;
-      statusMsgEl.className = 'meta ok';
-
-      // 等待旧子进程退出并由守护器拉起新版桥接进程（校验 bootId 变化）后自动刷新页面，消除前端旧缓存
-      const prevBootId = String(r.previousBootId || '').trim();
-      let restarted = false;
-      for (let i = 0; i < 20; i += 1) {
-        await new Promise((res) => setTimeout(res, 1000));
-        if (displayPct < 99) {
-          displayPct = Math.min(99, displayPct + 1);
-          setUpdateProgress(displayPct, '等待新版桥接进程上线…', { state: 'running', step: 'restart' });
-        }
-        try {
-          const verRes = await api('/api/system/version');
-          const nextBootId = String(verRes?.bootId || '').trim();
-          const isNewProcess = prevBootId && nextBootId
-            ? nextBootId !== prevBootId
-            : i >= 4;
-          if (verRes?.ok && verRes.local && isNewProcess) {
-            if (verRes.updaterConfig) syncChannelUi(verRes.updaterConfig);
-            renderLocalInfo(verRes.local);
-            openBtn.classList.remove('has-update');
-            badgeDot.hidden = true;
-            if (bannerEl) bannerEl.hidden = true;
-            btnLabel.textContent = `v${verRes.local.version}${verRes.local.channel === 'beta' ? '·β' : ''}${verRes.local.shortSha ? ' (' + verRes.local.shortSha + ')' : ''}`;
-            setUpdateProgress(100, `热重启完成（v${verRes.local.version}），正在刷新界面…`, { state: 'done', step: 'restart' });
-            statusMsgEl.textContent = `✅ 热重启完成！当前已运行最新版 v${verRes.local.version} (${verRes.local.shortSha || ''})，正在自动刷新控制台…`;
-            showConsoleToast('🎉 插件已完成在线热更新，正在自动刷新界面…');
-            const canReloadInPlace = typeof window.__catMcpReloadInPlace === 'function';
-            if (!canReloadInPlace) {
-              await refresh();
-            }
-            restarted = true;
-            setTimeout(() => {
-              if (typeof window.__catMcpReloadInPlace === 'function') {
-                Promise.resolve()
-                  .then(() => window.__catMcpReloadInPlace())
-                  .catch((reloadErr) => {
-                    void refresh();
-                    if (typeof showConsoleToast === 'function') {
-                      showConsoleToast('⚠️ 内嵌界面原地刷新失败，后端已升至新版，可重开左侧控制台标签页：' + (reloadErr?.message ?? reloadErr));
-                    }
-                  });
-                return;
-              }
-              if (window.__CAT_MCP_APP__) {
+        restarted = true;
+        setTimeout(() => {
+          if (typeof window.__catMcpReloadInPlace === 'function') {
+            Promise.resolve()
+              .then(() => window.__catMcpReloadInPlace())
+              .catch((reloadErr) => {
                 void refresh();
-                return;
-              }
-              try {
-                if (/^https?:$/i.test(window.location.protocol)) {
-                  const nextUrl = new URL(window.location.href);
-                  nextUrl.searchParams.set('_upd', String(Date.now()));
-                  window.location.replace(nextUrl.toString());
-                } else {
-                  window.location.reload();
+                if (typeof showConsoleToast === 'function') {
+                  showConsoleToast('⚠️ 内嵌界面原地刷新失败，后端已升至新版，可重开左侧控制台标签页：' + (reloadErr?.message ?? reloadErr));
                 }
-              } catch {
-                try { window.location.reload(); } catch {}
-              }
-            }, 650);
-            break;
+              });
+            return;
           }
-        } catch {}
+          if (window.__CAT_MCP_APP__) {
+            void refresh();
+            return;
+          }
+          try {
+            if (/^https?:$/i.test(window.location.protocol)) {
+              const nextUrl = new URL(window.location.href);
+              nextUrl.searchParams.set('_upd', String(Date.now()));
+              window.location.replace(nextUrl.toString());
+            } else {
+              window.location.reload();
+            }
+          } catch {
+            try {
+              window.location.reload();
+            } catch {
+              globalThis.noteFallback?.('updater-shared:fallback:initPluginSelfUpdater.reload');
+            }
+          }
+        }, 650);
+        break;
       }
-      if (!restarted) {
-        setUpdateProgress(99, '新版文件已就绪，请稍候手动刷新确认状态', { state: 'running', step: 'restart' });
-      }
-    } catch (err) {
-      pollStopped = true;
-      clearInterval(progressPollTimer);
-      setUpdateProgress(Math.max(10, displayPct), '更新失败：' + (err?.message ?? err), { state: 'error', step: displayStage });
-      statusMsgEl.textContent = '❌ 更新失败：' + (err?.message ?? err);
-      statusMsgEl.className = 'meta err';
-    } finally {
-      updateInProgress = false;
-      applyBtn.disabled = !remoteBranchAvailable;
-      checkBtn.disabled = false;
+    } catch {
+      globalThis.noteFallback?.('updater-shared:cleanup:initPluginSelfUpdater.remove');
     }
-  });
-
-  // 控制台加载 2.5 秒后先展示本地版本，再静默检查一次远端是否有新提交，之后每 30 分钟定期复检
-  setTimeout(async () => {
-    try {
-      const st = await api('/api/status');
-      if (st?.pluginVersion) renderLocalInfo(st.pluginVersion, st.dataDir);
-    } catch {}
-    void runUpdateCheck({ silent: true });
-  }, 2500);
-
-  setInterval(() => {
-    if (document.hidden || updateInProgress) return;
-    void runUpdateCheck({ silent: true });
-  }, 30 * 60 * 1000);
-
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && !updateInProgress && Date.now() - lastUpdateCheckAt > 30 * 60 * 1000) {
-      void runUpdateCheck({ silent: true });
-    }
-  });
+  }
+  if (!restarted) {
+    ui.setUpdateProgress(99, '新版文件已就绪，请稍候手动刷新确认状态', { state: 'running', step: 'restart' });
+  }
+}
+(function initPluginSelfUpdater() {
+  const dialog = new UpdateDialog();
+  dialog.bindChannels();
+  bindUpdateDialog(dialog);
+  dialog.bindActions();
+  dialog.watch();
 })();
-
 // 按钮点击跳转绑定（包含新插入的向导按钮）
 document.querySelectorAll('[data-view]').forEach((button) => {
   if (button.__catViewBound) return;
@@ -1895,7 +728,6 @@ document.querySelectorAll('[data-view]').forEach((button) => {
     setConsolePage(button.dataset.view, { focus: true, target: button.dataset.target });
   });
 });
-
 // 首次加载时若无指定 hash 且尚未完成首次接入，自动展示「机器人接入」向导
 // 注意：src/mcp-console-app.js 会将全部 /views/*.js 合并进单个经典 IIFE，跨文件/跨段落被提升函数提前访问的状态必须使用 var 提前初始化，严禁触发 let/const TDZ ReferenceError。
 var biliFormLoaded = false;
@@ -1912,7 +744,11 @@ var stickerDataUrlCache = new Map();
 var refImagePendingDataUrl = '';
 var refImagePendingFileName = '';
 var refImageCurrentFilterCat = 'all';
-var refImageLastPayload = { items: [], total: 0, enabledCount: 0 };
+var refImageLastPayload = {
+  items: [],
+  total: 0,
+  enabledCount: 0,
+};
 var refOutfitSourceRefId = '';
 var refOutfitPendingDataUrl = '';
 var refOutfitPendingFileName = '';
@@ -1924,7 +760,6 @@ var REF_CAT_LABEL_MAP = {
   scene: '🏞️ 场景',
   prop: '🎒 道具',
 };
-
 setConsolePage(location.hash.slice(1) || 'overview', { updateHash: false });
 loadOnboardingConfig().then(() => {
   if (!location.hash && !obAutoRedirectDone) {
@@ -1960,4 +795,3 @@ document.getElementById('refreshRolesBtn')?.addEventListener('click', async () =
   await refreshRoles({ force: true });
   showConsoleToast('已刷新人格角色卡列表');
 });
-
