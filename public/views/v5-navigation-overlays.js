@@ -1,44 +1,3 @@
-function collectPageInnerCascadeItems(page, visibleSections) {
-    if (!Array.isArray(visibleSections) || !visibleSections.length)
-        return [];
-    const collected = [];
-    const seen = new Set(visibleSections);
-    const pushValid = (el, cap = 10) => {
-        if (!el || seen.has(el) || collected.length >= cap)
-            return;
-        if (el.hidden || el.offsetParent === null)
-            return;
-        if (el.classList?.contains('has-lg-thumb') ||
-            el.classList?.contains('ms-effort-track') ||
-            el.classList?.contains('lg-bottom-dock'))
-            return;
-        seen.add(el);
-        collected.push(el);
-    };
-    if (page === 'overview') {
-        document
-            .querySelectorAll('#section-observability:not([hidden]) .ov-live-item')
-            .forEach((el) => pushValid(el, 12));
-        document
-            .querySelectorAll('#section-engine:not([hidden]) #msModelGrid > .ms-model-card, #section-engine:not([hidden]) .ms-scope-sidebar')
-            .forEach((el) => pushValid(el, 12));
-        return collected;
-    }
-    for (const sec of visibleSections) {
-        if (!sec || typeof sec.querySelectorAll !== 'function')
-            continue;
-        const beforeCount = collected.length;
-        sec.querySelectorAll(primaryCascadeSelectors).forEach((el) => pushValid(el, 10));
-        if (collected.length === beforeCount) {
-            sec
-                .querySelectorAll(':scope > .setting-list, :scope > .bili-switch-grid, :scope > .lg-inset-group, :scope > details.settings-group, :scope > .tool-log-table, #liveToolbar, #liveSplitLayout > *')
-                .forEach((el) => pushValid(el, 8));
-        }
-        if (collected.length >= 10)
-            break;
-    }
-    return collected;
-}
 function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
     if (__reducedMotionQuery && __reducedMotionQuery.matches)
         return;
@@ -49,7 +8,6 @@ function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
     const dockHost = document.getElementById('lgBottomDockHost');
     const showDockPop = Boolean(dockHost && !dockHost.hidden && !streamlined);
     const topCards = [];
-    const visibleSections = [];
     const jumpNav = document.querySelector(`.page-jump-nav[data-page="${page}"]:not([hidden])`);
     if (jumpNav && !jumpNav.classList?.contains('lg-bottom-dock'))
         topCards.push(jumpNav);
@@ -69,7 +27,6 @@ function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
     document.querySelectorAll(`section.card[data-page="${page}"]:not([hidden])`).forEach((sec) => {
         if (!sec.classList?.contains('persona-tab-hidden')) {
             topCards.push(sec);
-            visibleSections.push(sec);
         }
     });
     // FastDOM 读写分离：先一次性批量读取所有主卡与子卡的几何位置（仅 1 次布局计算），再统一写入样式与动画重置
@@ -80,16 +37,6 @@ function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
         return { el, row: Math.round(r.top / 24), left: r.left };
     })
         .sort((a, b) => (a.row !== b.row ? a.row - b.row : a.left - b.left));
-    const rawInnerItems = collectPageInnerCascadeItems(page, visibleSections);
-    const measuredInner = rawInnerItems.length > 1
-        ? rawInnerItems
-            .map((el) => {
-            const r = el.getBoundingClientRect();
-            return { el, row: Math.round(r.top / 24), left: r.left };
-        })
-            .sort((a, b) => (a.row !== b.row ? a.row - b.row : a.left - b.left))
-            .map((x) => x.el)
-        : rawInnerItems;
     // 批量清理上一轮残留类名后再做单次重排刷新
     if (heading) {
         heading.style.setProperty('--lg-page-shift-y', `${Math.round(sign * 12)}px`);
@@ -106,13 +53,8 @@ function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
     if (heading) {
         heading.style.animation = '';
     }
-    staggerRevealCards(measuredTop.map((x) => x.el), pageCascadeTiming(streamlined, shiftY));
-    if (measuredInner.length) {
-        const innerShiftY = Math.round(sign * Math.min(20, 14 + Math.max(0, (Number(span) || 1) - 1) * 1.1));
-        staggerRevealCards(measuredInner, streamlined
-            ? { baseDelay: 16, stepMs: 18, maxDelay: 110, sortVisual: false, shiftY: innerShiftY }
-            : { baseDelay: 20, stepMs: 24, maxDelay: 165, sortVisual: false, shiftY: innerShiftY });
-    }
+    // 已完成预排序，显式禁用 staggerRevealCards 内部二次 getBoundingClientRect，并免除内部碎块套娃级联以保切页首帧满帧
+    staggerRevealCards(measuredTop.map((x) => x.el), { ...pageCascadeTiming(streamlined, shiftY), sortVisual: false });
     if (showDockPop) {
         dockHost.classList.add('is-dock-page-pop');
         __dockPopTimer = setTimeout(() => {

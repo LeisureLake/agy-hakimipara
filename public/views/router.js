@@ -278,7 +278,13 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   if (page !== 'bilibili' && typeof stopBiliQrPollLoop === 'function') stopBiliQrPollLoop();
   const runPageHydration = () => hydrateActivePage(page, deferWechatBoot);
   if (page === 'market' && typeof renderMarketPage === 'function') {
-    renderMarketPage();
+    if (isInteractiveSwitch && (updateHash || focus)) {
+      setTimeout(() => {
+        if (currentConsolePage === 'market') renderMarketPage();
+      }, 180);
+    } else {
+      renderMarketPage();
+    }
   }
   // 用户主动交互切页期间：
   // 1) 将后台 API 拉取推迟至 340ms（等主卡片弹簧与侧栏水滴完全落稳后再静默执行，彻底消除 155ms 撞在动画半山腰的二次掉帧）；
@@ -443,20 +449,8 @@ function createNavPainter(nav, thumb, st, getNavOffset) {
         !(el.classList?.contains?.('nav-item') && el.closest?.('.nav-module-group.is-collapsed')),
     );
   }
-  function getNavTrackItems() {
-    if (cachedTrackItems) return cachedTrackItems;
-    cachedTrackItems = queryNavTrackItems();
-    return cachedTrackItems;
-  }
   let cachedNavBtns = null;
   const state = { live: false };
-  const lastNavVars = Object.create(null);
-  const setNavVar = (prop, val) => {
-    if (lastNavVars[prop] === val) return;
-    lastNavVars[prop] = val;
-    thumb.style.setProperty?.(prop, val);
-  };
-  const qNavVal = (v, steps = 40) => (v <= 0.004 ? '0' : v >= 0.992 ? '1' : (Math.round(v * steps) / steps).toFixed(3));
   function refreshCachedNavBtns() {
     cachedTrackItems = queryNavTrackItems();
     cachedNavBtns = cachedTrackItems
@@ -495,9 +489,6 @@ function createNavPainter(nav, thumb, st, getNavOffset) {
     }
   }
   const renderThumb = createThumbRenderer(nav, thumb, st, {
-    getNavTrackItems,
-    setNavVar,
-    qNavVal,
     syncNavOverlapVars,
     resetOverlap,
     state,
@@ -505,57 +496,57 @@ function createNavPainter(nav, thumb, st, getNavOffset) {
   return { renderThumb, resetOverlap, hideLive, refreshCachedNavBtns };
 }
 function createThumbRenderer(nav, thumb, st, paint) {
-  const { getNavTrackItems, setNavVar, qNavVal, syncNavOverlapVars, resetOverlap, state } = paint;
+  const { syncNavOverlapVars, resetOverlap, state } = paint;
   let lastNavW = -1;
   let lastNavH = -1;
   let lastNavDrag = false;
+  let lensCleared = false;
   function renderThumb() {
+    const baseW = Math.max(24, st.tw || st.w || 180);
     const baseH = Math.max(24, st.th || st.h || 36);
-    const rawTop = Math.min(st.y, st.y2 - baseH * 0.85);
-    const rawBottom = Math.max(st.y2, rawTop + baseH * 0.92);
+    const rawTop = Math.min(st.y, st.y2 - baseH * 0.88);
+    const rawBottom = Math.max(st.y2, rawTop + baseH * 0.94);
     const rawSpan = rawBottom - rawTop;
-    const maxSpan = baseH * 1.6;
+    const maxSpan = baseH * 1.18;
     let curTop = rawTop;
     let curH = rawSpan;
     if (curH > maxSpan) {
-      // 跨远距离跳跃时限制液滴最大拉长到 1.6x，锚定在前沿方向
       if (st.travelDir >= 0) curTop = rawBottom - maxSpan;
       curH = maxSpan;
     }
     const stretchRatio = Math.max(1, curH / baseH);
-    const squeezePx = Math.min(4, Math.max(0, st.w - st.w / Math.sqrt(stretchRatio)));
-    const curW = Math.max(0, st.w - squeezePx);
+    const squeezePx = Math.min(2.5, Math.max(0, st.w - st.w / Math.sqrt(stretchRatio)));
+    const curW = Math.max(16, st.w - squeezePx);
     const curX = st.x + squeezePx * 0.5;
     const leadSpeed = Math.max(Math.abs(st.vy), Math.abs(st.vy2));
     const dist = Math.max(Math.abs(st.ty - st.y), Math.abs(st.ty2 - st.y2));
     const speedNorm = Math.min(1, leadSpeed / 680);
-    const stretchNorm = Math.min(1, (stretchRatio - 1) / 0.45);
+    const stretchNorm = Math.min(1, (stretchRatio - 1) / 0.18);
     const liftClamped = Math.max(0, Math.min(1, st.liftP));
     const flight = Math.max(
       st.pressing || st.dragging ? 0.88 : 0,
       Math.min(1, Math.max(speedNorm, stretchNorm * 0.9, dist > 2 ? Math.min(0.85, dist / 42) : 0, liftClamped * 0.85)),
     );
-    // 等比微起泡（1.0 -> 1.036），不改变宽高比以严格保持 11px 真圆角
-    const bubbleScale = 1 + 0.036 * liftClamped;
+    const bubbleScale = 1 + 0.024 * liftClamped;
     const isLive = Boolean(st.pressing || st.dragging || liftClamped > 0.03 || flight > 0.04 || dist > 0.5);
-    const liveTextLens = Boolean(st.pressing || st.dragging || flight > 0.12 || dist > 3);
-    if (Math.abs(curW - lastNavW) >= 0.1) {
-      thumb.style.width = `${curW.toFixed(1)}px`;
-      lastNavW = curW;
+    // 仅在基准尺寸变化时写入一次 width/height；飞行形变全量走 GPU transform scale，0 Layout、0 Repaint
+    if (Math.abs(baseW - lastNavW) >= 0.5) {
+      thumb.style.width = `${baseW.toFixed(1)}px`;
+      lastNavW = baseW;
     }
-    if (Math.abs(curH - lastNavH) >= 0.1) {
-      thumb.style.height = `${curH.toFixed(1)}px`;
-      lastNavH = curH;
+    if (Math.abs(baseH - lastNavH) >= 0.5) {
+      thumb.style.height = `${baseH.toFixed(1)}px`;
+      lastNavH = baseH;
     }
-    thumb.style.transform = `translate3d(${curX.toFixed(2)}px, ${curTop.toFixed(2)}px, 0) scale(${bubbleScale.toFixed(4)})`;
-    const chromaRaw = Math.min(
-      1,
-      Math.max(leadSpeed / 260, stretchNorm * 1.15, dist > 4 ? Math.min(0.95, dist / 28) : 0, st.pressing || st.dragging ? 0.92 : 0),
-    );
-    setNavVar('--nav-flight', qNavVal(flight, 36));
-    setNavVar('--nav-chroma', qNavVal(chromaRaw, 32));
-    setNavVar('--nav-lift', qNavVal(liftClamped, 36));
-    if (leadSpeed > 8) setNavVar('--nav-dir', st.vy + st.vy2 >= 0 ? '1' : '-1');
+    const sx = (curW / baseW) * bubbleScale;
+    const sy = (curH / baseH) * bubbleScale;
+    const tx = curX + (curW - baseW) * 0.5;
+    const ty = curTop + (curH - baseH) * 0.5;
+    if (Math.abs(sx - 1) < 0.0005 && Math.abs(sy - 1) < 0.0005) {
+      thumb.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(1.0000)`;
+    } else {
+      thumb.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+    }
     if (isLive) {
       syncNavOverlapVars(curTop, curTop + curH);
     } else if (state.live) {
@@ -570,24 +561,10 @@ function createThumbRenderer(nav, thumb, st, paint) {
       lastNavDrag = dragNow;
       nav.classList?.toggle?.('is-nav-dragging', dragNow);
     }
-    if (typeof window.__lgSyncDropletLens === 'function') {
-      const lensOn = Boolean(isLive && liveTextLens);
-      // 滤镜贴图尺寸锁定在静止基准桶，长距离拉长全交由 GPU scale 合成，避免动画中途跨桶现场编码 PNG 卡顿
-      const filterBaseW = Math.max(24, st.tw || st.w || curW);
-      window.__lgSyncDropletLens(nav, {
-        active: lensOn,
-        items: lensOn ? getNavTrackItems() : null,
-        x: curX,
-        y: curTop,
-        w: curW,
-        h: curH,
-        filterW: filterBaseW,
-        filterH: baseH,
-        sx: bubbleScale,
-        sy: bubbleScale,
-        skewDeg: 0,
-        radiusPx: 11,
-      });
+    // 侧边栏关闭高开销的 SVG 三通道色散折射镜与整树克隆，保持纯合成器满帧切换
+    if (!lensCleared && typeof window.__lgSyncDropletLens === 'function') {
+      lensCleared = true;
+      window.__lgSyncDropletLens(nav, { active: false, items: null });
     }
   }
   return renderThumb;
@@ -599,20 +576,20 @@ function createNavSpring(st, renderThumb) {
     st.lastTs = ts;
     const sub = dt * 0.25;
     const noMag = Boolean(document.documentElement?.dataset?.noMagnetic === '1');
-    // 按触发方式选阻尼：点击 ζ=1.0（零回弹），拖拽松手 ζ=0.80（动量回弹），跟手 1:1 紧随
-    const kLead = st.dragging ? 920 : st.fromDrag ? 520 : 560;
-    const cLead = st.dragging ? 60.66 : st.fromDrag ? 36.49 : 47.33;
-    const kTrail = st.dragging ? 920 : noMag ? kLead : st.fromDrag ? 300 : 260;
-    const cTrail = st.dragging ? 60.66 : noMag ? cLead : st.fromDrag ? 27.71 : 32.25;
+    // 按触发方式选阻尼：点击 ζ=1.0（零回弹），后沿紧凑跟进避免长距离拖尾滞后
+    const kLead = st.dragging ? 920 : st.fromDrag ? 560 : 620;
+    const cLead = st.dragging ? 60.66 : st.fromDrag ? 40.0 : 49.8;
+    const kTrail = st.dragging ? 920 : noMag ? kLead : st.fromDrag ? 420 : 440;
+    const cTrail = st.dragging ? 60.66 : noMag ? cLead : st.fromDrag ? 36.8 : 41.95;
     const movingDown = st.travelDir >= 0;
     const kTop = movingDown ? kTrail : kLead;
     const cTop = movingDown ? cTrail : cLead;
     const kBot = movingDown ? kLead : kTrail;
     const cBot = movingDown ? cLead : cTrail;
-    const kBox = 520;
-    const cBox = 45.6;
+    const kBox = 560;
+    const cBox = 47.33;
     const baseH = Math.max(24, st.th || st.h || 36);
-    const maxPhysSpan = baseH * 1.55;
+    const maxPhysSpan = baseH * 1.18;
     const dist = Math.max(Math.abs(st.ty - st.y), Math.abs(st.ty2 - st.y2));
     const tLift = st.pressing || st.dragging ? 1 : dist > 3 ? Math.min(0.85, dist / 46) : 0;
     for (let s = 0; s < 4; s += 1) {
