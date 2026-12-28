@@ -275,16 +275,28 @@ export function extractFeeds3JsItems(rawText = '') {
   return [];
 }
 
+function isQzoneStaticOrAdImageUrl(urlStr = '') {
+  const lower = String(urlStr || '').trim().toLowerCase();
+  if (/qlogo\d*\.(?:store\.qq\.com|cn)|pgdt\.gtimg\.cn|gdtimg\.com/i.test(lower)) return true;
+  if (/qzonestyle\.gtimg\.cn\/(?:qzone(?:_v\d+)?|ac|aoi|v6|qz-act)\//i.test(lower)) return true;
+  return false;
+}
+
 function isRealQzoneFeedImageUrl(urlStr = '') {
   const lower = String(urlStr || '').trim().toLowerCase();
   if (!/^https?:\/\//.test(lower)) return false;
-  if (/qlogo\d*\.(?:store\.qq\.com|cn)|pgdt\.gtimg\.cn|gdtimg\.com/i.test(lower)) return false;
-  if (/qzonestyle\.gtimg\.cn\/(?:qzone(?:_v\d+)?|ac|aoi|v6|qz-act)\//i.test(lower)) return false;
-  return true;
+  return !isQzoneStaticOrAdImageUrl(lower);
 }
 
 function feedImages(raw, htmlChunk = '') {
-  const pictures = Array.isArray(raw.pics) && raw.pics.length ? raw.pics : (Array.isArray(raw.pic) ? raw.pic : []);
+  const pictures = (Array.isArray(raw.pics) && raw.pics.length ? raw.pics : (Array.isArray(raw.pic) ? raw.pic : []))
+    .filter((pic) => {
+      const candidates = typeof pic === 'string'
+        ? [pic]
+        : [pic?.url2, pic?.url3, pic?.smallurl, pic?.url].filter((u) => typeof u === 'string' && u.trim());
+      if (!candidates.length) return true;
+      return !candidates.every(isQzoneStaticOrAdImageUrl);
+    });
   const urls = new Set();
   function add(value) {
     if (urls.size >= 9 || typeof value !== 'string' || !isRealQzoneFeedImageUrl(value)) return false;
@@ -1605,18 +1617,38 @@ export function createQzoneClient({
       const resp = await fetchImpl(url, { method: 'GET', headers: buildQzoneHeaders(creds), signal: AbortSignal.timeout(12_000) });
       const text = await resp.text();
       const parsed = parseQzoneJsonp(text);
-      const code = Number(parsed?.code ?? parsed?.subcode ?? 0);
-      if (!resp.ok || (code !== 0 && !Array.isArray(parsed?.commentlist))) {
+      if (!resp.ok) {
+        const code = Number(parsed?.code ?? parsed?.subcode ?? 0);
         if (code === -3000) invalidateCookieCache();
         return {
           ok: false,
-          statusCode: resp.ok ? 400 : resp.status,
+          statusCode: resp.status,
           reason: code === -3000 ? 'cookie_expired' : 'fetch_comments_failed',
-          error: cleanShortText(parsed?.message || `读取说说评论失败 (code=${code})`, 140),
+          error: cleanShortText(parsed?.message || `读取说说评论失败 (HTTP ${resp.status})`, 140),
           comments: [],
         };
       }
-      const rawComments = Array.isArray(parsed?.commentlist) ? parsed.commentlist : [];
+      if (!parsed || typeof parsed !== 'object') {
+        return {
+          ok: false,
+          statusCode: 502,
+          reason: 'fetch_comments_failed',
+          error: '读取说说评论失败：上游响应无法解析',
+          comments: [],
+        };
+      }
+      const code = Number(parsed.code ?? parsed.subcode ?? 0);
+      if (code !== 0 && !Array.isArray(parsed.commentlist)) {
+        if (code === -3000) invalidateCookieCache();
+        return {
+          ok: false,
+          statusCode: 400,
+          reason: code === -3000 ? 'cookie_expired' : 'fetch_comments_failed',
+          error: cleanShortText(parsed.message || `读取说说评论失败 (code=${code})`, 140),
+          comments: [],
+        };
+      }
+      const rawComments = Array.isArray(parsed.commentlist) ? parsed.commentlist : [];
       const comments = [];
       for (const c of rawComments) {
         if (!c || typeof c !== 'object') continue;
