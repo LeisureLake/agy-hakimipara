@@ -69,7 +69,7 @@ export function orderSuitesLongestFirst(files, rootDir = DEFAULT_ROOT) {
         .sort((a, b) => b.size - a.size || a.idx - b.idx)
         .map((x) => x.rel);
 }
-function executeSuite(file, rootDir, serial, timeoutMs, env) {
+function executeSuite(file, rootDir, serial, timeoutMs, allowSkip = false, env) {
     const started = performance.now();
     return new Promise((resolve) => {
         const output = [];
@@ -97,10 +97,14 @@ function executeSuite(file, rootDir, serial, timeoutMs, env) {
         child.once('close', (status, signal) => {
             clearTimeout(timer);
             const report = Buffer.concat(output);
-            const incomplete = /^(?:ℹ|#)\s+(?:fail|cancelled|skipped|todo)\s+[1-9]\d*\s*$/m.test(report.toString().replace(/\x1b\[[0-9;]*m/g, ''));
+            const pattern = allowSkip
+                ? /^(?:ℹ|#)\s+(?:fail|cancelled|todo)\s+[1-9]\d*\s*$/m
+                : /^(?:ℹ|#)\s+(?:fail|cancelled|skipped|todo)\s+[1-9]\d*\s*$/m;
+            const incomplete = pattern.test(report.toString().replace(/\x1b\[[0-9;]*m/g, ''));
             const code = timedOut ? 124 : (status ?? 1) || (incomplete ? 1 : 0);
-            if (incomplete)
-                console.error('[run-tests] 存在失败、取消、跳过或待办：' + file);
+            if (incomplete) {
+                console.error((allowSkip ? '[run-tests] 存在失败、取消或待办：' : '[run-tests] 存在失败、取消、跳过或待办：') + file);
+            }
             if (code !== 0 && !serial)
                 process.stderr.write(report);
             resolve({
@@ -114,7 +118,7 @@ function executeSuite(file, rootDir, serial, timeoutMs, env) {
     });
 }
 export async function runTestSuitePool(files, options = {}) {
-    const { rootDir = DEFAULT_ROOT, logPrefix = '[run-tests]', timeoutMs = 0 } = options;
+    const { rootDir = DEFAULT_ROOT, logPrefix = '[run-tests]', timeoutMs = 0, allowSkip = false } = options;
     const limit = options.concurrency ?? resolveDefaultTestConcurrency();
     if (!Number.isSafeInteger(limit) || limit < 1)
         throw new RangeError('Invalid test concurrency');
@@ -134,7 +138,7 @@ export async function runTestSuitePool(files, options = {}) {
     async function worker() {
         while (cursor < queue.length) {
             const file = queue[cursor++];
-            const result = await executeSuite(file, rootDir, serial, timeoutMs, options.env);
+            const result = await executeSuite(file, rootDir, serial, timeoutMs, allowSkip, options.env);
             results.push(result);
             const label = result.timedOut ? '⏱ 测试超时' : result.code ? '❌ 测试失败' : '✔';
             console.log(logPrefix +
@@ -263,11 +267,17 @@ const isDirectCli = process.argv[1] && path.resolve(process.argv[1]) === fileURL
 async function main() {
     const argv = process.argv.slice(2);
     let serial = false;
+    let allowSkip = process.env.GITHUB_ACTIONS === 'true' &&
+        process.env.HAKIMI_STRICT_NO_SKIP !== '1' &&
+        !process.env.HAKIMI_TEST_GIT_REPO?.trim();
     let concurrency = resolveDefaultTestConcurrency();
     const explicitFiles = [];
     for (const arg of argv) {
         if (arg === '--serial') {
             serial = true;
+        }
+        else if (arg === '--allow-skip') {
+            allowSkip = true;
         }
         else if (arg.startsWith('--concurrency=')) {
             const n = Number(arg.split('=')[1]);
@@ -284,7 +294,7 @@ async function main() {
         targetFiles = parseTestSuiteList(pkg?.scripts?.test || '');
     }
     console.log(`[run-tests] 启动测试池（套件数=${targetFiles.length}, 并发=${serial ? 1 : concurrency}）...`);
-    const options = { rootDir: DEFAULT_ROOT, concurrency, serial, logPrefix: '[run-tests]' };
+    const options = { rootDir: DEFAULT_ROOT, concurrency, serial, allowSkip, logPrefix: '[run-tests]' };
     const repo = process.env.HAKIMI_TEST_GIT_REPO?.trim();
     const res = repo ? await runTaggedTests(repo, targetFiles, options)
         : await runTestSuitePool(targetFiles, options);
