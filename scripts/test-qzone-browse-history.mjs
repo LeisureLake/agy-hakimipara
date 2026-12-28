@@ -733,3 +733,76 @@ test('HTTP 控制台历史默认精简、详情按需取、代理拒绝访问，
   assert.equal(f.client.hasSeenFeed(feed.tid, feed.uin, nowMs), true);
   assert.equal(f.client.getLedgerSummary(nowMs).interactions, 1);
 });
+
+test('listFeedComments 使用 parseQzoneJsonp 正常解析楼中楼，并正确处理 HTTP 异常与 Cookie 过期', async t => {
+  const dir = temp(t);
+  let mode = 'ok';
+  const client = createQzoneClient({
+    statePath: path.join(dir, 'qzone-state.json'),
+    getConfig: () => ({ enabled: true, manualCookie: 'uin=o10001; p_skey=test_skey_123456' }),
+    fetchImpl: async () => {
+      if (mode === 'http502') return new Response('Bad Gateway', { status: 502 });
+      if (mode === 'expired') return new Response('_Callback({"code":-3000,"message":"请先登录"})', { status: 200 });
+      return new Response('_Callback(' + JSON.stringify({
+        code: 0,
+        commentlist: [
+          {
+            tid: 'c_101',
+            uin: 20002,
+            name: '阿明',
+            content: '这张拍得真好看',
+            create_time: 1798254310,
+            list_3: [
+              {
+                tid: 'c_101_sub_1',
+                uin: 20003,
+                name: '小红',
+                content: '@{uin:10001,nick:哈基米,who:1} 下次一起去呀',
+                create_time: 1798254320,
+              },
+            ],
+          },
+        ],
+      }) + ');', { status: 200 });
+    },
+  });
+
+  const okRes = await client.listFeedComments({ tid: 'post_1', targetUin: '10001' }, nowMs);
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.comments.length, 2);
+  assert.equal(okRes.comments[0].commentId, 'c_101');
+  assert.equal(okRes.comments[0].content, '这张拍得真好看');
+  assert.equal(okRes.comments[1].commentId, 'c_101_sub_1');
+  assert.equal(okRes.comments[1].parentCommentId, 'c_101');
+  assert.equal(okRes.comments[1].replyToUin, '10001');
+
+  mode = 'expired';
+  const expRes = await client.listFeedComments({ tid: 'post_1', targetUin: '10001' }, nowMs);
+  assert.equal(expRes.ok, false);
+  assert.equal(expRes.reason, 'cookie_expired');
+  assert.equal(expRes.statusCode, 400);
+
+  mode = 'http502';
+  const errRes = await client.listFeedComments({ tid: 'post_1', targetUin: '10001' }, nowMs);
+  assert.equal(errRes.ok, false);
+  assert.equal(errRes.statusCode, 502);
+});
+
+test('parseQzoneFriendFeedsPayload 过滤 qzonestyle.gtimg.cn/qzone_v6 懒加载占位图', () => {
+  const feeds = parseQzoneFriendFeedsPayload({
+    feeds: [
+      {
+        tid: 'post_img_1',
+        uin: '20001',
+        nickname: '小雨',
+        html: '<img src="http://qzonestyle.gtimg.cn/qzone_v6/img/feed/loading.gif"><img src="https://a1.qpic.cn/psc?/demo/real_photo_1/c"><img src="https://a1.qpic.cn/psc?/demo/real_photo_2/c">',
+      },
+    ],
+  }, '10001');
+  assert.equal(feeds.length, 1);
+  assert.equal(feeds[0].imageCount, 2);
+  assert.deepEqual(feeds[0].imageUrls, [
+    'https://a1.qpic.cn/psc?/demo/real_photo_1/c',
+    'https://a1.qpic.cn/psc?/demo/real_photo_2/c',
+  ]);
+});

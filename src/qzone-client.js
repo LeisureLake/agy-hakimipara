@@ -279,7 +279,7 @@ function isRealQzoneFeedImageUrl(urlStr = '') {
   const lower = String(urlStr || '').trim().toLowerCase();
   if (!/^https?:\/\//.test(lower)) return false;
   if (/qlogo\d*\.(?:store\.qq\.com|cn)|pgdt\.gtimg\.cn|gdtimg\.com/i.test(lower)) return false;
-  if (/qzonestyle\.gtimg\.cn\/(?:qzone|ac|aoi|v6|qz-act)\//i.test(lower)) return false;
+  if (/qzonestyle\.gtimg\.cn\/(?:qzone(?:_v\d+)?|ac|aoi|v6|qz-act)\//i.test(lower)) return false;
   return true;
 }
 
@@ -1604,7 +1604,18 @@ export function createQzoneClient({
     try {
       const resp = await fetchImpl(url, { method: 'GET', headers: buildQzoneHeaders(creds), signal: AbortSignal.timeout(12_000) });
       const text = await resp.text();
-      const parsed = parseQzoneCallbackJson(text);
+      const parsed = parseQzoneJsonp(text);
+      const code = Number(parsed?.code ?? parsed?.subcode ?? 0);
+      if (!resp.ok || (code !== 0 && !Array.isArray(parsed?.commentlist))) {
+        if (code === -3000) invalidateCookieCache();
+        return {
+          ok: false,
+          statusCode: resp.ok ? 400 : resp.status,
+          reason: code === -3000 ? 'cookie_expired' : 'fetch_comments_failed',
+          error: cleanShortText(parsed?.message || `读取说说评论失败 (code=${code})`, 140),
+          comments: [],
+        };
+      }
       const rawComments = Array.isArray(parsed?.commentlist) ? parsed.commentlist : [];
       const comments = [];
       for (const c of rawComments) {
