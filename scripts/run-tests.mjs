@@ -271,6 +271,11 @@ async function main() {
         process.env.HAKIMI_STRICT_NO_SKIP !== '1' &&
         !process.env.HAKIMI_TEST_GIT_REPO?.trim();
     let concurrency = resolveDefaultTestConcurrency();
+    if (process.env.GITHUB_ACTIONS === 'true' &&
+        process.platform === 'win32' &&
+        !process.env.HAKIMI_TEST_CONCURRENCY) {
+        concurrency = Math.min(concurrency, 2);
+    }
     const explicitFiles = [];
     for (const arg of argv) {
         if (arg === '--serial') {

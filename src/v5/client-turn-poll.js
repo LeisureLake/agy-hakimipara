@@ -198,11 +198,15 @@ export async function readCycle(input) {
     const probes = startProbe(input);
     const { convPromise, processObservedTrajSteps } = probes;
     const { sampledAgain, trajPromise } = await sampleTrajectory(input, probes);
-    const [convOut, trajOut] = await Promise.all([convPromise, trajPromise]);
+    const trajOut = await trajPromise;
     if (!lifecycle.active())
         return null;
     if (trajOut?.callbackError)
         throw trajOut.callbackError;
+    // 冲刺采样期间若已命中思考超限熔断，不再阻塞等待慢速 GetConversation，确保单拍瞬时退出
+    const convOut = input.turn.output.thinkingGuardReason ? null : await convPromise;
+    if (!lifecycle.active())
+        return null;
     if (convOut?.ok) {
         const st = convOut.st;
         runState = String(st?.state?.runState || st?.conversation?.state?.runState || '');
