@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "onebot": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/../../../../src/mcp-onebot-safe.js"
+      ]
+    },
+    "onebot-host": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/../../../../src/mcp-host-server.js"
+      ]
+    },
+    "web-search-safe": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/../../../../src/mcp-web-search-safe.js"
+      ]
+    }
+  }
+}

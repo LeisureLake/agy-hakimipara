@@ -1,0 +1,17 @@
+{
+  "qq-cat-safety-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./guard-hook.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
