@@ -744,7 +744,7 @@ test('listFeedComments 使用 parseQzoneJsonp 正常解析楼中楼，并正确�
       if (mode === 'http502') return new Response('Bad Gateway', { status: 502 });
       if (mode === 'html200') return new Response('<html><body>请先登录</body></html>', { status: 200 });
       if (mode === 'empty200') return new Response('_Callback({"code":0,"commentlist":[]});', { status: 200 });
-      if (mode === 'expired') return new Response('_Callback({"code":-3000,"message":"请先登录"})', { status: 200 });
+      if (mode === 'expired') return new Response('_Callback({"code":-3000,"message":"请先登录","commentlist":[]})', { status: 200 });
       return new Response('_Callback(' + JSON.stringify({
         code: 0,
         commentlist: [

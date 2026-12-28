@@ -1638,7 +1638,7 @@ export function createQzoneClient({
         };
       }
       const code = Number(parsed.code ?? parsed.subcode ?? 0);
-      if (code !== 0 && !Array.isArray(parsed.commentlist)) {
+      if (code !== 0) {
         if (code === -3000) invalidateCookieCache();
         return {
           ok: false,
