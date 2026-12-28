@@ -167,7 +167,7 @@ function createPrismFilter(SVG_NS, computeDropletRimTripletScales) {
         }
         return defs;
     }
-    function createDropletPrismFilterNode(fid, pw, ph, mapUrl) {
+    function createDropletPrismFilterNode(fid, pw, ph, mapUrl, achromatic = false) {
         var defs = ensureDropletSvgDefsHost();
         if (!defs || typeof document.createElementNS !== 'function')
             return null;
@@ -202,6 +202,31 @@ function createPrismFilter(SVG_NS, computeDropletRimTripletScales) {
         feImg.setAttribute('href', mapUrl);
         if (typeof feImg.setAttributeNS === 'function')
             feImg.setAttributeNS('http://www.w3.org/1999/xlink', 'href', mapUrl);
+        var elG = mk('feDisplacementMap', {
+            in: 'SourceGraphic',
+            in2: 'dispMap',
+            xChannelSelector: 'R',
+            yChannelSelector: 'G',
+            scale: sc.g.toFixed(2),
+            ...(achromatic ? {} : { result: 'dispG' }),
+        });
+        if (achromatic) {
+            // 纯净消色差单通道曲边斯涅尔折射（2 节点极速管线，保留真实凸水滴折射感且零红青色散开销）
+            flt.appendChild(feImg);
+            flt.appendChild(elG);
+            defs.appendChild(flt);
+            return {
+                id: fid,
+                filterEl: flt,
+                feImg: feImg,
+                elR: null,
+                elG: elG,
+                elB: null,
+                pw: pw,
+                ph: ph,
+                mapKey: '',
+            };
+        }
         var elR = mk('feDisplacementMap', {
             in: 'SourceGraphic',
             in2: 'dispMap',
@@ -209,14 +234,6 @@ function createPrismFilter(SVG_NS, computeDropletRimTripletScales) {
             yChannelSelector: 'G',
             scale: sc.r.toFixed(2),
             result: 'dispR',
-        });
-        var elG = mk('feDisplacementMap', {
-            in: 'SourceGraphic',
-            in2: 'dispMap',
-            xChannelSelector: 'R',
-            yChannelSelector: 'G',
-            scale: sc.g.toFixed(2),
-            result: 'dispG',
         });
         var elB = mk('feDisplacementMap', {
             in: 'SourceGraphic',

@@ -38,7 +38,7 @@ let setupDropletLens;
     let generateDropletSquircleRimMapUrl = window.__lgOpticsMath && window.__lgOpticsMath.generateDropletSquircleRimMapUrl;
     let ensureDropletRimMap;
     let createDropletPrismFilterNode;
-    function ensureDropletRimFilter(w, h, rPx, trackRec) {
+    function ensureDropletRimFilter(w, h, rPx, trackRec, achromatic = false) {
         var pw = Math.max(16, Math.round(Number(w) || 96));
         var ph = Math.max(14, Math.round(Number(h) || 32));
         var mapInfo = ensureDropletRimMap(pw, ph, rPx);
@@ -51,7 +51,7 @@ let setupDropletLens;
             var tf = trackRec.trackFilter;
             if (!tf) {
                 var trackFid = 'lg-droplet-prism-track-' + ++dropletTrackFilterSeq;
-                tf = createDropletPrismFilterNode(trackFid, bw, bh, mapInfo.url);
+                tf = createDropletPrismFilterNode(trackFid, bw, bh, mapInfo.url, achromatic);
                 if (!tf)
                     return '';
                 tf.mapKey = mapInfo.key;
@@ -164,8 +164,7 @@ let setupDropletLens;
                         track.classList.remove('is-rim-lens-active');
                 }
                 clearTrackCutouts(rec);
-                rec.itemBoxes = [];
-                rec.itemCount = 0;
+                // 保留已缓存的 itemBoxes 与镜像 scene，避免下次点击首帧重复销毁并克隆整条侧边栏 20+ 个 SVG 按钮
             }
             return;
         }
@@ -266,7 +265,7 @@ let setupDropletLens;
             rec.lens.style.borderRadius = brx.toFixed(1) + 'px / ' + bry.toFixed(1) + 'px';
             rec.lastR = rKey;
         }
-        var fid = ensureDropletRimFilter(bw, bh, radiusPx, rec);
+        var fid = ensureDropletRimFilter(bw, bh, radiusPx, rec, track.id === 'mainNav');
         if (fid) {
             if (rec.filterId !== fid) {
                 rec.viewport.style.filter = 'url(#' + fid + ')';

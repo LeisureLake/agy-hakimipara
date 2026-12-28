@@ -287,7 +287,7 @@ html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .lg-nav-thum
   border-radius: inherit;
   padding: 1.4px;
   pointer-events: none;
-  background: conic-gradient( from 126deg, rgba(255, 255, 255, 0.98) 0deg, rgba(0, 229, 255, 0.88) 48deg, rgba(59, 130, 246, 0.76) 96deg, rgba(255, 255, 255, 0.28) 135deg, rgba(255, 255, 255, 0.98) 180deg, rgba(255, 56, 108, 0.84) 226deg, rgba(251, 191, 36, 0.76) 268deg, rgba(192, 132, 252, 0.74) 312deg, rgba(255, 255, 255, 0.98) 360deg );
+  background: conic-gradient( from 126deg, rgba(255, 255, 255, 0.99) 0deg, rgba(210, 238, 255, 0.85) 54deg, rgba(255, 255, 255, 0.24) 132deg, rgba(255, 255, 255, 0.98) 180deg, rgba(220, 242, 255, 0.80) 236deg, rgba(255, 255, 255, 0.22) 312deg, rgba(255, 255, 255, 0.99) 360deg );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
@@ -296,17 +296,17 @@ html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .lg-nav-thum
   transition: opacity 0.16s ease;
 }
 html:not([data-theme-variant^="google-"]):not(.spring-reduced-motion) #mainNav.has-lg-nav-thumb .lg-nav-thumb::after {
-  opacity: 0 !important;
+  opacity: clamp(0, calc(var(--nav-flight, 0) * 0.94), 1);
 }
 html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb.is-nav-live .lg-nav-thumb {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.14) 100%) !important;
-  border-color: rgba(255, 255, 255, 0.72) !important;
-  box-shadow: inset 0 1.4px 1px rgba(255, 255, 255, 0.92), inset 0 -1px 2px rgba(15, 23, 42, 0.08) !important;
+  background: linear-gradient(180deg, rgba(255, 255, 255, calc(0.18 + var(--nav-flight, 0) * 0.14)) 0%, rgba(255, 255, 255, calc(0.07 + var(--nav-flight, 0) * 0.08)) 100%) !important;
+  border-color: rgba(255, 255, 255, calc(0.32 + var(--nav-flight, 0) * 0.56)) !important;
+  box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, calc(0.72 + var(--nav-flight, 0) * 0.26)), inset 0 0 0 0.8px rgba(255, 255, 255, calc(0.38 + var(--nav-flight, 0) * 0.34)), inset 0 -1.4px 2.6px rgba(15, 23, 42, 0.11), inset 0 0 6px rgba(186, 230, 255, calc(0.24 * var(--nav-flight, 0))) !important;
 }
 html[data-theme="dark"]:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb.is-nav-live .lg-nav-thumb {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(15, 23, 42, 0.12) 100%) !important;
-  border-color: rgba(255, 255, 255, 0.34) !important;
-  box-shadow: inset 0 1.2px 0.8px rgba(255, 255, 255, 0.56), inset 0 -1px 2px rgba(0, 0, 0, 0.24) !important;
+  background: linear-gradient(180deg, rgba(255, 255, 255, calc(0.10 + var(--nav-flight, 0) * 0.06)) 0%, rgba(15, 23, 42, calc(0.20 - var(--nav-flight, 0) * 0.12)) 100%) !important;
+  border-color: rgba(255, 255, 255, calc(0.20 + var(--nav-flight, 0) * 0.28)) !important;
+  box-shadow: inset 0 1.3px 0.9px rgba(255, 255, 255, calc(0.36 + var(--nav-flight, 0) * 0.44)), inset 0 0 0 0.8px rgba(255, 255, 255, calc(0.18 + var(--nav-flight, 0) * 0.22)), inset 0 -1.5px 2.8px rgba(0, 0, 0, 0.34), inset 0 0 7px rgba(147, 197, 253, calc(0.20 * var(--nav-flight, 0))) !important;
 }
 html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb.is-nav-live .nav-item,
 html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb.is-nav-live .nav-item.active {
