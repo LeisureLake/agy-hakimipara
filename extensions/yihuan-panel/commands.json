@@ -1,0 +1,218 @@
+{
+  "_说明": [
+    "这是 /异环帮助 那张图的唯一数据源，也是口令路由的源头（会同步到 skill.json 的 commandRoute）。",
+    "加命令：在某个分组的 commands 里加一行（字符串，或 { \"cmd\": \"/我的异环角色\", \"desc\": \"同义口令\" }），保存后 1~2 秒内热重载生效，帮助图里也会自动出现。",
+    "命令里第一个空格之后的部分只用于显示（比如 <手机号>、<角色名>），不会算进路由；所以 /异环登录 <手机号> 实际匹配的是 异环登录。",
+    "分组字段：title 分组名 / desc 一句话说明 / tool 目标工具 / action 绑定类动作 / ownerOnly 只给主人 / hidden 不暴露给模型的工具列表 / natural=true 只是示例、不参与路由。",
+    "想删口令直接删那一行；想整组不路由就写 natural=true 或去掉 tool。"
+  ],
+  "title": "异环 · 命令一览",
+  "subtitle": "前面加 / 就是口令；不加也能直接说话，我会自己认",
+  "footer": "数据来源：塔吉多（你自己的号）+ 异环工坊公开攻略库；立绘跟工坊同源，出新角色自动有",
+  "groups": [
+    {
+      "id": "bind",
+      "title": "绑定账号",
+      "desc": "给这个手机号发一条短信验证码；号码只在这条口令里走，不经过模型。",
+      "tool": "yihuan_bind",
+      "action": "send",
+      "hidden": true,
+      "commands": [
+        "/异环登录 <手机号>",
+        "/异环绑定 <手机号>"
+      ]
+    },
+    {
+      "id": "verify",
+      "title": "完成验证",
+      "desc": "把手机上收到的验证码发上来，完成塔吉多登录。",
+      "tool": "yihuan_bind",
+      "action": "verify",
+      "hidden": true,
+      "commands": [
+        "/异环验证 <验证码>",
+        "/异环验证码 <验证码>"
+      ]
+    },
+    {
+      "id": "status",
+      "title": "绑定状态",
+      "desc": "看现在绑的是哪个手机号、哪个异环角色（手机号与 roleId 都打码显示）。",
+      "tool": "yihuan_bind",
+      "action": "status",
+      "hidden": true,
+      "commands": [
+        "/异环登录状态",
+        "/异环绑定状态"
+      ]
+    },
+    {
+      "id": "roles",
+      "title": "角色查询",
+      "desc": "列出这个塔吉多账号下的全部异环角色，并标出塔吉多主绑定的是哪一个。",
+      "tool": "yihuan_bind",
+      "action": "roles",
+      "hidden": true,
+      "commands": [
+        "/异环角色",
+        "/异环角色查询",
+        "/异环角色列表",
+        "/异环角色一览",
+        "/我的异环角色"
+      ]
+    },
+    {
+      "id": "switch",
+      "title": "切换角色",
+      "desc": "号里有多个异环角色时，换一个来查；参数可以写列表里的序号，也可以直接写 roleId。",
+      "tool": "yihuan_bind",
+      "action": "switch_role",
+      "hidden": true,
+      "commands": [
+        "/异环切换 <序号或 roleId>",
+        "/异环换号 <序号或 roleId>"
+      ]
+    },
+    {
+      "id": "bind-main",
+      "title": "设塔吉多主绑定",
+      "desc": "把当前角色设成塔吉多主绑定（会推进 bind_role 日任务）：先发一次，再发带 confirm 的那条才真的执行。",
+      "tool": "yihuan_bind",
+      "action": "bind_main",
+      "ownerOnly": true,
+      "hidden": true,
+      "commands": [
+        "/异环主绑定",
+        "/异环主绑定 confirm",
+        "/异环设主绑定"
+      ]
+    },
+    {
+      "id": "set-role",
+      "title": "手动指定角色 ID",
+      "desc": "自动认错了、或者号里有多个异环角色时，手动指定要查哪个（只认主人）。",
+      "tool": "yihuan_bind",
+      "action": "set_role",
+      "ownerOnly": true,
+      "hidden": true,
+      "commands": [
+        "/异环设置role <roleId>",
+        "/异环设置角色 <roleId>"
+      ]
+    },
+    {
+      "id": "multi",
+      "title": "多人共享",
+      "desc": "开关「允不允许别人绑自己的号用这些功能」；不带参数看状态，加 开 / 关 切换（只给主人）。",
+      "tool": "yihuan_bind",
+      "action": "multi",
+      "commands": [
+        "/异环多人 开|关",
+        "/异环多用户 开|关"
+      ]
+    },
+    {
+      "id": "diagnose",
+      "title": "接口诊断",
+      "desc": "角色列表 / 绑定 / 战绩卡各接口返回什么，结果只写日志不发群（只给主人）。",
+      "tool": "yihuan_bind",
+      "action": "diagnose",
+      "ownerOnly": true,
+      "hidden": true,
+      "commands": [
+        "/异环诊断"
+      ]
+    },
+    {
+      "id": "sign",
+      "title": "今日签到",
+      "desc": "塔吉多社区签到 + 异环游戏签到一次做完，报今天拿了什么奖励（已签的会说明已签）。",
+      "tool": "yihuan_sign",
+      "commands": [
+        "/异环签到"
+      ]
+    },
+    {
+      "id": "auto-sign",
+      "title": "自动签到",
+      "desc": "看每天自动签到（社区 + 游戏）的开关与上次结果；加 开 / 关 可切换，不带参数看状态。",
+      "tool": "yihuan_sign",
+      "commands": [
+        "/异环自动签到 开|关",
+        "/异环自动签 开|关"
+      ]
+    },
+    {
+      "id": "gacha",
+      "title": "抽卡分析",
+      "desc": "抽卡总结图：每个五星一条（立绘 + 第几抽 + 红黄绿保底条 + 欧非徽章），顶上是欧非称号。",
+      "tool": "yihuan_gacha",
+      "commands": [
+        "/异环抽卡",
+        "/异环抽卡分析",
+        "/异环抽卡总结"
+      ]
+    },
+    {
+      "id": "overview",
+      "title": "玩家总览",
+      "desc": "玩家总览一张图：玩家等级 / 体力（本性像素）/ 都市活力 / 成就 / 探索 / 房产 / 载具。",
+      "tool": "yihuan_panel",
+      "commands": [
+        "/异环练度",
+        "/异环练度总览"
+      ]
+    },
+    {
+      "id": "character-panel",
+      "title": "角色练度",
+      "desc": "带角色名出该角色的练度一图流（总分/280、ACE…D 评级、目标分、五件驱动逐条词条）；不带名字出角色练度总览图。",
+      "tool": "yihuan_panel",
+      "commands": [
+        "/角色练度 <角色名>",
+        "/角色面板 <角色名>",
+        "/异环角色练度 <角色名>",
+        "/异环角色面板 <角色名>"
+      ]
+    },
+    {
+      "id": "guide",
+      "title": "角色攻略",
+      "desc": "带角色名出该角色攻略一图流（队伍 / 技能加点 / 觉醒 / 弧盘 / 空幕）；不带名字出角色索引图。公开数据，不用绑定。",
+      "tool": "yihuan_guide",
+      "commands": [
+        "/异环攻略",
+        "/异环角色攻略",
+        "/异环攻略 <角色名>",
+        "/异环角色攻略 <角色名>"
+      ]
+    },
+    {
+      "id": "help",
+      "title": "命令一览",
+      "desc": "就是这张图；带关键词可以只看相关命令，例如 /异环帮助 抽卡。",
+      "tool": "yihuan_help",
+      "commands": [
+        "/异环帮助",
+        "/异环help",
+        "/异环命令",
+        "/异环指令",
+        "/异环菜单",
+        "/异环怎么用",
+        "/异环帮助 <关键词>"
+      ]
+    },
+    {
+      "id": "natural",
+      "title": "不用斜杠也行",
+      "desc": "不加斜杠、直接 @她 说人话也能触发，别有错字就行。",
+      "natural": true,
+      "commands": [
+        "@我 抽卡分析 / 抽卡总结",
+        "@我 角色练度 早雾",
+        "@我 早雾攻略",
+        "@我 异环怎么用"
+      ]
+    }
+  ]
+}

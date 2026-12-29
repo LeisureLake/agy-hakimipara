@@ -1,0 +1,30 @@
+{
+  "id": "yihuan-panel",
+  "name": "异环练度与签到",
+  "description": "《异环》练度查询、抽卡分析、角色攻略一图流、塔吉多社区+游戏自动签到插件（支持多用户隔离、DPAPI 加密登录态、无头浏览器卡片渲染与 OneBot 发图）。",
+  "version": "1.8.2",
+  "api": 1,
+  "module": "daily",
+  "menuGroup": "游戏查询",
+  "tags": [
+    "异环",
+    "游戏",
+    "练度",
+    "抽卡",
+    "攻略",
+    "签到"
+  ],
+  "minPluginVersion": "4.6.1",
+  "author": "seele",
+  "license": "MIT",
+  "capabilities": [
+    "network",
+    "filesystem",
+    "process",
+    "onebot"
+  ],
+  "capsuleId": "yihuan-panel",
+  "capsuleLabel": "异环练度与签到",
+  "homepage": "",
+  "requires": []
+}
