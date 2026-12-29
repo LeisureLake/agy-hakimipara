@@ -78,9 +78,12 @@ async function freshImage(folder, started) {
 }
 export async function renderNative(job, turn = executeClientLsTurn, home = os.homedir()) {
     const started = Date.now();
-    // Linux inode timestamps may trail the wall clock by a kernel tick. Cross that
-    // boundary before dispatch, keeping the strict cutoff for pre-existing files.
-    if (process.platform === 'linux')
+    // File timestamps can lag Date.now() by a scheduler tick (up to ~16 ms
+    // on Windows VMs). Cross the tick before dispatch, never backdate the
+    // cutoff: a previous turn's image must remain ineligible.
+    if (process.platform === 'win32')
+        await delay(32);
+    else if (process.platform === 'linux')
         await delay(16);
     const result = await withLocalImages(job.referenceImages || [], (workspaceDir, files) => turn({
         workspaceDir, rawEnvelope: true, registerSandbox: true, customTags: ['qq-cat', 'studio'],
