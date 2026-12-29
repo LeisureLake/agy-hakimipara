@@ -108,6 +108,62 @@ export function createPromptInjectionMethods({
     return '';
   }
 
+  function collectMentionedMemberHints({ profGid, excludeUid = '', queryText = '', maxCount = 2 } = {}) {
+    const q = String(queryText || '').trim();
+    if (!profGid || !q || maxCount <= 0) return [];
+    const qLow = q.toLowerCase();
+    const rows = db.prepareCached(`
+      SELECT user_id, nickname, aliases_json, relation, summary, updated_at
+      FROM member_profiles
+      WHERE group_id = ? AND user_id <> ? AND (nickname <> '' OR aliases_json <> '[]')
+      ORDER BY updated_at DESC
+      LIMIT 200
+    `).all(profGid, String(excludeUid || ''));
+    const hits = [];
+    for (const row of rows) {
+      const aliases = safeParseJsonArray(row.aliases_json, 8)
+        .map((a) => String(a || '').trim())
+        .filter(Boolean);
+      const rawNick = String(row.nickname || '').trim();
+      const rawRel = String(row.relation || '').trim();
+      const rawSum = String(row.summary || '').replace(/\s+/g, ' ').trim();
+      if (!rawSum && !rawRel && aliases.length === 0) continue;
+      const candidates = [rawNick, ...aliases];
+      let bestMatchLen = 0;
+      for (const cand of candidates) {
+        if (cand.length < 2) continue;
+        let matched = false;
+        if (/^[a-z0-9_-]+$/i.test(cand)) {
+          const escaped = cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const re = new RegExp(`(?<![a-z0-9_])${escaped}(?![a-z0-9_])`, 'i');
+          matched = re.test(q);
+        } else {
+          matched = qLow.includes(cand.toLowerCase());
+        }
+        if (matched && cand.length > bestMatchLen) {
+          bestMatchLen = cand.length;
+        }
+      }
+      if (bestMatchLen > 0) {
+        const nick = sanitizeDisplayName(rawNick, 20) || aliases[0];
+        const sumText = rawSum.length > 60 ? `${rawSum.slice(0, 59)}…` : rawSum;
+        const parts = [
+          nick,
+          aliases.length ? `称呼:${aliases.slice(0, 4).join('/')}` : '',
+          rawRel ? `关系:${rawRel}` : '',
+          sumText,
+        ].filter(Boolean);
+        hits.push({
+          matchLen: bestMatchLen,
+          updatedAt: Number(row.updated_at) || 0,
+          line: `- [提及群友] ${parts.join(' · ')}`,
+        });
+      }
+    }
+    hits.sort((a, b) => (b.matchLen - a.matchLen) || (b.updatedAt - a.updatedAt));
+    return hits.slice(0, maxCount).map((h) => h.line);
+  }
+
   function recheckFacts(candidates, scope, isPrivate, owner, isWechat, interop, nowMs) {
     if (!candidates.length) return [];
     const plan = buildOwnerInteropPlan(scope, isPrivate, owner, isWechat, interop);
@@ -400,6 +456,18 @@ export function createPromptInjectionMethods({
           const metLine = computeMetMilestoneLine(metBaseTs, nowMs, whoLabel);
           if (metLine) lines.push(`- [相识纪念] ${metLine}`);
         }
+      }
+    }
+    if (!isPrivate && gm && qTrim) {
+      const mentionProfGid = isWechatScope ? `wechat:${gm[2]}` : gm[2];
+      const mentionHints = collectMentionedMemberHints({
+        profGid: mentionProfGid,
+        excludeUid: cleanSpeaker,
+        queryText: qTrim,
+        maxCount: 2,
+      });
+      for (const mh of mentionHints) {
+        lines.push(mh);
       }
     }
     const onlyRelBond = promptProfile === 'on_demand' || promptProfile === 'thin_shell';
