@@ -1105,7 +1105,7 @@ export function createMuxPendingAndNoticeHelpers({
         }
         const prevLease = activeTurnReadOnlyLeases.get(canonFastKey);
         if (prevLease) {
-          activeTurnReadOnlyLeases.set(canonFastKey, { ...prevLease, expiresAt: Date.now() + computeTurnReadOnlyLeaseMs(cfg) });
+          activeTurnReadOnlyLeases.set(canonFastKey, { ...prevLease, expiresAt: Date.now() + computeTurnReadOnlyLeaseMs(getCfg()) });
         }
         armPendingWakeLease(key);
         v2TurnStartAt.delete(frame.sessionId);
