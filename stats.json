@@ -2,19 +2,19 @@
   "schemaVersion": 1,
   "mode": "mods",
   "repository": "LeisureLake/agy-hakimipara",
-  "generatedAt": "2026-12-28T12:49:03.350Z",
+  "generatedAt": "2026-12-29T12:00:15.311Z",
   "totals": {
     "items": 30,
     "linkedDiscussions": 0,
     "likes": 0,
     "comments": 0,
-    "downloads": 9
+    "downloads": 12
   },
   "items": {
     "anti-prompt-injector": {
       "likes": 0,
       "comments": 0,
-      "downloads": 5
+      "downloads": 8
     },
     "bili-qq-parser": {
       "likes": 0,
@@ -162,5 +162,5 @@
       "downloads": 0
     }
   },
-  "sha256": "a67a871e199eee1e1fb4c82d62201aecc1d6c9a9435f761075aa5e5d1ccb5ee3"
+  "sha256": "8eb080683c7c0a5cc08f6bbc66ee2441d012be48005152a13b16d2dcf990fd15"
 }
