@@ -583,10 +583,55 @@
               <summary>小模型顺带接管的后台任务与规则阈值</summary>
               <div class="smh-tasks-body">
                 <div class="apple-check-chip-grid">
-                  <label class="apple-check-chip"><input class="u-w-auto" type="checkbox" id="smhTaskSleepChk" data-no-autosave="1"><span>夜间 Sleep 记忆离线归纳（跨天提炼群友画像）</span></label>
+                  <label class="apple-check-chip"><input class="u-w-auto" type="checkbox" id="smhTaskSleepChk" data-no-autosave="1"><span>夜间 Sleep 记忆离线归纳（跨天提炼群聊纪要与事实）</span></label>
+                  <label class="apple-check-chip"><input class="u-w-auto" type="checkbox" id="smhTaskAutoMemberChk" data-no-autosave="1"><span>夜间自动整理活跃群员画像（03:30 Sleep 后按水位分批提炼，默认关闭）</span></label>
                   <label class="apple-check-chip"><input class="u-w-auto" type="checkbox" id="smhCleanupSemantic" data-no-autosave="1"><span>自动永久删除新完成的一次性语义会话（仅 client-ls，保留历史归档）</span></label>
                   <label class="apple-check-chip"><input class="u-w-auto" type="checkbox" id="smhTaskRolloverChk" data-no-autosave="1" checked><span>长会话换窗智能前情摘要（未配自动回退 0-Token）</span></label>
                   <label class="apple-check-chip"><input class="u-w-auto" type="checkbox" id="smhTaskAffectionChk" data-no-autosave="1"><span>好感度后台异步复评（未内联打分回合自动微调）</span></label>
+                </div>
+                <div class="row" id="smhAutoMemberOpts" style="gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px" hidden>
+                  <label style="display:inline-flex;align-items:center;gap:6px;margin:0;width:auto">
+                    <span class="meta">每晚最多整理</span>
+                    <input type="number" id="smhAutoMemberMax" data-no-autosave="1" min="1" max="30" value="5" style="width:68px">
+                    <span class="meta">位活跃群员</span>
+                  </label>
+                  <label style="display:inline-flex;align-items:center;gap:6px;margin:0;width:auto">
+                    <span class="meta">未整理新增发言 ≥</span>
+                    <input type="number" id="smhAutoMemberMin" data-no-autosave="1" min="1" max="50" value="5" style="width:68px">
+                    <span class="meta">条</span>
+                  </label>
+                  <span class="meta">（仅处理近 3 天活跃且未手工锁定的群员）</span>
+                </div>
+                <div id="smhMemoryModelBox" style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--border,rgba(128,128,128,0.2))">
+                  <div class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap">
+                    <div style="flex:1;min-width:240px">
+                      <label class="smh-label" for="smhMemoryModelSelect">记忆整理专用模型（Sleep / 群员画像，可选单独指定大模型）</label>
+                      <select id="smhMemoryModelSelect" data-no-autosave="1" aria-label="选择记忆整理专用模型">
+                        <option value="inherit">跟随上方默认小模型（默认）</option>
+                        <option value="custom-openai">单独指定 OpenAI 兼容大模型…</option>
+                      </select>
+                      <div class="meta smh-subhint" id="smhMemoryModelHint">仅影响记忆归纳与群员画像整理，不影响高频水话唤醒预判与向量。</div>
+                    </div>
+                    <label id="smhMemoryFallbackWrap" class="apple-check-chip" style="margin-bottom:4px" hidden>
+                      <input class="u-w-auto" type="checkbox" id="smhMemoryModelFallbackChk" data-no-autosave="1" checked>
+                      <span>专用模型不可用时自动回退至默认辅助小模型</span>
+                    </label>
+                  </div>
+                  <div id="smhMemoryOpenaiFields" class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px" hidden>
+                    <div style="flex:1;min-width:160px">
+                      <label for="smhMemoryOpenaiModel">记忆专用模型名</label>
+                      <input type="text" id="smhMemoryOpenaiModel" data-no-autosave="1" placeholder="如 deepseek-chat / glm-4.5" maxlength="100">
+                    </div>
+                    <div style="flex:1.5;min-width:200px">
+                      <label for="smhMemoryOpenaiUrl">Base URL（留空复用上方小模型地址）</label>
+                      <input type="url" id="smhMemoryOpenaiUrl" data-no-autosave="1" placeholder="留空复用上方 Base URL" maxlength="300">
+                    </div>
+                    <div style="flex:1;min-width:160px">
+                      <label for="smhMemoryOpenaiKey">API Key（留空复用上方或保持已存）</label>
+                      <input type="password" id="smhMemoryOpenaiKey" data-no-autosave="1" placeholder="留空复用上方或保持已存" autocomplete="new-password" maxlength="240">
+                    </div>
+                    <button type="button" class="small primary" id="smhMemoryModelSaveBtn">保存记忆专用模型</button>
+                  </div>
                 </div>
                 <div class="smh-threshold-row">
                   <label for="smhThresholdSlider">0-Token 规则初筛严格度</label>

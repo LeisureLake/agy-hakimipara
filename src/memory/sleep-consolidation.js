@@ -1147,6 +1147,95 @@ export function createSleepConsolidationMethods({
       mentionEvents: dialogueEvents.filter(e => e.userId !== uid), dialogueEvents, peerDirectory: [] } };
   }
 
+  function groupPendingCount(gid, uid, cursor) {
+    return Number(db.prepareCached(`SELECT COUNT(*) AS c FROM raw_events
+      WHERE group_id=? AND user_id=? AND is_self=0 AND TRIM(text)<>'' AND id>?`).get(gid, uid, cursor)?.c) || 0;
+  }
+  function collectGroupPage(gid, uid, nickname, generation, { ownBatchSize = 60, maxDialogueLines = 180 } = {}) {
+    const cursor = privateCursor(gid, uid, generation);
+    const mapRow = (r) => ({
+      id: Number(r.id) || 0,
+      scope: String(r.scope || ''),
+      groupId: String(r.group_id || ''),
+      userId: String(r.user_id || ''),
+      nickname: sanitizeDisplayName(r.nickname, 40),
+      text: String(r.text || ''),
+      isSelf: Boolean(r.is_self),
+      createdAt: Number(r.created_at) || 0,
+    });
+    const ownRows = db.prepareCached(`
+      SELECT id, scope, group_id, user_id, nickname, text, is_self, created_at
+      FROM raw_events
+      WHERE group_id = ? AND user_id = ? AND is_self = 0 AND TRIM(text) <> '' AND id > ?
+      ORDER BY id ASC
+      LIMIT ?
+    `).all(gid, uid, cursor, ownBatchSize).map(mapRow);
+    if (!ownRows.length) return null;
+
+    const lastId = ownRows[ownRows.length - 1].id;
+    const ownById = new Map(ownRows.map((e) => [e.id, e]));
+    const stmtAround = db.prepareCached(`
+      SELECT id, scope, group_id, user_id, nickname, text, is_self, created_at
+      FROM raw_events
+      WHERE group_id = ? AND id BETWEEN ? AND ?
+      ORDER BY id ASC
+    `);
+
+    const priority1 = new Map();
+    const priority2 = new Map();
+    for (const ev of ownRows) {
+      const nearby = stmtAround.all(gid, Math.max(1, ev.id - 2), ev.id + 2).map(mapRow);
+      for (const n of nearby) {
+        if (ownById.has(n.id)) continue;
+        if (Math.abs((n.createdAt || 0) - (ev.createdAt || 0)) > 15 * 60 * 1000) continue;
+        if (n.isSelf || Math.abs(n.id - ev.id) <= 1) {
+          priority1.set(n.id, n);
+        } else if (!priority1.has(n.id)) {
+          priority2.set(n.id, n);
+        }
+      }
+    }
+
+    // 保证本批本人发言 100% 保留，剩余配额按优先级填入紧邻上下文
+    const mergedMap = new Map(ownById);
+    for (const ev of priority1.values()) {
+      if (mergedMap.size >= maxDialogueLines) break;
+      mergedMap.set(ev.id, ev);
+    }
+    for (const ev of priority2.values()) {
+      if (mergedMap.size >= maxDialogueLines) break;
+      if (!mergedMap.has(ev.id)) mergedMap.set(ev.id, ev);
+    }
+
+    const dialogueEvents = [...mergedMap.values()]
+      .sort((a, b) => (a.id - b.id) || (a.createdAt - b.createdAt));
+
+    const peerMap = new Map();
+    for (const ev of dialogueEvents) {
+      if (ev.isSelf || !ev.userId || ev.userId === uid || !/^\d{5,20}$/.test(ev.userId)) continue;
+      if (!peerMap.has(ev.userId) && ev.nickname) {
+        peerMap.set(ev.userId, ev.nickname);
+      }
+    }
+    const peerDirectory = [...peerMap.entries()].slice(0, 16).map(([peerUid, peerNick]) => ({
+      userId: peerUid,
+      nickname: peerNick,
+    }));
+
+    return {
+      cursor,
+      end: lastId,
+      fromTs: ownRows[0].createdAt || 0,
+      toTs: ownRows[ownRows.length - 1].createdAt || 0,
+      bundle: {
+        ownEvents: ownRows,
+        mentionEvents: dialogueEvents.filter((e) => e.userId !== uid),
+        dialogueEvents,
+        peerDirectory,
+      },
+    };
+  }
+
   function listStaleProfilesForConsolidation({ minMsgCount = 5 } = {}) {
     if (isClosed()) return [];
     const minMsgs = Math.max(0, Number(minMsgCount) || 0);
@@ -1171,7 +1260,9 @@ export function createSleepConsolidationMethods({
       const lastSeenAt = Number(r.last_seen_at) || 0;
       const consolidatedAt = Number(r.consolidated_at) || 0;
       const isPriority = !sum || autoSummaryRe.test(sum);
-      const pending = isPriv && privatePendingCount(r.group_id, r.user_id, privateCursor(r.group_id, r.user_id, r.profile_gen || ''));
+      const pending = isPriv
+        ? privatePendingCount(r.group_id, r.user_id, privateCursor(r.group_id, r.user_id, r.profile_gen || ''))
+        : groupPendingCount(r.group_id, r.user_id, privateCursor(r.group_id, r.user_id, r.profile_gen || ''));
       if (pending || isPriority || src !== 'llm' || (lastSeenAt > 0 && lastSeenAt > consolidatedAt)) {
         out.push({
           groupId: r.group_id,
@@ -1181,6 +1272,7 @@ export function createSleepConsolidationMethods({
           dmSummary: r.dm_summary || '',
           dmSummarySource: r.dm_summary_source || '',
           msgCount: Number(r.msg_count) || 0,
+          pendingCount: Number(pending) || 0,
           lastSeenAt,
           consolidatedAt,
         });
@@ -1578,10 +1670,7 @@ export function createSleepConsolidationMethods({
     };
   }
 
-  /**
-   * 异步单人画像整理：自动采集本人发言 + 群聊互动上下文送入 LLM 深度归纳；失败时回退增强版 0 Token 规则。
-   */
-  async function consolidateMemberAsync({
+  async function consolidateMemberSingleBatchAsync({
     groupId = '',
     userId = '',
     nowMs = Date.now(),
@@ -1592,6 +1681,7 @@ export function createSleepConsolidationMethods({
     requireLlmEvents = false,
     expectedProfileGen = '',
     offThreadSanitizeFn = null,
+    batchMeta = null,
   } = {}) {
     if (isClosed()) return { ok: false, tagsAdded: 0 };
     const gid = normalizeProfileGroupId(groupId);
@@ -1632,8 +1722,10 @@ export function createSleepConsolidationMethods({
     let insufficientEvents = false;
     let page = null;
     if (typeof llmConsolidate === 'function') {
-      page = isPrivate ? collectPrivatePage(gid, uid, commitProfileGen) : null;
-      if (isPrivate && !page && requireLlmEvents) return { ok: true, mode: 'skipped', noEvents: true, insufficientEvents: true, tagsAdded: 0, factsAdded: 0, addedFacts: [] };
+      page = isPrivate
+        ? collectPrivatePage(gid, uid, commitProfileGen)
+        : collectGroupPage(gid, uid, cur.nickname || '', commitProfileGen, { ownBatchSize: 60, maxDialogueLines: 180 });
+      if (!page && requireLlmEvents) return { ok: true, mode: 'skipped', noEvents: true, insufficientEvents: true, tagsAdded: 0, factsAdded: 0, addedFacts: [] };
       const ctxBundle = page?.bundle || collectMemberContextBundle({
         groupId: gid,
         userId: uid,
@@ -1683,6 +1775,15 @@ export function createSleepConsolidationMethods({
               dialogueEvents: validDialogueEvents,
               peerDirectory: ctxBundle.peerDirectory,
               existingFacts,
+              batchMeta: page ? {
+                ...(batchMeta || {}),
+                fromTs: page.fromTs || validOwnEvents[0]?.createdAt || 0,
+                toTs: page.toTs || validOwnEvents[validOwnEvents.length - 1]?.createdAt || 0,
+                ownCount: validOwnEvents.length,
+                dialogueCount: validDialogueEvents.length,
+                cursorStart: page.cursor,
+                cursorEnd: page.end,
+              } : (batchMeta || null),
               stats: {
                 msgCount: Math.max(Number(cur.msg_count) || 0, validOwnEvents.length),
                 interactionCount: Number(cur.interaction_count) || 0,
@@ -1762,7 +1863,7 @@ export function createSleepConsolidationMethods({
       };
     }
     // 已有行在提交阶段严禁再次补建且校验 profile_gen；缺行请求在提交前亦要求仍为缺行，防止并发新建被旧上下文覆盖
-    if (page && !isSyntheticBootstrap && privateCursor(gid, uid, commitProfileGen) !== page.cursor) return { ok: false, reason: 'page_already_processed', error: '本批私聊历史已由其他整理请求处理，请重试', factsAdded: 0, tagsAdded: 0 };
+    if (page && !isSyntheticBootstrap && privateCursor(gid, uid, commitProfileGen) !== page.cursor) return { ok: false, reason: 'page_already_processed', error: '本批聊天历史已由其他整理请求处理，请重试', factsAdded: 0, tagsAdded: 0 };
     const res = consolidateMember({
       groupId: gid,
       userId: uid,
@@ -1781,10 +1882,18 @@ export function createSleepConsolidationMethods({
         db.prepareCached(`INSERT INTO member_consolidation_watermarks(group_id,user_id,profile_gen,last_event_id) VALUES(?,?,?,?)
           ON CONFLICT(group_id,user_id) DO UPDATE SET profile_gen=excluded.profile_gen,last_event_id=excluded.last_event_id`)
           .run(gid, uid, String(curAfter.profile_gen || ''), page.end);
-        res.processedPrivateEvents = page.bundle.ownEvents.length;
-        res.pendingPrivateEvents = privatePendingCount(gid, uid, page.end);
+        if (isPrivate) {
+          res.processedPrivateEvents = page.bundle.ownEvents.length;
+          res.pendingPrivateEvents = privatePendingCount(gid, uid, page.end);
+        } else {
+          res.processedGroupEvents = page.bundle.ownEvents.length;
+          res.pendingGroupEvents = groupPendingCount(gid, uid, page.end);
+        }
       }
-    } else if (page && res?.ok) res.pendingPrivateEvents = privatePendingCount(gid, uid, page.cursor);
+    } else if (page && res?.ok) {
+      if (isPrivate) res.pendingPrivateEvents = privatePendingCount(gid, uid, page.cursor);
+      else res.pendingGroupEvents = groupPendingCount(gid, uid, page.cursor);
+    }
     if (insufficientEvents && res && typeof res === 'object') {
       res.insufficientEvents = true;
     }
@@ -1792,15 +1901,155 @@ export function createSleepConsolidationMethods({
       res.llmFallbackReason = llmFallbackReason;
       if (dlqId) res.dlqId = dlqId;
     }
-    if (res?.ok) {
-      try { rebuildWikiPages({ nowMs, maxPages: 16 }); } catch {}
-    }
     return res;
     } finally {
       if (isSyntheticBootstrap) {
         try { unpinProfileDeleteEpoch(gid, uid); } catch {}
       }
     }
+  }
+
+  /**
+   * 异步单人画像整理：支持按时间水位全量分批推进，确保群聊/私聊历史不遗漏。
+   */
+  async function consolidateMemberAsync(options = {}) {
+    const {
+      groupId = '',
+      userId = '',
+      nowMs = Date.now(),
+      llmConsolidate = null,
+      forceOverwrite = false,
+      drainAllBatches = false,
+      resetWatermark = false,
+      maxBatches = 25,
+    } = options;
+    const gid = normalizeProfileGroupId(groupId);
+    const rawUid = String(userId || '').trim();
+    const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
+    if (resetWatermark && gid && uid && !isClosed()) {
+      try {
+        db.prepareCached('DELETE FROM member_consolidation_watermarks WHERE group_id = ? AND user_id = ?').run(gid, uid);
+      } catch {}
+    }
+
+    if (!drainAllBatches || typeof llmConsolidate !== 'function') {
+      const single = await consolidateMemberSingleBatchAsync(options);
+      if (single?.ok) {
+        try { rebuildWikiPages({ nowMs, maxPages: 16 }); } catch {}
+      }
+      return single;
+    }
+
+    const isPrivate = isPrivateProfileGroupId(gid);
+    const curStart = selectProfileForConsolidation(gid, uid);
+    const startGen = String(curStart?.profile_gen || '').trim();
+    const startCursor = curStart ? privateCursor(gid, uid, startGen) : 0;
+    const initialPending = curStart
+      ? (isPrivate ? privatePendingCount(gid, uid, startCursor) : groupPendingCount(gid, uid, startCursor))
+      : 0;
+    if (curStart && startCursor > 0 && initialPending === 0) {
+      return {
+        ok: true,
+        mode: 'up_to_date',
+        noEvents: true,
+        batchesProcessed: 0,
+        totalProcessedEvents: 0,
+        tagsAdded: 0,
+        aliasesAdded: 0,
+        jokesAdded: 0,
+        factsAdded: 0,
+        relationsAdded: 0,
+        addedFacts: [],
+        pendingGroupEvents: 0,
+        pendingPrivateEvents: 0,
+        relation: isPrivate ? curStart.dm_relation : curStart.relation,
+        summary: isPrivate ? curStart.dm_summary : curStart.summary,
+      };
+    }
+    const batchUnit = isPrivate ? 25 : 60;
+    const estimatedTotalBatches = Math.max(1, Math.ceil(initialPending / batchUnit));
+    const cap = Math.max(1, Math.min(40, Math.round(Number(maxBatches) || 25)));
+
+    let batchesProcessed = 0;
+    let totalProcessedEvents = 0;
+    let lastRes = null;
+    const agg = {
+      tagsAdded: 0,
+      dirtyTagsRemoved: 0,
+      aliasesAdded: 0,
+      jokesAdded: 0,
+      factsAdded: 0,
+      relationsAdded: 0,
+      addedFacts: [],
+      relationUpdated: false,
+      summaryUpdated: false,
+    };
+
+    for (let b = 1; b <= cap; b += 1) {
+      const stepRes = await consolidateMemberSingleBatchAsync({
+        ...options,
+        nowMs: Date.now(),
+        forceOverwrite: b === 1 ? forceOverwrite : false,
+        batchMeta: { batchIndex: b, estimatedTotalBatches },
+      });
+      lastRes = stepRes;
+      if (!stepRes?.ok) {
+        if (batchesProcessed === 0) return stepRes;
+        break;
+      }
+      if (stepRes.mode === 'up_to_date') {
+        if (batchesProcessed === 0) return stepRes;
+        break;
+      }
+      if (stepRes.mode !== 'llm' || stepRes.llmFallbackReason || stepRes.insufficientEvents) {
+        if (batchesProcessed === 0) {
+          try { rebuildWikiPages({ nowMs: Date.now(), maxPages: 16 }); } catch {}
+          return stepRes;
+        }
+        break;
+      }
+      batchesProcessed += 1;
+      totalProcessedEvents += Number(isPrivate ? stepRes.processedPrivateEvents : stepRes.processedGroupEvents) || 0;
+      agg.tagsAdded += Number(stepRes.tagsAdded) || 0;
+      agg.dirtyTagsRemoved += Number(stepRes.dirtyTagsRemoved) || 0;
+      agg.aliasesAdded += Number(stepRes.aliasesAdded) || 0;
+      agg.jokesAdded += Number(stepRes.jokesAdded) || 0;
+      agg.factsAdded += Number(stepRes.factsAdded) || 0;
+      agg.relationsAdded += Number(stepRes.relationsAdded) || 0;
+      if (Array.isArray(stepRes.addedFacts)) agg.addedFacts.push(...stepRes.addedFacts);
+      if (stepRes.relationUpdated) agg.relationUpdated = true;
+      if (stepRes.summaryUpdated) agg.summaryUpdated = true;
+
+      const remaining = Number(isPrivate ? stepRes.pendingPrivateEvents : stepRes.pendingGroupEvents) || 0;
+      if (remaining <= 0) break;
+    }
+
+    if (lastRes?.ok) {
+      try { rebuildWikiPages({ nowMs: Date.now(), maxPages: 16 }); } catch {}
+    }
+    const curEnd = selectProfileForConsolidation(gid, uid);
+    const endCursor = curEnd ? privateCursor(gid, uid, String(curEnd.profile_gen || '').trim()) : 0;
+    const remainingAfter = curEnd
+      ? (isPrivate ? privatePendingCount(gid, uid, endCursor) : groupPendingCount(gid, uid, endCursor))
+      : 0;
+
+    return {
+      ...(lastRes || { ok: true }),
+      ok: true,
+      mode: 'llm',
+      batchesProcessed,
+      totalProcessedEvents,
+      ...(isPrivate ? { pendingPrivateEvents: remainingAfter } : { pendingGroupEvents: remainingAfter }),
+      tagsAdded: agg.tagsAdded,
+      dirtyTagsRemoved: agg.dirtyTagsRemoved,
+      aliasesAdded: agg.aliasesAdded,
+      jokesAdded: agg.jokesAdded,
+      factsAdded: agg.factsAdded,
+      relationsAdded: agg.relationsAdded,
+      addedFacts: agg.addedFacts,
+      relationUpdated: agg.relationUpdated,
+      summaryUpdated: agg.summaryUpdated,
+    };
   }
 
   function scanScopeConflicts(canonSc, nowMs) {

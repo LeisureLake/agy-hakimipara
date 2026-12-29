@@ -372,10 +372,16 @@ export function createCompanionAndSlowRuntime({
     } catch {}
   }
 
+  function hasMemoryLlmReady(sc = {}) {
+    if (sc?.memoryModelBackend === 'antigravity' && String(sc.memoryAntigravityModel || '').trim()) return true;
+    if (sc?.memoryModelBackend === 'openai-compatible' && Boolean(String(sc.memoryOpenaiBaseUrl || sc.openaiBaseUrl || '').trim())) return true;
+    return Boolean(sc?.enabled);
+  }
+
   async function runSleepWithSemantic() {
     const sc = getCfg().semanticAux || {};
     const semanticAux = getSemanticAux();
-    if (!sc.enabled || !semanticAux) {
+    if (!hasMemoryLlmReady(sc) || !semanticAux) {
       return sqliteMemory.runSleepConsolidation();
     }
     const resolveActiveRoleName = (scopeKey = '') => {
@@ -417,6 +423,39 @@ export function createCompanionAndSlowRuntime({
           let out = null;
           if (task.taskType === 'sleep_consolidation') {
             out = await runSleepWithSemantic();
+            const scNow = cfg.semanticAux || {};
+            if (scNow.autoMemberConsolidateEnabled === true && hasMemoryLlmReady(scNow) && typeof sqliteMemory.listStaleProfilesForConsolidation === 'function') {
+              try {
+                const maxMembers = Math.min(30, Math.max(1, Math.round(Number(scNow.autoMemberConsolidateMaxMembers) || 5)));
+                const minPending = Math.min(50, Math.max(1, Math.round(Number(scNow.autoMemberConsolidateMinPending) || 5)));
+                const nowTs = Date.now();
+                const activeSince = nowTs - 3 * 24 * 60 * 60 * 1000;
+                const dNow = new Date(nowTs);
+                const dayKey = `${dNow.getFullYear()}-${dNow.getMonth() + 1}-${dNow.getDate()}`;
+                const stale = sqliteMemory.listStaleProfilesForConsolidation({ minMsgCount: minPending }) || [];
+                const candidates = stale
+                  .filter((p) => p && p.groupId && p.groupId !== 'private' && p.groupId !== 'wechat:private'
+                    && (Number(p.pendingCount) || 0) >= minPending
+                    && (Number(p.lastSeenAt) || 0) >= activeSince)
+                  .sort((a, b) => ((Number(b.pendingCount) || 0) - (Number(a.pendingCount) || 0)) || ((Number(b.lastSeenAt) || 0) - (Number(a.lastSeenAt) || 0)))
+                  .slice(0, maxMembers);
+                for (const p of candidates) {
+                  runtimeDb.enqueueTask({
+                    lane: 'slow',
+                    taskType: 'member_consolidate',
+                    scope: /^wechat:/i.test(String(p.groupId)) ? String(p.groupId) : `qq:group:${p.groupId}`,
+                    dedupeKey: `auto-member:${dayKey}:${p.groupId}:${p.userId}`,
+                    payload: { groupId: p.groupId, userId: p.userId, drainAllBatches: true, maxBatches: 10 },
+                    priority: 55,
+                  });
+                }
+                if (candidates.length > 0) {
+                  log(`[memory-sqlite] 夜间自动画像整理已入队 ${candidates.length} 位活跃群员 (minPending=${minPending}, max=${maxMembers})`);
+                }
+              } catch (enqErr) {
+                log(`[memory-sqlite] 夜间自动群员画像入队异常: ${enqErr?.message ?? enqErr}`);
+              }
+            }
           } else if (task.taskType === 'wiki_rebuild') {
             out = sqliteMemory.rebuildWikiPages?.() ?? null;
           } else if (task.taskType === 'dlq_replay') {
@@ -437,7 +476,9 @@ export function createCompanionAndSlowRuntime({
             out = await sqliteMemory.consolidateMemberAsync({
               groupId: String(task.payload?.groupId || '').trim(),
               userId: String(task.payload?.userId || '').trim(),
-              llmConsolidate: sc.enabled && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
+              drainAllBatches: task.payload?.drainAllBatches === true,
+              maxBatches: Number(task.payload?.maxBatches) || 10,
+              llmConsolidate: hasMemoryLlmReady(sc) && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
                 ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(args?.groupId || task.payload?.groupId) })
                 : null,
               offThreadSanitizeFn: (evs) => slowWorkerPool.sanitizeEventsOffThread(evs),

@@ -215,6 +215,7 @@ export function createMemoryV2Routes(ctx) {
           silenceStats: silenceJudge.getStats(),
           tasks: {
             sleepLlmEnabled: Boolean(cfg.semanticAux?.sleepLlmEnabled),
+            autoMemberConsolidateEnabled: Boolean(cfg.semanticAux?.autoMemberConsolidateEnabled),
             rolloverAutoSummary: cg.compressMode !== 'zero_token',
             affectionAutoBg: Boolean(aff.autoBackgroundEval),
           },
@@ -248,6 +249,9 @@ export function createMemoryV2Routes(ctx) {
         if (body.tasks && typeof body.tasks === 'object' && !Array.isArray(body.tasks)) {
           if (typeof body.tasks.sleepLlmEnabled === 'boolean') {
             patchSem.sleepLlmEnabled = body.tasks.sleepLlmEnabled;
+          }
+          if (typeof body.tasks.autoMemberConsolidateEnabled === 'boolean') {
+            patchSem.autoMemberConsolidateEnabled = body.tasks.autoMemberConsolidateEnabled;
           }
           if (typeof body.tasks.rolloverAutoSummary === 'boolean') {
             const modeVal = body.tasks.rolloverAutoSummary ? 'auto' : 'zero_token';
@@ -941,8 +945,10 @@ export function createMemoryV2Routes(ctx) {
         ? await sqliteMemory.flushBacklogAsync()
         : sqliteMemory.flushBacklog();
       const sc = cfg?.semanticAux || {};
+      const hasMemoryOverride = (sc.memoryModelBackend === 'antigravity' && Boolean(String(sc.memoryAntigravityModel || '').trim()))
+        || (sc.memoryModelBackend === 'openai-compatible' && Boolean(String(sc.memoryOpenaiBaseUrl || sc.openaiBaseUrl || '').trim()));
       const canUseLlm = typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-        && (sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim()));
+        && (hasMemoryOverride || sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim()));
       const canScanProfiles = typeof sqliteMemory.listStaleProfilesForConsolidation === 'function'
         || typeof sqliteMemory.listProfiles === 'function';
       const deepChecked = Boolean(base?.ok && canUseLlm && canScanProfiles);
@@ -1312,16 +1318,21 @@ export function createMemoryV2Routes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/member-consolidate') {
       const body = await readBody();
       const sc = cfg?.semanticAux || {};
+      const hasMemoryOverride = (sc.memoryModelBackend === 'antigravity' && Boolean(String(sc.memoryAntigravityModel || '').trim()))
+        || (sc.memoryModelBackend === 'openai-compatible' && Boolean(String(sc.memoryOpenaiBaseUrl || sc.openaiBaseUrl || '').trim()));
       // 手动点击「整理画像」默认直接启用 AI 深度归纳（内置 Antigravity 通道零配置即用；若切换为 OpenAI 兼容接口则需已填 Base URL）
       const useSemantic = body?.ruleOnly !== true
         && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-        && (sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim()));
+        && (hasMemoryOverride || sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim()));
       const targetGroupId = String(body?.groupId || '').trim();
       const targetUserId = String(body?.userId || '').trim();
       const res = await sqliteMemory.consolidateMemberAsync({
         groupId: targetGroupId,
         userId: targetUserId,
         forceOverwrite: body?.forceOverwrite === true,
+        resetWatermark: body?.forceOverwrite === true || body?.resetWatermark === true,
+        drainAllBatches: body?.singleBatch !== true,
+        maxBatches: 25,
         allowBootstrapPrivate: true,
         llmConsolidate: useSemantic ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: (typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(args?.groupId || targetGroupId) : '') || (typeof ctx.getSelfDisplayName === 'function' ? ctx.getSelfDisplayName() : '') || '' }) : null,
       });
@@ -1329,8 +1340,15 @@ export function createMemoryV2Routes(ctx) {
         embedRecentMemberFacts(targetGroupId, targetUserId, res.addedFacts);
       }
       const warning = res?.ok && restorePrivateFriend(normalizeProfileGroupId(targetGroupId), targetUserId);
-      const backlogHint = res?.ok && res.pendingPrivateEvents > 0
-        ? `本批整理${res.mode === 'llm' ? '完成' : '未完成'}，仍有 ${res.pendingPrivateEvents} 条私聊待 AI 整理，可再次点击整理继续。` : '';
+      const pendingRem = Math.max(Number(res?.pendingPrivateEvents) || 0, Number(res?.pendingGroupEvents) || 0);
+      let backlogHint = '';
+      if (res?.ok && res.mode === 'up_to_date') {
+        backlogHint = '该成员的全部历史聊天已整理至最新（按住 Shift 点击可从头全量重跑）。';
+      } else if (res?.ok && pendingRem > 0) {
+        backlogHint = `本轮已整理 ${res.batchesProcessed || 1} 批（${res.totalProcessedEvents || 0} 条发言），仍有 ${pendingRem} 条待继续整理，可再次点击继续。`;
+      } else if (res?.ok && Number(res.batchesProcessed) > 1) {
+        backlogHint = `⚡ 已完成全量分批整理（共 ${res.batchesProcessed} 批 · 处理 ${res.totalProcessedEvents || 0} 条发言，标签 +${res.tagsAdded || 0} · 事实 +${res.factsAdded || 0} · 梗 +${res.jokesAdded || 0} · 关系 +${res.relationsAdded || 0}）。`;
+      }
       sendJson(warning || backlogHint ? { ...res, warning: [warning, backlogHint].filter(Boolean).join('；') } : res, res.ok ? 200 : 400);
       return true;
     }

@@ -133,7 +133,24 @@ export function createSemanticAndRolloverRuntime({
     return '';
   }
 
+  const SEMANTIC_TRACE_FILE = path.join(STATE_DIR, 'semantic-aux-traces.jsonl');
+  const appendSemanticTrace = (entry) => {
+    try {
+      fs.mkdirSync(STATE_DIR, { recursive: true });
+      let lines = [];
+      if (fs.existsSync(SEMANTIC_TRACE_FILE)) {
+        lines = fs.readFileSync(SEMANTIC_TRACE_FILE, 'utf8').split(/\r?\n/).filter(Boolean);
+      }
+      lines.push(JSON.stringify(entry));
+      if (lines.length > 80) lines = lines.slice(-80);
+      const tmp = `${SEMANTIC_TRACE_FILE}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmp, `${lines.join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmp, SEMANTIC_TRACE_FILE);
+    } catch {}
+  };
+
   const semanticAux = createSemanticAuxClient({
+    onTrace: appendSemanticTrace,
     getConfig: () => {
       const cfg = getCfg();
       const api = getApi();

@@ -12,6 +12,7 @@
     silenceStats: null,
     tasks: {
       sleepLlmEnabled: false,
+      autoMemberConsolidateEnabled: false,
       rolloverAutoSummary: true,
       affectionAutoBg: false,
     },
@@ -106,6 +107,61 @@
     var box = byId('smhOpenaiBox');
     if (!sel || !box) return;
     box.hidden = sel.value !== 'custom-openai';
+  }
+
+  function encodeMemoryModelValue(sem) {
+    if (!sem || !sem.memoryModelBackend || sem.memoryModelBackend === 'inherit') return 'inherit';
+    if (sem.memoryModelBackend === 'openai-compatible') return 'custom-openai';
+    if (sem.memoryModelBackend === 'antigravity') {
+      var m = String(sem.memoryAntigravityModel || '').trim();
+      return m ? ('agy:' + m) : 'inherit';
+    }
+    return 'inherit';
+  }
+
+  function populateMemoryModelDropdown(currentSem) {
+    var sel = byId('smhMemoryModelSelect');
+    if (!sel) return;
+    var curVal = encodeMemoryModelValue(currentSem);
+    var seen = Object.create(null);
+    var catalog = [];
+    (window.smhAgyCatalog || []).forEach(function (item) {
+      var id = String(item.id || '').trim();
+      if (!id || seen[id] || isLegacyFlash(id) || isLegacyFlash(item.name)) return;
+      seen[id] = true;
+      catalog.push({ id: id, label: item.name && item.name !== id ? item.name + ' · ' + id : id });
+    });
+    if (curVal.indexOf('agy:') === 0) {
+      var targetId = curVal.slice(4);
+      if (targetId && !catalog.some(function (x) { return x.id === targetId; })) {
+        catalog.unshift({ id: targetId, label: targetId + '（已配置）' });
+      }
+    }
+    var optsHtml = ['<option value="inherit">跟随上方默认小模型（默认）</option>'];
+    if (catalog.length) {
+      optsHtml.push('<optgroup label="AGY 账号大模型（推荐语言与画像精修）">');
+      catalog.forEach(function (m) {
+        optsHtml.push('<option value="agy:' + esc(m.id) + '">' + esc(m.label) + '</option>');
+      });
+      optsHtml.push('</optgroup>');
+    }
+    optsHtml.push('<optgroup label="独立 OpenAI 兼容 API 大模型">');
+    optsHtml.push('<option value="custom-openai">单独指定 OpenAI 兼容大模型…</option>');
+    optsHtml.push('</optgroup>');
+    sel.innerHTML = optsHtml.join('');
+    sel.value = curVal;
+    if (sel.value !== curVal) sel.value = 'inherit';
+  }
+
+  function syncMemoryModelVisibility() {
+    var sel = byId('smhMemoryModelSelect');
+    var fields = byId('smhMemoryOpenaiFields');
+    var fbWrap = byId('smhMemoryFallbackWrap');
+    if (sel && fields) fields.hidden = sel.value !== 'custom-openai';
+    if (sel && fbWrap) fbWrap.hidden = sel.value === 'inherit';
+    var chk = byId('smhTaskAutoMemberChk');
+    var opts = byId('smhAutoMemberOpts');
+    if (chk && opts) opts.hidden = !chk.checked;
   }
 
   // 主备共用相同的身份规则。回显只适用于当时的地址和模型，改动后需重新勾选。
@@ -257,6 +313,7 @@
     hubState.tasks = Object.assign({}, hubState.tasks, data.tasks || {});
 
     populateModelDropdown(hubState.semanticAux);
+    populateMemoryModelDropdown(hubState.semanticAux);
     syncCustomOpenaiVisibility();
     if (fallbackList && !fallbackEdits) loadFallbackRows(hubState.semanticAux);
 
@@ -284,6 +341,19 @@
 
     setChk('smhCleanupSemantic', hubState.semanticAux.deleteCompletedSemanticTurn === true);
     setChk('smhTaskSleepChk', hubState.tasks.sleepLlmEnabled);
+    setChk('smhTaskAutoMemberChk', Boolean(hubState.semanticAux.autoMemberConsolidateEnabled));
+    setVal('smhAutoMemberMax', hubState.semanticAux.autoMemberConsolidateMaxMembers || 5);
+    setVal('smhAutoMemberMin', hubState.semanticAux.autoMemberConsolidateMinPending || 5);
+    setChk('smhMemoryModelFallbackChk', hubState.semanticAux.memoryModelFallbackToDefault !== false);
+    setVal('smhMemoryOpenaiModel', hubState.semanticAux.memoryOpenaiModel || '');
+    setVal('smhMemoryOpenaiUrl', hubState.semanticAux.memoryOpenaiBaseUrl || '');
+    var memKeyEl = byId('smhMemoryOpenaiKey');
+    if (memKeyEl) {
+      memKeyEl.placeholder = hubState.semanticAux.hasMemoryOpenaiApiKey
+        ? '已保存独立密钥（留空保持不变）'
+        : '留空复用上方小模型 API Key';
+    }
+    syncMemoryModelVisibility();
     setChk('smhTaskRolloverChk', hubState.tasks.rolloverAutoSummary);
     setChk('smhTaskAffectionChk', hubState.tasks.affectionAutoBg);
 
@@ -357,6 +427,19 @@
     }
 
     var sleepChk = Boolean(byId('smhTaskSleepChk')?.checked);
+    var autoMemberChk = Boolean(byId('smhTaskAutoMemberChk')?.checked);
+    var autoMemberMax = Math.min(30, Math.max(1, Math.round(Number(byId('smhAutoMemberMax')?.value) || 5)));
+    var autoMemberMin = Math.min(50, Math.max(1, Math.round(Number(byId('smhAutoMemberMin')?.value) || 5)));
+    var memModelVal = byId('smhMemoryModelSelect')?.value || 'inherit';
+    var memoryModelBackend = 'inherit';
+    var memoryAntigravityModel = '';
+    if (memModelVal === 'custom-openai') {
+      memoryModelBackend = 'openai-compatible';
+    } else if (memModelVal.indexOf('agy:') === 0) {
+      memoryModelBackend = 'antigravity';
+      memoryAntigravityModel = memModelVal.slice(4);
+    }
+    var memoryModelFallbackToDefault = byId('smhMemoryModelFallbackChk')?.checked !== false;
     var rollChk = Boolean(byId('smhTaskRolloverChk')?.checked);
     var affChk = Boolean(byId('smhTaskAffectionChk')?.checked);
 
@@ -367,7 +450,19 @@
       llmSilenceJudgeEnabled: llmSilenceJudgeEnabled,
       deleteCompletedSemanticTurn: byId('smhCleanupSemantic')?.checked === true,
       sleepLlmEnabled: sleepChk,
+      autoMemberConsolidateEnabled: autoMemberChk,
+      autoMemberConsolidateMaxMembers: autoMemberMax,
+      autoMemberConsolidateMinPending: autoMemberMin,
+      memoryModelBackend: memoryModelBackend,
+      memoryAntigravityModel: memoryAntigravityModel,
+      memoryModelFallbackToDefault: memoryModelFallbackToDefault,
     };
+    if (memoryModelBackend === 'openai-compatible') {
+      semPatch.memoryOpenaiModel = byId('smhMemoryOpenaiModel')?.value?.trim() || '';
+      semPatch.memoryOpenaiBaseUrl = byId('smhMemoryOpenaiUrl')?.value?.trim() || '';
+      var mk = byId('smhMemoryOpenaiKey')?.value?.trim() || '';
+      if (mk) semPatch.memoryOpenaiApiKey = mk;
+    }
     if (backend === 'openai-compatible') {
       const channel = primary.read();
       semPatch.openaiBaseUrl = channel.baseUrl;
@@ -387,6 +482,7 @@
       semanticAux: semPatch,
       tasks: {
         sleepLlmEnabled: sleepChk,
+        autoMemberConsolidateEnabled: autoMemberChk,
         rolloverAutoSummary: rollChk,
         affectionAutoBg: affChk,
       },
@@ -420,6 +516,8 @@
       if (!res?.ok) throw new Error(res?.error || '未能保存配置');
       var keyEl = byId('smhOpenaiKey');
       if (keyEl) keyEl.value = '';
+      var memKeyClear = byId('smhMemoryOpenaiKey');
+      if (memKeyClear) memKeyClear.value = '';
       if (payload.semanticAux.openaiFallbacks) {
         fallbackRevision = res.semanticAux.openaiFallbacksRevision;
         if (edits === fallbackEdits) fallbackEdits = 0;
@@ -507,10 +605,28 @@
       void saveSmallModelHub('✅ 预判严格度已更新');
     });
 
-    ['smhCleanupSemantic', 'smhTaskSleepChk', 'smhTaskRolloverChk', 'smhTaskAffectionChk'].forEach(function (cid) {
+    ['smhCleanupSemantic', 'smhTaskSleepChk', 'smhTaskAutoMemberChk', 'smhMemoryModelFallbackChk', 'smhTaskRolloverChk', 'smhTaskAffectionChk'].forEach(function (cid) {
       byId(cid)?.addEventListener('change', function () {
-        void saveSmallModelHub('✅ 小模型后台任务开关已同步');
+        syncMemoryModelVisibility();
+        void saveSmallModelHub('✅ 后台任务配置已同步');
       });
+    });
+
+    ['smhAutoMemberMax', 'smhAutoMemberMin'].forEach(function (nid) {
+      byId(nid)?.addEventListener('change', function () {
+        void saveSmallModelHub('✅ 夜间自动群员画像参数已更新');
+      });
+    });
+
+    byId('smhMemoryModelSelect')?.addEventListener('change', function () {
+      syncMemoryModelVisibility();
+      if (this.value !== 'custom-openai') {
+        void saveSmallModelHub('✅ 记忆整理专用模型已即时生效');
+      }
+    });
+
+    byId('smhMemoryModelSaveBtn')?.addEventListener('click', function () {
+      void saveSmallModelHub('✅ 记忆专用 API 模型已保存生效', 'save');
     });
 
     byId('smhOpenaiSaveBtn')?.addEventListener('click', function () {
@@ -568,8 +684,9 @@
 
   window.updateSmallModelCatalog = function () {
     var value = byId('smhModelSelect')?.value || 'off';
-    if (value === 'reselect') return populateModelDropdown(hubState.semanticAux);
-    populateModelDropdown({ enabled: value !== 'off', backend: value === 'custom-openai' ? 'openai-compatible' : 'antigravity', antigravityModel: value.slice(4) });
+    if (value === 'reselect') populateModelDropdown(hubState.semanticAux);
+    else populateModelDropdown({ enabled: value !== 'off', backend: value === 'custom-openai' ? 'openai-compatible' : 'antigravity', antigravityModel: value.slice(4) });
+    populateMemoryModelDropdown(hubState.semanticAux);
   };
   window.refreshSmallModelHub = refreshSmallModelHub;
 

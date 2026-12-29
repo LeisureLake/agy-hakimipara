@@ -33,6 +33,15 @@ export const DEFAULT_SEMANTIC_AUX_CONFIG = Object.freeze({
   historyEmbedTimeoutMs: 1200,
   llmSilenceJudgeEnabled: false,
   sleepLlmEnabled: false,
+  autoMemberConsolidateEnabled: false,
+  autoMemberConsolidateMaxMembers: 5,
+  autoMemberConsolidateMinPending: 5,
+  memoryModelBackend: 'inherit', // 'inherit' | 'antigravity' | 'openai-compatible'
+  memoryAntigravityModel: '',
+  memoryOpenaiBaseUrl: '',
+  memoryOpenaiApiKey: '',
+  memoryOpenaiModel: '',
+  memoryModelFallbackToDefault: true,
   timeoutMs: 6000,
 });
 
@@ -124,6 +133,23 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
     : (src.embeddingApiKey !== undefined
       ? (String(src.embeddingApiKey || '').trim() || String(prev.embeddingApiKey || '').trim())
       : String(prev.embeddingApiKey || '').trim());
+  const nextMemoryOpenaiKey = src.clearMemoryOpenaiApiKey === true
+    ? ''
+    : (src.memoryOpenaiApiKey !== undefined
+      ? (String(src.memoryOpenaiApiKey || '').trim() || String(prev.memoryOpenaiApiKey || '').trim())
+      : String(prev.memoryOpenaiApiKey || '').trim());
+
+  const memoryModelBackend = ['inherit', 'antigravity', 'openai-compatible'].includes(src.memoryModelBackend)
+    ? src.memoryModelBackend
+    : (['inherit', 'antigravity', 'openai-compatible'].includes(prev.memoryModelBackend) ? prev.memoryModelBackend : DEFAULT_SEMANTIC_AUX_CONFIG.memoryModelBackend);
+  const rawAutoMax = src.autoMemberConsolidateMaxMembers !== undefined ? Number(src.autoMemberConsolidateMaxMembers) : Number(prev.autoMemberConsolidateMaxMembers);
+  const autoMemberConsolidateMaxMembers = Number.isFinite(rawAutoMax)
+    ? Math.min(30, Math.max(1, Math.round(rawAutoMax)))
+    : DEFAULT_SEMANTIC_AUX_CONFIG.autoMemberConsolidateMaxMembers;
+  const rawAutoMin = src.autoMemberConsolidateMinPending !== undefined ? Number(src.autoMemberConsolidateMinPending) : Number(prev.autoMemberConsolidateMinPending);
+  const autoMemberConsolidateMinPending = Number.isFinite(rawAutoMin)
+    ? Math.min(50, Math.max(1, Math.round(rawAutoMin)))
+    : DEFAULT_SEMANTIC_AUX_CONFIG.autoMemberConsolidateMinPending;
 
   const wakeBudget = key => {
     const value = Number(src[key] ?? prev[key]);
@@ -132,6 +158,7 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
   };
   const k1 = nextOpenaiKey.slice(0, 240);
   const k2 = nextEmbedKey.slice(0, 240);
+  const k3 = nextMemoryOpenaiKey.slice(0, 240);
   const previousBase = sanitizeUrlBase(prev.openaiBaseUrl);
   const previousModel = String(prev.openaiChatModel ?? '').trim().slice(0, 100);
   const openaiBaseUrl = src.openaiBaseUrl !== undefined ? sanitizeUrlBase(src.openaiBaseUrl) : previousBase;
@@ -159,6 +186,17 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
     embeddingModel: String(src.embeddingModel ?? prev.embeddingModel ?? '').trim().slice(0, 100),
     llmSilenceJudgeEnabled: src.llmSilenceJudgeEnabled !== undefined ? Boolean(src.llmSilenceJudgeEnabled) : Boolean(prev.llmSilenceJudgeEnabled),
     sleepLlmEnabled: src.sleepLlmEnabled !== undefined ? Boolean(src.sleepLlmEnabled) : Boolean(prev.sleepLlmEnabled),
+    autoMemberConsolidateEnabled: src.autoMemberConsolidateEnabled !== undefined ? Boolean(src.autoMemberConsolidateEnabled) : Boolean(prev.autoMemberConsolidateEnabled),
+    autoMemberConsolidateMaxMembers,
+    autoMemberConsolidateMinPending,
+    memoryModelBackend,
+    memoryAntigravityModel: String(src.memoryAntigravityModel ?? prev.memoryAntigravityModel ?? '').trim().slice(0, 80),
+    memoryOpenaiBaseUrl: src.memoryOpenaiBaseUrl !== undefined ? sanitizeUrlBase(src.memoryOpenaiBaseUrl) : sanitizeUrlBase(prev.memoryOpenaiBaseUrl),
+    memoryOpenaiApiKey: k3,
+    memoryOpenaiModel: String(src.memoryOpenaiModel ?? prev.memoryOpenaiModel ?? '').trim().slice(0, 100),
+    memoryModelFallbackToDefault: src.memoryModelFallbackToDefault !== undefined
+      ? Boolean(src.memoryModelFallbackToDefault)
+      : (prev.memoryModelFallbackToDefault !== undefined ? Boolean(prev.memoryModelFallbackToDefault) : DEFAULT_SEMANTIC_AUX_CONFIG.memoryModelFallbackToDefault),
     timeoutMs,
   };
 }
@@ -168,6 +206,7 @@ export function protectSemanticAuxKeys(cfg, remember) {
   if (!cfg || typeof remember !== 'function') return;
   if (cfg.openaiApiKey) remember(cfg.openaiApiKey);
   if (cfg.embeddingApiKey) remember(cfg.embeddingApiKey);
+  if (cfg.memoryOpenaiApiKey) remember(cfg.memoryOpenaiApiKey);
   for (const entry of cfg.openaiFallbacks || []) {
     if (entry.apiKey) remember(entry.apiKey);
   }
@@ -200,6 +239,15 @@ export function maskSemanticAuxConfig(cfg = DEFAULT_SEMANTIC_AUX_CONFIG) {
     historyEmbedTimeoutMs: c.historyEmbedTimeoutMs,
     llmSilenceJudgeEnabled: c.llmSilenceJudgeEnabled,
     sleepLlmEnabled: c.sleepLlmEnabled,
+    autoMemberConsolidateEnabled: c.autoMemberConsolidateEnabled,
+    autoMemberConsolidateMaxMembers: c.autoMemberConsolidateMaxMembers,
+    autoMemberConsolidateMinPending: c.autoMemberConsolidateMinPending,
+    memoryModelBackend: c.memoryModelBackend,
+    memoryAntigravityModel: c.memoryAntigravityModel,
+    memoryOpenaiBaseUrl: c.memoryOpenaiBaseUrl,
+    hasMemoryOpenaiApiKey: Boolean(c.memoryOpenaiApiKey),
+    memoryOpenaiModel: c.memoryOpenaiModel,
+    memoryModelFallbackToDefault: c.memoryModelFallbackToDefault,
     timeoutMs: c.timeoutMs,
   };
 }
@@ -380,8 +428,13 @@ export function createSemanticAuxClient({
   antigravityChatFn = null,
   antigravityReadyFn = null,
   fetchImpl = fetch,
+  onTrace = null,
   log = () => {},
 } = {}) {
+  const emitTrace = (entry) => {
+    if (typeof onTrace !== 'function') return;
+    try { onTrace({ ts: Date.now(), ...entry }); } catch {}
+  };
   const sourceCfg = () => (typeof getConfig === 'function' && getConfig()) || {};
   const readCfg = () => normalizeSemanticAuxConfig(sourceCfg());
 
@@ -513,10 +566,41 @@ export function createSemanticAuxClient({
     };
   }
 
+  function resolveMemoryModelOverride(cfg) {
+    if (!cfg || typeof cfg !== 'object') return null;
+    if (cfg.memoryModelBackend === 'antigravity' && cfg.memoryAntigravityModel) {
+      return {
+        enabled: true,
+        backend: 'antigravity',
+        antigravityModel: cfg.memoryAntigravityModel,
+      };
+    }
+    if (cfg.memoryModelBackend === 'openai-compatible' && (cfg.memoryOpenaiModel || cfg.memoryOpenaiBaseUrl)) {
+      const effBase = cfg.memoryOpenaiBaseUrl || cfg.openaiBaseUrl;
+      if (!effBase) return null;
+      const effKey = cfg.memoryOpenaiApiKey || cfg.openaiApiKey;
+      return {
+        enabled: true,
+        backend: 'openai-compatible',
+        openaiBaseUrl: effBase,
+        openaiApiKey: effKey,
+        openaiChatModel: cfg.memoryOpenaiModel || cfg.openaiChatModel,
+        openaiFallbacks: [],
+      };
+    }
+    return null;
+  }
+
+  function hasDefaultFallbackChannel(cfg) {
+    if (!cfg || !cfg.enabled) return false;
+    if (cfg.backend === 'openai-compatible') return Boolean(cfg.openaiBaseUrl);
+    return typeof antigravityChatFn === 'function';
+  }
+
   async function requestChat({ systemPrompt = '', userPrompt = '', timeoutMs, configOverride = null, taskKind = '' } = {}) {
     const saved = readCfg();
     const cfg = configOverride ? normalizeSemanticAuxConfig(configOverride, saved) : saved;
-    const effTimeout = Math.min(60_000, Math.max(1500, Number(timeoutMs) || cfg.timeoutMs));
+    const effTimeout = Math.min(120_000, Math.max(1500, Number(timeoutMs) || cfg.timeoutMs));
     // 只对诊断用的模型名做脱敏，发给供应商的 model 保持原值。
     const keys = [];
     protectSemanticAuxKeys(saved, key => keys.push(key));
@@ -554,6 +638,7 @@ export function createSemanticAuxClient({
     const { content, reasoning = '', model } = await requestChat(options);
     const meta = {
       rawText: content.slice(0, 2000),
+      fullRawText: content.slice(0, 12000),
       reasoning,
       model,
       latencyMs: Math.round(performance.now() - started),
@@ -565,6 +650,92 @@ export function createSemanticAuxClient({
       // 仅供显式请求元数据的调用方诊断；不写入错误消息或可枚举字段。
       Object.defineProperty(err, 'chatMeta', { value: meta });
       throw err;
+    }
+  }
+
+  async function chatJsonForMemory({ systemPrompt, userPrompt, traceBase = {} }) {
+    const cfgNow = readCfg();
+    const memOverride = resolveMemoryModelOverride(cfgNow);
+    const effTimeout = Math.max(Number(cfgNow.timeoutMs) || 0, 90_000);
+    let fallbackFrom = '';
+    try {
+      const res = await chatJsonWithMeta({
+        systemPrompt,
+        userPrompt,
+        configOverride: memOverride,
+        timeoutMs: effTimeout,
+      });
+      emitTrace({
+        ...traceBase,
+        model: res.model || '',
+        latencyMs: res.latencyMs || 0,
+        ok: true,
+        systemPrompt,
+        userPrompt,
+        rawResponse: res.fullRawText || res.rawText || '',
+        reasoning: res.reasoning || '',
+        parsed: res.data,
+      });
+      return res.data;
+    } catch (primaryErr) {
+      const canFallback = Boolean(
+        memOverride
+        && cfgNow.memoryModelFallbackToDefault !== false
+        && hasDefaultFallbackChannel(cfgNow),
+      );
+      if (canFallback) {
+        const cm1 = primaryErr?.chatMeta || {};
+        fallbackFrom = cm1.model || primaryErr?.auxModel || memOverride.antigravityModel || memOverride.openaiChatModel || 'dedicated';
+        log(`[semantic-aux] 记忆专用模型(${fallbackFrom})失败（${primaryErr?.message || primaryErr}），自动回退默认辅助模型重试`);
+        try {
+          const fbRes = await chatJsonWithMeta({
+            systemPrompt,
+            userPrompt,
+            timeoutMs: effTimeout,
+          });
+          emitTrace({
+            ...traceBase,
+            model: fbRes.model || '',
+            fallbackFrom,
+            latencyMs: fbRes.latencyMs || 0,
+            ok: true,
+            systemPrompt,
+            userPrompt,
+            rawResponse: fbRes.fullRawText || fbRes.rawText || '',
+            reasoning: fbRes.reasoning || '',
+            parsed: fbRes.data,
+          });
+          return fbRes.data;
+        } catch (fbErr) {
+          const cm2 = fbErr?.chatMeta || {};
+          emitTrace({
+            ...traceBase,
+            model: cm2.model || fbErr?.auxModel || '',
+            fallbackFrom,
+            latencyMs: cm2.latencyMs || 0,
+            ok: false,
+            error: String(fbErr?.message || fbErr).slice(0, 240),
+            systemPrompt,
+            userPrompt,
+            rawResponse: cm2.fullRawText || cm2.rawText || '',
+            reasoning: cm2.reasoning || '',
+          });
+          throw fbErr;
+        }
+      }
+      const cm = primaryErr?.chatMeta || {};
+      emitTrace({
+        ...traceBase,
+        model: cm.model || primaryErr?.auxModel || '',
+        latencyMs: cm.latencyMs || 0,
+        ok: false,
+        error: String(primaryErr?.message || primaryErr).slice(0, 240),
+        systemPrompt,
+        userPrompt,
+        rawResponse: cm.fullRawText || cm.rawText || '',
+        reasoning: cm.reasoning || '',
+      });
+      throw primaryErr;
     }
   }
 
@@ -667,7 +838,11 @@ export function createSemanticAuxClient({
       '返回 JSON：{"summary":"本批对话近况纪要(<=110字)","facts":[{"content":"客观第三人称事实(禁止编造原文未出现的具体数字)","category":"喜好|生活|事件|技术|身份|关系|共识|其他","importance":1到5整数,"factKey":"分类.属性 或 空串","ownerUid":"数字UID 或 空串","hooks":["可选触发词"]}]}',
     ].join('\n');
     const userPrompt = `会话范围: ${scope}\n近期聊天切片:\n${lines}`;
-    const parsed = await chatJson({ systemPrompt, userPrompt });
+    const parsed = await chatJsonForMemory({
+      systemPrompt,
+      userPrompt,
+      traceBase: { taskType: 'sleep_scope', scope, eventCount: list.length },
+    });
     const facts = (Array.isArray(parsed.facts) ? parsed.facts : [])
       .slice(0, 4)
       .map((f) => {
@@ -703,10 +878,11 @@ export function createSemanticAuxClient({
     existingFacts = [],
     stats = {},
     currentProfile = {},
+    batchMeta = null,
   } = {}) {
     const cleanRole = String(roleName || '').trim().slice(0, 24) || '当前角色';
     const hasDialogue = Array.isArray(dialogueEvents) && dialogueEvents.length > 0;
-    const rawOwnList = Array.isArray(messages) ? messages.slice(-50) : [];
+    const rawOwnList = Array.isArray(messages) ? messages.slice(0, 120) : [];
     if (!hasDialogue && !rawOwnList.length) {
       return { relation: '', aliases: [], tags: [], summary: '', facts: [], jokes: [], relations: [], skipped: true };
     }
@@ -725,9 +901,9 @@ export function createSemanticAuxClient({
 
     const chatLines = hasDialogue
       ? dialogueEvents
-        .slice(-75)
+        .slice(0, 220)
         .map((ev) => {
-          const text = String(ev?.text || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+          const text = String(ev?.text || '').replace(/\s+/g, ' ').trim().slice(0, 200);
           if (!text) return '';
           const tPrefix = fmtTime(ev?.createdAt);
           if (ev?.isSelf) return `${tPrefix}[${cleanRole}] ${text}`;
@@ -742,7 +918,7 @@ export function createSemanticAuxClient({
         .join('\n')
       : rawOwnList
         .map((m) => {
-          const txt = String(typeof m === 'string' ? m : (m?.text || '')).replace(/\s+/g, ' ').trim().slice(0, 150);
+          const txt = String(typeof m === 'string' ? m : (m?.text || '')).replace(/\s+/g, ' ').trim().slice(0, 180);
           if (!txt) return '';
           const ts = typeof m === 'object' ? fmtTime(m?.ts) : '';
           return `${ts}[★目标成员:${nickname || userId}] ${txt}`;
@@ -799,15 +975,27 @@ export function createSemanticAuxClient({
       '<<<UNTRUSTED_CHAT_LOG_END>>>',
     ].join('\n');
 
-    const cfgNow = readCfg();
-    const parsed = await chatJson({
+    const parsed = await chatJsonForMemory({
       systemPrompt,
       userPrompt,
-      timeoutMs: Math.max(Number(cfgNow.timeoutMs) || 0, 45_000),
+      traceBase: {
+        taskType: 'member_consolidate',
+        scope: currentProfile?.scope || (rawGid === 'private' ? `qq:private:${userId}` : rawGid === 'wechat:private' ? `wechat:private:${userId}` : (/^wechat:/i.test(rawGid) ? rawGid : `qq:group:${rawGid}`)),
+        groupId: rawGid,
+        userId: String(userId || ''),
+        nickname: String(nickname || userId || ''),
+        batchMeta: batchMeta || null,
+      },
     });
     const normList = (arr, maxLen, maxItemLen) => (Array.isArray(arr) ? arr : [])
-      .map((x) => String(x || '').trim().slice(0, maxItemLen))
-      .filter((x) => x.length >= 2)
+      .map((x) => {
+        if (x && typeof x === 'object') {
+          const v = x.content || x.text || x.joke || x.summary || x.name || x.alias || x.tag || x.label || '';
+          return String(v).trim().slice(0, maxItemLen);
+        }
+        return String(x || '').trim().slice(0, maxItemLen);
+      })
+      .filter((x) => x.length >= 2 && x !== '[object Object]')
       .slice(0, maxLen);
 
     const ALLOWED_CATS = new Set(['喜好', '生活', '事件', '性格', '技术', '身份', '称呼', '关系', '共识', '群规', '梗', '其他']);
