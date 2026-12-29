@@ -1115,6 +1115,13 @@ export function createMuxPendingAndNoticeHelpers({
         pendingSendToolCalls.delete(frame.sessionId);
         toolCallNames.delete(frame.sessionId);
         log(`[reserved2] 🔍 宿主只读代查 <lookup type="${lkp.lookupType}" query="${lkp.query}"/> (${key}, 来源=${lkp.source || 'local'}, 命中 ${lkp.hitCount} 条)，投递二轮单飞续写`);
+        const cleanupLookupDeliveryFailure = (reasonText) => {
+          clearPendingRoamCover(key);
+          pendingWakeKeys.delete(key);
+          disarmPendingWakeLease(key);
+          hostLookupUsedKeys.delete(canonFastKey);
+          log(`[reserved2] <lookup/> 续写投递失败 ${key}: ${reasonText}`);
+        };
         void deliverPrompt(key, lkp.continuationPrompt, {
           silent: true,
           lookupContinuation: priority && priority !== 'background' ? {
@@ -1123,9 +1130,12 @@ export function createMuxPendingAndNoticeHelpers({
           } : undefined,
           isProviderContinuation: true,
           promptPreview: `[lookup:${lkp.lookupType}] ${lkp.query || '(近期记忆)'}`,
+        }).then((deliverRes) => {
+          if (deliverRes && deliverRes.ok === false) {
+            cleanupLookupDeliveryFailure(deliverRes.error || 'deliverPrompt returned ok=false');
+          }
         }).catch((lkpErr) => {
-          clearPendingRoamCover(key);
-          log(`[reserved2] <lookup/> 续写投递异常 ${key}: ${lkpErr?.message ?? lkpErr}`);
+          cleanupLookupDeliveryFailure(lkpErr?.message ?? String(lkpErr));
         });
         return { matched: true, keepPendingRoamCover: true, continuingLookup: true, earlyReturn: true };
       }
