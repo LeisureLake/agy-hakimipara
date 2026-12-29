@@ -46,6 +46,13 @@ withTempMemory((mem) => {
     aliases: ['发言人甲别名'],
     summary: '正在说话的人',
   });
+  mem.upsertProfile({
+    groupId: gid,
+    userId: '100005',
+    nickname: '点号测试',
+    aliases: ['a.b'],
+    summary: '带标点的纯 ASCII 别名',
+  });
 
   // 1. 英文简称精确词边界命中，且绝不包含对方 user_id
   const engHit = mem.buildPromptInjection({
@@ -99,6 +106,22 @@ withTempMemory((mem) => {
     query: '怎么还说 sby 坏话',
   });
   assert.ok(!dmRes.includes('[提及群友]'), `private chat must not inject group mentions: ${dmRes}`);
+
+  // 7. 带标点的纯 ASCII 别名同样走词边界匹配（a.b 命中独立词，不误命中 xa.by）
+  const dottedHit = mem.buildPromptInjection({
+    scope,
+    speakerId: '100004',
+    query: '聊聊 a.b 最近怎么样',
+  });
+  assert.ok(dottedHit.includes('- [提及群友] 点号测试'), `expected dotted ASCII hit in: ${dottedHit}`);
+  assert.ok(!dottedHit.includes('100005'), `must not leak user_id in: ${dottedHit}`);
+
+  const dottedNoFalseHit = mem.buildPromptInjection({
+    scope,
+    speakerId: '100004',
+    query: '聊聊 xa.by 最近怎么样',
+  });
+  assert.ok(!dottedNoFalseHit.includes('[提及群友] 点号测试'), `must not false match xa.by in: ${dottedNoFalseHit}`);
 });
 
 console.log('test-mentioned-member-recall.mjs: all assertions passed');

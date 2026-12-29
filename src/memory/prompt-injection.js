@@ -133,7 +133,7 @@ export function createPromptInjectionMethods({
       for (const cand of candidates) {
         if (cand.length < 2) continue;
         let matched = false;
-        if (/^[a-z0-9_-]+$/i.test(cand)) {
+        if (/^[\x20-\x7e]+$/.test(cand)) {
           const escaped = cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const re = new RegExp(`(?<![a-z0-9_])${escaped}(?![a-z0-9_])`, 'i');
           matched = re.test(q);
