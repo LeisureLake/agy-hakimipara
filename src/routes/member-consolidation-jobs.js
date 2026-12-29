@@ -16,7 +16,10 @@ function memberResult(res) {
   ]) {
     if (res?.[field] !== undefined) result[field] = res[field];
   }
-  if (!result.ok) return result;
+  if (!result.ok) {
+    result.remaining = res?.remaining ?? res?.pendingPrivateEvents ?? res?.pendingGroupEvents;
+    return result;
+  }
   const processed = Number(res.totalProcessedEvents ?? res.processedPrivateEvents ?? res.processedGroupEvents) || 0;
   const batches = res.mode === 'llm' && processed > 0 ? Number(res.batchesProcessed ?? 1) : 0;
   const remaining = Math.max(Number(res.pendingPrivateEvents) || 0, Number(res.pendingGroupEvents) || 0);
@@ -74,6 +77,7 @@ export function createMemberConsolidationJobs() {
         const progress = running.get(taskId);
         result.batchesProcessed ??= progress.batchesProcessed;
         result.totalProcessedEvents ??= progress.totalProcessedEvents;
+        result.remaining ??= progress.remaining ?? null;
       }
       active.delete(key);
       running.delete(taskId);

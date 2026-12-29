@@ -22,6 +22,7 @@ import { discoverClientLanguageServer, callClientLsRpc } from '../client-ls-runn
 import { processVisionBackfillTask } from '../async-vision-backfill.js';
 import { createAutoHealWatchdog } from '../auto-heal-watchdog.js';
 import { hasMemoryLlmReady } from '../semantic-backend.js';
+import { profileSessionKey } from '../memory/sqlite-identity-and-epochs.js';
 import { getImageDimensions } from './media-pipeline.js';
 import { mdToPlain, splitForQQ, truncateText } from '../md-to-plain.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
@@ -449,7 +450,7 @@ export function createCompanionAndSlowRuntime({
         ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRoleFor(args?.scope) })
         : null,
       llmMemberConsolidate: typeof semanticAux.consolidateMemberProfileWithLlm === 'function'
-        ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(args?.groupId) })
+        ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(profileSessionKey(args)) })
         : null,
     });
   }
@@ -490,7 +491,7 @@ export function createCompanionAndSlowRuntime({
                   runtimeDb.enqueueTask({
                     lane: 'slow',
                     taskType: 'member_consolidate',
-                    scope: /^wechat:/i.test(String(p.groupId)) ? String(p.groupId) : `qq:group:${p.groupId}`,
+                    scope: profileSessionKey(p),
                     dedupeKey: `auto-member:${dayKey}:${p.groupId}:${p.userId}`,
                     payload: { groupId: p.groupId, userId: p.userId, maxBatches: 10 },
                     priority: MEMBER_PRIORITY,
@@ -513,7 +514,7 @@ export function createCompanionAndSlowRuntime({
             out = await runAutoMemberBatch({
               task, runtimeDb, sqliteMemory, sc, log,
               llmConsolidate: typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-                ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(args?.groupId || task.payload?.groupId) })
+                ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(profileSessionKey(args) || profileSessionKey(task.payload)) })
                 : null,
               offThreadSanitizeFn: (evs) => slowWorkerPool.sanitizeEventsOffThread(evs),
             });

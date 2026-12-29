@@ -7,7 +7,7 @@ import {
   hasInsecureFallbackKey,
   hasMemoryLlmReady,
   normalizeChannelBase,
-  resolveMemoryOpenaiChannel,
+  memoryModelConfigError,
   maskSemanticAuxConfig as maskSemanticConfig,
   normalizeSemanticAuxConfig as normalizeSemanticConfig,
   protectSemanticAuxKeys,
@@ -21,6 +21,7 @@ import { isVirtualSystemFriend } from '../contacts-filter.js';
 import { contactCompositeKey } from '../platform-key.js';
 import { normalizeProfileGroupId, normalizeProfileUserId } from '../memory/text-and-member-heuristics.js';
 import { createMemberConsolidationJobs } from './member-consolidation-jobs.js';
+import { profileSessionKey } from '../memory/sqlite-identity-and-epochs.js';
 import {
   cleanQqAccountRef,
   cleanWechatAccountRef,
@@ -93,11 +94,10 @@ export function createMemoryV2Routes(ctx) {
       return false;
     }
     if (patch && ['memoryOpenaiBaseUrl', 'memoryOpenaiApiKey', 'memoryOpenaiModel', 'memoryModelBackend',
-      'openaiBaseUrl', 'openaiApiKey'].some(field => Object.hasOwn(patch, field))) {
-      const next = normFn(patch, previous);
-      const channel = resolveMemoryOpenaiChannel(next);
-      if (channel && next.memoryModelBackend === 'openai-compatible' && hasInsecureFallbackKey(channel)) {
-        sendJson({ ok: false, error: '记忆模型不能通过非回环 HTTP 地址发送密钥，请改用 HTTPS 或清除密钥。' }, 400);
+      'memoryAntigravityModel', 'memoryModelFallbackToDefault', 'openaiBaseUrl', 'openaiApiKey'].some(field => Object.hasOwn(patch, field))) {
+      const error = memoryModelConfigError(normFn(patch, previous));
+      if (error) {
+        sendJson({ ok: false, error }, 400);
         return false;
       }
     }
@@ -1059,7 +1059,7 @@ export function createMemoryV2Routes(ctx) {
               groupId: p.groupId,
               userId: p.userId,
               requireLlmEvents: true,
-              llmConsolidate: (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: (typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(args?.groupId || p.groupId) : '') || (typeof ctx.getSelfDisplayName === 'function' ? ctx.getSelfDisplayName() : '') || '' }),
+              llmConsolidate: (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: ctx.resolveSessionRole?.(profileSessionKey(p)) || ctx.getSelfDisplayName?.() || '' }),
             });
             if (cr?.insufficientEvents) {
               putBoundedMap(flushNoEventsState, key, { attemptedAt: Date.now(), lastSeenAt: Number(p.lastSeenAt) || 0 });
@@ -1361,7 +1361,7 @@ export function createMemoryV2Routes(ctx) {
           maxBatches: 25,
           allowBootstrapPrivate: true,
           llmConsolidate: useSemantic ? (args) => semanticAux.consolidateMemberProfileWithLlm({
-            ...args, roleName: ctx.resolveSessionRole?.(args?.groupId || groupId) || ctx.getSelfDisplayName?.() || '',
+            ...args, roleName: ctx.resolveSessionRole?.(profileSessionKey({ groupId, userId })) || ctx.getSelfDisplayName?.() || '',
           }) : null,
         });
         if (res?.factsAdded > 0) embedRecentMemberFacts(groupId, userId, res.addedFacts, { partial: !res.ok });
@@ -1502,7 +1502,7 @@ export function createMemoryV2Routes(ctx) {
             ? (args) => semanticAux.consolidateSleepWithLlm(args)
             : null);
       const llmMemberFn = typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-        ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: resolveRoleFor(args?.groupId) })
+        ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: resolveRoleFor(profileSessionKey(args)) })
         : null;
       if (body?.all === true) {
         const res = await sqliteMemory.replayAllPendingDlq({

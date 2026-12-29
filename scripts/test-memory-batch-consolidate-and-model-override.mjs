@@ -7,7 +7,8 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
 import { createRuntimeDb } from '../src/runtime-db.js';
-import { runAutoMemberBatch } from '../src/bridge/companion-and-slow-runtime.js';
+import { createCompanionAndSlowRuntime, runAutoMemberBatch } from '../src/bridge/companion-and-slow-runtime.js';
+import { canonicalPlatformSessionKey } from '../src/platform-key.js';
 import {
   createSemanticAuxClient,
   hasMemoryLlmReady,
@@ -19,7 +20,7 @@ import {
 } from '../src/semantic-backend.js';
 import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
 import { createSemanticAndRolloverRuntime, createSemanticTraceWriter } from '../src/bridge/aux-runtime-wiring.js';
-import { registerConfigSnapshotHook } from '../src/bridge/bootstrap-fs-and-lock.js';
+import { createBootstrapFsAndLockManager, registerConfigSnapshotHook } from '../src/bridge/bootstrap-fs-and-lock.js';
 import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import { evalConsoleViewInVm } from './helpers/console-view-vm.mjs';
 
@@ -215,7 +216,10 @@ test('group member consolidation: drains all chronological batches without losin
         };
       },
     });
-    assert.equal(partialRes.ok, true);
+    assert.equal(partialRes.ok, false);
+    assert.equal(partialRes.reason, 'llm_fallback');
+    assert.equal(partialRes.llmFallbackReason, 'temporary 429');
+    assert.equal(partialRes.mode, 'rule');
     assert.equal(partialRes.batchesProcessed, 1);
     assert.equal(partialRes.totalProcessedEvents, 60);
     assert.equal(partialRes.pendingGroupEvents, 80);
@@ -444,7 +448,8 @@ test('routes & UI: /api/small-model-hub persists new fields and console HTML inc
 });
 
 test('控制台只发一次整理请求，顺序轮询，显示进度和回退原因，切换档案后丢弃旧响应', async () => {
-  for (const navigate of [false, true]) {
+  for (const scenario of ['success', 'navigate', 'failed']) {
+    const navigate = scenario === 'navigate';
     const requests = [], toasts = [], labels = [];
     const btn = { isConnected: true, textContent: '整理画像', disabled: false };
     let refreshes = 0;
@@ -457,7 +462,9 @@ test('控制台只发一次整理请求，顺序轮询，显示进度和回退�
         if (requests.length === 1) return { ok: true, status: 'running', taskId: 'job-1' };
         if (requests.length === 2) return { ok: true, status: 'running', taskId: 'job-1', batchesProcessed: 1, totalProcessedEvents: 60, remaining: 8 };
         if (navigate) state.selectedKey = '90001:70002';
-        return { ok: true, status: 'completed', mode: 'llm', warning: '本批未推进，已回退本地规则，原因：HTTP 429' };
+        if (scenario === 'failed') return { ok: false, status: 'failed', mode: 'rule',
+          batchesProcessed: 1, totalProcessedEvents: 60, remaining: 8, error: '本批未推进，已回退本地规则，原因：HTTP 429' };
+        return { ok: true, status: 'completed', mode: 'llm', warning: '已整理至最新' };
       },
     };
     evalConsoleViewInVm('memory', ui, { includeCompanions: false });
@@ -469,9 +476,10 @@ test('控制台只发一次整理请求，顺序轮询，显示进度和回退�
     assert.equal(requests[0].body.background, true);
     assert.ok(requests.slice(1).every(r => r.url === '/api/memory-v2/member-consolidate/status?taskId=job-1'));
     assert.match(labels[1], /已整理 1 批.*60 条.*剩余 8 条/);
-    assert.equal(refreshes, navigate ? 0 : 1);
-    assert.equal(toasts.length, refreshes);
-    if (!navigate) assert.match(toasts[0], /本批未推进.*HTTP 429/);
+    assert.equal(refreshes, scenario === 'success' ? 1 : 0);
+    assert.equal(toasts.length, navigate ? 0 : 1);
+    if (scenario === 'success') assert.match(toasts[0], /已整理至最新/);
+    if (scenario === 'failed') assert.match(toasts[0], /已完成 1 批.*60 条.*本批未推进.*HTTP 429.*剩余 8 条/);
     assert.equal(btn.disabled, false);
     assert.equal(btn.textContent, '整理画像');
   }
@@ -499,12 +507,14 @@ test('控制台异步整理立即返回，合并同人别名，跨入口互斥�
   t.after(() => safeCloseAndClean(mem, dir));
   const target = { groupId: '90001', userId: '70001' };
   for (let i = 1; i <= 68; i++) {
+    const text = i === 2 ? '我喜欢单反摄影' : i === 62 ? '我喜欢野营烤串' : `第${i}条摄影记录`;
     mem.recordEvent({ ...target, scope: 'qq:group:90001', nickname: '群友',
-      text: `第${i}条摄影记录`, isSelf: false, ts: Date.now() - 100000 + i * 1000 });
+      text, isSelf: false, ts: Date.now() - 100000 + i * 1000 });
   }
   const hold = Promise.withResolvers();
   const seen = [];
-  const api = memberApi({ sqliteMemory: mem, semanticAux: {
+  const indexed = [];
+  const api = memberApi({ sqliteMemory: mem, embedSingleFactQuietly: (_id, content) => indexed.push(content), semanticAux: {
     async consolidateMemberProfileWithLlm({ messages }) {
       seen.push(messages[0].text);
       if (seen.length === 2) { await hold.promise; throw new Error('temporary 429'); }
@@ -528,10 +538,17 @@ test('控制台异步整理立即返回，合并同人别名，跨入口互斥�
   hold.resolve();
   await nextTurn();
   const { data } = await api(null, taskId);
-  assert.equal(data.status, 'completed');
+  assert.equal(data.status, 'failed');
+  assert.equal(data.ok, false);
+  assert.equal(data.mode, 'rule');
+  assert.equal(data.llmFallbackReason, 'temporary 429');
+  assert.equal(data.factsAdded, 2);
+  assert.deepEqual(indexed, ['喜欢 单反摄影', '喜欢 野营烤串']);
   assert.equal(data.pendingGroupEvents, 8);
+  assert.equal(data.remaining, 8);
   assert.equal(data.batchesProcessed, 1);
-  assert.match(data.warning, /此前已整理 1 批.*本批未推进.*temporary 429/);
+  assert.equal(data.totalProcessedEvents, 60);
+  assert.match(data.error, /本批未推进.*temporary 429/);
   assert.doesNotMatch(JSON.stringify(data), /摄影|addedFacts|70001/);
   assert.deepEqual(seen, ['第1条摄影记录', '第61条摄影记录']);
   const resumed = await api(target);
@@ -736,6 +753,7 @@ test('档案中途重建时返回失败并保留已提交进度，仅索引仍�
     assert.equal(result.status, 'failed');
     assert.equal(result.batchesProcessed, 1);
     assert.equal(result.totalProcessedEvents, 25);
+    assert.equal(result.remaining, 6);
     assert.equal(result.factsAdded, 1);
     assert.ok(!JSON.stringify(result).includes(fact));
     assert.equal(restores, 0);
@@ -749,6 +767,106 @@ test('档案中途重建时返回失败并保留已提交进度，仅索引仍�
       assert.equal(mem.isCurrentFactContent(id, fact), false);
     }
   }
+});
+
+test('夜间队列、手动整理和死信按平台会话键选中独立角色，同号群聊与私聊互不混用', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-role-test-'));
+  const runtimeDb = createRuntimeDb();
+  const prevClose = globalThis.__runtimeDbClose;
+  delete globalThis.__runtimeDbClose;
+  let rt;
+  t.after(() => {
+    rt?.stopQzoneAutoScheduler?.();
+    rt?.agyDailySchedule?.stopAutoScheduler?.();
+    globalThis.__runtimeDbClose?.();
+    if (prevClose) globalThis.__runtimeDbClose = prevClose;
+    else delete globalThis.__runtimeDbClose;
+    runtimeDb.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const overrides = { 'qq:group:90001': '甲群', 'wechat:group:90001': '乙群',
+    'qq:private:70001': '甲私聊', 'wechat:private:70001': '乙私聊' };
+  for (const name of Object.values(overrides)) fs.writeFileSync(path.join(dir, name + '.md'), name);
+  const file = path.join(dir, 'roles.json');
+  fs.writeFileSync(file, JSON.stringify({ role: '全局', overrides }));
+  const { resolveSessionRole } = createBootstrapFsAndLockManager({
+    ROOT: dir, CODE_ROOT: dir, STATE_DIR: dir, ROLE_STATE_FILE: file, getRolesDir: () => dir, canonicalV2Key: canonicalPlatformSessionKey,
+  });
+  const roles = [];
+  const semanticAux = { consolidateMemberProfileWithLlm: async ({ roleName }) => { roles.push(roleName); } };
+  const profiles = ['90001', 'wechat:90001', 'private', 'wechat:private'].map(groupId => ({
+    groupId, userId: '70001', pendingCount: 10, lastSeenAt: Date.now(),
+  }));
+  const sqliteMemory = {
+    runSleepConsolidationAsync: async () => ({ ok: true }),
+    listStaleProfilesForConsolidation: () => profiles,
+    async consolidateMemberAsync({ groupId, userId, llmConsolidate }) {
+      await llmConsolidate({ groupId, userId });
+      return { ok: true, mode: 'llm', processedGroupEvents: 10 };
+    },
+    async replayAllPendingDlq({ llmMemberConsolidate }) {
+      for (const p of profiles) await llmMemberConsolidate(p);
+      return { ok: true };
+    },
+  };
+  const getCfg = () => ({ doctor: { autoHeal: false }, semanticAux: { enabled: true, autoMemberConsolidateEnabled: true } });
+  rt = createCompanionAndSlowRuntime({
+    ROOT: dir, CODE_ROOT: dir, STATE_DIR: dir, getCfg, runtimeDb, sqliteMemory, resolveSessionRole,
+    getApi: () => ({}), getBot: () => null, getSocialV2: () => ({}), getSemanticAux: () => semanticAux,
+    getFetchMediaData: () => null, getSelfDisplayName: () => '全局', getSelfUserId: () => '10001',
+    readRoleState: () => ({}), readJsonSafe: () => ({}), atomicWriteJson() {}, log() {},
+  });
+  runtimeDb.enqueueTask({ taskType: 'sleep_consolidation' });
+  assert.equal(await rt.drainSlowRuntimeQueue(), 3);
+  assert.deepEqual(roles.splice(0).sort(), ['甲群', '乙群'].sort());
+  const api = memberApi({ sqliteMemory, semanticAux, resolveSessionRole });
+  for (const p of profiles) assert.equal((await api(p)).data.ok, true);
+  assert.deepEqual(roles.splice(0), Object.values(overrides));
+  runtimeDb.enqueueTask({ taskType: 'dlq_replay' });
+  assert.equal(await rt.drainSlowRuntimeQueue(), 1);
+  assert.deepEqual(roles, Object.values(overrides));
+});
+
+test('专用 AGY 空模型保存失败，手写配置关闭回退时进入死信，只允许显式回退使用默认模型', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-invalid-'));
+  const mem = createSqliteMemoryEngine({ stateDir: dir });
+  t.after(() => safeCloseAndClean(mem, dir));
+  const sc = { enabled: true, backend: 'antigravity', antigravityModel: 'default-model',
+    memoryModelBackend: 'antigravity', memoryAntigravityModel: '  ', memoryModelFallbackToDefault: false };
+  const handler = createMemoryV2Routes({ getCfg: () => ({ semanticAux: sc }), atomicWriteJson: () => assert.fail('不得保存') });
+  for (const endpoint of ['/api/small-model-hub', '/api/semantic-aux']) {
+    let response;
+    await handler({ method: 'POST', headers: {} }, {}, new URL(endpoint, DUMMY_ORIGIN), {
+      readBody: async () => endpoint === '/api/semantic-aux' ? sc : { semanticAux: sc },
+      sendJson: (body, code) => { response = { body, code }; },
+    });
+    assert.equal(response.code, 400);
+    assert.match(response.body.error, /AGY.*模型名/);
+  }
+  const calls = [], traces = [];
+  const client = createSemanticAuxClient({
+    getConfig: () => sc, onTrace: row => traces.push(row),
+    antigravityChatFn: async ({ model }) => { calls.push(model); return '{"summary":"摄影爱好者","facts":[]}'; },
+  });
+  const target = { groupId: '90001', userId: '70001' };
+  for (let i = 0; i < 6; i++) mem.recordEvent({ ...target, scope: 'qq:group:90001', nickname: '群友',
+    text: `摄影第${i}条体验`, isSelf: false, ts: Date.now() - 10000 + i * 1000 });
+  const llm = args => client.consolidateMemberProfileWithLlm(args);
+  const first = await mem.consolidateMemberAsync({ ...target, drainAllBatches: true, llmConsolidate: llm });
+  assert.match(first.llmFallbackReason, /AGY.*模型名/);
+  assert.equal(first.batchesProcessed, 0);
+  assert.equal(first.pendingGroupEvents, 6);
+  assert.equal(mem.getDlqStats().pending, 1);
+  assert.equal(traces.at(-1).ok, false);
+  assert.deepEqual(calls, []);
+  sc.memoryModelFallbackToDefault = true;
+  const replay = await mem.replayAllPendingDlq({ llmMemberConsolidate: llm });
+  assert.equal(replay.replayed, 1);
+  assert.deepEqual(calls, ['default-model']);
+  assert.equal(traces.at(-1).fallbackFrom, 'dedicated');
+  sc.enabled = false;
+  await assert.rejects(client.consolidateEventsWithLlm({ events: [{ text: '测试输入' }] }), /AGY.*模型名/);
+  assert.deepEqual(calls, ['default-model']);
 });
 
 test('记忆模型就绪仅在有效覆盖配置或显式手动整理时绕过默认关闭', () => {

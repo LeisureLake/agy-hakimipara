@@ -6,6 +6,7 @@
  * - GET /api/doctor 与 POST /api/doctor/fix 一键诊断自愈处理器
  */
 import { runSystemDoctor } from '../doctor.js';
+import { profileSessionKey } from '../memory/sqlite-identity-and-epochs.js';
 import {
   discoverClientLanguageServer,
   callClientLsRpc,
@@ -224,7 +225,7 @@ export async function handleConsoleDoctorRoutes(req, url, {
               ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRole(args?.scope) })
               : null,
             llmMemberConsolidate: sc.enabled && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-              ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRole(args?.groupId) })
+              ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRole(profileSessionKey(args)) })
               : null,
           });
           healed.push(`记忆死信队列已重放 ${rep.replayed || 0} 条${rep.failed ? `（仍有 ${rep.failed} 条失败）` : ''}`);

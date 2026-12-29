@@ -2012,19 +2012,7 @@ export function createSleepConsolidationMethods({
         if (batchesProcessed === 0) return stepRes;
         break;
       }
-      const processed = Number(isPrivate ? stepRes.processedPrivateEvents : stepRes.processedGroupEvents) || 0;
-      if (stepRes.mode !== 'llm' || stepRes.llmFallbackReason || stepRes.insufficientEvents || !processed) {
-        if (stepRes.mode === 'rule' && !stepRes.llmFallbackReason && !stepRes.insufficientEvents) {
-          stepRes.llmFallbackReason = '模型未返回可用的画像内容';
-        }
-        if (batchesProcessed === 0) {
-          try { rebuildWikiPages({ nowMs: Date.now(), maxPages: 16 }); } catch {}
-          return { ...stepRes, batchesProcessed: 0, totalProcessedEvents: 0 };
-        }
-        break;
-      }
-      batchesProcessed += 1;
-      totalProcessedEvents += processed;
+      // 规则降级也可能写入事实或标签。先汇总已落库的数据，再单独判断 LLM 水位是否推进。
       agg.tagsAdded += Number(stepRes.tagsAdded) || 0;
       agg.dirtyTagsRemoved += Number(stepRes.dirtyTagsRemoved) || 0;
       agg.aliasesAdded += Number(stepRes.aliasesAdded) || 0;
@@ -2034,6 +2022,24 @@ export function createSleepConsolidationMethods({
       if (Array.isArray(stepRes.addedFacts)) agg.addedFacts.push(...stepRes.addedFacts);
       if (stepRes.relationUpdated) agg.relationUpdated = true;
       if (stepRes.summaryUpdated) agg.summaryUpdated = true;
+      const processed = Number(isPrivate ? stepRes.processedPrivateEvents : stepRes.processedGroupEvents) || 0;
+      if (stepRes.mode !== 'llm' || stepRes.llmFallbackReason || stepRes.insufficientEvents || !processed) {
+        if (stepRes.mode === 'rule' && !stepRes.llmFallbackReason && !stepRes.insufficientEvents) {
+          stepRes.llmFallbackReason = '模型未返回可用的画像内容';
+        }
+        if (batchesProcessed === 0) {
+          try { rebuildWikiPages({ nowMs: Date.now(), maxPages: 16 }); } catch {}
+          return { ...stepRes, batchesProcessed: 0, totalProcessedEvents: 0 };
+        }
+        const reason = stepRes.llmFallbackReason || (stepRes.insufficientEvents ? '可用发言不足' : '未推进历史水位');
+        lastRes = {
+          ...stepRes, ok: false, reason: stepRes.llmFallbackReason ? 'llm_fallback' : 'no_progress',
+          error: `本批未推进，${stepRes.llmFallbackReason ? '已回退本地规则，' : ''}原因：${reason}`,
+        };
+        break;
+      }
+      batchesProcessed += 1;
+      totalProcessedEvents += processed;
 
       const remaining = Number(isPrivate ? stepRes.pendingPrivateEvents : stepRes.pendingGroupEvents) || 0;
       if (!expectedGen) expectedGen = selectProfileForConsolidation(gid, uid)?.profile_gen || '';
@@ -2044,8 +2050,10 @@ export function createSleepConsolidationMethods({
     }
 
     // 先前各批已经提交，后续档案失效不应丢掉已提交的统计与待索引事实。
+    if (lastRes?.ok || lastRes?.mode === 'rule') {
+      try { rebuildWikiPages({ nowMs: Date.now(), maxPages: 16 }); } catch {}
+    }
     if (!lastRes?.ok) return { ...lastRes, ...agg, ok: false, batchesProcessed, totalProcessedEvents };
-    try { rebuildWikiPages({ nowMs: Date.now(), maxPages: 16 }); } catch {}
     const curEnd = selectProfileForConsolidation(gid, uid);
     const endCursor = curEnd ? privateCursor(gid, uid, String(curEnd.profile_gen || '').trim()) : 0;
     const remainingAfter = curEnd

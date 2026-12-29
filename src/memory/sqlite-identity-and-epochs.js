@@ -3,6 +3,9 @@
  * SQLite 长期记忆身份互联解析与删除代际追踪器 (src/memory/sqlite-identity-and-epochs.js)
  * 自 src/memory-sqlite.js 拆出，降低核心引擎文件行数并保持行为 100% 等价。
  */
+import { canonicalPlatformSessionKey } from '../platform-key.js';
+import { normalizeProfileGroupId, normalizeProfileUserId } from './text-and-member-heuristics.js';
+
 export function isNumericUserUid(uid) {
   const s = String(uid || '').trim();
   return /^\d+$/.test(s) && s !== '0';
@@ -21,6 +24,13 @@ export function formatProfileScope(gid, uid) {
   if (gid === 'private') return `private:${uid}`;
   if (isWechatGroupId(gid)) return `wechat:group:${String(gid).slice('wechat:'.length)}`;
   return `group:${gid}`;
+}
+
+// 画像存储沿用旧 QQ 范围，角色覆盖则按平台完整会话键匹配。
+export function profileSessionKey({ groupId, userId } = {}) {
+  const gid = normalizeProfileGroupId(groupId);
+  const scope = formatProfileScope(gid, normalizeProfileUserId(userId));
+  return canonicalPlatformSessionKey(isWechatGroupId(gid) ? scope : `qq:${scope}`) || '';
 }
 
 export function buildClusterWhereSql(members, uidCol = 'user_id', gidCol = 'group_id') {

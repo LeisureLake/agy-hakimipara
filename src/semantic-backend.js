@@ -209,7 +209,7 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
   };
 }
 
-export function resolveMemoryOpenaiChannel(cfg) {
+function resolveMemoryOpenaiChannel(cfg) {
   const memoryBase = normalizeChannelBase(cfg.memoryOpenaiBaseUrl);
   if (!memoryBase && String(cfg.memoryOpenaiBaseUrl ?? '').trim()) return null;
   if (!memoryBase && !String(cfg.memoryOpenaiModel || '').trim()) return null;
@@ -238,6 +238,15 @@ export function resolveMemoryModelOverride(cfg = {}) {
     openaiChatModel: String(cfg.memoryOpenaiModel || '').trim() || cfg.openaiChatModel,
     openaiFallbacks: [],
   };
+}
+
+export function memoryModelConfigError(cfg, override = resolveMemoryModelOverride(cfg)) {
+  if (override || !cfg?.memoryModelBackend || cfg.memoryModelBackend === 'inherit') return '';
+  if (cfg.memoryModelBackend === 'antigravity') return '请选择记忆专用的 AGY 模型，模型名不能为空。';
+  if (cfg.memoryModelBackend === 'openai-compatible' && resolveMemoryOpenaiChannel(cfg)) {
+    return '记忆模型不能通过非回环 HTTP 地址发送密钥，请改用 HTTPS 或清除密钥。';
+  }
+  return '记忆专用模型配置不完整，请填写有效的通道地址与模型，或选择继承默认通道。';
 }
 
 // 控制台主动整理可以使用内置通道。后台任务只能使用独立配置或已开启的默认通道。
@@ -688,12 +697,15 @@ export function createSemanticAuxClient({
         return data;
       };
       try {
+        // 不完整的专用配置不是 inherit。和调用失败一样，仅在允许回退时尝试默认模型。
+        const configError = memoryModelConfigError(cfg, override);
+        if (configError) throw new Error(configError);
         return await attempt(override);
       } catch (err) {
         const live = readCfg();
-        if (!override || !cfg.memoryModelFallbackToDefault || !live.memoryModelFallbackToDefault
+        if (cfg.memoryModelBackend === 'inherit' || !cfg.memoryModelFallbackToDefault || !live.memoryModelFallbackToDefault
             || !hasDefaultFallbackChannel(live)) throw err;
-        fallbackFrom = safeModelLabel(model || err?.auxModel || override.antigravityModel || override.openaiChatModel, keys)
+        fallbackFrom = safeModelLabel(model || err?.auxModel || override?.antigravityModel || override?.openaiChatModel, keys)
           || 'dedicated';
         model = '';
         log(`[semantic-aux] 记忆专用模型(${fallbackFrom})失败，自动回退默认辅助模型重试`);
