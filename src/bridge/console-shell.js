@@ -7,6 +7,7 @@
  */
 import { runSystemDoctor } from '../doctor.js';
 import { profileSessionKey } from '../memory/sqlite-identity-and-epochs.js';
+import { hasMemoryLlmReady } from '../semantic-backend.js';
 import {
   discoverClientLanguageServer,
   callClientLsRpc,
@@ -219,14 +220,21 @@ export async function handleConsoleDoctorRoutes(req, url, {
     if (act === 'replay_dlq' || act === 'auto_heal') {
       try {
         const pendingCnt = Number(sqliteMemory?.getDlqStats?.()?.pending) || 0;
-        if (pendingCnt > 0 || act === 'replay_dlq') {
-          const sc = cfg.semanticAux || {};
-          const activeRole = (sc = '') => (typeof resolveSessionRole === 'function' ? resolveSessionRole(sc) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '';
+        const ready = semanticAux && hasMemoryLlmReady(cfg?.semanticAux || {});
+        if (!ready && pendingCnt > 0) {
+          const error = '记忆死信已保留。请先配置记忆专用模型或启用可用的默认辅助模型。';
+          if (act === 'replay_dlq') {
+            sendJson({ ok: false, error }, 400);
+            return true;
+          }
+          healed.push(error);
+        } else if (ready && (pendingCnt > 0 || act === 'replay_dlq')) {
+          const activeRole = (scope = '') => (typeof resolveSessionRole === 'function' ? resolveSessionRole(scope) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '';
           const rep = await sqliteMemory.replayAllPendingDlq({
-            llmConsolidate: sc.enabled && typeof semanticAux?.consolidateEventsWithLlm === 'function'
+            llmConsolidate: typeof semanticAux.consolidateEventsWithLlm === 'function'
               ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRole(args?.scope) })
               : null,
-            llmMemberConsolidate: sc.enabled && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
+            llmMemberConsolidate: typeof semanticAux.consolidateMemberProfileWithLlm === 'function'
               ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRole(profileSessionKey(args)) })
               : null,
           });

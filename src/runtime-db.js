@@ -499,11 +499,13 @@ export function createRuntimeDb({
   function recoverStaleRunningTasks({ staleAfterMs = 120_000, nowMs = Date.now() } = {}) {
     if (closed) return 0;
     const cutoff = nowMs - Math.max(1000, Number(staleAfterMs) || 120_000);
+    // 体检手动恢复的阈值只有 1 秒。画像每 30 秒续租，至少沿用启动恢复的 2 分钟宽限。
     const res = db.prepare(`
       UPDATE task_queue
       SET status = 'pending', next_run_at = ?, updated_at = ?
       WHERE status = 'running' AND updated_at < ?
-    `).run(nowMs, nowMs, cutoff);
+        AND (task_type <> 'member_consolidate' OR updated_at < ?)
+    `).run(nowMs, nowMs, cutoff, nowMs - 120_000);
     return Number(res.changes) || 0;
   }
 

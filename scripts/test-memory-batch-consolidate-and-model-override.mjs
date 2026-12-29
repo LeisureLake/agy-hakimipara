@@ -843,13 +843,75 @@ test('夜间队列、手动整理和死信按平台会话键选中独立角色�
   runtimeDb.enqueueTask({ taskType: 'dlq_replay' });
   assert.equal(await rt.drainSlowRuntimeQueue(), 1);
   assert.deepEqual(roles.splice(0), Object.values(overrides));
-  let response;
-  await handleConsoleDoctorRoutes({ method: 'POST', headers: {} }, new URL('/api/doctor/fix', DUMMY_ORIGIN), {
+  const { data } = await doctorFix('replay_dlq', {
     cfg: getCfg(), sqliteMemory, semanticAux, resolveSessionRole, getSelfDisplayName: () => '默认名称',
-    readBody: async () => ({ action: 'replay_dlq' }), sendJson: data => { response = data; },
   });
-  assert.equal(response.ok, true);
+  assert.equal(data.ok, true);
   assert.deepEqual(roles, Object.values(overrides));
+});
+
+async function doctorFix(action, deps) {
+  let result;
+  await handleConsoleDoctorRoutes({ method: 'POST', headers: {} }, new URL('/api/doctor/fix', DUMMY_ORIGIN), {
+    ...deps, readBody: async () => ({ action }), sendJson: (data, code = 200) => { result = { data, code }; },
+  });
+  return result;
+}
+
+test('体检重放在默认模型关闭时仍能调用独立通道，无通道时保留原错误和重试次数', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-doctor-replay-'));
+  const sqliteMemory = createSqliteMemoryEngine({ stateDir: dir });
+  t.after(() => safeCloseAndClean(sqliteMemory, dir));
+  const target = { groupId: '90001', userId: '70001' };
+  for (let i = 1; i <= 7; i++) sqliteMemory.recordEvent({ ...target, scope: 'qq:group:90001',
+    nickname: '群友', text: `周末摄影分享第${i}条`, ts: Date.now() - 30000 + i * 1000 });
+  sqliteMemory.enqueueDlq({ ...target, taskType: 'member_consolidate_llm', errorMessage: 'temporary' });
+  sqliteMemory.enqueueDlq({ taskType: 'sleep_scope_llm', scope: 'qq:group:90002', errorMessage: 'temporary',
+    payload: { events: [{ userId: '70002', text: '周末在山边拍摄风光' }] } });
+  const sc = { enabled: false, backend: 'openai-compatible', memoryModelBackend: 'inherit' };
+  const calls = [];
+  const semanticAux = {
+    async consolidateMemberProfileWithLlm({ roleName }) {
+      calls.push('member:' + roleName);
+      return { summary: '周末喜欢摄影。' };
+    },
+    async consolidateEventsWithLlm({ roleName }) {
+      calls.push('sleep:' + roleName);
+      return { facts: [] };
+    },
+  };
+  const deps = { cfg: { semanticAux: sc }, sqliteMemory, semanticAux, getSelfDisplayName: () => '默认名称',
+    resolveSessionRole: scope => scope === 'qq:group:90002' ? '旅行群' : '' };
+  const prior = sqliteMemory.listDlq({ status: 'pending' });
+  assert.equal(prior.length, 2);
+  assert.equal((await doctorFix('replay_dlq', deps)).code, 400);
+  assert.deepEqual(sqliteMemory.listDlq({ status: 'pending' }), prior);
+  assert.equal(calls.length, 0);
+  Object.assign(sc, { memoryModelBackend: 'antigravity', memoryAntigravityModel: 'dedicated' });
+  const { data } = await doctorFix('replay_dlq', deps);
+  assert.equal(data.ok, true);
+  assert.deepEqual(calls.sort(), ['member:默认名称', 'sleep:旅行群']);
+  assert.equal(sqliteMemory.getDlqStats().pending, 0);
+  assert.equal(sqliteMemory.listDlq({ status: 'replayed' }).length, 2);
+});
+
+test('体检恢复慢队列不会在两次心跳间回收画像，真正过期仍可恢复，其他任务沿用原阈值', async t => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const runtimeDb = createRuntimeDb();
+  t.after(() => runtimeDb.close());
+  const deps = { cfg: {}, runtimeDb, drainSlowRuntimeQueue: async () => 0 };
+  for (const taskType of ['member_consolidate', 'wiki_rebuild']) {
+    runtimeDb.enqueueTask({ taskType });
+    assert.equal(runtimeDb.claimNextTask().taskType, taskType);
+  }
+  t.mock.timers.tick(12_000);
+  await doctorFix('recover_tasks', deps);
+  assert.equal(runtimeDb.getQueueStats().slow.running, 1);
+  assert.equal(runtimeDb.claimNextTask().taskType, 'wiki_rebuild');
+  t.mock.timers.tick(185_000);
+  await doctorFix('recover_tasks', deps);
+  assert.equal(runtimeDb.getQueueStats().slow.pending, 2);
 });
 
 test('聊天地址缺失时，夜间仍补齐本地向量和独立向量服务；关闭辅助服务则不调用', async t => {
