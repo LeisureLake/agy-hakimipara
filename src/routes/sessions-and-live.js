@@ -357,6 +357,53 @@ export async function translateThinkingMultiProvider(text, fetchFn = proxyAwareF
 }
 
 /**
+ * 判断控制台实时插话 / 后台提醒在二代仿真会话中是否受群聊零写工具策略约束：
+ * - 与 console-server-runtime.js 的 evaluateScopedMcpAccess 判定条件对齐；
+ * - 群聊在 scopedReadOnlyMcp 为 true、'auto' 且无租约默认禁写，或存在有效只读租约时，
+ *   qq_send_message / qq_reply 会被宿主 403 拦截；若极速标签代发可用，则直接引导使用
+ *   <cat-reply seq="0"> / <cat-silent seq="0"/>，避免提示词与零写工具拦截器冲突。
+ */
+export function resolveConsoleV2SendMode({ cfg, kind, targetKey, activeTurnReadOnlyLeases, canonicalV2Key, isAgyBackend = true } = {}) {
+  const fp = cfg?.socialV2?.fastPath || {};
+  const fastTagEnabled = fp.enabled !== false
+    || (isAgyBackend !== false && isExternalChatBackendMode(cfg?.agy?.backendMode || cfg?.agy?.mode));
+  if (kind !== 'group') return { mode: 'tool', fastTagEnabled };
+  const rawRo = fp.scopedReadOnlyMcp ?? 'auto';
+  const denyWithoutLease = fp.denyWritesWithoutLease !== false;
+  const canonKey = typeof canonicalV2Key === 'function' ? (canonicalV2Key(targetKey) || targetKey) : targetKey;
+  const rawLease = activeTurnReadOnlyLeases instanceof Map
+    ? (activeTurnReadOnlyLeases.get(canonKey) || activeTurnReadOnlyLeases.get(targetKey) || null)
+    : null;
+  const validLease = rawLease && Number(rawLease.expiresAt) > Date.now() ? rawLease : null;
+  const textWriteBlocked = rawRo === true
+    || (rawRo === 'auto' && denyWithoutLease)
+    || Boolean(validLease?.enforceTextReadOnly);
+  if (!textWriteBlocked) return { mode: 'tool', fastTagEnabled };
+  return { mode: fastTagEnabled ? 'fast_tag' : 'readonly_no_fast_tag', fastTagEnabled };
+}
+
+function buildConsoleV2SendGuide({ scene = 'inject', mode = 'tool', targetKey = '', cliBound = false } = {}) {
+  if (scene === 'notify') {
+    if (mode === 'fast_tag') {
+      return `当前是二代仿真群聊零写工具安全省流模式，目标会话为 ${targetKey}：你的普通文本输出不会自动发出，请勿调用 qq_send_message / qq_reply；如果需要发言，请直接在回复末尾单轮输出 <cat-reply seq="0">回复内容</cat-reply>（多条气泡用 || 分隔，由宿主安全代发且不误标群内未读）；如果不需要发言，请直接输出 <cat-silent seq="0"/>（或调 qq_set_wake_config 收尾）。`;
+    }
+    if (mode === 'readonly_no_fast_tag') {
+      return `当前是二代仿真群聊零写工具模式，目标会话为 ${targetKey}（qq_send_message / qq_reply 已被策略拦截，且当前未开启极速标签代发）：你的文本输出不会自动发出，请勿调用 qq_send_message / qq_reply；如果不需要发言，可以 qq_mark_read 或 qq_set_wake_config 收尾。`;
+    }
+    return `当前是二代仿真模式：你的文本输出不会自动发出；如果需要发言，请使用发送工具（qq_send_message / qq_reply，参数 key="${targetKey}"${cliBound ? '，会话令牌已自动安全绑定可省略 token' : ' 并带上会话令牌'}）。如果不需要发言，可以 qq_mark_read 或 qq_set_wake_config 收尾。`;
+  }
+  if (mode === 'fast_tag') {
+    return `当前为二代仿真群聊零写工具安全省流模式，目标会话为 ${targetKey}：请勿调用 qq_send_message / qq_reply，如需发言请直接在回复末尾单轮输出 <cat-reply seq="0">回复内容</cat-reply>（多条气泡用 || 分隔，由宿主安全代发且不误标群内未读）；若不发言请输出 <cat-silent seq="0"/>；需查旧账或记忆可输出 <lookup type="memory|history|slang" query="关键词"/>。`;
+  }
+  if (mode === 'readonly_no_fast_tag') {
+    return `当前为二代仿真群聊零写工具模式，目标会话为 ${targetKey}（qq_send_message / qq_reply 已被策略拦截，且当前未开启极速标签代发）：请勿调用 qq_send_message / qq_reply，仅按指令调整状态或使用只读工具。`;
+  }
+  return cliBound
+    ? `当前为二代仿真模式，目标会话为 ${targetKey}（会话令牌已自动安全绑定），如需发言请调用 qq_send_message / qq_reply 等发送工具（参数 key="${targetKey}"，可省略 token）。`
+    : `当前为二代仿真模式，目标会话为 ${targetKey}，如需发言请调用 qq_send_message / qq_reply 等发送工具（参数 key="${targetKey}" 并带上会话令牌）。`;
+}
+
+/**
  * 创建会话查看、上下文换新护栏、引擎模型管理、实时围观与重置路由处理器。
  * @param {object} ctx - 共享桥接上下文（可变状态一律通过属性读取，不在外层闭包缓存快照）
  */
@@ -1397,10 +1444,11 @@ export function createSessionsAndLiveRoutes(ctx) {
         tokenLine = ctx.buildV2TargetTokenHeader(targetKey, stV2.agentToken);
       }
       const cliBound = isV2 && (typeof ctx.isCliProcessIdentityBound === 'function' ? Boolean(ctx.isCliProcessIdentityBound()) : !tokenLine.includes('【会话令牌】'));
+      const injectSendMode = isV2
+        ? resolveConsoleV2SendMode({ cfg, kind, targetKey, activeTurnReadOnlyLeases: ctx.activeTurnReadOnlyLeases, canonicalV2Key: ctx.canonicalV2Key, isAgyBackend: ctx.isAgyBackend })
+        : { mode: 'legacy', fastTagEnabled: false };
       const v2SendGuide = isV2
-        ? (cliBound
-          ? `当前为二代仿真模式，目标会话为 ${targetKey}（会话令牌已自动安全绑定），如需发言请调用 qq_send_message / qq_reply 等发送工具（参数 key="${targetKey}"，可省略 token）。`
-          : `当前为二代仿真模式，目标会话为 ${targetKey}，如需发言请调用 qq_send_message / qq_reply 等发送工具（参数 key="${targetKey}" 并带上会话令牌）。`)
+        ? buildConsoleV2SendGuide({ scene: 'inject', mode: injectSendMode.mode, targetKey, cliBound })
         : '';
       const promptText = `${roleLine}${identityLine}${tokenLine}【管理员控制台指令】\n${textInput}\n\n（以上为管理员从网页控制台下发的实时指令，请立即响应执行；绝对不要复述指令原文或泄露会话令牌。${v2SendGuide}）`;
       try {
@@ -1500,8 +1548,12 @@ export function createSessionsAndLiveRoutes(ctx) {
         tokenLine = ctx.buildV2TargetTokenHeader(targetKey, stV2.agentToken);
       }
       const cliBound = isV2 && (typeof ctx.isCliProcessIdentityBound === 'function' ? Boolean(ctx.isCliProcessIdentityBound()) : !tokenLine.includes('【会话令牌】'));
+      const notifySendMode = isV2
+        ? resolveConsoleV2SendMode({ cfg, kind, targetKey, activeTurnReadOnlyLeases: ctx.activeTurnReadOnlyLeases, canonicalV2Key: ctx.canonicalV2Key, isAgyBackend: ctx.isAgyBackend })
+        : { mode: 'legacy', fastTagEnabled: false };
+      const useFastTagNotify = isV2 && notifySendMode.mode === 'fast_tag';
       const v2NotifyGuide = isV2
-        ? `当前是二代仿真模式：你的文本输出不会自动发出；如果需要发言，请使用发送工具（qq_send_message / qq_reply，参数 key="${targetKey}"${cliBound ? '，会话令牌已自动安全绑定可省略 token' : ' 并带上会话令牌'}）。如果不需要发言，可以 qq_mark_read 或 qq_set_wake_config 收尾。`
+        ? buildConsoleV2SendGuide({ scene: 'notify', mode: notifySendMode.mode, targetKey, cliBound })
         : '如果不需要发言，请不要输出会对外发送的内容。';
       const promptText = `${roleLine}${tokenLine}【后台控制端提醒】（来自控制台/管理端，不是群友消息）\n${message}\n\n这是后台给你的引导或提醒，请据此调整你的行为。绝对不要复述、转发或原样发送这条后台提醒，也不要发送其中的会话令牌；它只用于你内部调整行为。${v2NotifyGuide}`;
       let sessionId = null;
@@ -1509,22 +1561,24 @@ export function createSessionsAndLiveRoutes(ctx) {
       try {
         ctx.extensionManager?.interruptReplyDelivery?.();
         sessionId = await ctx.ensureSession(sessionDeliverKey);
-        const silentId = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
-        const arr = ctx.social.silentTurns.get(sessionId) ?? [];
-        ctx.social.silentTurns.set(sessionId, [...arr, { id: silentId, ts: Date.now() }]);
-        popSilent = () => {
-          const list = ctx.social.silentTurns.get(sessionId) ?? [];
-          const next = list.filter((x) => x.id !== silentId);
-          if (next.length > 0) ctx.social.silentTurns.set(sessionId, next);
-          else ctx.social.silentTurns.delete(sessionId);
-        };
+        if (!useFastTagNotify) {
+          const silentId = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+          const arr = ctx.social.silentTurns.get(sessionId) ?? [];
+          ctx.social.silentTurns.set(sessionId, [...arr, { id: silentId, ts: Date.now() }]);
+          popSilent = () => {
+            const list = ctx.social.silentTurns.get(sessionId) ?? [];
+            const next = list.filter((x) => x.id !== silentId);
+            if (next.length > 0) ctx.social.silentTurns.set(sessionId, next);
+            else ctx.social.silentTurns.delete(sessionId);
+          };
+        }
         const result = await ctx.deliverPrompt(sessionDeliverKey, promptText, { silent: true, promptPreview: `[后台提醒] ${message}` });
         if (result.ok) {
           log(`控制台：已向 ${key} 的 DSH 发送后台提醒`);
           appendActivity(`${key} 控制台后台提醒：${message.slice(0, 80)}`);
           sendJson({ ok: true, key, sessionId });
         } else {
-          popSilent();
+          if (popSilent) popSilent();
           sendJson({ ok: false, error: result.error || '投递失败' }, 500);
         }
       } catch (error) {

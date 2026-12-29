@@ -36,7 +36,7 @@ import { selectRoleText } from '../src/role-card.js';
 import { buildOwnerRecentCrossChannelDialog, DESKTOP_PET_SESSION_KEY } from '../src/desktop-pet.js';
 import { createSocialV2CoreRoutes } from '../src/routes/social-v2-core.js';
 import { createSocialV2MediaRoutes } from '../src/routes/social-v2-media.js';
-import { createSessionsAndLiveRoutes } from '../src/routes/sessions-and-live.js';
+import { createSessionsAndLiveRoutes, resolveConsoleV2SendMode } from '../src/routes/sessions-and-live.js';
 import { createDesktopPetRoutes } from '../src/routes/desktop-pet.js';
 import { createMusicRoutes } from '../src/routes/music.js';
 import { evaluateScopedMcpAccess, executeHostLookup, sniffWakePromptIntents } from '../src/v2-hybrid-speedup.js';
@@ -309,8 +309,53 @@ test('Fix 3 (Issue #47): bare group:<id> resolves qq:group:<id> read-only state 
   assert.equal(delivered.length, 1);
   assert.equal(delivered[0].deliverKey, 'group:981533881');
   assert.match(delivered[0].promptText, /【目标会话】qq:group:981533881/);
-  assert.match(delivered[0].promptText, /参数 key="qq:group:981533881"，可省略 token/);
+  assert.match(delivered[0].promptText, /<cat-reply seq="0">/);
+  assert.match(delivered[0].promptText, /请勿调用 qq_send_message \/ qq_reply/);
+  assert.doesNotMatch(delivered[0].promptText, /如需发言请调用 qq_send_message/);
   assert.doesNotMatch(delivered[0].promptText, /并带上会话令牌/);
+
+  const toolLiveHandler = createSessionsAndLiveRoutes({
+    cfg: {
+      allow: { groups: ['981533881'], private: ['10002'] },
+      wechat: { enabled: false },
+      socialV2: { fastPath: { scopedReadOnlyMcp: false } },
+    },
+    state,
+    currentMode: 'reserved2',
+    dshReady: true,
+    isAgyBackend: true,
+    api: {},
+    qqEntityIds: { groups: new Set(['981533881']), friends: new Set(['10002']) },
+    wechatEntityIds: { groups: new Set(), friends: new Set() },
+    resolveSessionPlatform: (k) => (k === 'group:981533881' ? { ok: true, platform: 'qq', kind: 'group', id: '981533881', key: 'qq:group:981533881' } : resolveSessionPlatform(k)),
+    sessionTransportMap: new Map(),
+    socialV2,
+    social: { silentTurns: new Map() },
+    modeAllowed: () => true,
+    allowed: () => true,
+    resolveSessionRole: () => null,
+    readRoleState: () => ({ role: null }),
+    roleForWake: () => ({ full: false, text: '' }),
+    selfIdentityTextV2: () => '',
+    getSocialV2State: (k) => helpers.getSocialV2State(k),
+    isCliProcessIdentityBound: () => true,
+    buildV2TargetTokenHeader: (k) => `【目标会话】${k}\n\n`,
+    deliverPrompt: async (deliverKey, promptText) => {
+      delivered.push({ deliverKey, promptText });
+      return { ok: true };
+    },
+    ensureSession: async (deliverKey) => state.sessions[deliverKey] || `new-${deliverKey}`,
+    log: () => {},
+    appendActivity: () => {},
+  });
+  const toolInjectRes = await invokeRoute(toolLiveHandler, {
+    method: 'POST',
+    urlPath: '/api/live/inject',
+    body: { key: 'group:981533881', text: '跟大家打个招呼' },
+  });
+  assert.equal(toolInjectRes.statusCode, 200);
+  assert.match(delivered[1].promptText, /参数 key="qq:group:981533881"，可省略 token/);
+  assert.doesNotMatch(delivered[1].promptText, /并带上会话令牌/);
 
   const mcpSrc = fs.readFileSync(new URL('../src/mcp-onebot-safe.js', import.meta.url), 'utf8');
   const slangBlock = mcpSrc.slice(mcpSrc.indexOf("'qq_slang_query'"), mcpSrc.indexOf("'qq_slang_query'") + 450);
@@ -1775,5 +1820,150 @@ test('Bug Fix Audit: executeHostLookup <lookup type="slang"/> 正确读取 conte
   assert.equal(noisyTerms.includes('今天'), false);
   assert.equal(noisyTerms.includes('什么'), false);
   assert.equal(noisyTerms.includes('怎么'), false);
+});
+
+test('Console inject & notify-ai align v2 group prompt with scopedReadOnlyMcp zero-write mode', async () => {
+  assert.equal(resolveConsoleV2SendMode({ cfg: {}, kind: 'group', targetKey: 'qq:group:1001' }).mode, 'fast_tag');
+  assert.equal(resolveConsoleV2SendMode({ cfg: {}, kind: 'private', targetKey: 'qq:private:2002' }).mode, 'tool');
+  assert.equal(
+    resolveConsoleV2SendMode({
+      cfg: { socialV2: { fastPath: { enabled: false, scopedReadOnlyMcp: true } } },
+      kind: 'group',
+      targetKey: 'qq:group:1001',
+    }).mode,
+    'readonly_no_fast_tag',
+  );
+  assert.equal(
+    resolveConsoleV2SendMode({
+      cfg: {
+        agy: { backendMode: 'openai-compat' },
+        socialV2: { fastPath: { enabled: false, scopedReadOnlyMcp: true } },
+      },
+      kind: 'group',
+      targetKey: 'qq:group:1001',
+    }).mode,
+    'fast_tag',
+  );
+
+  const leases = new Map([
+    ['qq:group:1001', { enforceTextReadOnly: true, expiresAt: Date.now() + 60_000 }],
+    ['qq:group:1002', { enforceTextReadOnly: true, expiresAt: Date.now() - 1000 }],
+  ]);
+  assert.equal(
+    resolveConsoleV2SendMode({
+      cfg: { socialV2: { fastPath: { scopedReadOnlyMcp: 'auto', denyWritesWithoutLease: false } } },
+      kind: 'group',
+      targetKey: 'qq:group:1001',
+      activeTurnReadOnlyLeases: leases,
+      canonicalV2Key,
+    }).mode,
+    'fast_tag',
+  );
+  assert.equal(
+    resolveConsoleV2SendMode({
+      cfg: { socialV2: { fastPath: { scopedReadOnlyMcp: 'auto', denyWritesWithoutLease: false } } },
+      kind: 'group',
+      targetKey: 'qq:group:1002',
+      activeTurnReadOnlyLeases: leases,
+      canonicalV2Key,
+    }).mode,
+    'tool',
+  );
+
+  const makeHandler = (cfg) => {
+    const delivered = [];
+    const silentTurns = new Map();
+    const state = { sessions: { 'qq:group:1001': 'sid-g1', 'qq:private:2002': 'sid-p2' } };
+    const handler = createSessionsAndLiveRoutes({
+      cfg,
+      state,
+      currentMode: 'reserved2',
+      dshReady: true,
+      isAgyBackend: true,
+      api: {},
+      qqEntityIds: { groups: new Set(['1001']), friends: new Set(['2002']) },
+      wechatEntityIds: { groups: new Set(), friends: new Set() },
+      resolveSessionPlatform: (k) => {
+        const p = parsePlatformKey(k);
+        return p ? { ok: true, platform: p.platform || 'qq', kind: p.kind, id: p.id, key: `${p.platform || 'qq'}:${p.kind}:${p.id}` } : { ok: false };
+      },
+      sessionTransportMap: new Map(),
+      socialV2: { conversations: new Map() },
+      social: { silentTurns },
+      activeTurnReadOnlyLeases: new Map(),
+      canonicalV2Key,
+      modeAllowed: () => true,
+      allowed: () => true,
+      resolveSessionRole: () => null,
+      readRoleState: () => ({ role: null }),
+      roleForWake: () => ({ full: false, text: '' }),
+      selfIdentityTextV2: () => '',
+      getSocialV2State: () => ({ agentToken: 'tok-test' }),
+      isCliProcessIdentityBound: () => true,
+      buildV2TargetTokenHeader: (k) => `【目标会话】${k}\n\n`,
+      deliverPrompt: async (deliverKey, promptText, opts) => {
+        delivered.push({ deliverKey, promptText, opts });
+        return { ok: true };
+      },
+      ensureSession: async (deliverKey) => state.sessions[deliverKey] || `sid-${deliverKey}`,
+      log: () => {},
+      appendActivity: () => {},
+    });
+    return { handler, delivered, silentTurns };
+  };
+
+  // 默认配置：受管群聊 inject & notify-ai 均引导 <cat-reply seq="0">，且群聊 notify-ai 不写入 silentTurns 阻断标签代发
+  const def = makeHandler({ allow: { groups: ['1001'], private: ['2002'] }, wechat: { enabled: false } });
+  const rGroupInject = await invokeRoute(def.handler, {
+    method: 'POST',
+    urlPath: '/api/live/inject',
+    body: { key: 'qq:group:1001', text: '跟群友说一声早安' },
+  });
+  assert.equal(rGroupInject.statusCode, 200);
+  assert.match(def.delivered[0].promptText, /<cat-reply seq="0">/);
+  assert.match(def.delivered[0].promptText, /<cat-silent seq="0"\/>/);
+  assert.match(def.delivered[0].promptText, /请勿调用 qq_send_message \/ qq_reply/);
+
+  const rPrivInject = await invokeRoute(def.handler, {
+    method: 'POST',
+    urlPath: '/api/live/inject',
+    body: { key: 'qq:private:2002', text: '提醒一下喝水' },
+  });
+  assert.equal(rPrivInject.statusCode, 200);
+  assert.match(def.delivered[1].promptText, /如需发言请调用 qq_send_message \/ qq_reply/);
+  assert.doesNotMatch(def.delivered[1].promptText, /<cat-reply seq="0">/);
+
+  const rGroupNotify = await invokeRoute(def.handler, {
+    method: 'POST',
+    urlPath: '/api/console/notify-ai',
+    body: { key: 'qq:group:1001', message: '语气稍微活泼一点' },
+  });
+  assert.equal(rGroupNotify.statusCode, 200);
+  assert.match(def.delivered[2].promptText, /<cat-reply seq="0">/);
+  assert.equal(def.silentTurns.has('sid-g1'), false);
+
+  const rPrivNotify = await invokeRoute(def.handler, {
+    method: 'POST',
+    urlPath: '/api/console/notify-ai',
+    body: { key: 'qq:private:2002', message: '注意作息提醒' },
+  });
+  assert.equal(rPrivNotify.statusCode, 200);
+  assert.match(def.delivered[3].promptText, /qq_send_message \/ qq_reply/);
+  assert.equal(def.silentTurns.get('sid-p2')?.length, 1);
+
+  // 严格只读 + 关闭极速标签：既不引导调 qq_send_message，也不引导 <cat-reply>
+  const noFast = makeHandler({
+    allow: { groups: ['1001'], private: [] },
+    wechat: { enabled: false },
+    socialV2: { fastPath: { enabled: false, scopedReadOnlyMcp: true } },
+  });
+  const rNoFast = await invokeRoute(noFast.handler, {
+    method: 'POST',
+    urlPath: '/api/live/inject',
+    body: { key: 'qq:group:1001', text: '调整语气' },
+  });
+  assert.equal(rNoFast.statusCode, 200);
+  assert.match(noFast.delivered[0].promptText, /请勿调用 qq_send_message \/ qq_reply/);
+  assert.doesNotMatch(noFast.delivered[0].promptText, /<cat-reply seq="0">/);
 });
 
