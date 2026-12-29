@@ -461,6 +461,23 @@ export async function serveStatic({ req, url, isSidecarReq, res, SECURITY_HEADER
     }
     return true;
   }
+  // Only the bundled, non-personalized template is served here.
+  if (req.method === 'GET' && url.pathname === '/views/hakimipara-ai.md') {
+    try {
+      const asset = await readHttpAsset(path.join(CODE_ROOT, 'public', 'views', 'hakimipara-ai.md'));
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'content-type': 'text/markdown; charset=utf-8',
+        'content-disposition': 'attachment; filename="HakimiPara-AI.md"',
+        'cache-control': 'no-cache',
+      });
+      res.end(asset.raw);
+    } catch {
+      res.writeHead(404, SECURITY_HEADERS);
+      res.end();
+    }
+    return true;
+  }
   if (req.method === 'GET' && url.pathname.startsWith('/views/')) {
     const fileName = url.pathname.slice(7);
     if (!/^[a-z0-9-]+\.js$/i.test(fileName)) {

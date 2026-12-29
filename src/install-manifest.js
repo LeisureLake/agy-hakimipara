@@ -326,6 +326,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
     ['public', 'views', 'updater-shared.js'],
     ['public', 'views', 'market.js'],
     ['public', 'views', 'market-developer.js'],
+    ['public', 'views', 'hakimipara-ai.md'],
     ['public', 'views', 'v5-developer-worker.js'],
     ['public', 'views', 'market-cards.js'],
     ['public', 'views', 'market-panels.js'],

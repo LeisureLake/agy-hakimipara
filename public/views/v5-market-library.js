@@ -18,7 +18,7 @@ function renderMarketSourcePanel(sc) {
     const modOpts = mods.map((m) => `<option value="${esc(m.id)}">${esc(m.label)} (${esc(m.id)})</option>`).join('');
     sc.panelSource.innerHTML = `<div class="market-dev-card" style="margin-bottom:14px">
     <h4>插件开发者中心</h4>
-    <p class="meta">5.0 开发规范 · API 1 · 离线模板、AI 开发包与浏览器自检</p>
+    <p class="meta">下载一份 MD 发给 AI 即可开始开发 · 含 5.0 规范、模板与打包工具</p>
     <button type="button" class="small primary" id="sourceDeveloper">开发我的插件</button>
   </div><div class="market-dev-grid">
     <div class="market-dev-card">

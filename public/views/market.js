@@ -825,32 +825,31 @@ async function openExtensionMarket({ tab = 'browse', module = '', highlightId = 
     renderMarketPage();
     await refreshExtensionMarket({ force: false });
 }
-let developerViewLoad;
-async function openDeveloperCenter(submit = false) {
+function openDeveloperCenter(submit = false) {
     if (currentConsolePage !== 'market')
         setConsolePage('market', { focus: true });
     const previous = marketTab || 'browse', position = window.scrollY;
     try {
-        developerViewLoad ??= new Promise((resolve, reject) => {
-            const script = document.createElement('script');
-            script.type = 'module';
-            script.src = '/views/market-developer.js';
-            script.onload = () => resolve();
-            script.onerror = () => { script.remove(); reject(Error('插件开发者中心资源加载失败')); };
-            document.head.append(script);
-        });
-        await developerViewLoad;
+        if (typeof window.showDeveloper !== 'function') {
+            showConsoleToast('开发者中心脚本未就绪，请刷新控制台后重试');
+            return;
+        }
         if (currentConsolePage !== 'market' || document.getElementById('developerCenter'))
             return;
         setMarketTab('source', { animate: false, keepHighlight: true });
-        window.showDeveloper(submit, () => {
+        window.showDeveloper(submit, action => {
             setMarketTab(previous, { animate: false, keepHighlight: true });
             window.scrollTo(0, position);
+            if (action === 'install')
+                openLocalInstallModal();
+            if (action === 'publish' && !document.getElementById('modPublishModalOverlay')?.classList.contains('open')) {
+                void openModPublishModal('').catch(() => showConsoleToast('投稿工作台暂时无法打开，请重试'));
+            }
         });
     }
-    catch {
-        developerViewLoad = undefined;
-        showConsoleToast('开发者中心加载失败，请核对控制台安装文件并重试');
+    catch (error) {
+        console.warn('开发者中心初始化失败', error instanceof Error ? error.name : 'UnknownError');
+        showConsoleToast('开发者中心初始化失败，请刷新控制台后重试');
     }
 }
 for (const id of ['marketDeveloperBtn', 'marketDeveloperMobile'])
