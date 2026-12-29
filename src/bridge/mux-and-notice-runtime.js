@@ -349,8 +349,7 @@ export function createMuxAndNoticeRuntime({
               && cfg.socialV2?.send?.burstEnabled !== false
               && (() => {
                 const sq = social.silentTurns.get(frame.sessionId) ?? [];
-                const active = sq.find((x) => !x?.ts || (Date.now() - x.ts <= SILENT_TURN_TIMEOUT_MS));
-                return !active || active.allowFastReply === true;
+                return sq.length === 0 || sq[0]?.allowFastReply === true;
               })()
               && !sendToolSucceededSessions.has(frame.sessionId)
               && !(pendingSendToolCalls.get(frame.sessionId)?.size > 0)
@@ -417,6 +416,9 @@ export function createMuxAndNoticeRuntime({
                 const holdForEmptyPromise = stStream.queuedRawCount === 0 && cfg.socialV2?.fastPath?.emptyPromiseGuard !== false
                   && detectEmptyToolPromise(pref.completedBubbles.join(' '), { nonSendToolCount: nonSendToolCounts.get(frame.sessionId) || 0, alreadyRetried: emptyPromiseRetriedKeys.has(canonicalV2Key(key) || key) }).matched;
                 if (!holdForEmptyPromise && validShort && pref.matched && pref.completedBubbles.length > stStream.queuedRawCount) {
+                  if (pref.throughSeq !== undefined && pref.throughSeq !== null) {
+                    stStream.throughSeq = pref.throughSeq;
+                  }
                   if (pref.splitMode === 'sentence' && pref.sentencePrefix && !stStream.sentSentencePrefix) {
                     stStream.sentSentencePrefix = pref.sentencePrefix;
                     stStream.splitMode = 'sentence';
@@ -632,13 +634,8 @@ export function createMuxAndNoticeRuntime({
                 return hit;
               })();
               const silentQueueNow = social.silentTurns.get(frame.sessionId) ?? [];
-              const silentCheckNow = Date.now();
-              while (silentQueueNow.length && silentQueueNow[0]?.ts && silentCheckNow - silentQueueNow[0].ts > SILENT_TURN_TIMEOUT_MS) {
-                silentQueueNow.shift();
-              }
-              if (silentQueueNow.length === 0) social.silentTurns.delete(frame.sessionId);
               const activeSilentHead = silentQueueNow[0] || null;
-              isSilentTurn = Boolean(activeSilentHead);
+              isSilentTurn = silentQueueNow.length > 0;
               const allowSilentFastTag = Boolean(activeSilentHead?.allowFastReply);
               let fastEnvelopeHandled = false;
               let fastEnvelopeMatched = false;
@@ -657,7 +654,8 @@ export function createMuxAndNoticeRuntime({
                 const fastEnv = parseV2FastEnvelope(ended.text);
                 if (!fastEnv && streamSt?.sentCount > 0) {
                   const stPartial = getSocialV2State(key);
-                  acknowledgeMessagesV2(stPartial, readThroughSeqV2(stPartial));
+                  const skipPartialAck = streamSt.throughSeq === 0 || (Boolean(activeRoamTurn) && streamSt.throughSeq == null);
+                  if (!skipPartialAck) acknowledgeMessagesV2(stPartial, readThroughSeqV2(stPartial));
                   ensureWakeableV2(stPartial, { key });
                   markReadCalledKeys.add(key);
                   sendToolSucceededSessions.add(frame.sessionId);
@@ -683,10 +681,11 @@ export function createMuxAndNoticeRuntime({
                   } else if (fastEnv.kind === 'reply' && v2SessionAllowed(key) && v2ToolEnabled('sendMessage') && !socialV2.paused && !shouldBlockSilentReply(key)) {
                     const alreadyStreamedCnt = Number(streamSt?.sentCount) || 0;
                     const streamedRawCnt = Number(streamSt?.streamedRawCount) || 0;
+                    const skipUnreadAckReply = fastEnv.throughSeq === 0 || (Boolean(activeRoamTurn) && fastEnv.throughSeq === null);
                     if (streamSt?.poisoned) {
                       fastEnvelopeHandled = true;
                       if (alreadyStreamedCnt > 0) sendToolSucceededSessions.add(frame.sessionId);
-                      acknowledgeMessagesV2(stFast, readThroughSeqV2(stFast));
+                      if (!skipUnreadAckReply) acknowledgeMessagesV2(stFast, readThroughSeqV2(stFast));
                       markReadCalledKeys.add(key);
                       saveSocialV2State({ key });
                     } else if (streamSt?.abortedByPerm) {
@@ -784,7 +783,7 @@ export function createMuxAndNoticeRuntime({
                             sendSessionNotice: false,
                             log,
                           });
-                          acknowledgeMessagesV2(stFast, readThroughSeqV2(stFast));
+                          if (!skipUnreadAckReply) acknowledgeMessagesV2(stFast, readThroughSeqV2(stFast));
                           markReadCalledKeys.add(key);
                           saveSocialV2State({ key });
                         } else {
@@ -1063,7 +1062,6 @@ export function createMuxAndNoticeRuntime({
                                   }
                                 } catch {}
                               }
-                              const skipUnreadAckReply = fastEnv.throughSeq === 0 || (Boolean(activeRoamTurn) && fastEnv.throughSeq === null);
                               let markedCnt = 0;
                               if (!skipUnreadAckReply) {
                                 let effSeq = readThroughSeqV2(stFast);
@@ -1138,15 +1136,25 @@ export function createMuxAndNoticeRuntime({
               if (isFarewell) social.exitingSessions.delete(frame.sessionId);
               const silentQueue = social.silentTurns.get(frame.sessionId) ?? [];
               const silentNow = Date.now();
-              while (silentQueue.length && silentQueue[0] !== activeSilentHead && silentQueue[0]?.ts && silentNow - silentQueue[0].ts > SILENT_TURN_TIMEOUT_MS) {
-                silentQueue.shift();
-              }
-              if (silentQueue.length > 0) {
-                const idx = activeSilentHead ? silentQueue.indexOf(activeSilentHead) : 0;
-                silentQueue.splice(idx >= 0 ? idx : 0, 1);
+              if (activeSilentHead) {
+                const idx = silentQueue.indexOf(activeSilentHead);
+                if (idx >= 0) silentQueue.splice(idx, 1);
+                while (silentQueue.length && silentQueue[0]?.ts && silentNow - silentQueue[0].ts > SILENT_TURN_TIMEOUT_MS) {
+                  silentQueue.shift();
+                }
                 if (silentQueue.length > 0) social.silentTurns.set(frame.sessionId, silentQueue);
                 else social.silentTurns.delete(frame.sessionId);
                 log(allowSilentFastTag ? `后台提醒 turn 结束 (${key})` : `摘要投喂 turn 结束，静默 (${key})`);
+                return;
+              }
+              while (silentQueue.length && silentQueue[0]?.ts && silentNow - silentQueue[0].ts > SILENT_TURN_TIMEOUT_MS) {
+                silentQueue.shift();
+              }
+              if (silentQueue.length > 0) {
+                silentQueue.shift();
+                if (silentQueue.length > 0) social.silentTurns.set(frame.sessionId, silentQueue);
+                else social.silentTurns.delete(frame.sessionId);
+                log(`摘要投喂 turn 结束，静默 (${key})`);
                 return;
               }
               const hadExplicitMarkRead = markReadCalledKeys.has(key);

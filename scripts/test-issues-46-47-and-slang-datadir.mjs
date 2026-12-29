@@ -2190,11 +2190,23 @@ test('Mux runtime delivers <cat-reply seq="0"> for console inject & fast_tag not
     assert.equal(convState.wakeConfig.noActionCount, 0);
     assert.deepEqual(convState.wakeConfig.triggers, customWakeConfig.triggers);
 
-    // 4. 普通 silentTurns（未标 allowFastReply）：仍严禁触发 <cat-reply> 代发
+    // 4. 普通 silentTurns（未标 allowFastReply，即使耗时超过 SILENT_TURN_TIMEOUT_MS）：仍严禁触发 <cat-reply> 代发
     silentTurns.set(sessionId, [{ id: 's-strict', ts: Date.now() }]);
     emitTurn(6, '<cat-reply seq="0">不应发出</cat-reply>');
     await waitForCond(() => !silentTurns.has(sessionId));
     assert.equal(sentBatches.length, 2);
+
+    silentTurns.set(sessionId, [{ id: 's-strict-old', ts: Date.now() - 120_000 }]);
+    emitTurn(7, '<cat-reply seq="0">超时也不应发出</cat-reply>');
+    await waitForCond(() => !silentTurns.has(sessionId));
+    assert.equal(sentBatches.length, 2);
+
+    // 5. fast_tag 后台提醒回复被内容守卫拦截时，也须遵守 seq="0" 不误标群内未读
+    silentTurns.set(sessionId, [{ id: 'n-guarded', ts: Date.now(), allowFastReply: true }]);
+    emitTurn(8, '<cat-reply seq="0">C:/Users/demo/secret.txt</cat-reply>');
+    await waitForCond(() => !silentTurns.has(sessionId));
+    assert.equal(sentBatches.length, 2);
+    assert.equal(ackCalls, 0);
   } finally {
     stopPump = true;
     if (pushEnvelope) { const fn = pushEnvelope; pushEnvelope = null; fn(); }
