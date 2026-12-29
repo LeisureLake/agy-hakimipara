@@ -350,8 +350,8 @@
     var memKeyEl = byId('smhMemoryOpenaiKey');
     if (memKeyEl) {
       memKeyEl.placeholder = hubState.semanticAux.hasMemoryOpenaiApiKey
-        ? '已保存独立密钥（留空保持不变）'
-        : '留空复用上方小模型 API Key';
+        ? '已保存独立密钥，变更地址后需重新填写'
+        : '仅地址相同时可留空复用主密钥';
     }
     syncMemoryModelVisibility();
     setChk('smhTaskRolloverChk', hubState.tasks.rolloverAutoSummary);

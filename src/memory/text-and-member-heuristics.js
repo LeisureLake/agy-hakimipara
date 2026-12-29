@@ -536,6 +536,11 @@ export function sanitizeDisplayName(raw = '', maxLen = 40) {
     .slice(0, maxLen);
 }
 
+export function normalizeProfileUserId(value) {
+  const uid = String(value || '').trim();
+  return uid.startsWith('name:') ? uid : (uid.replace(/\D/g, '') || uid);
+}
+
 export function normalizeProfileGroupId(v) {
   const s = String(v || '').trim();
   if (!s) return '';

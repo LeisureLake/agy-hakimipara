@@ -5,6 +5,9 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { normalizeSilenceJudgeConfig } from '../silence-judge.js';
 import {
   hasInsecureFallbackKey,
+  hasMemoryLlmReady,
+  normalizeChannelBase,
+  resolveMemoryOpenaiChannel,
   maskSemanticAuxConfig as maskSemanticConfig,
   normalizeSemanticAuxConfig as normalizeSemanticConfig,
   protectSemanticAuxKeys,
@@ -16,7 +19,8 @@ import { normalizeAffectionConfig } from '../affection-system.js';
 import { extractPromisesFromText } from '../cat-memory-v20.js';
 import { isVirtualSystemFriend } from '../contacts-filter.js';
 import { contactCompositeKey } from '../platform-key.js';
-import { normalizeProfileGroupId } from '../memory/text-and-member-heuristics.js';
+import { normalizeProfileGroupId, normalizeProfileUserId } from '../memory/text-and-member-heuristics.js';
+import { createMemberConsolidationJobs } from './member-consolidation-jobs.js';
 import {
   cleanQqAccountRef,
   cleanWechatAccountRef,
@@ -73,6 +77,7 @@ function memoryGroupName(names, gid) {
  * @param {object} ctx
  */
 export function createMemoryV2Routes(ctx) {
+  const memberJobs = createMemberConsolidationJobs();
   // 列表版本随顺序、启停或密钥变动而改变。进程密钥仅驻留内存，重启后旧表单需刷新。
   const revisionKey = randomBytes(32);
   const fallbackRevision = (sem) => createHmac('sha256', revisionKey)
@@ -82,7 +87,20 @@ export function createMemoryV2Routes(ctx) {
     sendJson({ ok: false, error: '备用列表已变更，草稿已保留。请点击“重载备用列表”后重试' }, 409);
     return true;
   }
-  function acceptFallbackEdit(patch, previous, sendJson) {
+  function acceptChannelEdit(patch, previous, sendJson) {
+    if (String(patch?.memoryOpenaiBaseUrl ?? '').trim() && !normalizeChannelBase(patch.memoryOpenaiBaseUrl)) {
+      sendJson({ ok: false, error: '记忆模型地址无效，请填写完整的 HTTP(S) 地址，不要包含凭据、查询参数或片段。' }, 400);
+      return false;
+    }
+    if (patch && ['memoryOpenaiBaseUrl', 'memoryOpenaiApiKey', 'memoryOpenaiModel', 'memoryModelBackend',
+      'openaiBaseUrl', 'openaiApiKey'].some(field => Object.hasOwn(patch, field))) {
+      const next = normFn(patch, previous);
+      const channel = resolveMemoryOpenaiChannel(next);
+      if (channel && next.memoryModelBackend === 'openai-compatible' && hasInsecureFallbackKey(channel)) {
+        sendJson({ ok: false, error: '记忆模型不能通过非回环 HTTP 地址发送密钥，请改用 HTTPS 或清除密钥。' }, 400);
+        return false;
+      }
+    }
     if (!patch || !Object.hasOwn(patch, 'openaiFallbacks')) return true;
     if (patch.openaiFallbacksRevision !== fallbackRevision(previous)) {
       rejectStaleList(sendJson);
@@ -228,7 +246,7 @@ export function createMemoryV2Routes(ctx) {
       if (req.method === 'POST') {
         const body = (await readBody()) || {};
         cfg = getCfg();
-        if (!acceptFallbackEdit(body.semanticAux, cfg.semanticAux, sendJson)) return true;
+        if (!acceptChannelEdit(body.semanticAux, cfg.semanticAux, sendJson)) return true;
 
         const configFile = path.join(ROOT, 'config.json');
         const file = { ...readConfigObject(configFile) };
@@ -301,7 +319,7 @@ export function createMemoryV2Routes(ctx) {
       if (req.method === 'POST' && url.pathname === '/api/semantic-aux') {
         const body = await readBody();
         cfg = getCfg();
-        if (!acceptFallbackEdit(body, cfg.semanticAux, sendJson)) return true;
+        if (!acceptChannelEdit(body, cfg.semanticAux, sendJson)) return true;
         const next = normFn(body && typeof body === 'object' ? body : {}, cfg.semanticAux);
         const configFile = path.join(ROOT, 'config.json');
         const file = { ...readConfigObject(configFile) };
@@ -945,10 +963,8 @@ export function createMemoryV2Routes(ctx) {
         ? await sqliteMemory.flushBacklogAsync()
         : sqliteMemory.flushBacklog();
       const sc = cfg?.semanticAux || {};
-      const hasMemoryOverride = (sc.memoryModelBackend === 'antigravity' && Boolean(String(sc.memoryAntigravityModel || '').trim()))
-        || (sc.memoryModelBackend === 'openai-compatible' && Boolean(String(sc.memoryOpenaiBaseUrl || sc.openaiBaseUrl || '').trim()));
       const canUseLlm = typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-        && (hasMemoryOverride || sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim()));
+        && hasMemoryLlmReady(sc, { manual: true });
       const canScanProfiles = typeof sqliteMemory.listStaleProfilesForConsolidation === 'function'
         || typeof sqliteMemory.listProfiles === 'function';
       const deepChecked = Boolean(base?.ok && canUseLlm && canScanProfiles);
@@ -1315,41 +1331,53 @@ export function createMemoryV2Routes(ctx) {
       return true;
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/memory-v2/member-consolidate/status') {
+      const job = memberJobs.get(url.searchParams.get('taskId'));
+      if (job) sendJson(job);
+      else sendJson({ ok: false, error: '任务已过期或服务已重启，请刷新档案后继续整理。' }, 404);
+      return true;
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/member-consolidate') {
       const body = await readBody();
-      const sc = cfg?.semanticAux || {};
-      const hasMemoryOverride = (sc.memoryModelBackend === 'antigravity' && Boolean(String(sc.memoryAntigravityModel || '').trim()))
-        || (sc.memoryModelBackend === 'openai-compatible' && Boolean(String(sc.memoryOpenaiBaseUrl || sc.openaiBaseUrl || '').trim()));
-      // 手动点击「整理画像」默认直接启用 AI 深度归纳（内置 Antigravity 通道零配置即用；若切换为 OpenAI 兼容接口则需已填 Base URL）
-      const useSemantic = body?.ruleOnly !== true
-        && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-        && (hasMemoryOverride || sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim()));
-      const targetGroupId = String(body?.groupId || '').trim();
-      const targetUserId = String(body?.userId || '').trim();
-      const res = await sqliteMemory.consolidateMemberAsync({
-        groupId: targetGroupId,
-        userId: targetUserId,
-        forceOverwrite: body?.forceOverwrite === true,
-        resetWatermark: body?.forceOverwrite === true || body?.resetWatermark === true,
-        drainAllBatches: body?.singleBatch !== true,
-        maxBatches: 25,
-        allowBootstrapPrivate: true,
-        llmConsolidate: useSemantic ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: (typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(args?.groupId || targetGroupId) : '') || (typeof ctx.getSelfDisplayName === 'function' ? ctx.getSelfDisplayName() : '') || '' }) : null,
+      const groupId = normalizeProfileGroupId(body?.groupId);
+      const userId = normalizeProfileUserId(body?.userId);
+      if (!groupId || !userId) {
+        sendJson({ ok: false, error: '请指定有效的成员和范围。' }, 400);
+        return true;
+      }
+      const job = memberJobs.start(JSON.stringify([groupId, userId]), async onProgress => {
+        const useSemantic = body?.ruleOnly !== true && hasMemoryLlmReady(getCfg()?.semanticAux, { manual: true })
+          && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function';
+        const res = await sqliteMemory.consolidateMemberAsync({
+          groupId, userId, onProgress,
+          forceOverwrite: body?.forceOverwrite === true,
+          resetWatermark: body?.forceOverwrite === true || body?.resetWatermark === true,
+          drainAllBatches: body?.singleBatch !== true,
+          maxBatches: 25,
+          allowBootstrapPrivate: true,
+          llmConsolidate: useSemantic ? (args) => semanticAux.consolidateMemberProfileWithLlm({
+            ...args, roleName: ctx.resolveSessionRole?.(args?.groupId || groupId) || ctx.getSelfDisplayName?.() || '',
+          }) : null,
+        });
+        if (!res?.ok) return res;
+        if (res.factsAdded > 0) embedRecentMemberFacts(groupId, userId, res.addedFacts);
+        return { ...res, warning: restorePrivateFriend(groupId, userId) };
       });
-      if (res?.ok && res.factsAdded > 0) {
-        embedRecentMemberFacts(targetGroupId, targetUserId, res.addedFacts);
+      if (!job.ok) {
+        sendJson(job, 429);
+        return true;
       }
-      const warning = res?.ok && restorePrivateFriend(normalizeProfileGroupId(targetGroupId), targetUserId);
-      const pendingRem = Math.max(Number(res?.pendingPrivateEvents) || 0, Number(res?.pendingGroupEvents) || 0);
-      let backlogHint = '';
-      if (res?.ok && res.mode === 'up_to_date') {
-        backlogHint = '该成员的全部历史聊天已整理至最新（按住 Shift 点击可从头全量重跑）。';
-      } else if (res?.ok && pendingRem > 0) {
-        backlogHint = `本轮已整理 ${res.batchesProcessed || 1} 批（${res.totalProcessedEvents || 0} 条发言），仍有 ${pendingRem} 条待继续整理，可再次点击继续。`;
-      } else if (res?.ok && Number(res.batchesProcessed) > 1) {
-        backlogHint = `⚡ 已完成全量分批整理（共 ${res.batchesProcessed} 批 · 处理 ${res.totalProcessedEvents || 0} 条发言，标签 +${res.tagsAdded || 0} · 事实 +${res.factsAdded || 0} · 梗 +${res.jokesAdded || 0} · 关系 +${res.relationsAdded || 0}）。`;
+      // 旧客户端仍可获得立即完成的本地结果，绝不在 HTTP 请求中等待网络或多批排空。
+      if (!body?.background && !job.deduplicated) {
+        await new Promise(resolve => setImmediate(resolve));
+        const immediate = memberJobs.get(job.taskId);
+        if (immediate && immediate.status !== 'running') {
+          sendJson(immediate, immediate.ok ? 200 : 400);
+          return true;
+        }
       }
-      sendJson(warning || backlogHint ? { ...res, warning: [warning, backlogHint].filter(Boolean).join('；') } : res, res.ok ? 200 : 400);
+      sendJson(job, 202);
       return true;
     }
 

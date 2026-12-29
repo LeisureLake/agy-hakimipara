@@ -38,6 +38,7 @@ import {
   isCleanTagToken,
   jaccardBigramSets,
   normalizeProfileGroupId,
+  normalizeProfileUserId,
   sanitizeDisplayName,
   summarizeActiveTimeSlot,
 } from './text-and-member-heuristics.js';
@@ -674,8 +675,7 @@ export function createSleepConsolidationMethods({
   function getMemberDetail({ groupId = '', userId = '' } = {}) {
     if (isClosed()) return { ok: false };
     const gid = normalizeProfileGroupId(groupId);
-    const rawUid = String(userId || '').trim();
-    const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
+    const uid = normalizeProfileUserId(userId);
     if (!gid || !uid) return { ok: false };
     const isWc = isWechatGroupId(gid);
     const wcFlag = isWc ? 1 : 0;
@@ -850,8 +850,7 @@ export function createSleepConsolidationMethods({
   } = {}) {
     if (isClosed()) return { ownEvents: [], mentionEvents: [], dialogueEvents: [], peerDirectory: [] };
     const gid = normalizeProfileGroupId(groupId);
-    const rawUid = String(userId || '').trim();
-    const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
+    const uid = normalizeProfileUserId(userId);
     if (!gid || !uid) return { ownEvents: [], mentionEvents: [], dialogueEvents: [], peerDirectory: [] };
 
     const ownEvents = listMemberEvents({ groupId: gid, userId: uid, limit: ownLimit }).filter((m) => !m.isSelf);
@@ -1294,8 +1293,7 @@ export function createSleepConsolidationMethods({
   } = {}) {
     if (isClosed()) return { ok: false, tagsAdded: 0 };
     const gid = normalizeProfileGroupId(groupId);
-    const rawUid = String(userId || '').trim();
-    const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
+    const uid = normalizeProfileUserId(userId);
     if (!gid || !uid) return { ok: false, tagsAdded: 0 };
     const isPrivate = isPrivateProfileGroupId(gid);
     let cur = null;
@@ -1685,8 +1683,7 @@ export function createSleepConsolidationMethods({
   } = {}) {
     if (isClosed()) return { ok: false, tagsAdded: 0 };
     const gid = normalizeProfileGroupId(groupId);
-    const rawUid = String(userId || '').trim();
-    const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
+    const uid = normalizeProfileUserId(userId);
     if (!gid || !uid) return { ok: false, tagsAdded: 0 };
 
     const isPrivate = isPrivateProfileGroupId(gid);
@@ -1909,10 +1906,22 @@ export function createSleepConsolidationMethods({
     }
   }
 
-  /**
-   * 异步单人画像整理：支持按时间水位全量分批推进，确保群聊/私聊历史不遗漏。
-   */
+  // 控制台、夜间队列、刷新和 DLQ 共用同一把成员锁，先占位再重置水位或调用模型。
+  const consolidatingMembers = new Set();
   async function consolidateMemberAsync(options = {}) {
+    const key = JSON.stringify([normalizeProfileGroupId(options.groupId), normalizeProfileUserId(options.userId)]);
+    if (consolidatingMembers.has(key)) {
+      return { ok: false, reason: 'already_running', error: '该成员正在整理，请稍后查看进度。' };
+    }
+    consolidatingMembers.add(key);
+    try {
+      return await consolidateMemberBatches(options);
+    } finally {
+      consolidatingMembers.delete(key);
+    }
+  }
+
+  async function consolidateMemberBatches(options) {
     const {
       groupId = '',
       userId = '',
@@ -1924,8 +1933,7 @@ export function createSleepConsolidationMethods({
       maxBatches = 25,
     } = options;
     const gid = normalizeProfileGroupId(groupId);
-    const rawUid = String(userId || '').trim();
-    const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
+    const uid = normalizeProfileUserId(userId);
     if (resetWatermark && gid && uid && !isClosed()) {
       try {
         db.prepareCached('DELETE FROM member_consolidation_watermarks WHERE group_id = ? AND user_id = ?').run(gid, uid);
@@ -1943,6 +1951,7 @@ export function createSleepConsolidationMethods({
     const isPrivate = isPrivateProfileGroupId(gid);
     const curStart = selectProfileForConsolidation(gid, uid);
     const startGen = String(curStart?.profile_gen || '').trim();
+    let expectedGen = options.expectedProfileGen || startGen;
     const startCursor = curStart ? privateCursor(gid, uid, startGen) : 0;
     const initialPending = curStart
       ? (isPrivate ? privatePendingCount(gid, uid, startCursor) : groupPendingCount(gid, uid, startCursor))
@@ -1990,6 +1999,8 @@ export function createSleepConsolidationMethods({
         ...options,
         nowMs: Date.now(),
         forceOverwrite: b === 1 ? forceOverwrite : false,
+        allowBootstrapPrivate: b === 1 && options.allowBootstrapPrivate === true,
+        expectedProfileGen: expectedGen,
         batchMeta: { batchIndex: b, estimatedTotalBatches },
       });
       lastRes = stepRes;
@@ -2001,15 +2012,19 @@ export function createSleepConsolidationMethods({
         if (batchesProcessed === 0) return stepRes;
         break;
       }
-      if (stepRes.mode !== 'llm' || stepRes.llmFallbackReason || stepRes.insufficientEvents) {
+      const processed = Number(isPrivate ? stepRes.processedPrivateEvents : stepRes.processedGroupEvents) || 0;
+      if (stepRes.mode !== 'llm' || stepRes.llmFallbackReason || stepRes.insufficientEvents || !processed) {
+        if (stepRes.mode === 'rule' && !stepRes.llmFallbackReason && !stepRes.insufficientEvents) {
+          stepRes.llmFallbackReason = '模型未返回可用的画像内容';
+        }
         if (batchesProcessed === 0) {
           try { rebuildWikiPages({ nowMs: Date.now(), maxPages: 16 }); } catch {}
-          return stepRes;
+          return { ...stepRes, batchesProcessed: 0, totalProcessedEvents: 0 };
         }
         break;
       }
       batchesProcessed += 1;
-      totalProcessedEvents += Number(isPrivate ? stepRes.processedPrivateEvents : stepRes.processedGroupEvents) || 0;
+      totalProcessedEvents += processed;
       agg.tagsAdded += Number(stepRes.tagsAdded) || 0;
       agg.dirtyTagsRemoved += Number(stepRes.dirtyTagsRemoved) || 0;
       agg.aliasesAdded += Number(stepRes.aliasesAdded) || 0;
@@ -2021,12 +2036,15 @@ export function createSleepConsolidationMethods({
       if (stepRes.summaryUpdated) agg.summaryUpdated = true;
 
       const remaining = Number(isPrivate ? stepRes.pendingPrivateEvents : stepRes.pendingGroupEvents) || 0;
+      if (!expectedGen) expectedGen = selectProfileForConsolidation(gid, uid)?.profile_gen || '';
+      if (typeof options.onProgress === 'function') {
+        options.onProgress({ batchesProcessed, totalProcessedEvents, remaining });
+      }
       if (remaining <= 0) break;
     }
 
-    if (lastRes?.ok) {
-      try { rebuildWikiPages({ nowMs: Date.now(), maxPages: 16 }); } catch {}
-    }
+    if (!lastRes?.ok) return { ...lastRes, batchesProcessed, totalProcessedEvents };
+    try { rebuildWikiPages({ nowMs: Date.now(), maxPages: 16 }); } catch {}
     const curEnd = selectProfileForConsolidation(gid, uid);
     const endCursor = curEnd ? privateCursor(gid, uid, String(curEnd.profile_gen || '').trim()) : 0;
     const remainingAfter = curEnd

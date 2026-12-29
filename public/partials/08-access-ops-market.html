@@ -602,7 +602,7 @@
                   </label>
                   <span class="meta">（仅处理近 3 天活跃且未手工锁定的群员）</span>
                 </div>
-                <div id="smhMemoryModelBox" style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--border,rgba(128,128,128,0.2))">
+                <div id="smhMemoryModelBox" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border,rgba(128,128,128,0.2))">
                   <div class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap">
                     <div style="flex:1;min-width:240px">
                       <label class="smh-label" for="smhMemoryModelSelect">记忆整理专用模型（Sleep / 群员画像，可选单独指定大模型）</label>
@@ -627,8 +627,8 @@
                       <input type="url" id="smhMemoryOpenaiUrl" data-no-autosave="1" placeholder="留空复用上方 Base URL" maxlength="300">
                     </div>
                     <div style="flex:1;min-width:160px">
-                      <label for="smhMemoryOpenaiKey">API Key（留空复用上方或保持已存）</label>
-                      <input type="password" id="smhMemoryOpenaiKey" data-no-autosave="1" placeholder="留空复用上方或保持已存" autocomplete="new-password" maxlength="240">
+                      <label for="smhMemoryOpenaiKey">API Key（仅相同地址可复用主密钥）</label>
+                      <input type="password" id="smhMemoryOpenaiKey" data-no-autosave="1" placeholder="变更地址后请重新填写" autocomplete="new-password" maxlength="240">
                     </div>
                     <button type="button" class="small primary" id="smhMemoryModelSaveBtn">保存记忆专用模型</button>
                   </div>

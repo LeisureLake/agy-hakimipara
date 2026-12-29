@@ -427,6 +427,28 @@ export function createRuntimeDb({
     }
   }
 
+  // 仅续租本轮领取的任务。被回收后再次认领会增加 attempts。
+  function heartbeatTask({ id, attempts }, nowMs = Date.now()) {
+    if (closed) return false;
+    const res = db.prepare(`
+      UPDATE task_queue SET updated_at = ?
+      WHERE id = ? AND status = 'running' AND attempts = ?
+    `).run(nowMs, id, attempts);
+    return res.changes > 0;
+  }
+
+  // 在原行上原子续排，保留去重键。成功一批不消耗下一批的失败重试次数。
+  function continueTask({ id, attempts }, { payload, priority, delayMs = 0, nowMs = Date.now() }) {
+    if (closed) return false;
+    const res = db.prepare(`
+      UPDATE task_queue
+      SET status = 'pending', payload_json = ?, priority = ?, attempts = 0,
+          next_run_at = ?, updated_at = ?, last_error = ''
+      WHERE id = ? AND status = 'running' AND attempts = ?
+    `).run(JSON.stringify(payload), priority, nowMs + delayMs, nowMs, id, attempts);
+    return res.changes > 0;
+  }
+
   function completeTask(id, result = null, nowMs = Date.now()) {
     if (closed) return false;
     const res = db.prepare(`
@@ -527,6 +549,8 @@ export function createRuntimeDb({
     resetTokenRollups,
     enqueueTask,
     claimNextTask,
+    heartbeatTask,
+    continueTask,
     completeTask,
     failTask,
     recoverStaleRunningTasks,

@@ -3,17 +3,24 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
+import { createRuntimeDb } from '../src/runtime-db.js';
+import { runAutoMemberBatch } from '../src/bridge/companion-and-slow-runtime.js';
 import {
   createSemanticAuxClient,
+  hasMemoryLlmReady,
+  resolveMemoryModelOverride,
   DEFAULT_SEMANTIC_AUX_CONFIG,
   maskSemanticAuxConfig,
   normalizeSemanticAuxConfig,
   protectSemanticAuxKeys,
 } from '../src/semantic-backend.js';
 import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
+import { createSemanticTraceWriter } from '../src/bridge/aux-runtime-wiring.js';
 import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
+import { evalConsoleViewInVm } from './helpers/console-view-vm.mjs';
 
 const DUMMY_ORIGIN = ['ht' + 'tp:', '', '127.0.0.1:3120'].join('/');
 
@@ -98,10 +105,12 @@ test('group member consolidation: drains all chronological batches without losin
 
     const seenOwnTexts = [];
     const batchMetas = [];
+    const progress = [];
     const res1 = await mem.consolidateMemberAsync({
       groupId: '90001',
       userId: '70001',
       drainAllBatches: true,
+      onProgress: row => progress.push(row),
       llmConsolidate: async ({ messages, batchMeta }) => {
         for (const m of messages) seenOwnTexts.push(m.text);
         batchMetas.push(batchMeta);
@@ -121,6 +130,11 @@ test('group member consolidation: drains all chronological batches without losin
     assert.equal(res1.batchesProcessed, 3);
     assert.equal(res1.totalProcessedEvents, 135);
     assert.equal(res1.pendingGroupEvents, 0);
+    assert.deepEqual(progress, [
+      { batchesProcessed: 1, totalProcessedEvents: 60, remaining: 75 },
+      { batchesProcessed: 2, totalProcessedEvents: 120, remaining: 15 },
+      { batchesProcessed: 3, totalProcessedEvents: 135, remaining: 0 },
+    ]);
     assert.equal(seenOwnTexts.length, 135);
     assert.equal(seenOwnTexts[0], '第1条群聊发言关于摄影和登山');
     assert.equal(seenOwnTexts[134], '第135条群聊发言关于摄影和登山');
@@ -256,7 +270,7 @@ test('semantic-backend: dedicated memory model override, automatic fallback to d
     getConfig: () => liveCfg,
     onTrace: (t) => traces.push(t),
     antigravityChatFn: async ({ model, prompt }) => {
-      calls.push({ channel: 'agy', model, promptLen: prompt.length });
+      calls.push({ channel: 'agy', model, prompt });
       if (agyShouldFail) throw new Error('quota exhausted');
       return {
         model,
@@ -318,8 +332,8 @@ test('semantic-backend: dedicated memory model override, automatic fallback to d
   assert.deepEqual(profRes.aliases, ['摄影大佬', '老王']);
   assert.deepEqual(profRes.tags, ['摄影', '徒步']);
   assert.deepEqual(profRes.jokes, ['立flag买新镜头结果鸽了', '普通梗']);
-  assert.ok(traces.at(-1).userPrompt.includes('历史消息#1'), '不得截断批次开头的早期聊天记录');
-  assert.ok(traces.at(-1).userPrompt.includes('历史消息#100'));
+  assert.ok(calls.at(-1).prompt.includes('历史消息#1'), '不得截断批次开头的早期聊天记录');
+  assert.ok(calls.at(-1).prompt.includes('历史消息#100'));
   assert.equal(traces.at(-1).model, 'claude-opus-5-5-medium');
   assert.equal(traces.at(-1).ok, true);
 
@@ -366,6 +380,11 @@ test('semantic-backend: dedicated memory model override, automatic fallback to d
   assert.equal(calls.at(-1).channel, 'openai');
   assert.equal(calls.at(-1).model, 'strong-openai-model');
   assert.equal(calls.at(-1).url, 'https://small.example.invalid/v1/chat/completions');
+  for (const trace of traces) {
+    const allowed = new Set(['ts', 'taskType', 'eventCount', 'model', 'ok', 'latencyMs', 'fallbackFrom']);
+    assert.ok(Object.keys(trace).every(key => allowed.has(key)));
+    assert.doesNotMatch(JSON.stringify(trace), /历史消息|测试群友|quota exhausted|普通梗/);
+  }
 });
 
 test('routes & UI: /api/small-model-hub persists new fields and console HTML includes controls', async () => {
@@ -421,4 +440,315 @@ test('routes & UI: /api/small-model-hub persists new fields and console HTML inc
   assert.match(html, /id="smhTaskAutoMemberChk"/);
   assert.match(html, /id="smhMemoryModelSelect"/);
   assert.match(html, /id="smhMemoryModelFallbackChk"/);
+});
+
+test('控制台只发一次整理请求，顺序轮询，显示进度和回退原因，切换档案后丢弃旧响应', async () => {
+  for (const navigate of [false, true]) {
+    const requests = [], toasts = [], labels = [];
+    const btn = { isConnected: true, textContent: '整理画像', disabled: false };
+    let refreshes = 0;
+    const ui = {
+      window: {}, document: { getElementById: () => null }, isMemPrivate: () => false,
+      showConsoleToast: text => toasts.push(text),
+      setTimeout: cb => { labels.push(btn.textContent); queueMicrotask(cb); },
+      api: async (url, method = 'GET', body) => {
+        requests.push({ url, method, body });
+        if (requests.length === 1) return { ok: true, status: 'running', taskId: 'job-1' };
+        if (requests.length === 2) return { ok: true, status: 'running', taskId: 'job-1', batchesProcessed: 1, totalProcessedEvents: 60, remaining: 8 };
+        if (navigate) state.selectedKey = '90001:70002';
+        return { ok: true, status: 'completed', mode: 'llm', warning: '本批未推进，已回退本地规则，原因：HTTP 429' };
+      },
+    };
+    evalConsoleViewInVm('memory', ui, { includeCompanions: false });
+    const state = vm.runInContext('memUiState', ui);
+    state.selectedKey = '90001:70001';
+    ui.refreshSqliteMemoryOverview = async () => { refreshes++; };
+    await ui.runMemberConsolidate({ userId: '70001' }, btn, '90001', '群聊画像', false);
+    assert.deepEqual(requests.map(r => r.method), ['POST', 'GET', 'GET']);
+    assert.equal(requests[0].body.background, true);
+    assert.ok(requests.slice(1).every(r => r.url === '/api/memory-v2/member-consolidate/status?taskId=job-1'));
+    assert.match(labels[1], /已整理 1 批.*60 条.*剩余 8 条/);
+    assert.equal(refreshes, navigate ? 0 : 1);
+    assert.equal(toasts.length, refreshes);
+    if (!navigate) assert.match(toasts[0], /本批未推进.*HTTP 429/);
+    assert.equal(btn.disabled, false);
+    assert.equal(btn.textContent, '整理画像');
+  }
+});
+
+const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+
+function memberApi(ctx) {
+  const handler = createMemoryV2Routes({ getCfg: () => ({ semanticAux: { enabled: false } }), ...ctx });
+  return async (body, taskId) => {
+    const url = new URL(`${DUMMY_ORIGIN}/api/memory-v2/member-consolidate${taskId ? '/status' : ''}`);
+    if (taskId) url.searchParams.set('taskId', taskId);
+    let response;
+    await handler({ method: taskId ? 'GET' : 'POST', headers: {} }, {}, url, {
+      readBody: async () => body,
+      sendJson: (data, code = 200) => { response = { data, code }; },
+    });
+    return response;
+  };
+}
+
+test('控制台异步整理立即返回，合并同人别名，跨入口互斥，按已提交水位展示进度和部分回退', { timeout: 5000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-consolidate-progress-'));
+  const mem = createSqliteMemoryEngine({ stateDir: dir });
+  t.after(() => safeCloseAndClean(mem, dir));
+  const target = { groupId: '90001', userId: '70001' };
+  for (let i = 1; i <= 68; i++) {
+    mem.recordEvent({ ...target, scope: 'qq:group:90001', nickname: '群友',
+      text: `第${i}条摄影记录`, isSelf: false, ts: Date.now() - 100000 + i * 1000 });
+  }
+  const hold = Promise.withResolvers();
+  const seen = [];
+  const api = memberApi({ sqliteMemory: mem, semanticAux: {
+    async consolidateMemberProfileWithLlm({ messages }) {
+      seen.push(messages[0].text);
+      if (seen.length === 2) { await hold.promise; throw new Error('temporary 429'); }
+      return { summary: '常在清晨摄影。', tags: ['摄影'] };
+    },
+  } });
+  const accepted = await api({ ...target, background: true });
+  assert.equal(accepted.code, 202);
+  const { taskId } = accepted.data;
+  assert.ok(taskId);
+  assert.equal(accepted.data.status, 'running');
+  await nextTurn();
+  const polling = await api(null, taskId);
+  assert.deepEqual(polling.data, { ok: true, taskId, status: 'running', batchesProcessed: 1, totalProcessedEvents: 60, remaining: 8 });
+  const dup = await api({ groupId: 'qq:group:90001', userId: 'qq:70001', forceOverwrite: true });
+  assert.equal(dup.data.taskId, taskId);
+  assert.equal(dup.data.deduplicated, true);
+  const collision = await mem.consolidateMemberAsync({ ...target, resetWatermark: true,
+    llmConsolidate: async () => assert.fail('并发请求不得调用模型') });
+  assert.equal(collision.reason, 'already_running');
+  hold.resolve();
+  await nextTurn();
+  const { data } = await api(null, taskId);
+  assert.equal(data.status, 'completed');
+  assert.equal(data.pendingGroupEvents, 8);
+  assert.equal(data.batchesProcessed, 1);
+  assert.match(data.warning, /此前已整理 1 批.*本批未推进.*temporary 429/);
+  assert.doesNotMatch(JSON.stringify(data), /摄影|addedFacts|70001/);
+  assert.deepEqual(seen, ['第1条摄影记录', '第61条摄影记录']);
+  const resumed = await api(target);
+  assert.equal(resumed.code, 200);
+  assert.equal(resumed.data.totalProcessedEvents, 8);
+  assert.equal(seen[2], '第61条摄影记录');
+  assert.equal((await api(null, 'missing')).code, 404);
+});
+
+test('首批降级或空响应不虚报批次，已有进度和私聊剩余量只在真实提交时展示', async () => {
+  const target = { groupId: 'wechat:private', userId: '70002' };
+  const results = [
+    { mode: 'rule', llmFallbackReason: 'OpenAI Chat HTTP 502', pendingPrivateEvents: 13 },
+    { mode: 'rule', pendingGroupEvents: 8 },
+    { mode: 'llm', processedPrivateEvents: 25, pendingPrivateEvents: 3 },
+    { mode: 'up_to_date', noEvents: true },
+  ];
+  const api = memberApi({ sqliteMemory: { consolidateMemberAsync: async () => ({ ok: true, ...results.shift() }) } });
+  const failed = (await api(target)).data;
+  assert.equal(failed.batchesProcessed, 0);
+  assert.equal(failed.llmFallbackReason, 'OpenAI Chat HTTP 502');
+  assert.match(failed.warning, /本批未推进.*HTTP 502.*13 条/);
+  assert.doesNotMatch(failed.warning, /已整理 1 批/);
+  const empty = (await api({ groupId: '90001', userId: '70002' })).data;
+  assert.match(empty.warning, /本批未推进.*未返回可用.*8 条/);
+  assert.equal(empty.batchesProcessed, 0);
+  assert.match((await api({ ...target, singleBatch: true })).data.warning, /已整理 1 批.*25 条.*3 条/);
+  assert.match((await api(target)).data.warning, /已整理至最新/);
+});
+
+test('旧客户端也不等待慢模型，异常释放去重键，任务查询不泄露底层异常，完成结果会过期', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const hold = Promise.withResolvers();
+  const api = memberApi({ sqliteMemory: { async consolidateMemberAsync() {
+    await hold.promise;
+    throw new Error('internal-only');
+  } } });
+  const target = { groupId: 'private', userId: '70001' };
+  const { data, code } = await api(target);
+  assert.equal(code, 202);
+  const parallel = await api({ ...target, groupId: 'wechat:private' });
+  assert.notEqual(parallel.data.taskId, data.taskId);
+  hold.resolve();
+  await nextTurn();
+  const failed = await api(null, data.taskId);
+  assert.equal(failed.data.status, 'failed');
+  assert.doesNotMatch(JSON.stringify(failed.data), /internal-only/);
+  assert.notEqual((await api(target)).data.taskId, data.taskId);
+  t.mock.timers.tick(11 * 60_000);
+  assert.equal((await api(null, data.taskId)).code, 404);
+});
+
+test('夜间整理每次领取只跑一页，长请求续租，其他队列任务先行，续跑复用水位和去重键', async t => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-member-queue-'));
+  const sqliteMemory = createSqliteMemoryEngine({ stateDir: dir });
+  const runtimeDb = createRuntimeDb();
+  t.after(() => { runtimeDb.close(); safeCloseAndClean(sqliteMemory, dir); });
+  const payload = { groupId: '90001', userId: '70001', maxBatches: 2 };
+  for (let i = 1; i <= 125; i++) {
+    sqliteMemory.recordEvent({ ...payload, scope: 'qq:group:90001', nickname: '群友',
+      text: `第${i}条登山记录`, isSelf: false, ts: now - 200000 + i * 1000 });
+  }
+  const input = { taskType: 'member_consolidate', dedupeKey: 'auto-member:day:90001:70001', payload };
+  const { id } = runtimeDb.enqueueTask(input);
+  const first = runtimeDb.claimNextTask();
+  const seen = [];
+  const options = {
+    runtimeDb, sqliteMemory, sc: { enabled: true, autoMemberConsolidateEnabled: true },
+    llmConsolidate: async ({ messages }) => {
+      seen.push(messages[0].text);
+      t.mock.timers.tick(210_000);
+      assert.equal(runtimeDb.recoverStaleRunningTasks({ staleAfterMs: 180_000 }), 0);
+      return { summary: '喜欢登山和户外摄影。', tags: ['登山'] };
+    },
+  };
+  runtimeDb.enqueueTask({ taskType: 'vision_backfill', priority: 40 });
+  const result = await runAutoMemberBatch({ ...options, task: first });
+  assert.equal(result.requeued, true);
+  assert.deepEqual(seen, ['第1条登山记录']);
+  assert.deepEqual(runtimeDb.enqueueTask(input), { ok: true, id, deduplicated: true });
+  t.mock.timers.tick(2000);
+  const vision = runtimeDb.claimNextTask();
+  assert.equal(vision.taskType, 'vision_backfill');
+  runtimeDb.completeTask(vision.id);
+  const next = runtimeDb.claimNextTask();
+  assert.equal(next.id, id);
+  assert.equal(next.payload.maxBatches, 1);
+  assert.equal(next.attempts, 1);
+  const done = await runAutoMemberBatch({ ...options, task: next });
+  assert.deepEqual(done, { ok: true, mode: 'llm', processed: 60, pending: 5 });
+  assert.deepEqual(seen, ['第1条登山记录', '第61条登山记录']);
+  runtimeDb.completeTask(id, done);
+  assert.equal(runtimeDb.claimNextTask(), null);
+});
+
+test('夜间整理关闭或无进展时不续排，异常退出后心跳释放，过期任务仍可回收', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const runtimeDb = createRuntimeDb();
+  t.after(() => runtimeDb.close());
+  runtimeDb.enqueueTask({ taskType: 'member_consolidate', payload: { maxBatches: 10 } });
+  const task = runtimeDb.claimNextTask();
+  const options = { runtimeDb, task, sc: { enabled: true, autoMemberConsolidateEnabled: true },
+    sqliteMemory: { consolidateMemberAsync: async () => ({ ok: true, mode: 'rule', pendingGroupEvents: 50 }) },
+    llmConsolidate: async () => assert.fail('不应调用模型') };
+  assert.equal((await runAutoMemberBatch({ ...options, sc: { enabled: true } })).mode, 'disabled');
+  assert.equal((await runAutoMemberBatch({ ...options, sc: { autoMemberConsolidateEnabled: true,
+    enabled: false, memoryModelBackend: 'openai-compatible', openaiBaseUrl: 'https://example.invalid' } })).mode, 'disabled');
+  assert.equal((await runAutoMemberBatch(options)).mode, 'rule');
+  options.sqliteMemory.consolidateMemberAsync = async () => { throw new Error('interrupted'); };
+  await assert.rejects(runAutoMemberBatch(options), /interrupted/);
+  t.mock.timers.tick(210_000);
+  assert.equal(runtimeDb.recoverStaleRunningTasks({ staleAfterMs: 180_000 }), 1);
+  assert.equal(runtimeDb.claimNextTask().attempts, 2);
+  assert.equal(runtimeDb.heartbeatTask(task), false);
+  assert.equal(runtimeDb.continueTask(task, { payload: {}, priority: 30 }), false);
+});
+
+test('记忆模型就绪仅在有效覆盖配置或显式手动整理时绕过默认关闭', () => {
+  const cfg = { enabled: false, backend: 'openai-compatible', openaiBaseUrl: 'https://main.invalid/v1',
+    memoryModelBackend: 'openai-compatible', memoryOpenaiModel: ' ', memoryOpenaiBaseUrl: '' };
+  assert.equal(resolveMemoryModelOverride(cfg), null);
+  assert.equal(hasMemoryLlmReady(cfg), false);
+  assert.equal(hasMemoryLlmReady(cfg, { manual: true }), true);
+  assert.equal(hasMemoryLlmReady({ ...cfg, enabled: true }), true);
+  assert.equal(hasMemoryLlmReady({ ...cfg, memoryOpenaiModel: 'memo' }), true);
+  assert.equal(hasMemoryLlmReady({ ...cfg, openaiBaseUrl: '', memoryOpenaiModel: 'memo' }), false);
+  assert.equal(hasMemoryLlmReady({ ...cfg, memoryModelBackend: 'antigravity', memoryAntigravityModel: 'dedicated' }), true);
+  assert.equal(hasMemoryLlmReady({}), false);
+  assert.equal(hasMemoryLlmReady({}, { manual: true }), true);
+});
+
+test('记忆通道按生效端点隔离凭据，校验归一化后实际发送的请求头', async () => {
+  const main = 'https://main.invalid/v1';
+  const other = 'https://other.invalid/v1';
+  const mainKey = 'primary-test', memoryKey = 'dedicated-test';
+  let cfg = normalizeSemanticAuxConfig({
+    backend: 'openai-compatible', enabled: true, openaiBaseUrl: main, openaiApiKey: mainKey,
+    memoryModelBackend: 'openai-compatible', memoryOpenaiModel: 'memo',
+  });
+  const calls = [];
+  const client = createSemanticAuxClient({
+    getConfig: () => cfg,
+    fetchImpl: async (url, init) => {
+      calls.push([url, init.headers.authorization]);
+      return Response.json({ choices: [{ message: { content: '{"summary":"测试归纳","facts":[]}' } }] });
+    },
+  });
+  async function check(patch, base, key) {
+    cfg = normalizeSemanticAuxConfig(patch, cfg);
+    await client.consolidateEventsWithLlm({ events: [{ text: '测试输入' }] });
+    assert.deepEqual(calls.pop(), [base + '/chat/completions', key ? 'Bearer ' + key : undefined]);
+    assert.equal(calls.length, 0);
+  }
+  await check({}, main, mainKey);
+  await check({ memoryOpenaiBaseUrl: main + '/' }, main, mainKey);
+  await check({ memoryOpenaiBaseUrl: other }, other);
+  await check({ memoryOpenaiApiKey: memoryKey }, other, memoryKey);
+  await check({ memoryOpenaiBaseUrl: other + '/', memoryOpenaiApiKey: '' }, other, memoryKey);
+  await check({ memoryOpenaiBaseUrl: other + '/second' }, other + '/second');
+  assert.equal(cfg.memoryOpenaiApiKey, '');
+  await check({ memoryOpenaiBaseUrl: '', memoryOpenaiApiKey: memoryKey }, main, memoryKey);
+  await check({ openaiBaseUrl: other }, other);
+  assert.equal(cfg.memoryOpenaiApiKey, '');
+  await check({ memoryOpenaiBaseUrl: main, memoryOpenaiApiKey: memoryKey }, main, memoryKey);
+  await check({ clearMemoryOpenaiApiKey: true }, main);
+});
+
+test('无效专用地址不向主通道转发密钥，两个保存入口均拒绝错误地址和公网明文凭据', async () => {
+  const cfg = { semanticAux: normalizeSemanticAuxConfig({ enabled: false, backend: 'openai-compatible',
+    openaiBaseUrl: 'https://primary.invalid/v1', memoryModelBackend: 'openai-compatible' }) };
+  const handler = createMemoryV2Routes({ getCfg: () => cfg, atomicWriteJson: () => assert.fail('无效地址不得写盘') });
+  const key = ['memory', 'test', 'credential'].join('-');
+  const badAddresses = ['ftp://memory.invalid', 'https://bad.invalid/?query=1', 'https://name@bad.invalid',
+    'https://bad.invalid/' + 'x'.repeat(301), 'http://memory.invalid/v1'];
+  for (const address of badAddresses) {
+    const patch = { memoryOpenaiBaseUrl: address, memoryOpenaiApiKey: key, memoryOpenaiModel: 'memo' };
+    const normalized = normalizeSemanticAuxConfig(patch, cfg.semanticAux);
+    assert.equal(resolveMemoryModelOverride(normalized), null);
+    assert.equal(hasMemoryLlmReady(normalized), false);
+    for (const endpoint of ['/api/small-model-hub', '/api/semantic-aux']) {
+      let response;
+      await handler({ method: 'POST', headers: {} }, {}, new URL(endpoint, DUMMY_ORIGIN), {
+        readBody: async () => endpoint === '/api/semantic-aux' ? patch : { semanticAux: patch },
+        sendJson: (body, code) => { response = { body, code }; },
+      });
+      assert.equal(response.code, 400);
+      assert.equal(response.body.ok, false);
+      assert.ok(!JSON.stringify(response).includes(key));
+    }
+  }
+  const local = normalizeSemanticAuxConfig({ memoryOpenaiBaseUrl: DUMMY_ORIGIN, memoryOpenaiApiKey: key }, cfg.semanticAux);
+  assert.equal(resolveMemoryModelOverride(local).openaiApiKey, key);
+});
+
+test('记忆诊断仅保留元数据，清理旧正文、限制条数，替换失败不遗留临时文件', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-trace-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'semantic-aux-traces.jsonl');
+  const secret = '不可保存的私人内容';
+  const entry = { ts: 10, taskType: 'member_consolidate', model: 'memo', ok: true, eventCount: 9,
+    userPrompt: secret, systemPrompt: secret, scope: secret, nickname: secret, rawResponse: secret,
+    reasoning: secret, parsed: { summary: secret }, error: secret, userId: secret, batchMeta: { notes: secret } };
+  fs.writeFileSync(file, JSON.stringify(entry) + '\n' + secret + '\n');
+  const append = createSemanticTraceWriter(dir);
+  const read = () => fs.readFileSync(file, 'utf8');
+  assert.ok(!read().includes(secret));
+  for (let i = 0; i < 81; i++) append({ ...entry, ts: i + 1 });
+  const before = read();
+  assert.ok(!before.includes(secret));
+  const rows = before.trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(rows.length, 80);
+  assert.equal(rows[0].ts, 2);
+  assert.equal(rows.at(-1).model, 'memo');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const mock = t.mock.method(fs, 'renameSync', () => { throw new Error('模拟替换失败'); });
+  try { append(entry); } finally { mock.mock.restore(); }
+  assert.equal(read(), before);
+  assert.deepEqual(fs.readdirSync(dir), [path.basename(file)]);
 });

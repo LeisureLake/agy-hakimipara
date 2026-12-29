@@ -25,6 +25,7 @@ import {
   normalizeExternalApiConfig,
 } from '../external-chat-backend.js';
 import { createSemanticAuxClient } from '../semantic-backend.js';
+import { safeModelLabel } from '../sensitive.js';
 import { createElasticRolloverManager } from '../v2-hybrid-speedup.js';
 import { createDecisionTraceStore } from '../decision-trace.js';
 import { createConfigSnapshotManager } from '../config-snapshots.js';
@@ -74,6 +75,45 @@ export function resolveEffectiveSemanticAuxConfig(cfg = {}, extCfgRaw = null) {
     };
   }
   return sem;
+}
+
+// 只允许固定的诊断字段进入磁盘，旧版本留下的轨迹也要经过同一套过滤。
+export function createSemanticTraceWriter(stateDir) {
+  const file = path.join(stateDir, 'semantic-aux-traces.jsonl');
+  function metadata(item) {
+    if (!item || !['sleep_scope', 'member_consolidate'].includes(item.taskType)) return null;
+    const count = n => Number.isSafeInteger(n) && n >= 0 ? n : 0;
+    return {
+      ts: count(item.ts), taskType: item.taskType, ok: item.ok === true,
+      eventCount: count(item.eventCount), latencyMs: count(item.latencyMs),
+      model: safeModelLabel(item.model),
+      ...(item.fallbackFrom ? { fallbackFrom: safeModelLabel(item.fallbackFrom) || 'dedicated' } : {}),
+    };
+  }
+  function write(entry) {
+    let tmp;
+    try {
+      let prior = '';
+      try { prior = fs.readFileSync(file, 'utf8'); }
+      catch (err) { if (err.code !== 'ENOENT') return; }
+      if (!prior && !entry) return;
+      const rows = prior.split(/\r?\n/).filter(Boolean).slice(-80).map(line => {
+        try { return metadata(JSON.parse(line)); } catch { return null; }
+      }).filter(Boolean);
+      if (entry) rows.push(metadata(entry));
+      const data = rows.filter(Boolean).slice(-80).map(row => JSON.stringify(row) + '\n').join('');
+      if (!entry && data === prior) return;
+      fs.mkdirSync(stateDir, { recursive: true });
+      tmp = `${file}.${crypto.randomUUID()}.tmp`;
+      fs.writeFileSync(tmp, data, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      fs.renameSync(tmp, file);
+      tmp = null;
+    } catch {
+      if (tmp) { try { fs.unlinkSync(tmp); } catch {} }
+    }
+  }
+  write(); // 启动时清除旧条目中的正文，无需等到下一次整理。
+  return write;
 }
 
 export function createSemanticAndRolloverRuntime({
@@ -133,24 +173,8 @@ export function createSemanticAndRolloverRuntime({
     return '';
   }
 
-  const SEMANTIC_TRACE_FILE = path.join(STATE_DIR, 'semantic-aux-traces.jsonl');
-  const appendSemanticTrace = (entry) => {
-    try {
-      fs.mkdirSync(STATE_DIR, { recursive: true });
-      let lines = [];
-      if (fs.existsSync(SEMANTIC_TRACE_FILE)) {
-        lines = fs.readFileSync(SEMANTIC_TRACE_FILE, 'utf8').split(/\r?\n/).filter(Boolean);
-      }
-      lines.push(JSON.stringify(entry));
-      if (lines.length > 80) lines = lines.slice(-80);
-      const tmp = `${SEMANTIC_TRACE_FILE}.${process.pid}.${Date.now()}.tmp`;
-      fs.writeFileSync(tmp, `${lines.join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
-      fs.renameSync(tmp, SEMANTIC_TRACE_FILE);
-    } catch {}
-  };
-
   const semanticAux = createSemanticAuxClient({
-    onTrace: appendSemanticTrace,
+    onTrace: createSemanticTraceWriter(STATE_DIR),
     getConfig: () => {
       const cfg = getCfg();
       const api = getApi();

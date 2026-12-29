@@ -60,20 +60,26 @@ export function hasInsecureFallbackKey({ baseUrl, apiKey }) {
     && hostname !== '[::1]' && !/^127(?:\.\d{1,3}){3}$/.test(hostname);
 }
 
+// 备用与记忆专用通道的地址都必须可完整解析，禁止截断地址或把凭据写入 URL。
+export function normalizeChannelBase(raw) {
+  const base = typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') : '';
+  if (base.length > 300 || !/^https?:\/\/[^/?#\\\s]+(?:\/[^?#\\\s]*)?$/i.test(base)) return '';
+  try {
+    const url = new URL(base);
+    return url.username || url.password ? '' : base;
+  } catch { return ''; }
+}
+
 function normalizeOpenaiFallbacks(raw, previous) {
   const prev = Array.isArray(previous) ? previous : [];
   const rows = Array.isArray(raw) ? raw : prev;
   const result = [];
   for (const row of rows) {
     if (!row || typeof row.baseUrl !== 'string' || typeof row.model !== 'string') continue;
-    const baseUrl = row.baseUrl.trim().replace(/\/+$/, '');
+    const baseUrl = normalizeChannelBase(row.baseUrl);
     const model = row.model.trim();
     if (!model || model.length > 100 || /[\u0000-\u001f\u007f]/.test(model)) continue;
-    if (baseUrl.length > 300 || !/^https?:\/\/[^/?#\\\s]+(?:\/[^?#\\\s]*)?$/i.test(baseUrl)) continue;
-    try {
-      const url = new URL(baseUrl);
-      if (url.username || url.password) continue;
-    } catch { continue; }
+    if (!baseUrl) continue;
     if (row.enabled !== undefined && typeof row.enabled !== 'boolean') continue;
     if (row.apiKey != null && typeof row.apiKey !== 'string') continue;
 
@@ -123,21 +129,25 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
     ? Math.min(60_000, Math.max(1500, Math.round(rawTimeout)))
     : DEFAULT_SEMANTIC_AUX_CONFIG.timeoutMs;
 
-  const nextOpenaiKey = src.clearOpenaiApiKey === true
-    ? ''
-    : (src.openaiApiKey !== undefined
-      ? (String(src.openaiApiKey || '').trim() || String(prev.openaiApiKey || '').trim())
-      : String(prev.openaiApiKey || '').trim());
+  const previousBase = sanitizeUrlBase(prev.openaiBaseUrl);
+  const openaiBaseUrl = src.openaiBaseUrl !== undefined ? sanitizeUrlBase(src.openaiBaseUrl) : previousBase;
+  const previousMemoryBase = String(prev.memoryOpenaiBaseUrl || '').trim()
+    ? normalizeChannelBase(prev.memoryOpenaiBaseUrl) : previousBase;
+  const memoryAddress = src.memoryOpenaiBaseUrl === undefined ? prev.memoryOpenaiBaseUrl : src.memoryOpenaiBaseUrl;
+  const memoryOpenaiBaseUrl = normalizeChannelBase(memoryAddress);
+  // 非空的错误地址不是“继承主通道”。尤其不能把随它提供的专用密钥转发给主通道。
+  const invalidMemoryAddress = Boolean(String(memoryAddress ?? '').trim() && !memoryOpenaiBaseUrl);
+  // 密钥跟随实际请求地址（含路径）。留空只在原地址上表示保留。
+  const nextOpenaiKey = src.clearOpenaiApiKey === true ? '' : String(src.openaiApiKey || '').trim()
+    || (openaiBaseUrl === previousBase ? String(prev.openaiApiKey || '').trim() : '');
   const nextEmbedKey = src.clearEmbeddingApiKey === true
     ? ''
     : (src.embeddingApiKey !== undefined
       ? (String(src.embeddingApiKey || '').trim() || String(prev.embeddingApiKey || '').trim())
       : String(prev.embeddingApiKey || '').trim());
-  const nextMemoryOpenaiKey = src.clearMemoryOpenaiApiKey === true
-    ? ''
-    : (src.memoryOpenaiApiKey !== undefined
-      ? (String(src.memoryOpenaiApiKey || '').trim() || String(prev.memoryOpenaiApiKey || '').trim())
-      : String(prev.memoryOpenaiApiKey || '').trim());
+  const sameMemoryBase = (memoryOpenaiBaseUrl || openaiBaseUrl) === previousMemoryBase;
+  const nextMemoryOpenaiKey = src.clearMemoryOpenaiApiKey === true || invalidMemoryAddress ? '' : String(src.memoryOpenaiApiKey || '').trim()
+    || (sameMemoryBase ? String(prev.memoryOpenaiApiKey || '').trim() : '');
 
   const memoryModelBackend = ['inherit', 'antigravity', 'openai-compatible'].includes(src.memoryModelBackend)
     ? src.memoryModelBackend
@@ -159,9 +169,7 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
   const k1 = nextOpenaiKey.slice(0, 240);
   const k2 = nextEmbedKey.slice(0, 240);
   const k3 = nextMemoryOpenaiKey.slice(0, 240);
-  const previousBase = sanitizeUrlBase(prev.openaiBaseUrl);
   const previousModel = String(prev.openaiChatModel ?? '').trim().slice(0, 100);
-  const openaiBaseUrl = src.openaiBaseUrl !== undefined ? sanitizeUrlBase(src.openaiBaseUrl) : previousBase;
   const openaiChatModel = String(src.openaiChatModel ?? previousModel).trim().slice(0, 100);
   // 旧表单省略开关时，只能沿用同一地址、同一模型的设置。
   const samePrimary = openaiBaseUrl === previousBase && openaiChatModel === previousModel;
@@ -191,14 +199,52 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
     autoMemberConsolidateMinPending,
     memoryModelBackend,
     memoryAntigravityModel: String(src.memoryAntigravityModel ?? prev.memoryAntigravityModel ?? '').trim().slice(0, 80),
-    memoryOpenaiBaseUrl: src.memoryOpenaiBaseUrl !== undefined ? sanitizeUrlBase(src.memoryOpenaiBaseUrl) : sanitizeUrlBase(prev.memoryOpenaiBaseUrl),
+    memoryOpenaiBaseUrl,
     memoryOpenaiApiKey: k3,
-    memoryOpenaiModel: String(src.memoryOpenaiModel ?? prev.memoryOpenaiModel ?? '').trim().slice(0, 100),
+    memoryOpenaiModel: invalidMemoryAddress ? '' : String(src.memoryOpenaiModel ?? prev.memoryOpenaiModel ?? '').trim().slice(0, 100),
     memoryModelFallbackToDefault: src.memoryModelFallbackToDefault !== undefined
       ? Boolean(src.memoryModelFallbackToDefault)
       : (prev.memoryModelFallbackToDefault !== undefined ? Boolean(prev.memoryModelFallbackToDefault) : DEFAULT_SEMANTIC_AUX_CONFIG.memoryModelFallbackToDefault),
     timeoutMs,
   };
+}
+
+export function resolveMemoryOpenaiChannel(cfg) {
+  const memoryBase = normalizeChannelBase(cfg.memoryOpenaiBaseUrl);
+  if (!memoryBase && String(cfg.memoryOpenaiBaseUrl ?? '').trim()) return null;
+  if (!memoryBase && !String(cfg.memoryOpenaiModel || '').trim()) return null;
+  const primary = normalizeChannelBase(cfg.openaiBaseUrl);
+  const baseUrl = memoryBase || primary;
+  if (!baseUrl) return null;
+  const key = cfg.memoryOpenaiApiKey || (baseUrl === primary ? cfg.openaiApiKey : '') || '';
+  return { baseUrl, apiKey: key };
+}
+
+export function resolveMemoryModelOverride(cfg = {}) {
+  const agyModel = String(cfg.memoryAntigravityModel || '').trim();
+  if (cfg.memoryModelBackend === 'antigravity' && agyModel) {
+    return { enabled: true, backend: 'antigravity', antigravityModel: agyModel };
+  }
+  if (cfg.memoryModelBackend !== 'openai-compatible') return null;
+  const channel = resolveMemoryOpenaiChannel(cfg);
+  if (!channel || hasInsecureFallbackKey(channel)) return null;
+  const { baseUrl, apiKey } = channel;
+  return {
+    enabled: true,
+    backend: 'openai-compatible',
+    openaiBaseUrl: baseUrl,
+    openaiApiKey: apiKey,
+    clearOpenaiApiKey: !apiKey, // 再次合并配置时也不能补回主密钥。
+    openaiChatModel: String(cfg.memoryOpenaiModel || '').trim() || cfg.openaiChatModel,
+    openaiFallbacks: [],
+  };
+}
+
+// 控制台主动整理可以使用内置通道。后台任务只能使用独立配置或已开启的默认通道。
+export function hasMemoryLlmReady(cfg = {}, { manual = false } = {}) {
+  if (resolveMemoryModelOverride(cfg)) return true;
+  return (manual || cfg.enabled === true)
+    && (cfg.backend !== 'openai-compatible' || Boolean(sanitizeUrlBase(cfg.openaiBaseUrl)));
 }
 
 // 配置加载和热更新都将密钥加入现有的日志脱敏机制。
@@ -431,10 +477,6 @@ export function createSemanticAuxClient({
   onTrace = null,
   log = () => {},
 } = {}) {
-  const emitTrace = (entry) => {
-    if (typeof onTrace !== 'function') return;
-    try { onTrace({ ts: Date.now(), ...entry }); } catch {}
-  };
   const sourceCfg = () => (typeof getConfig === 'function' && getConfig()) || {};
   const readCfg = () => normalizeSemanticAuxConfig(sourceCfg());
 
@@ -566,31 +608,6 @@ export function createSemanticAuxClient({
     };
   }
 
-  function resolveMemoryModelOverride(cfg) {
-    if (!cfg || typeof cfg !== 'object') return null;
-    if (cfg.memoryModelBackend === 'antigravity' && cfg.memoryAntigravityModel) {
-      return {
-        enabled: true,
-        backend: 'antigravity',
-        antigravityModel: cfg.memoryAntigravityModel,
-      };
-    }
-    if (cfg.memoryModelBackend === 'openai-compatible' && (cfg.memoryOpenaiModel || cfg.memoryOpenaiBaseUrl)) {
-      const effBase = cfg.memoryOpenaiBaseUrl || cfg.openaiBaseUrl;
-      if (!effBase) return null;
-      const effKey = cfg.memoryOpenaiApiKey || cfg.openaiApiKey;
-      return {
-        enabled: true,
-        backend: 'openai-compatible',
-        openaiBaseUrl: effBase,
-        openaiApiKey: effKey,
-        openaiChatModel: cfg.memoryOpenaiModel || cfg.openaiChatModel,
-        openaiFallbacks: [],
-      };
-    }
-    return null;
-  }
-
   function hasDefaultFallbackChannel(cfg) {
     if (!cfg || !cfg.enabled) return false;
     if (cfg.backend === 'openai-compatible') return Boolean(cfg.openaiBaseUrl);
@@ -638,7 +655,6 @@ export function createSemanticAuxClient({
     const { content, reasoning = '', model } = await requestChat(options);
     const meta = {
       rawText: content.slice(0, 2000),
-      fullRawText: content.slice(0, 12000),
       reasoning,
       model,
       latencyMs: Math.round(performance.now() - started),
@@ -653,89 +669,48 @@ export function createSemanticAuxClient({
     }
   }
 
-  async function chatJsonForMemory({ systemPrompt, userPrompt, traceBase = {} }) {
-    const cfgNow = readCfg();
-    const memOverride = resolveMemoryModelOverride(cfgNow);
-    const effTimeout = Math.max(Number(cfgNow.timeoutMs) || 0, 90_000);
-    let fallbackFrom = '';
+  async function chatJsonForMemory({ systemPrompt, userPrompt, traceBase }) {
+    const cfg = readCfg();
+    const override = resolveMemoryModelOverride(cfg);
+    const timeoutMs = Math.max(cfg.timeoutMs, 90_000);
+    const started = performance.now();
+    const keys = [];
+    protectSemanticAuxKeys(cfg, key => keys.push(key));
+    let fallbackFrom = '', model = '', ok = false;
     try {
-      const res = await chatJsonWithMeta({
-        systemPrompt,
-        userPrompt,
-        configOverride: memOverride,
-        timeoutMs: effTimeout,
-      });
-      emitTrace({
-        ...traceBase,
-        model: res.model || '',
-        latencyMs: res.latencyMs || 0,
-        ok: true,
-        systemPrompt,
-        userPrompt,
-        rawResponse: res.fullRawText || res.rawText || '',
-        reasoning: res.reasoning || '',
-        parsed: res.data,
-      });
-      return res.data;
-    } catch (primaryErr) {
-      const canFallback = Boolean(
-        memOverride
-        && cfgNow.memoryModelFallbackToDefault !== false
-        && hasDefaultFallbackChannel(cfgNow),
-      );
-      if (canFallback) {
-        const cm1 = primaryErr?.chatMeta || {};
-        fallbackFrom = cm1.model || primaryErr?.auxModel || memOverride.antigravityModel || memOverride.openaiChatModel || 'dedicated';
-        log(`[semantic-aux] 记忆专用模型(${fallbackFrom})失败（${primaryErr?.message || primaryErr}），自动回退默认辅助模型重试`);
-        try {
-          const fbRes = await chatJsonWithMeta({
-            systemPrompt,
-            userPrompt,
-            timeoutMs: effTimeout,
-          });
-          emitTrace({
-            ...traceBase,
-            model: fbRes.model || '',
-            fallbackFrom,
-            latencyMs: fbRes.latencyMs || 0,
-            ok: true,
-            systemPrompt,
-            userPrompt,
-            rawResponse: fbRes.fullRawText || fbRes.rawText || '',
-            reasoning: fbRes.reasoning || '',
-            parsed: fbRes.data,
-          });
-          return fbRes.data;
-        } catch (fbErr) {
-          const cm2 = fbErr?.chatMeta || {};
-          emitTrace({
-            ...traceBase,
-            model: cm2.model || fbErr?.auxModel || '',
-            fallbackFrom,
-            latencyMs: cm2.latencyMs || 0,
-            ok: false,
-            error: String(fbErr?.message || fbErr).slice(0, 240),
-            systemPrompt,
-            userPrompt,
-            rawResponse: cm2.fullRawText || cm2.rawText || '',
-            reasoning: cm2.reasoning || '',
-          });
-          throw fbErr;
-        }
+      const attempt = async configOverride => {
+        const response = await requestChat({ systemPrompt, userPrompt, configOverride, timeoutMs });
+        model = response.model;
+        const data = parseChatJson(response.content);
+        ok = true;
+        return data;
+      };
+      try {
+        return await attempt(override);
+      } catch (err) {
+        const live = readCfg();
+        if (!override || !cfg.memoryModelFallbackToDefault || !live.memoryModelFallbackToDefault
+            || !hasDefaultFallbackChannel(live)) throw err;
+        fallbackFrom = safeModelLabel(model || err?.auxModel || override.antigravityModel || override.openaiChatModel, keys)
+          || 'dedicated';
+        model = '';
+        log(`[semantic-aux] 记忆专用模型(${fallbackFrom})失败，自动回退默认辅助模型重试`);
+        return await attempt(null);
       }
-      const cm = primaryErr?.chatMeta || {};
-      emitTrace({
-        ...traceBase,
-        model: cm.model || primaryErr?.auxModel || '',
-        latencyMs: cm.latencyMs || 0,
-        ok: false,
-        error: String(primaryErr?.message || primaryErr).slice(0, 240),
-        systemPrompt,
-        userPrompt,
-        rawResponse: cm.fullRawText || cm.rawText || '',
-        reasoning: cm.reasoning || '',
-      });
-      throw primaryErr;
+    } catch (err) {
+      model ||= err?.auxModel || '';
+      throw err;
+    } finally {
+      // 仅发出诊断元数据。提示词、响应、错误正文、成员身份和聊天内容不得进入轨迹。
+      if (typeof onTrace === 'function') {
+        try {
+          onTrace({
+            ts: Date.now(), taskType: traceBase.taskType, eventCount: traceBase.eventCount,
+            model: safeModelLabel(model, keys), ok, latencyMs: Math.round(performance.now() - started),
+            ...(fallbackFrom ? { fallbackFrom } : {}),
+          });
+        } catch { /* 诊断失败不应改变整理结果 */ }
+      }
     }
   }
 
@@ -841,7 +816,7 @@ export function createSemanticAuxClient({
     const parsed = await chatJsonForMemory({
       systemPrompt,
       userPrompt,
-      traceBase: { taskType: 'sleep_scope', scope, eventCount: list.length },
+      traceBase: { taskType: 'sleep_scope', eventCount: list.length },
     });
     const facts = (Array.isArray(parsed.facts) ? parsed.facts : [])
       .slice(0, 4)
@@ -878,7 +853,6 @@ export function createSemanticAuxClient({
     existingFacts = [],
     stats = {},
     currentProfile = {},
-    batchMeta = null,
   } = {}) {
     const cleanRole = String(roleName || '').trim().slice(0, 24) || '当前角色';
     const hasDialogue = Array.isArray(dialogueEvents) && dialogueEvents.length > 0;
@@ -980,11 +954,7 @@ export function createSemanticAuxClient({
       userPrompt,
       traceBase: {
         taskType: 'member_consolidate',
-        scope: currentProfile?.scope || (rawGid === 'private' ? `qq:private:${userId}` : rawGid === 'wechat:private' ? `wechat:private:${userId}` : (/^wechat:/i.test(rawGid) ? rawGid : `qq:group:${rawGid}`)),
-        groupId: rawGid,
-        userId: String(userId || ''),
-        nickname: String(nickname || userId || ''),
-        batchMeta: batchMeta || null,
+        eventCount: hasDialogue ? Math.min(dialogueEvents.length, 220) : rawOwnList.length,
       },
     });
     const normList = (arr, maxLen, maxItemLen) => (Array.isArray(arr) ? arr : [])

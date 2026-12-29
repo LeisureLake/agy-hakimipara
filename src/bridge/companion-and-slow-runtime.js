@@ -21,12 +21,48 @@ import { checkPluginUpdate, getInstalledPluginDir, normalizeUpdaterConfig, resol
 import { discoverClientLanguageServer, callClientLsRpc } from '../client-ls-runner.js';
 import { processVisionBackfillTask } from '../async-vision-backfill.js';
 import { createAutoHealWatchdog } from '../auto-heal-watchdog.js';
+import { hasMemoryLlmReady } from '../semantic-backend.js';
 import { getImageDimensions } from './media-pipeline.js';
 import { mdToPlain, splitForQQ, truncateText } from '../md-to-plain.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
 import { parsePlatformKey, isGroupSessionKey } from '../platform-key.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { getOrCreateBuiltinHakimiHeart } from '../memory/hakimi-heart-core.js';
+
+const MEMBER_PRIORITY = 30; // 给 Wiki、死信重放和图片回填让行。
+
+export async function runAutoMemberBatch({ task, runtimeDb, sqliteMemory, sc, llmConsolidate, offThreadSanitizeFn, log = () => {} }) {
+  if (!sc.autoMemberConsolidateEnabled || !hasMemoryLlmReady(sc) || !llmConsolidate) {
+    return { ok: true, mode: 'disabled' };
+  }
+  const { groupId, userId, maxBatches = 10 } = task.payload;
+  const budget = Math.max(1, Math.min(10, Math.floor(Number(maxBatches) || 1)));
+  const timer = setInterval(() => {
+    try { runtimeDb.heartbeatTask(task); }
+    catch { log(`[runtime-db] 画像整理任务 #${task.id} 心跳写入失败`); }
+  }, 30_000);
+  timer.unref?.();
+  try {
+    // 复用排空路径的水位检查，但每次领取最多处理一页。
+    const res = await sqliteMemory.consolidateMemberAsync({
+      groupId, userId, drainAllBatches: true, maxBatches: 1, llmConsolidate, offThreadSanitizeFn,
+    });
+    const processed = Number(res?.processedGroupEvents) || 0;
+    const pending = Number(res?.pendingGroupEvents) || 0;
+    if (res?.ok && res.mode === 'llm' && processed > 0 && pending > 0 && budget > 1) {
+      const requeued = runtimeDb.continueTask(task, {
+        payload: { groupId, userId, maxBatches: budget - 1 },
+        priority: MEMBER_PRIORITY, delayMs: 1000,
+      });
+      // 续排失败表示原任务已被回收或数据库已关闭，不能再把它标成完成。
+      return { requeued, lostClaim: !requeued };
+    }
+    // 任务表只记统计，不复制画像正文和事实。
+    return { ok: Boolean(res?.ok), mode: res?.mode, processed, pending };
+  } finally {
+    clearInterval(timer);
+  }
+}
 
 export function createCompanionAndSlowRuntime({
   extensionManager,
@@ -372,12 +408,6 @@ export function createCompanionAndSlowRuntime({
     } catch {}
   }
 
-  function hasMemoryLlmReady(sc = {}) {
-    if (sc?.memoryModelBackend === 'antigravity' && String(sc.memoryAntigravityModel || '').trim()) return true;
-    if (sc?.memoryModelBackend === 'openai-compatible' && Boolean(String(sc.memoryOpenaiBaseUrl || sc.openaiBaseUrl || '').trim())) return true;
-    return Boolean(sc?.enabled);
-  }
-
   async function runSleepWithSemantic() {
     const sc = getCfg().semanticAux || {};
     const semanticAux = getSemanticAux();
@@ -399,11 +429,26 @@ export function createCompanionAndSlowRuntime({
       llmConsolidate: sc.sleepLlmEnabled
         ? ({ scope, events }) => semanticAux.consolidateEventsWithLlm({ scope, events, roleName: resolveActiveRoleName(scope) })
         : null,
-      embedFn: sc.embeddingEnabled
+      embedFn: sc.enabled && sc.embeddingEnabled
         ? (txt) => semanticAux.embedText(txt)
         : null,
       embedModel: currentEmbeddingModelLabel(),
       offThreadSanitizeFn: (evs) => slowWorkerPool.sanitizeEventsOffThread(evs),
+    });
+  }
+
+  function replayBackgroundDlq() {
+    const sc = getCfg().semanticAux || {};
+    const semanticAux = getSemanticAux();
+    if (!hasMemoryLlmReady(sc) || !semanticAux) return { ok: true, replayed: 0 };
+    const activeRoleFor = (scope = '') => String((typeof resolveSessionRole === 'function' ? resolveSessionRole(scope) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '当前角色').trim();
+    return sqliteMemory.replayAllPendingDlq({
+      llmConsolidate: typeof semanticAux.consolidateEventsWithLlm === 'function'
+        ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRoleFor(args?.scope) })
+        : null,
+      llmMemberConsolidate: typeof semanticAux.consolidateMemberProfileWithLlm === 'function'
+        ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(args?.groupId) })
+        : null,
     });
   }
 
@@ -423,7 +468,7 @@ export function createCompanionAndSlowRuntime({
           let out = null;
           if (task.taskType === 'sleep_consolidation') {
             out = await runSleepWithSemantic();
-            const scNow = cfg.semanticAux || {};
+            const scNow = getCfg().semanticAux || {};
             if (scNow.autoMemberConsolidateEnabled === true && hasMemoryLlmReady(scNow) && typeof sqliteMemory.listStaleProfilesForConsolidation === 'function') {
               try {
                 const maxMembers = Math.min(30, Math.max(1, Math.round(Number(scNow.autoMemberConsolidateMaxMembers) || 5)));
@@ -445,8 +490,8 @@ export function createCompanionAndSlowRuntime({
                     taskType: 'member_consolidate',
                     scope: /^wechat:/i.test(String(p.groupId)) ? String(p.groupId) : `qq:group:${p.groupId}`,
                     dedupeKey: `auto-member:${dayKey}:${p.groupId}:${p.userId}`,
-                    payload: { groupId: p.groupId, userId: p.userId, drainAllBatches: true, maxBatches: 10 },
-                    priority: 55,
+                    payload: { groupId: p.groupId, userId: p.userId, maxBatches: 10 },
+                    priority: MEMBER_PRIORITY,
                   });
                 }
                 if (candidates.length > 0) {
@@ -459,30 +504,21 @@ export function createCompanionAndSlowRuntime({
           } else if (task.taskType === 'wiki_rebuild') {
             out = sqliteMemory.rebuildWikiPages?.() ?? null;
           } else if (task.taskType === 'dlq_replay') {
-            const sc = cfg.semanticAux || {};
-            const canUseBuiltinMemberLlm = sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim());
-            const activeRoleFor = (scopeKey = '') => String((typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '当前角色').trim();
-            out = await sqliteMemory.replayAllPendingDlq({
-              llmConsolidate: (sc.enabled || canUseBuiltinMemberLlm) && typeof semanticAux?.consolidateEventsWithLlm === 'function'
-                ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRoleFor(args?.scope) })
-                : null,
-              llmMemberConsolidate: (sc.enabled || canUseBuiltinMemberLlm) && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-                ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(args?.groupId) })
-                : null,
-            });
+            out = await replayBackgroundDlq();
           } else if (task.taskType === 'member_consolidate') {
             const sc = cfg.semanticAux || {};
             const activeRoleFor = (scopeKey = '') => String((typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '当前角色').trim();
-            out = await sqliteMemory.consolidateMemberAsync({
-              groupId: String(task.payload?.groupId || '').trim(),
-              userId: String(task.payload?.userId || '').trim(),
-              drainAllBatches: task.payload?.drainAllBatches === true,
-              maxBatches: Number(task.payload?.maxBatches) || 10,
-              llmConsolidate: hasMemoryLlmReady(sc) && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
+            out = await runAutoMemberBatch({
+              task, runtimeDb, sqliteMemory, sc, log,
+              llmConsolidate: typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
                 ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(args?.groupId || task.payload?.groupId) })
                 : null,
               offThreadSanitizeFn: (evs) => slowWorkerPool.sanitizeEventsOffThread(evs),
             });
+            if (out.requeued || out.lostClaim) {
+              processed += 1;
+              continue;
+            }
           } else if (task.taskType === 'vision_backfill') {
             out = await processVisionBackfillTask({
               payload: task.payload,
@@ -561,20 +597,7 @@ export function createCompanionAndSlowRuntime({
     runtimeDb,
     drainSlowQueueFn: drainSlowRuntimeQueue,
     sqliteMemory,
-    replayDlqFn: () => {
-      const sc = getCfg().semanticAux || {};
-      const semanticAux = getSemanticAux();
-      const canUseBuiltinMemberLlm = sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim());
-      const activeRoleFor = (scopeKey = '') => String((typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '当前角色').trim();
-      return sqliteMemory.replayAllPendingDlq({
-        llmConsolidate: (sc.enabled || canUseBuiltinMemberLlm) && typeof semanticAux?.consolidateEventsWithLlm === 'function'
-          ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRoleFor(args?.scope) })
-          : null,
-        llmMemberConsolidate: (sc.enabled || canUseBuiltinMemberLlm) && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-          ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(args?.groupId) })
-          : null,
-      });
-    },
+    replayDlqFn: replayBackgroundDlq,
     onHealed: (items) => {
       try { appendActivity(`[后台静默自愈] ${items.join('；')}`); } catch {}
     },

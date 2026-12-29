@@ -577,6 +577,63 @@ async function runSelectedMemberPreview(p) {
     if (liveWrap) liveWrap.innerHTML = '<div class="mem-empty-hint">预览失败，请检查桥接连接。</div>';
   }
 }
+async function runMemberConsolidate(prof, btn, targetGroupId, scopeTitle, forceOverwrite) {
+  if (!btn || btn.disabled) return;
+  const prevText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'AI 深度整理中…';
+  try {
+    const selectedKey = memUiState.selectedKey;
+    let r = await api('/api/memory-v2/member-consolidate', 'POST', {
+      groupId: targetGroupId,
+      userId: prof.userId,
+      forceOverwrite: Boolean(forceOverwrite),
+      background: true,
+    });
+    // 每次只保留一个进度请求。离开该档案只停止轮询，再次点击会接回同一任务。
+    while (r?.ok && r.status === 'running' && r.taskId) {
+      if (btn.isConnected === false || memUiState.selectedKey !== selectedKey) return;
+      const progress = r.batchesProcessed ? `已整理 ${r.batchesProcessed} 批 · ${r.totalProcessedEvents} 条，剩余 ${r.remaining} 条` : 'AI 深度整理中…';
+      btn.textContent = r.deduplicated ? '正在查看已有任务…' : progress;
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      if (btn.isConnected === false || memUiState.selectedKey !== selectedKey) return;
+      r = await api('/api/memory-v2/member-consolidate/status?taskId=' + encodeURIComponent(r.taskId));
+    }
+    if (btn.isConnected === false || memUiState.selectedKey !== selectedKey) return;
+    if (r?.ok) {
+      const parts = [];
+      if (r.relationUpdated) parts.push('关系已更新');
+      if (r.summaryUpdated) parts.push('摘要已更新');
+      if (r.aliasesAdded) parts.push(`别名 +${r.aliasesAdded}`);
+      if (r.tagsAdded) parts.push(`标签 +${r.tagsAdded}`);
+      if (r.dirtyTagsRemoved) parts.push(`清脏词 -${r.dirtyTagsRemoved}`);
+      if (r.factsAdded) parts.push(`事实 +${r.factsAdded}`);
+      if (r.jokesAdded) parts.push(`梗 +${r.jokesAdded}`);
+      if (r.relationsAdded) parts.push(`关系网 +${r.relationsAdded}`);
+      const modeLabel = r.mode === 'llm' ? 'AI 深度归纳' : '本地增强规则';
+      const isDmTarget = isMemPrivate(targetGroupId);
+      const emptyHint = r.noEvents ? (isDmTarget ? '暂无私聊互动记录' : '暂无近期发言记录') : '画像已是最新';
+      const detail = parts.length ? parts.join(' · ') : emptyHint;
+      const fallbackTip = r.llmFallbackReason ? `（AI 通道暂不可用，已回退规则：${r.llmFallbackReason.slice(0, 42)}）` : '';
+      showConsoleToast(r.warning || `⚡ ${scopeTitle}整理完成（${modeLabel}）：${detail}${fallbackTip}`);
+      memUiState.memberDetail = null;
+      await refreshSqliteMemoryOverview();
+      if (memUiState.selectedKey === selectedKey && typeof fetchSelectedMemberDetail === 'function') {
+        await fetchSelectedMemberDetail(prof);
+      }
+    } else {
+      showConsoleToast('⚠️ ' + (r?.error || '请先保存一次该成员档案后再执行整理'));
+    }
+  } catch {
+    if (btn.isConnected) showConsoleToast('⚠️ 整理进度查询中断，任务可能仍在运行。可再次点击查看。');
+  } finally {
+    if (btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
+}
+
 function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserveDrafts = false) {
   const pane = document.getElementById('memDetailPane');
   if (!pane) return;
@@ -936,50 +993,9 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
     animateMemPane(pane, subOnly);
   }
 
-  const runMemberConsolidate = async (btn, targetGroupId, scopeTitle, forceOverwrite) => {
-    if (!btn || btn.disabled) return;
-    const prevText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = 'AI 深度整理中…';
-    try {
-      const r = await api('/api/memory-v2/member-consolidate', 'POST', {
-        groupId: targetGroupId,
-        userId: prof.userId,
-        forceOverwrite: Boolean(forceOverwrite),
-      });
-      if (r?.ok) {
-        const parts = [];
-        if (r.relationUpdated) parts.push('关系已更新');
-        if (r.summaryUpdated) parts.push('摘要已更新');
-        if (r.aliasesAdded) parts.push(`别名 +${r.aliasesAdded}`);
-        if (r.tagsAdded) parts.push(`标签 +${r.tagsAdded}`);
-        if (r.dirtyTagsRemoved) parts.push(`清脏词 -${r.dirtyTagsRemoved}`);
-        if (r.factsAdded) parts.push(`事实 +${r.factsAdded}`);
-        if (r.jokesAdded) parts.push(`梗 +${r.jokesAdded}`);
-        if (r.relationsAdded) parts.push(`关系网 +${r.relationsAdded}`);
-        const modeLabel = r.mode === 'llm' ? 'AI 深度归纳' : '本地增强规则';
-        const isDmTarget = isMemPrivate(targetGroupId);
-        const emptyHint = r.noEvents ? (isDmTarget ? '暂无私聊互动记录' : '暂无近期发言记录') : '画像已是最新';
-        const detail = parts.length ? parts.join(' · ') : emptyHint;
-        const fallbackTip = r.llmFallbackReason ? `（AI 通道暂不可用，已回退规则：${r.llmFallbackReason.slice(0, 42)}）` : '';
-        showConsoleToast(r.warning || `⚡ ${scopeTitle}整理完成（${modeLabel}）：${detail}${fallbackTip}`);
-        memUiState.memberDetail = null;
-        await refreshSqliteMemoryOverview();
-        if (typeof fetchSelectedMemberDetail === 'function') {
-          await fetchSelectedMemberDetail(prof);
-        }
-      } else {
-        showConsoleToast('⚠️ ' + (r?.error || '请先保存一次该成员档案后再执行整理'));
-      }
-    } finally {
-      if (btn.isConnected) {
-        btn.disabled = false;
-        btn.textContent = prevText;
-      }
-    }
-  };
   const consBtn = document.getElementById('memConsolidateBtn');
   consBtn?.addEventListener('click', (ev) => void runMemberConsolidate(
+    prof,
     consBtn,
     prof.groupId,
     isPrivProf ? '私聊画像' : '群聊画像',
@@ -987,6 +1003,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
   ));
   const consDmBtn = document.getElementById('memConsolidateDmBtn');
   consDmBtn?.addEventListener('click', (ev) => void runMemberConsolidate(
+    prof,
     consDmBtn,
     dmGroupId,
     '私聊画像',
