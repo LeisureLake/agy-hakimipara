@@ -130,6 +130,8 @@ export async function handleConsoleDoctorRoutes(req, url, {
   botPermissions,
   autoHealWatchdog,
   semanticAux,
+  resolveSessionRole,
+  getSelfDisplayName,
   drainSlowRuntimeQueue,
 }) {
   if (req.method === 'GET' && url.pathname === '/api/doctor') {

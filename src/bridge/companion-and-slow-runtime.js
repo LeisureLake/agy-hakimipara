@@ -47,6 +47,8 @@ export async function runAutoMemberBatch({ task, runtimeDb, sqliteMemory, sc, ll
     // 复用排空路径的水位检查，但每次领取最多处理一页。
     const res = await sqliteMemory.consolidateMemberAsync({
       groupId, userId, drainAllBatches: true, maxBatches: 1, llmConsolidate, offThreadSanitizeFn,
+      // 先由慢队列有界重试，只有最后一次异常才写记忆死信，避免两条路径同时重放。
+      recordDlqOnError: task.attempts >= task.maxAttempts,
     });
     const processed = Number(res?.processedGroupEvents) || 0;
     const pending = Number(res?.pendingGroupEvents) || 0;
@@ -55,12 +57,17 @@ export async function runAutoMemberBatch({ task, runtimeDb, sqliteMemory, sc, ll
       // 手动整理持锁时尚未处理本批，保留预算，延后再从已提交的水位尝试。
       const requeued = runtimeDb.continueTask(task, {
         payload: { groupId, userId, maxBatches: busy ? budget : budget - 1 },
+        busy,
         priority: MEMBER_PRIORITY, delayMs: busy ? 30_000 : 1000,
       });
       // 续排失败表示原任务已被回收或数据库已关闭，不能再把它标成完成。
       return { requeued, lostClaim: !requeued };
     }
     // 任务表只记统计，不复制画像正文和事实。
+    if (pending > 0 && processed === 0) {
+      return { ok: false, mode: res?.mode, processed, pending,
+        llmFallbackReason: res?.llmFallbackReason || (res?.insufficientEvents ? '可用发言不足' : '模型未返回可用的画像内容') };
+    }
     return { ok: Boolean(res?.ok), mode: res?.mode, processed, pending };
   } finally {
     clearInterval(timer);
@@ -414,7 +421,9 @@ export function createCompanionAndSlowRuntime({
   async function runSleepWithSemantic() {
     const sc = getCfg().semanticAux || {};
     const semanticAux = getSemanticAux();
-    if (!hasMemoryLlmReady(sc) || !semanticAux) {
+    const chatReady = hasMemoryLlmReady(sc);
+    const embedReady = sc.enabled && sc.embeddingEnabled && typeof semanticAux?.embedText === 'function';
+    if (!semanticAux || (!chatReady && !embedReady)) {
       return sqliteMemory.runSleepConsolidation();
     }
     const resolveActiveRoleName = (scopeKey = '') => {
@@ -429,10 +438,10 @@ export function createCompanionAndSlowRuntime({
       return '当前角色';
     };
     return sqliteMemory.runSleepConsolidationAsync({
-      llmConsolidate: sc.sleepLlmEnabled
+      llmConsolidate: chatReady && sc.sleepLlmEnabled && typeof semanticAux.consolidateEventsWithLlm === 'function'
         ? ({ scope, events }) => semanticAux.consolidateEventsWithLlm({ scope, events, roleName: resolveActiveRoleName(scope) })
         : null,
-      embedFn: sc.enabled && sc.embeddingEnabled
+      embedFn: embedReady
         ? (txt) => semanticAux.embedText(txt)
         : null,
       embedModel: currentEmbeddingModelLabel(),
@@ -519,6 +528,12 @@ export function createCompanionAndSlowRuntime({
               offThreadSanitizeFn: (evs) => slowWorkerPool.sanitizeEventsOffThread(evs),
             });
             if (out.requeued || out.lostClaim) {
+              processed += 1;
+              continue;
+            }
+            if (out.llmFallbackReason) {
+              const reason = typeof redactKnownTokensOnly === 'function' ? redactKnownTokensOnly(out.llmFallbackReason) : out.llmFallbackReason;
+              runtimeDb.failTask(task.id, reason, { backoffBaseMs: 30_000 });
               processed += 1;
               continue;
             }

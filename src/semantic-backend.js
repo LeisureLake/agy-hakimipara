@@ -140,11 +140,13 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
   // 密钥跟随实际请求地址（含路径）。留空只在原地址上表示保留。
   const nextOpenaiKey = src.clearOpenaiApiKey === true ? '' : String(src.openaiApiKey || '').trim()
     || (openaiBaseUrl === previousBase ? String(prev.openaiApiKey || '').trim() : '');
-  const nextEmbedKey = src.clearEmbeddingApiKey === true
-    ? ''
-    : (src.embeddingApiKey !== undefined
-      ? (String(src.embeddingApiKey || '').trim() || String(prev.embeddingApiKey || '').trim())
-      : String(prev.embeddingApiKey || '').trim());
+  const previousEmbeddingBase = sanitizeUrlBase(prev.embeddingBaseUrl) || previousBase;
+  const embeddingAddress = src.embeddingBaseUrl === undefined ? prev.embeddingBaseUrl : src.embeddingBaseUrl;
+  const embeddingBaseUrl = sanitizeUrlBase(embeddingAddress);
+  const invalidEmbeddingBase = Boolean(String(embeddingAddress ?? '').trim() && !embeddingBaseUrl);
+  const sameEmbeddingBase = (embeddingBaseUrl || openaiBaseUrl) === previousEmbeddingBase;
+  const nextEmbedKey = src.clearEmbeddingApiKey === true || invalidEmbeddingBase ? '' : String(src.embeddingApiKey || '').trim()
+    || (sameEmbeddingBase ? String(prev.embeddingApiKey || '').trim() : '');
   const sameMemoryBase = (memoryOpenaiBaseUrl || openaiBaseUrl) === previousMemoryBase;
   const nextMemoryOpenaiKey = src.clearMemoryOpenaiApiKey === true || invalidMemoryAddress ? '' : String(src.memoryOpenaiApiKey || '').trim()
     || (sameMemoryBase ? String(prev.memoryOpenaiApiKey || '').trim() : '');
@@ -187,7 +189,7 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
     openaiFallbacks: normalizeOpenaiFallbacks(src.openaiFallbacks, prev.openaiFallbacks),
     embeddingEnabled: src.embeddingEnabled !== undefined ? Boolean(src.embeddingEnabled) : Boolean(prev.embeddingEnabled),
     embeddingBackend,
-    embeddingBaseUrl: src.embeddingBaseUrl !== undefined ? sanitizeUrlBase(src.embeddingBaseUrl) : sanitizeUrlBase(prev.embeddingBaseUrl),
+    embeddingBaseUrl,
     embeddingApiKey: k2,
     wakeEmbedTimeoutMs: wakeBudget('wakeEmbedTimeoutMs'),
     historyEmbedTimeoutMs: wakeBudget('historyEmbedTimeoutMs'),
@@ -746,7 +748,7 @@ export function createSemanticAuxClient({
     if (!base) {
       throw new Error('未配置 Embedding API Base URL（若无外部向量接口，请切换为「纯本地 256 维多粒度特征向量」）');
     }
-    const tok = cfg.embeddingApiKey || cfg.openaiApiKey;
+    const tok = cfg.embeddingApiKey || (base === cfg.openaiBaseUrl ? cfg.openaiApiKey : '');
     const model = cfg.embeddingModel || 'text-embedding-3-small';
     const trimmedBase = String(base).trim().replace(/\/+$/, '');
     const isLegacyOllamaEmbeddings = /\/api\/embeddings$/i.test(trimmedBase);
@@ -764,6 +766,7 @@ export function createSemanticAuxClient({
     const res = await fetchImpl(endpoint, {
       method: 'POST',
       headers,
+      redirect: base === cfg.openaiBaseUrl ? 'follow' : 'manual',
       signal: AbortSignal.timeout(effTimeout),
       body: JSON.stringify(payload),
     });

@@ -1882,6 +1882,8 @@ export function startConsoleServerRuntime(deps) {
         botPermissions,
         autoHealWatchdog,
         semanticAux,
+        resolveSessionRole,
+        getSelfDisplayName,
         drainSlowRuntimeQueue,
       })) {
         return;

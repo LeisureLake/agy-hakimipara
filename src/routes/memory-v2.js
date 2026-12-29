@@ -89,6 +89,10 @@ export function createMemoryV2Routes(ctx) {
     return true;
   }
   function acceptChannelEdit(patch, previous, sendJson) {
+    if (String(patch?.embeddingBaseUrl ?? '').trim() && !normalizeChannelBase(patch.embeddingBaseUrl)) {
+      sendJson({ ok: false, error: '向量模型地址无效，请填写完整的 HTTP(S) 地址，不要包含凭据、查询参数或片段。' }, 400);
+      return false;
+    }
     if (String(patch?.memoryOpenaiBaseUrl ?? '').trim() && !normalizeChannelBase(patch.memoryOpenaiBaseUrl)) {
       sendJson({ ok: false, error: '记忆模型地址无效，请填写完整的 HTTP(S) 地址，不要包含凭据、查询参数或片段。' }, 400);
       return false;

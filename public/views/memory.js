@@ -616,15 +616,24 @@ async function runMemberConsolidate(prof, btn, targetGroupId, scopeTitle, forceO
       const detail = parts.length ? parts.join(' · ') : emptyHint;
       const fallbackTip = r.llmFallbackReason ? `（AI 通道暂不可用，已回退规则：${r.llmFallbackReason.slice(0, 42)}）` : '';
       showConsoleToast(r.warning || `⚡ ${scopeTitle}整理完成（${modeLabel}）：${detail}${fallbackTip}`);
-      memUiState.memberDetail = null;
-      await refreshSqliteMemoryOverview();
-      if (memUiState.selectedKey === selectedKey && typeof fetchSelectedMemberDetail === 'function') {
-        await fetchSelectedMemberDetail(prof);
-      }
     } else {
       const committed = r?.batchesProcessed > 0 ? `已完成 ${r.batchesProcessed} 批（${r.totalProcessedEvents} 条发言），后续整理中断。` : '';
       const remaining = r?.remaining > 0 ? `（剩余 ${r.remaining} 条）` : '';
       showConsoleToast('⚠️ ' + committed + (r?.error || '请先保存一次该成员档案后再执行整理') + remaining);
+    }
+    if (r?.ok || r?.batchesProcessed > 0 || r?.factsAdded > 0) {
+      memUiState.memberDetail = null;
+      const seq = ++memUiState.detailReqSeq;
+      try {
+        await refreshSqliteMemoryOverview({ force: true });
+        // 概览重绘通常已经拉取新详情。只在未重绘且当前仍是原档案时补一次。
+        if (memUiState.selectedKey === selectedKey && memUiState.detailReqSeq === seq
+            && btn.isConnected !== false && typeof fetchSelectedMemberDetail === 'function') {
+          await fetchSelectedMemberDetail(prof);
+        }
+      } catch {
+        if (memUiState.selectedKey === selectedKey) showConsoleToast('⚠️ 画像刷新失败，请刷新页面查看已保存的结果。');
+      }
     }
   } catch {
     if (btn.isConnected) showConsoleToast('⚠️ 整理进度查询中断，任务可能仍在运行。可再次点击查看。');

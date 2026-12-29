@@ -438,14 +438,16 @@ export function createRuntimeDb({
   }
 
   // 在原行上原子续排，保留去重键。成功一批不消耗下一批的失败重试次数。
-  function continueTask({ id, attempts }, { payload, priority, delayMs = 0, nowMs = Date.now() }) {
+  function continueTask({ id, attempts }, { payload, priority, delayMs = 0, busy = false, nowMs = Date.now() }) {
     if (closed) return false;
+    // 忙碌只撤销本次领取，不能重置此前同一批的失败次数，否则反复争锁会绕过重试上限。
+    const failures = busy ? Math.max(0, attempts - 1) : 0;
     const res = db.prepare(`
       UPDATE task_queue
-      SET status = 'pending', payload_json = ?, priority = ?, attempts = 0,
-          next_run_at = ?, updated_at = ?, last_error = ''
+      SET status = 'pending', payload_json = ?, priority = ?, attempts = ?,
+          next_run_at = ?, updated_at = ?, last_error = CASE WHEN ? THEN last_error ELSE '' END
       WHERE id = ? AND status = 'running' AND attempts = ?
-    `).run(JSON.stringify(payload), priority, nowMs + delayMs, nowMs, id, attempts);
+    `).run(JSON.stringify(payload), priority, failures, nowMs + delayMs, nowMs, failures, id, attempts);
     return res.changes > 0;
   }
 

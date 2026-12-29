@@ -717,7 +717,7 @@
       </div>
       <div id="semAuxEmbedRemoteFields" class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap">
         <div style="flex:2;min-width:220px"><label for="semAuxEmbedUrl">Embedding API Base URL（留空则复用小模型 URL）</label><input type="text" id="semAuxEmbedUrl" placeholder="例如 http://127.0.0.1:11434/v1"></div>
-        <div style="flex:1;min-width:170px"><label for="semAuxEmbedKey">Embedding Key（可选，留空保留已存）</label><input type="password" id="semAuxEmbedKey" placeholder="留空则复用或保持已存" autocomplete="new-password"></div>
+        <div style="flex:1;min-width:170px"><label for="semAuxEmbedKey">Embedding Key（仅同地址可复用）</label><input type="password" id="semAuxEmbedKey" placeholder="变更地址后请重新填写" autocomplete="new-password"></div>
         <div class="u-flex-1-min160"><label for="semAuxEmbedModel">Embedding 模型名</label><input type="text" id="semAuxEmbedModel" placeholder="gemini-embedding-001 / bge-m3 / text-embedding-3-small"></div>
       </div>
       <div class="row u-row-wrap-mt">

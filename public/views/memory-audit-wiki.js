@@ -982,7 +982,7 @@ async function loadSemanticAuxPanel() {
     const okEl = document.getElementById('semAuxOpenaiKey');
     if (okEl) okEl.placeholder = c.hasOpenaiApiKey ? '已保存密钥（留空保持不变）' : 'sk-... 或留空';
     const ekEl = document.getElementById('semAuxEmbedKey');
-    if (ekEl) ekEl.placeholder = c.hasEmbeddingApiKey ? '已保存密钥（留空保持不变）' : '留空则复用或保持已存';
+    if (ekEl) ekEl.placeholder = c.hasEmbeddingApiKey ? '已存密钥，变更地址后需重新填写' : '仅地址相同时可复用小模型密钥';
     syncSemanticAuxVisibility();
     renderSemanticAuxStatus(r);
   } catch {}

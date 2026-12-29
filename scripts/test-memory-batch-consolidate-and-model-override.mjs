@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
 import { createRuntimeDb } from '../src/runtime-db.js';
 import { createCompanionAndSlowRuntime, runAutoMemberBatch } from '../src/bridge/companion-and-slow-runtime.js';
+import { handleConsoleDoctorRoutes } from '../src/bridge/console-shell.js';
 import { canonicalPlatformSessionKey } from '../src/platform-key.js';
 import {
   createSemanticAuxClient,
@@ -448,11 +449,11 @@ test('routes & UI: /api/small-model-hub persists new fields and console HTML inc
 });
 
 test('控制台只发一次整理请求，顺序轮询，显示进度和回退原因，切换档案后丢弃旧响应', async () => {
-  for (const scenario of ['success', 'navigate', 'failed']) {
+  for (const scenario of ['success', 'navigate', 'failed', 'facts-only', 'no-write', 'redrawn']) {
     const navigate = scenario === 'navigate';
     const requests = [], toasts = [], labels = [];
     const btn = { isConnected: true, textContent: '整理画像', disabled: false };
-    let refreshes = 0;
+    let refreshes = 0, details = 0;
     const ui = {
       window: {}, document: { getElementById: () => null }, isMemPrivate: () => false,
       showConsoleToast: text => toasts.push(text),
@@ -462,6 +463,9 @@ test('控制台只发一次整理请求，顺序轮询，显示进度和回退�
         if (requests.length === 1) return { ok: true, status: 'running', taskId: 'job-1' };
         if (requests.length === 2) return { ok: true, status: 'running', taskId: 'job-1', batchesProcessed: 1, totalProcessedEvents: 60, remaining: 8 };
         if (navigate) state.selectedKey = '90001:70002';
+        if (scenario === 'facts-only' || scenario === 'no-write') {
+          return { ok: false, status: 'failed', factsAdded: scenario === 'facts-only' ? 1 : 0, error: '未完成' };
+        }
         if (scenario === 'failed') return { ok: false, status: 'failed', mode: 'rule',
           batchesProcessed: 1, totalProcessedEvents: 60, remaining: 8, error: '本批未推进，已回退本地规则，原因：HTTP 429' };
         return { ok: true, status: 'completed', mode: 'llm', warning: '已整理至最新' };
@@ -470,13 +474,21 @@ test('控制台只发一次整理请求，顺序轮询，显示进度和回退�
     evalConsoleViewInVm('memory', ui, { includeCompanions: false });
     const state = vm.runInContext('memUiState', ui);
     state.selectedKey = '90001:70001';
-    ui.refreshSqliteMemoryOverview = async () => { refreshes++; };
+    state.memberDetail = { old: true };
+    ui.refreshSqliteMemoryOverview = async ({ force }) => {
+      if (force) refreshes++;
+      if (scenario === 'redrawn') await ui.fetchSelectedMemberDetail();
+    };
+    ui.fetchSelectedMemberDetail = async () => { state.detailReqSeq++; details++; };
     await ui.runMemberConsolidate({ userId: '70001' }, btn, '90001', '群聊画像', false);
     assert.deepEqual(requests.map(r => r.method), ['POST', 'GET', 'GET']);
     assert.equal(requests[0].body.background, true);
     assert.ok(requests.slice(1).every(r => r.url === '/api/memory-v2/member-consolidate/status?taskId=job-1'));
     assert.match(labels[1], /已整理 1 批.*60 条.*剩余 8 条/);
-    assert.equal(refreshes, scenario === 'success' ? 1 : 0);
+    const changed = !navigate && scenario !== 'no-write';
+    assert.equal(refreshes, changed ? 1 : 0);
+    assert.equal(details, refreshes);
+    assert.equal(state.memberDetail === null, changed);
     assert.equal(toasts.length, navigate ? 0 : 1);
     if (scenario === 'success') assert.match(toasts[0], /已整理至最新/);
     if (scenario === 'failed') assert.match(toasts[0], /已完成 1 批.*60 条.*本批未推进.*HTTP 429.*剩余 8 条/);
@@ -769,8 +781,7 @@ test('档案中途重建时返回失败并保留已提交进度，仅索引仍�
   }
 });
 
-test('夜间队列、手动整理和死信按平台会话键选中独立角色，同号群聊与私聊互不混用', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-role-test-'));
+function slowFixture(t, { sqliteMemory, semanticAux, getCfg, resolveSessionRole, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-slow-')) }) {
   const runtimeDb = createRuntimeDb();
   const prevClose = globalThis.__runtimeDbClose;
   delete globalThis.__runtimeDbClose;
@@ -784,6 +795,18 @@ test('夜间队列、手动整理和死信按平台会话键选中独立角色�
     runtimeDb.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
+  rt = createCompanionAndSlowRuntime({
+    ROOT: dir, CODE_ROOT: dir, STATE_DIR: dir, getCfg, runtimeDb, sqliteMemory, resolveSessionRole,
+    getApi: () => ({}), getBot: () => null, getSocialV2: () => ({}), getSemanticAux: () => semanticAux,
+    getFetchMediaData: () => null, getSelfDisplayName: () => '全局', getSelfUserId: () => '10001',
+    readRoleState: () => ({}), readJsonSafe: () => ({}), atomicWriteJson() {}, log() {},
+    slowWorkerPool: { sanitizeEventsOffThread: events => events },
+  });
+  return { rt, runtimeDb };
+}
+
+test('夜间队列、手动整理和死信按平台会话键选中独立角色，同号群聊与私聊互不混用', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-role-test-'));
   const overrides = { 'qq:group:90001': '甲群', 'wechat:group:90001': '乙群',
     'qq:private:70001': '甲私聊', 'wechat:private:70001': '乙私聊' };
   for (const name of Object.values(overrides)) fs.writeFileSync(path.join(dir, name + '.md'), name);
@@ -810,12 +833,7 @@ test('夜间队列、手动整理和死信按平台会话键选中独立角色�
     },
   };
   const getCfg = () => ({ doctor: { autoHeal: false }, semanticAux: { enabled: true, autoMemberConsolidateEnabled: true } });
-  rt = createCompanionAndSlowRuntime({
-    ROOT: dir, CODE_ROOT: dir, STATE_DIR: dir, getCfg, runtimeDb, sqliteMemory, resolveSessionRole,
-    getApi: () => ({}), getBot: () => null, getSocialV2: () => ({}), getSemanticAux: () => semanticAux,
-    getFetchMediaData: () => null, getSelfDisplayName: () => '全局', getSelfUserId: () => '10001',
-    readRoleState: () => ({}), readJsonSafe: () => ({}), atomicWriteJson() {}, log() {},
-  });
+  const { rt, runtimeDb } = slowFixture(t, { dir, getCfg, sqliteMemory, resolveSessionRole, semanticAux });
   runtimeDb.enqueueTask({ taskType: 'sleep_consolidation' });
   assert.equal(await rt.drainSlowRuntimeQueue(), 3);
   assert.deepEqual(roles.splice(0).sort(), ['甲群', '乙群'].sort());
@@ -824,7 +842,128 @@ test('夜间队列、手动整理和死信按平台会话键选中独立角色�
   assert.deepEqual(roles.splice(0), Object.values(overrides));
   runtimeDb.enqueueTask({ taskType: 'dlq_replay' });
   assert.equal(await rt.drainSlowRuntimeQueue(), 1);
+  assert.deepEqual(roles.splice(0), Object.values(overrides));
+  let response;
+  await handleConsoleDoctorRoutes({ method: 'POST', headers: {} }, new URL('/api/doctor/fix', DUMMY_ORIGIN), {
+    cfg: getCfg(), sqliteMemory, semanticAux, resolveSessionRole, getSelfDisplayName: () => '默认名称',
+    readBody: async () => ({ action: 'replay_dlq' }), sendJson: data => { response = data; },
+  });
+  assert.equal(response.ok, true);
   assert.deepEqual(roles, Object.values(overrides));
+});
+
+test('聊天地址缺失时，夜间仍补齐本地向量和独立向量服务；关闭辅助服务则不调用', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-embed-test-'));
+  const mem = createSqliteMemoryEngine({ stateDir: dir });
+  t.after(() => safeCloseAndClean(mem, dir));
+  const sc = { enabled: true, sleepLlmEnabled: true, embeddingEnabled: true, backend: 'openai-compatible',
+    openaiBaseUrl: '', embeddingBackend: 'local-hash', memoryModelBackend: 'inherit' };
+  const requests = [];
+  const client = createSemanticAuxClient({ getConfig: () => sc, fetchImpl: async url => {
+    requests.push(url);
+    return Response.json({ data: [{ embedding: [1, 0, 1] }] });
+  } });
+  const asyncSleep = t.mock.method(mem, 'runSleepConsolidationAsync');
+  const { rt } = slowFixture(t, { sqliteMemory: mem, semanticAux: client,
+    getCfg: () => ({ doctor: { autoHeal: false }, semanticAux: sc }) });
+  mem.addFact({ scope: 'qq:group:90001', content: '测试成员擅长夜景摄影', ownerUid: '70001' });
+  assert.equal((await rt.runSleepWithSemantic()).embeddingsSynced, 1);
+  assert.deepEqual(requests, []);
+  sc.embeddingBackend = 'openai-compatible';
+  sc.embeddingBaseUrl = 'https://embedding.invalid/v1';
+  sc.embeddingModel = 'custom-embedding';
+  assert.equal((await rt.runSleepWithSemantic()).embeddingsSynced, 1);
+  assert.deepEqual(requests, ['https://embedding.invalid/v1/embeddings']);
+  for (const call of asyncSleep.mock.calls) assert.equal(call.arguments[0].llmConsolidate, null);
+  sc.enabled = false;
+  await rt.runSleepWithSemantic();
+  assert.equal(asyncSleep.mock.callCount(), 2);
+  assert.equal(requests.length, 1);
+});
+
+test('独立向量通道不接收其他地址的密钥，地址不变时保留已存凭据', async () => {
+  const primary = 'https://main.invalid/v1';
+  const embed = 'https://embedding.invalid/v1';
+  const key = ['test', 'main'].join('-');
+  const own = ['test', 'embed'].join('-');
+  let cfg = normalizeSemanticAuxConfig({ enabled: true, embeddingEnabled: true, embeddingBackend: 'openai-compatible',
+    openaiApiKey: key, openaiBaseUrl: '', embeddingBaseUrl: embed });
+  const calls = [];
+  const client = createSemanticAuxClient({ getConfig: () => cfg, fetchImpl: async (url, init) => {
+    calls.push([url, init.headers.authorization, init.redirect]);
+    return Response.json({ data: [{ embedding: [1, 0] }] });
+  } });
+  async function check(patch, base, expected, redirect = 'manual') {
+    cfg = normalizeSemanticAuxConfig(patch, cfg);
+    await client.embedText('向量测试');
+    assert.deepEqual(calls.pop(), [base + '/embeddings', expected ? 'Bearer ' + expected : undefined, redirect]);
+  }
+  await check({}, embed);
+  await check({ openaiBaseUrl: primary, openaiApiKey: key }, embed);
+  await check({ embeddingApiKey: own }, embed, own);
+  await check({ embeddingBaseUrl: embed + '/', embeddingApiKey: '' }, embed, own);
+  await check({ embeddingBaseUrl: embed + '/v2' }, embed + '/v2');
+  await check({ embeddingBaseUrl: '' }, primary, key, 'follow');
+  await check({ embeddingApiKey: own }, primary, own, 'follow');
+  await check({ openaiBaseUrl: embed }, embed, undefined, 'follow');
+  const handler = createMemoryV2Routes({ getCfg: () => ({ semanticAux: cfg }),
+    atomicWriteJson: () => assert.fail('无效向量地址不得写盘') });
+  const bad = { embeddingBaseUrl: embed + '?key=test', embeddingApiKey: own };
+  for (const endpoint of ['/api/semantic-aux', '/api/small-model-hub']) {
+    let response;
+    await handler({ method: 'POST', headers: {} }, {}, new URL(endpoint, DUMMY_ORIGIN), {
+      readBody: async () => endpoint === '/api/semantic-aux' ? bad : { semanticAux: bad },
+      sendJson: (body, code) => { response = { body, code }; },
+    });
+    assert.equal(response.code, 400);
+    assert.match(response.body.error, /向量模型地址无效/);
+    assert.ok(!JSON.stringify(response).includes(own));
+  }
+});
+
+test('夜间空响应和异常不误报完成，重试有上限，争锁不清空失败次数，真正无积压时正常完成', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-queue-error-'));
+  const mem = createSqliteMemoryEngine({ stateDir: dir });
+  t.after(() => safeCloseAndClean(mem, dir));
+  const target = { groupId: '90001', userId: '70001' };
+  for (let i = 0; i < 7; i++) mem.recordEvent({ ...target, scope: 'qq:group:90001', nickname: '群友',
+    text: `摄影实践分享第${i}条`, isSelf: false, ts: Date.now() - 10000 + i * 1000 });
+  let calls = 0;
+  const { rt, runtimeDb } = slowFixture(t, { sqliteMemory: mem,
+    semanticAux: { consolidateMemberProfileWithLlm: async () => {
+      if (++calls === 1) return {};
+      throw new Error('HTTP 429');
+    } },
+    getCfg: () => ({ doctor: { autoHeal: false }, semanticAux: { enabled: true, autoMemberConsolidateEnabled: true } }),
+  });
+  const errors = t.mock.method(runtimeDb, 'failTask');
+  const payload = { ...target, maxBatches: 3 };
+  runtimeDb.enqueueTask({ taskType: 'member_consolidate', payload, maxAttempts: 3 });
+  assert.equal(await rt.drainSlowRuntimeQueue(), 1);
+  assert.match(errors.mock.calls[0].arguments[1], /未返回可用/);
+  assert.equal(runtimeDb.getQueueStats().slow.pending, 1);
+  assert.equal(runtimeDb.getQueueStats().slow.completed, 0);
+  assert.equal(await rt.drainSlowRuntimeQueue(), 0);
+  t.mock.timers.tick(30_000);
+  const busy = runtimeDb.claimNextTask();
+  assert.equal(busy.attempts, 2);
+  assert.equal(runtimeDb.continueTask(busy, { payload, priority: 30, busy: true }), true);
+  assert.equal(await rt.drainSlowRuntimeQueue(), 1);
+  assert.equal(errors.mock.calls[1].arguments[1], 'HTTP 429');
+  assert.equal(mem.getDlqStats().pending, 0);
+  t.mock.timers.tick(60_000);
+  assert.equal(await rt.drainSlowRuntimeQueue(), 1);
+  assert.equal(runtimeDb.getQueueStats().slow.failed, 1);
+  assert.equal(mem.getDlqStats().pending, 1);
+  t.mock.timers.tick(300_000);
+  assert.equal(await rt.drainSlowRuntimeQueue(), 0);
+  assert.equal(calls, 3);
+  assert.equal((await mem.replayAllPendingDlq({ llmMemberConsolidate: async () => ({ summary: '摄影爱好者' }) })).replayed, 1);
+  runtimeDb.enqueueTask({ taskType: 'member_consolidate', payload });
+  assert.equal(await rt.drainSlowRuntimeQueue(), 1);
+  assert.equal(runtimeDb.getQueueStats().slow.completed, 1);
+  assert.equal(calls, 3);
 });
 
 test('专用 AGY 空模型保存失败，手写配置关闭回退时进入死信，只允许显式回退使用默认模型', async t => {
