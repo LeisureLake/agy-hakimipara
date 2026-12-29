@@ -416,12 +416,14 @@ function developerTemplate() {
  <a id="devPublic" href="https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/refs/heads/beta/public/views/hakimipara-ai.md" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">GitHub 公开直链 ↗</a>
  <a id="devDirect" href="/views/hakimipara-ai.md" download="HakimiPara-AI.md">本机下载</a></div>
  <button id="devCopyLink">复制公开链接</button></div>
+ <div id="devExternal" hidden style="grid-column:1/-1"><label><span role="status" id="devOpenInfo"></span>
+ <input id="devAddress" readonly aria-label="公开指南地址" style="width:100%"></label></div>
  </section>
  <div class="dev-flow">
  <section><h3>本地测试</h3><p>先检查 ZIP，再导入控制台试用。</p><div class="dev-row"><button id="devAudit">插件自检</button><button id="devInstall">本地安装</button></div></section>
  <section><h3>投稿到插件商店</h3><p>可直接选包投稿，无需先安装。提交前可预览。</p><div class="dev-row"><button id="devPublish" class="dev-primary">打开投稿工作台 ↗</button><button id="devSubmitGuide">投稿指南</button></div></section>
  </div>
- <div id="devFallback" class="dev-box" hidden><label>剪贴板不可用，请全选复制下方内容<textarea id="devManual" readonly></textarea></label><button id="devManualSave">下载文本</button></div>
+ <div id="devFallback" class="dev-box" hidden><label>全选复制下方内容，或粘贴到文本编辑器保存<textarea id="devManual" readonly></textarea></label><button id="devManualSave">下载文本</button></div>
  <details class="dev-box" id="devRequirements"><summary>填写插件需求（选填）</summary>
  <p>需求会写入单个 MD 和完整开发包中的 REQUEST.md。分享前请检查内容，不要填写密钥和私人资料。</p>
  <div class="dev-row"><label>建议 ID <input id="devId" maxlength="40" placeholder="hello-hakimi"></label><label>插件名 <input id="devName" maxlength="48" placeholder="初次见面"></label></div>
@@ -526,6 +528,35 @@ function developerDocs(root, copy, submit) {
     render();
     article();
 }
+function developerExternal(root) {
+    const publicGuide = developerNode(root, 'devPublic');
+    const address = developerNode(root, 'devAddress');
+    const info = developerNode(root, 'devOpenInfo');
+    address.value = publicGuide.href;
+    address.onclick = () => address.select();
+    publicGuide.onclick = event => {
+        developerNode(root, 'devExternal').hidden = false;
+        info.textContent = '如果没有打开浏览器，请复制以下地址。打开后可按 Ctrl+S 保存为 MD。';
+        if (!window.__catMcpOpenExternalUrl)
+            return;
+        event.preventDefault();
+        const failed = () => {
+            info.textContent = '宿主未能打开浏览器，请复制以下地址。';
+            address.focus();
+            address.select();
+        };
+        try {
+            void window.__catMcpOpenExternalUrl(publicGuide.href).then(result => {
+                if (result?.ok === false)
+                    failed();
+            }, failed);
+        }
+        catch {
+            failed();
+        }
+    };
+    return publicGuide;
+}
 function developerForm(root, copy) {
     const field = (id) => developerNode(root, id);
     const capList = developerNode(root, 'devCaps');
@@ -540,7 +571,12 @@ function developerForm(root, copy) {
     const preview = developerNode(root, 'devPreview');
     const full = developerNode(root, 'devFull');
     const ai = developerNode(root, 'devAi');
+    const publicGuide = developerExternal(root);
+    const embedded = !!window.__catMcpOpenExternalUrl || !/^https?:$/.test(location.protocol);
+    const personalized = () => !!(id.value || name.value || desc.value || lang.value !== 'ts' || options.some(o => o.el.checked));
     function update() {
+        if (embedded)
+            ai.textContent = personalized() ? '查看定制 MD' : '打开 AI 开发指南 ↗';
         const valid = !id.value || /^(?!test-)[a-z][a-z0-9-]{1,39}$/.test(id.value);
         full.disabled = !valid || /[\\/:*?"<>|\u0000-\u001f]/.test(name.value) || name.value.length > 48 || desc.value.length > 2000;
         ai.disabled = full.disabled;
@@ -572,13 +608,23 @@ function developerForm(root, copy) {
         update();
         if (ai.disabled)
             return;
+        if (embedded) {
+            if (!personalized())
+                return publicGuide.click();
+            const manual = developerNode(root, 'devManual');
+            developerNode(root, 'devFallback').hidden = false;
+            manual.value = developerMarkdownKit(getDeveloperKit(), lang.value, preview.textContent || '');
+            manual.focus();
+            manual.select();
+            manual.scrollIntoView({ block: 'center' });
+            return;
+        }
         const file = 'HakimiPara-' + getDeveloperKit().version + '-AI-' + lang.value + '.md';
         void developerSave(file, () => developerMarkdownKit(getDeveloperKit(), lang.value, preview.textContent || ''));
     };
     const direct = developerNode(root, 'devDirect');
     const copyLink = developerNode(root, 'devCopyLink');
-    const publicGuide = developerNode(root, 'devPublic');
-    direct.hidden = !/^https?:$/.test(location.protocol);
+    direct.hidden = embedded;
     copyLink.onclick = () => void copy(publicGuide.href, copyLink);
     const copyMd = developerNode(root, 'devCopyMd');
     copyMd.onclick = () => {
