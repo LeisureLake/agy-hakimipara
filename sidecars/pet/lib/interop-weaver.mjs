@@ -558,10 +558,10 @@ function collectJsFiles(dir, acc = []) {
     }
     return acc;
 }
-// Upstream uses .layer for all canvases. The compatible shell styles its
-// effect planes with the direct-child rule. Both must be stacked in paint order.
+// Require all effect planes and the fallback to share the stage layer style.
 function hasDirectPetLayers(source, styles) {
-    const direct = /\.stage\s*>\s*canvas\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0;[^}]*pointer-events:\s*none;/.test(styles);
+    const direct = source.includes('[backCanvas, frontCanvas, spriteCanvas]') &&
+        source.includes("plane.classList.add('layer')") && styles.includes('.layer { position: absolute;');
     let last = -1;
     for (const name of ['back', 'gl', 'front']) {
         const role = direct && name !== 'gl' ? '(?:layer)?' : 'layer';

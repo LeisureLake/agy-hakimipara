@@ -61,6 +61,8 @@ function createPetShell(options) {
     const frontCanvas = make('canvas', '', stage);
     // Keep the software renderer independent: a canvas bound to WebGL cannot switch to 2D.
     const spriteCanvas = document.createElement('canvas');
+    for (const plane of [backCanvas, frontCanvas, spriteCanvas])
+        plane.classList.add('layer');
     const hit = make('div', 'hit', stage);
     // Nothing to catch until her first pose brings its outline.
     hit.style.clipPath = 'polygon(0 0, 0 0, 0 0)';

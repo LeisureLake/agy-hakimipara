@@ -17,7 +17,16 @@ import { randomUUID } from 'node:crypto';
 import { DEFAULT_AGY_MODEL } from './agy-client.js';
 import { safeModelLabel } from './sensitive.js';
 const MAX_OPENAI_FALLBACKS = 5;
-export const DEFAULT_SEMANTIC_AUX_CONFIG = Object.freeze({
+// Old stores must round-trip without new keys. Persist the entire channel once
+// configured, including explicit false values and credential resets.
+function withMemoryOptions(base, options) {
+    const keys = Object.keys(memoryDefaults);
+    const configured = keys.some(key => options[key] !== memoryDefaults[key]);
+    return Object.defineProperties(base, Object.fromEntries(keys.map(key => [key, {
+            value: options[key], enumerable: configured, writable: true, configurable: true,
+        }])));
+}
+export const DEFAULT_SEMANTIC_AUX_CONFIG = Object.freeze(withMemoryOptions({
     enabled: false,
     deleteCompletedSemanticTurn: false,
     backend: 'antigravity', // 'antigravity' | 'openai-compatible'
@@ -36,10 +45,9 @@ export const DEFAULT_SEMANTIC_AUX_CONFIG = Object.freeze({
     wakeEmbedTimeoutMs: 150,
     historyEmbedTimeoutMs: 1200,
     llmSilenceJudgeEnabled: false,
-    ...memoryDefaults,
     sleepLlmEnabled: false,
     timeoutMs: 6000,
-});
+}, memoryDefaults));
 function sanitizeUrlBase(raw) {
     const s = String(raw ?? '')
         .trim()
@@ -152,14 +160,13 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
         .slice(0, 100);
     // 旧表单省略开关时，只能沿用同一地址、同一模型的设置。
     const samePrimary = openaiBaseUrl === previousBase && openaiChatModel === previousModel;
-    return {
+    return withMemoryOptions({
         enabled: src.enabled !== undefined ? Boolean(src.enabled) : Boolean(prev.enabled),
         deleteCompletedSemanticTurn: (src.deleteCompletedSemanticTurn ?? prev.deleteCompletedSemanticTurn) === true,
         backend,
         antigravityModel: String(src.antigravityModel ?? prev.antigravityModel ?? DEFAULT_SEMANTIC_AUX_CONFIG.antigravityModel)
             .trim()
             .slice(0, 80) || DEFAULT_SEMANTIC_AUX_CONFIG.antigravityModel,
-        ...normalizeMemoryOptions(src, prev, openaiBaseUrl),
         openaiBaseUrl,
         openaiApiKey: k1,
         openaiChatModel,
@@ -178,7 +185,7 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
         llmSilenceJudgeEnabled: src.llmSilenceJudgeEnabled !== undefined ? Boolean(src.llmSilenceJudgeEnabled) : Boolean(prev.llmSilenceJudgeEnabled),
         sleepLlmEnabled: src.sleepLlmEnabled !== undefined ? Boolean(src.sleepLlmEnabled) : Boolean(prev.sleepLlmEnabled),
         timeoutMs,
-    };
+    }, normalizeMemoryOptions(src, prev, openaiBaseUrl));
 }
 // 配置加载和热更新都将密钥加入现有的日志脱敏机制。
 export function protectSemanticAuxKeys(cfg, remember) {
@@ -226,11 +233,13 @@ export function maskSemanticAuxConfig(cfg = DEFAULT_SEMANTIC_AUX_CONFIG) {
         wakeEmbedTimeoutMs: c.wakeEmbedTimeoutMs,
         historyEmbedTimeoutMs: c.historyEmbedTimeoutMs,
         llmSilenceJudgeEnabled: c.llmSilenceJudgeEnabled,
-        memoryModelBackend: c.memoryModelBackend, memoryOpenaiModel: c.memoryOpenaiModel,
-        memoryOpenaiBaseUrl: c.memoryOpenaiBaseUrl, memoryAntigravityModel: c.memoryAntigravityModel,
-        hasMemoryOpenaiApiKey: Boolean(c.memoryOpenaiApiKey), memoryModelFallbackToDefault: c.memoryModelFallbackToDefault,
-        autoMemberConsolidateEnabled: c.autoMemberConsolidateEnabled, autoMemberConsolidateMaxMembers: c.autoMemberConsolidateMaxMembers,
-        autoMemberConsolidateMinPending: c.autoMemberConsolidateMinPending,
+        ...(Object.prototype.propertyIsEnumerable.call(c, 'memoryModelBackend') ? {
+            memoryModelBackend: c.memoryModelBackend, memoryOpenaiModel: c.memoryOpenaiModel,
+            memoryOpenaiBaseUrl: c.memoryOpenaiBaseUrl, memoryAntigravityModel: c.memoryAntigravityModel,
+            hasMemoryOpenaiApiKey: Boolean(c.memoryOpenaiApiKey), memoryModelFallbackToDefault: c.memoryModelFallbackToDefault,
+            autoMemberConsolidateEnabled: c.autoMemberConsolidateEnabled, autoMemberConsolidateMaxMembers: c.autoMemberConsolidateMaxMembers,
+            autoMemberConsolidateMinPending: c.autoMemberConsolidateMinPending,
+        } : {}),
         sleepLlmEnabled: c.sleepLlmEnabled,
         timeoutMs: c.timeoutMs,
     };

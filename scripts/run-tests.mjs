@@ -259,6 +259,9 @@ function isolatedEnvironment(scratch) {
         fs.mkdirSync(dir, { recursive: true });
         env[key] = dir;
     }
+    // Keep temporary artifacts on the same canonical path as their authorization records.
+    env.TMP = env.TEMP = path.join(scratch, 'tmp');
+    fs.mkdirSync(env.TMP, { recursive: true });
     return env;
 }
 // MSYS maps absolute Windows drive names in the disposable test directory only.

@@ -23,6 +23,26 @@ function createOpsServices() {
     };
     return { escHtml, safeApi, notify };
 }
+// Reuse one control set so unsaved edits and reboot progress survive opening
+// and closing Appearance. The maintenance panel remains accessible independently.
+function attachLiteCard() {
+    const pop = document.querySelector('#bgSettingsPopover');
+    const slot = document.querySelector('#ccLiteSlot');
+    const card = document.querySelector('#liteRuntimeCard');
+    if (!pop || !slot || !card?.parentNode || typeof MutationObserver !== 'function')
+        return;
+    const anchor = document.createComment('lite-runtime');
+    card.before(anchor);
+    const place = () => {
+        if (pop.hidden)
+            anchor.after(card);
+        else
+            slot.appendChild(card);
+    };
+    new MutationObserver(place).observe(pop, { attributes: true, attributeFilter: ['hidden'] });
+    place();
+    return card;
+}
 function bindLiteMode({ safeApi }) {
     if (typeof document.querySelector !== 'function')
         return;
@@ -33,6 +53,7 @@ function bindLiteMode({ safeApi }) {
     const reload = document.querySelector('#liteRuntimeReload');
     if (!field || !status || !save || !restart || !reload)
         return;
+    const card = attachLiteCard();
     const endpoint = '/api/system/lite-runtime';
     const label = (lite) => lite ? '轻量模式' : '完整模式';
     const render = (mode) => {
@@ -40,6 +61,7 @@ function bindLiteMode({ safeApi }) {
             throw Error(mode.error || '无法读取桥接运行状态');
         }
         field.checked = mode.saved;
+        card?.classList.toggle('lite-pending', Boolean(mode.pending));
         status.textContent = '当前为' + label(mode.active) +
             (mode.pending ? '，已保存' + label(mode.saved) + '，重启后生效。' : '，与已保存的设置一致。');
     };
@@ -76,6 +98,7 @@ function bindLiteMode({ safeApi }) {
             await waitForBoot(mode);
         }
         catch (e) {
+            card?.classList.add('lite-pending');
             status.textContent = (e instanceof Error ? e.message : '操作失败') + '。请重新读取后再试。';
         }
         finally {
@@ -83,7 +106,7 @@ function bindLiteMode({ safeApi }) {
             reload.disabled = false;
         }
     };
-    field.onchange = () => { status.textContent = '已选择' + label(field.checked) + '，保存并重启后生效。'; };
+    field.onchange = () => { card?.classList.add('lite-pending'); status.textContent = '已选择' + label(field.checked) + '，保存并重启后生效。'; };
     save.onclick = () => void run('save');
     restart.onclick = () => void run('restart');
     reload.onclick = () => void run('reload');
