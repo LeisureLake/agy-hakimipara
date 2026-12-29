@@ -20,6 +20,7 @@ import {
   parsePlatformKey,
   validateRouteSessionTarget,
 } from '../platform-key.js';
+import { computeTurnReadOnlyLeaseMs } from '../v2-hybrid-speedup.js';
 
 const REASONING_EFFORT_OPTIONS = ['low', 'high', 'max'];
 const REASONING_EFFORT_DEFAULT = 'max';
@@ -1451,17 +1452,55 @@ export function createSessionsAndLiveRoutes(ctx) {
         ? buildConsoleV2SendGuide({ scene: 'inject', mode: injectSendMode.mode, targetKey, cliBound })
         : '';
       const promptText = `${roleLine}${identityLine}${tokenLine}【管理员控制台指令】\n${textInput}\n\n（以上为管理员从网页控制台下发的实时指令，请立即响应执行；绝对不要复述指令原文或泄露会话令牌。${v2SendGuide}）`;
+      const leaseMap = isV2 && kind === 'group' && ctx.activeTurnReadOnlyLeases instanceof Map
+        ? ctx.activeTurnReadOnlyLeases
+        : null;
+      const canonLeaseKey = leaseMap
+        ? (typeof ctx.canonicalV2Key === 'function' ? (ctx.canonicalV2Key(targetKey) || targetKey) : targetKey)
+        : '';
+      const rawRoMode = cfg?.socialV2?.fastPath?.scopedReadOnlyMcp ?? 'auto';
+      const shouldUpdateAdminLease = Boolean(
+        leaseMap && (
+          rawRoMode === true
+          || rawRoMode === 'auto'
+          || leaseMap.has(canonLeaseKey)
+          || (canonLeaseKey !== targetKey && leaseMap.has(targetKey))
+        ),
+      );
+      const prevCanonLease = shouldUpdateAdminLease && leaseMap.has(canonLeaseKey) ? leaseMap.get(canonLeaseKey) : undefined;
+      const prevAltLease = shouldUpdateAdminLease && canonLeaseKey !== targetKey && leaseMap.has(targetKey) ? leaseMap.get(targetKey) : undefined;
+      const restoreAdminLease = () => {
+        if (!shouldUpdateAdminLease) return;
+        if (prevCanonLease !== undefined) leaseMap.set(canonLeaseKey, prevCanonLease);
+        else leaseMap.delete(canonLeaseKey);
+        if (canonLeaseKey !== targetKey) {
+          if (prevAltLease !== undefined) leaseMap.set(targetKey, prevAltLease);
+          else leaseMap.delete(targetKey);
+        }
+      };
       try {
         ctx.extensionManager?.interruptReplyDelivery?.();
+        if (shouldUpdateAdminLease) {
+          leaseMap.set(canonLeaseKey, {
+            enforceTextReadOnly: injectSendMode.mode !== 'tool',
+            enforceActionGate: false,
+            allowedCategories: [],
+            adminInject: true,
+            expiresAt: Date.now() + computeTurnReadOnlyLeaseMs(cfg),
+          });
+          if (canonLeaseKey !== targetKey) leaseMap.delete(targetKey);
+        }
         const result = await ctx.deliverPrompt(sessionDeliverKey, promptText, { silent: isV2, promptPreview: `[管理员插话] ${textInput}` });
         if (result?.ok) {
           log(`控制台实时围观插话 (${targetKey}): ${textInput.slice(0, 80)}`);
           appendActivity(`${targetKey} 管理员控制台指令：${textInput.slice(0, 80)}`);
           sendJson({ ok: true, key: targetKey, ...(result.queued ? { queued: true } : {}) });
         } else {
+          restoreAdminLease();
           sendJson({ ok: false, error: result?.error || '投递失败' }, 500);
         }
       } catch (error) {
+        restoreAdminLease();
         sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
       }
       return true;

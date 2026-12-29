@@ -2214,3 +2214,124 @@ test('Mux runtime delivers <cat-reply seq="0"> for console inject & fast_tag not
   }
 });
 
+test('Regression: 控制台网页插话解除上一轮闲聊动作门控锁（允许撤回等动作），同时保持零写工具文本拦截与失败回滚', async () => {
+  const { evaluateScopedMcpAccess } = await import('../src/v2-hybrid-speedup.js');
+  const groupKey = 'qq:group:981533881';
+  const activeTurnReadOnlyLeases = new Map();
+  let deliverResult = { ok: true };
+  const liveHandler = createSessionsAndLiveRoutes({
+    cfg: {
+      allow: { groups: ['981533881'], private: [] },
+      wechat: { enabled: false },
+      socialV2: { fastPath: { enabled: true, scopedReadOnlyMcp: 'auto', denyWritesWithoutLease: true } },
+    },
+    state: { sessions: { [groupKey]: 'sid-inject-lease-1' } },
+    currentMode: 'reserved2',
+    dshReady: true,
+    isAgyBackend: true,
+    api: {},
+    qqEntityIds: { groups: new Set(['981533881']), friends: new Set() },
+    wechatEntityIds: { groups: new Set(), friends: new Set() },
+    resolveSessionPlatform: () => ({ ok: true, platform: 'qq', kind: 'group', id: '981533881', key: groupKey }),
+    canonicalV2Key: (k) => k,
+    activeTurnReadOnlyLeases,
+    sessionTransportMap: new Map(),
+    socialV2: { paused: false, conversations: new Map() },
+    social: { silentTurns: new Map() },
+    modeAllowed: () => true,
+    allowed: () => true,
+    resolveSessionRole: () => null,
+    readRoleState: () => ({ role: null }),
+    roleForWake: () => ({ full: false, text: '' }),
+    selfIdentityTextV2: () => '',
+    getSocialV2State: () => ({ agentToken: 'tok-inject-lease' }),
+    isCliProcessIdentityBound: () => true,
+    buildV2TargetTokenHeader: (k) => `【目标会话】${k}\n\n`,
+    deliverPrompt: async () => deliverResult,
+    log: () => {},
+    appendActivity: () => {},
+  });
+
+  // 1. 上一轮闲聊残留了 enforceActionGate=true 的旧租约，默认会拦下 qq_recall_message
+  const staleLease = {
+    enforceTextReadOnly: true,
+    enforceActionGate: true,
+    allowedCategories: [],
+    expiresAt: Date.now() + 60_000,
+  };
+  activeTurnReadOnlyLeases.set(groupKey, staleLease);
+  assert.equal(
+    evaluateScopedMcpAccess({
+      boundKey: groupKey,
+      requestedKey: groupKey,
+      toolName: 'qq_recall_message',
+      scopedReadOnlyMcp: 'auto',
+      turnPolicy: activeTurnReadOnlyLeases.get(groupKey),
+    }).allowed,
+    false,
+  );
+
+  // 管理员网页插话后：动作门控解锁（放行 qq_recall_message），但文本零写工具仍保留（继续拦截 qq_send_message）
+  const res1 = await invokeRoute(liveHandler, {
+    method: 'POST',
+    urlPath: '/api/live/inject',
+    body: { key: groupKey, text: '把刚才那几条消息撤回' },
+  });
+  assert.equal(res1.statusCode, 200);
+  assert.equal(res1.body.ok, true);
+  const lease1 = activeTurnReadOnlyLeases.get(groupKey);
+  assert.equal(lease1?.enforceTextReadOnly, true);
+  assert.equal(lease1?.enforceActionGate, false);
+  assert.equal(lease1?.adminInject, true);
+  assert.equal(
+    evaluateScopedMcpAccess({
+      boundKey: groupKey,
+      requestedKey: groupKey,
+      toolName: 'qq_recall_message',
+      scopedReadOnlyMcp: 'auto',
+      turnPolicy: lease1,
+    }).allowed,
+    true,
+  );
+  assert.equal(
+    evaluateScopedMcpAccess({
+      boundKey: groupKey,
+      requestedKey: groupKey,
+      toolName: 'qq_send_message',
+      scopedReadOnlyMcp: 'auto',
+      turnPolicy: lease1,
+    }).allowed,
+    false,
+  );
+
+  // 2. 无租约场景（auto + denyWritesWithoutLease）：插话也会签发动作放行租约，避免 autoMissingLease 误拦
+  activeTurnReadOnlyLeases.clear();
+  const res2 = await invokeRoute(liveHandler, {
+    method: 'POST',
+    urlPath: '/api/live/inject',
+    body: { key: groupKey, text: '撤回最后一条' },
+  });
+  assert.equal(res2.statusCode, 200);
+  assert.equal(
+    evaluateScopedMcpAccess({
+      boundKey: groupKey,
+      requestedKey: groupKey,
+      toolName: 'qq_recall_message',
+      scopedReadOnlyMcp: 'auto',
+      turnPolicy: activeTurnReadOnlyLeases.get(groupKey),
+    }).allowed,
+    true,
+  );
+
+  // 3. deliverPrompt 投递失败时应完整回滚原租约
+  activeTurnReadOnlyLeases.set(groupKey, staleLease);
+  deliverResult = { ok: false, error: 'busy' };
+  const res3 = await invokeRoute(liveHandler, {
+    method: 'POST',
+    urlPath: '/api/live/inject',
+    body: { key: groupKey, text: '撤回' },
+  });
+  assert.equal(res3.statusCode, 500);
+  assert.equal(activeTurnReadOnlyLeases.get(groupKey), staleLease);
+});
+
