@@ -1,3 +1,4 @@
+import { createMentionFilter } from '../v5/mention-guard.js';
 import { releaseWake } from '../v5/wake-ownership.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 /**
@@ -303,6 +304,16 @@ function createLegacyHandler(input) {
     }
     return routeNonV2IncomingMessage;
 }
+export function createPokeFilter(...ports) {
+    const reject = createMentionFilter(...ports);
+    return (key, event, userId, groupId, owner) => {
+        if (event._channel && event._channel !== 'qq')
+            return false;
+        const mention = { self_id: event.self_id, group_id: groupId, user_id: userId, sender: event.sender,
+            message: [{ type: 'at', data: { qq: event.self_id } }] };
+        return reject(key, mention, owner, Date.now(), null);
+    };
+}
 function createPokeHandler(input) {
     const { ignoredSender, convKey, getCurrentMode, modeAllowed, appendActivity, resolveGroupMemberName, isOwnerUser, appendSocialV2Poke, getSocialV2, isPokeBlockedByOverride, getSocialV2State, saveSocialV2State, scheduleWakeV2, } = input;
     function pokeParticipants(event) {
@@ -311,6 +322,12 @@ function createPokeHandler(input) {
             senderId: String(event.sender_id ?? event.user_id ?? event.sender?.user_id ?? ''),
             targetId: String(event.target_id ?? event.targetId ?? ''),
         };
+    }
+    function isPokeOwner(senderId, channel, cfg) {
+        if (typeof isOwnerUser === 'function')
+            return Boolean(isOwnerUser(senderId, channel));
+        const owner = String(cfg.ownerQQ ?? '').trim();
+        return channel === 'qq' && !!owner && senderId === owner;
     }
     async function handlePokeNoticeImpl(event, cfg) {
         if (!event || event.sub_type !== 'poke')
@@ -345,6 +362,10 @@ function createPokeHandler(input) {
             appendActivity(`${key} 收到拍一拍事件（非 reserved2，仅记录）：${senderId} -> ${targetId}`);
             return;
         }
+        const targetIsSelf = !!targetId && selfId != null && String(targetId) === String(selfId);
+        const isOwner = isPokeOwner(senderId, pokeChannel, cfg);
+        if (targetIsSelf && kind === 'group' && await input.rejectPoke?.(key, event, senderId, id, isOwner))
+            return;
         const POKE_MEMBER_NAME_BUDGET_MS = 450;
         let sender = senderId;
         if (kind === 'group' && senderId) {
@@ -366,10 +387,6 @@ function createPokeHandler(input) {
                     clearTimeout(pokeTimer);
             }
         }
-        const targetIsSelf = !!targetId && selfId != null && String(targetId) === String(selfId);
-        const isOwner = typeof isOwnerUser === 'function'
-            ? Boolean(isOwnerUser(senderId, pokeChannel))
-            : pokeChannel === 'qq' && cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && String(senderId) === String(cfg.ownerQQ).trim();
         const msg = appendSocialV2Poke(key, {
             sender,
             userId: senderId || null,
@@ -412,7 +429,7 @@ export function createAdminLegacyAndPokeHandlers(options) {
         conversation: pickInbound(options, 'messageMediaStore', 'slangWindows', 'slangExtractionCooldowns', 'slangSubmitTimes', 'cancelSocialTimers', 'clearSocialV2Timers', 'disarmPendingWakeLease', 'selfRefShownSessions', 'pendingWakeKeys', 'wakeConfigUpdatedKeys', 'markReadCalledKeys', 'wakeConfigMissCount', 'forgetAgentToken', 'ownerContext', 'seenForwardIds', 'sessionRegistry', 'saveSocialV2State', 'saveState'),
         shutdown: pickInbound(options, 'withTimeout', 'DSH_CONTROL_TIMEOUT_MS', 'log', 'sendToQQ'),
         legacy: pickInbound(options, 'ownerContext', 'isGroupMutedNow', 'log', 'getCurrentMode', 'getSelfUserId', 'hasAtAllWithoutExplicitSelf', 'SILENT_MARKER', 'DIRECTION_HINT', 'SPACE_SPLIT_HINT', 'getDshReady', 'sendToQQ', 'feedSlangWindow', 'sanitizeDisplayName', 'currentRoleHint', 'sanitizeUntrustedText', 'mediaHintFor', 'appendActivity', 'isSocialEnabled', 'appendRecentMessage', 'socialState', 'appendSummary', 'triggerActiveDurationExit', 'scheduleSocialReply', 'isDirectAddress', 'enterActive', 'buildContextBlock', 'deliverPrompt', 'sendQueueHintOnce'),
-        poke: pickInbound(options, 'getSocialV2State', 'isOwnerUser', 'getCurrentMode', 'saveSocialV2State', 'getSocialV2', 'appendActivity', 'ignoredSender', 'convKey', 'modeAllowed', 'resolveGroupMemberName', 'appendSocialV2Poke', 'isPokeBlockedByOverride', 'scheduleWakeV2')
+        poke: pickInbound(options, 'rejectPoke', 'getSocialV2State', 'isOwnerUser', 'getCurrentMode', 'saveSocialV2State', 'getSocialV2', 'appendActivity', 'ignoredSender', 'convKey', 'modeAllowed', 'resolveGroupMemberName', 'appendSocialV2Poke', 'isPokeBlockedByOverride', 'scheduleWakeV2')
     });
 }
 export function assembleAdminHandlers(groups) {

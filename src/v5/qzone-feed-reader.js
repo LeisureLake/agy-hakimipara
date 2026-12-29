@@ -243,7 +243,19 @@ async function readFriendStream(services, listFeeds, { count = 10, targetUins = 
     }
     return presentFriendFeeds(services, feeds, source, cfg, creds.uin, safeCount, applyFilter, nowMs);
 }
-function createFeedComments({ getConfig, fetchImpl, resolveCredentials, buildQzoneHeaders, callWebhookGateway, QZONE_PROXY_BASE, normalizeQzoneConfig, }) {
+function parseCommentResponse(text, httpOk, invalidate) {
+    const parsed = parseQzoneJsonp(text);
+    const primary = Number(parsed?.code ?? 0);
+    const code = primary === 0 ? Number(parsed?.subcode ?? 0) : primary;
+    if (code === -3000)
+        invalidate();
+    if (!parsed || httpOk === false || code !== 0) {
+        return { ok: false, statusCode: 502, reason: code === -3000 ? 'cookie_expired' : 'qzone_api_error',
+            error: '空间评论接口返回异常，请检查登录状态后重试', comments: [] };
+    }
+    return { ok: true, comments: Array.isArray(parsed.commentlist) ? parsed.commentlist : [] };
+}
+function createFeedComments({ invalidateCookieCache, getConfig, fetchImpl, resolveCredentials, buildQzoneHeaders, callWebhookGateway, QZONE_PROXY_BASE, normalizeQzoneConfig, }) {
     async function listFeedComments({ tid = '', targetUin = '' } = {}, nowMs = Date.now()) {
         const cfg = normalizeQzoneConfig(getConfig());
         if (!cfg.enabled)
@@ -297,9 +309,10 @@ function createFeedComments({ getConfig, fetchImpl, resolveCredentials, buildQzo
                 headers: buildQzoneHeaders(creds),
                 signal: AbortSignal.timeout(12_000),
             });
-            const text = await resp.text();
-            const parsed = parseQzoneJsonp(text);
-            const rawComments = Array.isArray(parsed?.commentlist) ? parsed.commentlist : [];
+            const result = parseCommentResponse(await resp.text(), resp.ok, invalidateCookieCache);
+            if (!result.ok)
+                return result;
+            const rawComments = result.comments;
             const comments = [];
             for (const c of rawComments) {
                 if (!c || typeof c !== 'object')

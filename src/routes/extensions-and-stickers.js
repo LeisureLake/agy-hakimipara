@@ -211,6 +211,7 @@ function handleStickerLibrary(request) {
         });
     if (req.method === 'POST' && url.pathname === '/api/stickers/auto-tag')
         return postStickersAutoTag({
+            ctx, cfg,
             readBody,
             syncStickerLibrary,
             getStickerEntries,

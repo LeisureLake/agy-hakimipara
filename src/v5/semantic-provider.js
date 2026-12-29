@@ -83,6 +83,9 @@ async function rejectedThinkingParam(res, field) {
     }
     return (Array.isArray(detail) ? detail : [detail]).some((err) => isThinkingRejection(err, field));
 }
+function redirectPolicy(position, channel) {
+    return position > 1 || channel.memoryOnly ? 'manual' : 'follow';
+}
 function createSend({ fetchImpl, log }) {
     // 两次请求复用同一信号和原始载荷，不延长当前通道的总预算，也不改变下一通道的设置。
     async function postChat(endpoint, init, payload, { disableThinking, position = 1, stillActive }, timeout) {
@@ -119,7 +122,7 @@ function createSend({ fetchImpl, log }) {
         });
         let res, text;
         try {
-            const redirect = position > 1 ? 'manual' : 'follow';
+            const redirect = redirectPolicy(position, channel);
             const init = { method: 'POST', headers, signal: controller.signal, redirect };
             res = await postChat(endpoint, init, payload, channel, timeout);
             if (res.ok)
@@ -248,6 +251,7 @@ export function createSemanticProvider(context) {
                 apiKey,
                 model: model || 'gpt-4o-mini',
                 position: 1,
+                memoryOnly: taskKind === 'memory_override',
                 disableThinking: cfg.disableThinking && applyDisableThinking,
                 stillActive: () => primaryUnchanged(saved),
             },

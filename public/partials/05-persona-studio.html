@@ -1162,7 +1162,8 @@
         <button type="button" class="small primary" id="stickerBatchPickBtn">批量入库</button>
         <button type="button" class="small" id="stickerDedupScanBtn">去重扫描</button>
         <button type="button" class="small is-subtle-danger" id="stickerDedupCleanBtn">清理重复</button>
-        <button type="button" class="small" id="stickerAutoTagBtn">自动打标</button>
+        <button type="button" class="small" id="stickerAutoTagBtn">离线自动打标</button>
+        <button type="button" class="small" id="stickerVisionTagBtn">视觉识别所选 QQ 表情</button>
       </div>
       <div id="stickerDropZone" class="lg-inset-box" style="padding:14px;text-align:center;cursor:pointer;margin-bottom:8px">
         把多张 PNG / JPG / GIF / WEBP 表情直接拖到这里，自动校验格式并用 MD5 + dHash 过滤相似图后入库（单批最多 30 张）
@@ -1192,6 +1193,8 @@
           <option value="all">全部状态</option>
           <option value="enabled">仅已启用</option>
           <option value="disabled">仅已禁用</option>
+          <option value="unknown">无备注/未识别</option>
+          <option value="hidden">去重/手动隐藏</option>
         </select>
         <input type="search" id="stickerFilterQuery" placeholder="搜索 ID、备注、标签、用法或分组…" style="flex:1;min-width:190px" aria-label="搜索表情">
       </div>
@@ -1201,6 +1204,7 @@
         <span class="meta" id="stickerSelCount">已选 0 张</span>
         <span class="u-flex-1"></span>
         <button type="button" class="small" id="stickerBatchEnableBtn">批量启用</button>
+        <button type="button" class="small" id="stickerBatchPublicBtn">仅公开所选图片</button>
         <button type="button" class="small" id="stickerBatchDisableBtn">批量禁用</button>
         <button type="button" class="small" id="stickerBatchPackBtn">批量改分组</button>
         <button type="button" class="small danger" id="stickerBatchDeleteBtn">批量删除/隐藏</button>

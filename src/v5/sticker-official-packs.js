@@ -1,21 +1,62 @@
+import { mimeFromBuffer } from './media-formats.js';
+import { filterStickerEntries } from '../sticker-lib.js';
 import { runStickerBatchAutoTag } from '../sticker-ops.js';
 import { isBuiltinStickerEntry, normalizeDisabledPacks, normalizeStickerEntry } from '../sticker-lib.js';
 import { installOfficialStickerPack, listOfficialStickerPacks, uninstallOfficialStickerPack, } from '../sticker-pack-store.js';
-export async function postStickersAutoTag({ readBody, syncStickerLibrary, getStickerEntries, readStickerImageBuffer, persistStickerEntriesStrict, log, sendJson, }) {
+function stickerVision({ ctx, cfg, getStickerEntries }, ids) {
+    const selected = new Set(ids);
+    const eligible = () => filterStickerEntries(getStickerEntries(), {
+        disabledPacks: cfg?.socialV2?.sticker?.disabledPacks ?? [],
+    }).filter(e => selected.has(e.id) && e.source === 'qq' && !e.id.startsWith('local:') &&
+        !e.pendingSync && !e.builtin && e.noteScope === 'global');
+    const entries = eligible();
+    const snapshot = JSON.stringify(getStickerEntries());
+    async function tagWithVision({ entry, buffer }) {
+        const image = await ctx.toModelMedia?.(buffer, mimeFromBuffer(buffer), '表情打标');
+        if (!image?.ok || !image.buffer?.length)
+            return null;
+        // 再次核对图片与授权，下载、抽帧期间可能已换图、禁用或收紧作用域。
+        const current = eligible().find(e => e.id === entry.id);
+        if (!current || JSON.stringify(getStickerEntries()) !== snapshot)
+            return null;
+        const note = await ctx.semanticAux?.describeImageWithLlm?.({
+            base64Data: image.buffer.toString('base64'), mimeType: image.mimeType || mimeFromBuffer(image.buffer),
+            sender: '表情', contextText: '仅描述表情的动作和情绪，不记录姓名、账号或联系信息。',
+        });
+        return note?.trim() ? { note: note.trim() } : null;
+    }
+    return { entries, tagWithVision, visionOnly: true };
+}
+export async function postStickersAutoTag({ ctx, cfg, readBody, syncStickerLibrary, getStickerEntries, readStickerImageBuffer, persistStickerEntriesStrict, log, sendJson, }) {
     try {
         const body = await readBody();
         const limit = Math.min(100, Math.max(1, Number(body?.limit) || 30));
         if (typeof syncStickerLibrary === 'function') {
             await syncStickerLibrary(false).catch(() => null);
         }
-        const entries = typeof getStickerEntries === 'function' ? getStickerEntries() : [];
-        const result = await runStickerBatchAutoTag({
-            entries,
-            readImageBuffer: readStickerImageBuffer,
-            limit,
-        });
+        const vision = body?.vision === true;
+        const ids = Array.isArray(body?.ids) ? body.ids : [];
+        if (vision && (!ids.length || ids.length > 5 || !ctx.toModelMedia || !ctx.semanticAux?.describeImageWithLlm)) {
+            sendJson({ ok: false, error: '请选择 1 至 5 张图片，并启用兼容视觉模型' }, 400);
+            return true;
+        }
+        const initial = getStickerEntries();
+        const snapshot = JSON.stringify(initial);
+        const options = vision ? stickerVision({ ctx, cfg, getStickerEntries }, ids) : { entries: structuredClone(initial) };
+        const result = await runStickerBatchAutoTag({ ...options, readImageBuffer: readStickerImageBuffer, limit });
         if (result.updatedCount > 0) {
-            persistStickerEntriesStrict(typeof getStickerEntries === 'function' ? getStickerEntries() : entries);
+            if (JSON.stringify(getStickerEntries()) !== snapshot) {
+                sendJson({ ok: false, error: '打标期间表情库已更新，请刷新重试' }, 409);
+                return true;
+            }
+            const patches = new Map(result.updated.map(item => [item.id, item]));
+            persistStickerEntriesStrict(initial.map(e => {
+                const patch = patches.get(e.id);
+                if (!patch)
+                    return e;
+                const { localNote, tags, usage } = patch;
+                return { ...e, localNote, tags, usage, updatedAt: new Date().toISOString() };
+            }));
         }
         log(`控制台：表情包批量自动打标完成，补标 ${result.updatedCount}/${result.candidates} 条`);
         sendJson({ ok: true, ...result });

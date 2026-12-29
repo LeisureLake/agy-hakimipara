@@ -265,9 +265,15 @@ function isolatedEnvironment(scratch) {
 const probe = `
 import os, sys, tempfile, importlib.util
 from pathlib import Path
+# MSYS2 mounts drives as /c, while the extracted interpreter uses /cygdrive/c.
+# Resolve the actual drive root and verify identity before installing the local alias.
 if sys.argv[1][1:2] == ':':
-    drive = sys.argv[1][0]
-    os.symlink('/cygdrive/' + drive.lower(), os.path.join(os.getcwd(), drive.upper() + ':'))
+    drive = sys.argv[1][0].lower()
+    candidates = [Path('/' + drive), Path('/cygdrive') / drive]
+    mount = next((p for p in candidates if p.is_dir() and os.path.samefile(p, drive + ':/')), None)
+    if mount is None:
+        raise RuntimeError('Missing MSYS drive mount for ' + drive)
+    os.symlink(mount, Path.cwd() / (drive.upper() + ':'))
 spec = importlib.util.spec_from_file_location('singer', sys.argv[1])
 assert spec.loader.get_data(spec.origin) == Path(sys.argv[1]).read_bytes()
 with tempfile.TemporaryDirectory() as tmp:

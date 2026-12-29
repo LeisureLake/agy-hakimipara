@@ -174,6 +174,8 @@ function createLocalCatalog({ cfg, builtinStickersDir, userStickersDir, }) {
                     usage: item.usage || fresh.usage || '',
                     pack: item.pack || fresh.pack,
                     disabled: item.disabled === true,
+                    hiddenReason: item.hiddenReason,
+                    imagePublic: item.imagePublic,
                     ...(item.descCustomized === true ? { descCustomized: true } : {}),
                     ...(item.tagsCustomized === true ? { tagsCustomized: true } : {}),
                     ...(item.collectedScope ? { collectedScope: item.collectedScope } : {}),

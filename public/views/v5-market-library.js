@@ -1,22 +1,22 @@
-function renderMarketSourcePanel(sc) {
-    if (!sc?.panelSource)
-        return;
-    syncMarketSectionHeading();
-    const cfg = marketState?.sourceInfo || {};
-    const mods = getMarketModulesMeta();
-    const sig = JSON.stringify([
-        cfg.sourceMode || 'auto',
-        cfg.registryUrl || '',
-        cfg.allowRemoteImages !== false,
-        Boolean(cfg.fallbackUsed),
-        cfg.fallbackReason || '',
-        mods.map((m) => `${m.id}:${m.label}`),
-    ]);
-    if (sc.panelSource.__mktSourceSig === sig && sc.panelSource.innerHTML !== '')
-        return;
-    sc.panelSource.__mktSourceSig = sig;
-    const modOpts = mods.map((m) => `<option value="${esc(m.id)}">${esc(m.label)} (${esc(m.id)})</option>`).join('');
-    sc.panelSource.innerHTML = `<div class="market-dev-card" style="margin-bottom:14px">
+function renderMarketSourcePanel(t) {
+  if (!t?.panelSource)
+    return;
+  syncMarketSectionHeading();
+  const e = marketState?.sourceInfo || {};
+  const l = getMarketModulesMeta();
+  const o = JSON.stringify([
+    e.sourceMode || "auto",
+    e.registryUrl || "",
+    e.allowRemoteImages !== false,
+    Boolean(e.fallbackUsed),
+    e.fallbackReason || "",
+    l.map((a) => `${a.id}:${a.label}`)
+  ]);
+  if (t.panelSource.__mktSourceSig === o && t.panelSource.innerHTML !== "")
+    return;
+  t.panelSource.__mktSourceSig = o;
+  const n = l.map((a) => `<option value="${esc(a.id)}">${esc(a.label)} (${esc(a.id)})</option>`).join("");
+  t.panelSource.innerHTML = `<div class="market-dev-card" style="margin-bottom:14px">
     <h4>插件开发者中心</h4>
     <p class="meta">下载一份 MD 发给 AI 即可开始开发 · 含 5.0 规范、模板与打包工具</p>
     <button type="button" class="small primary" id="sourceDeveloper">开发我的插件</button>
@@ -48,17 +48,17 @@ function renderMarketSourcePanel(sc) {
       <div class="meta">默认「自动」优先读取你的 GitHub 官方商店源，离线或网络异常时自动无感回退本地内置源。</div>
       <label for="mktSourceMode">索引模式</label>
       <select id="mktSourceMode">
-        <option value="auto"${cfg.sourceMode === 'auto' ? ' selected' : ''}>自动（远端优先，失败自动兜底本地源）</option>
-        <option value="github"${cfg.sourceMode === 'github' ? ' selected' : ''}>GitHub 官方商店源 (LeisureLake)</option>
-        <option value="local"${cfg.sourceMode === 'local' ? ' selected' : ''}>仅本地内置源 (market-catalog)</option>
-        <option value="gitee"${cfg.sourceMode === 'gitee' ? ' selected' : ''}>Gitee 国内镜像</option>
-        <option value="custom"${cfg.sourceMode === 'custom' ? ' selected' : ''}>自定义索引 URL</option>
+        <option value="auto"${e.sourceMode === "auto" ? " selected" : ""}>自动（远端优先，失败自动兜底本地源）</option>
+        <option value="github"${e.sourceMode === "github" ? " selected" : ""}>GitHub 官方商店源 (LeisureLake)</option>
+        <option value="local"${e.sourceMode === "local" ? " selected" : ""}>仅本地内置源 (market-catalog)</option>
+        <option value="gitee"${e.sourceMode === "gitee" ? " selected" : ""}>Gitee 国内镜像</option>
+        <option value="custom"${e.sourceMode === "custom" ? " selected" : ""}>自定义索引 URL</option>
       </select>
       <label for="mktRegistryUrl">自定义索引 URL（选填）</label>
-      <input type="url" id="mktRegistryUrl" value="${esc(cfg.registryUrl || '')}" placeholder="https://.../index.json">
-      <label class="row"><input type="checkbox" id="mktAllowRemoteImages"${cfg.allowRemoteImages !== false ? ' checked' : ''}>加载外部图标和预览图</label>
+      <input type="url" id="mktRegistryUrl" value="${esc(e.registryUrl || "")}" placeholder="https://.../index.json">
+      <label class="row"><input type="checkbox" id="mktAllowRemoteImages"${e.allowRemoteImages !== false ? " checked" : ""}>加载外部图标和预览图</label>
       <div class="meta">浏览时，外部图片服务器可以看到你的 IP 地址和访问时间。关闭后仍可查看本地包内图片。</div>
-      ${cfg.fallbackUsed ? `<div class="meta">当前已自动回退至本地内置源（${esc(cfg.fallbackReason || '远端暂不可达')}）</div>` : ''}
+      ${e.fallbackUsed ? `<div class="meta">当前已自动回退至本地内置源（${esc(e.fallbackReason || "远端暂不可达")}）</div>` : ""}
       <div class="row u-mt-8" style="gap:8px">
         <button type="button" class="small primary" id="mktSaveSourceBtn">保存并刷新索引</button>
       </div>
@@ -72,7 +72,7 @@ function renderMarketSourcePanel(sc) {
       <label for="mktNewName">胶囊显示名称 *</label>
       <input type="text" id="mktNewName" placeholder="例如 群聊实用小助手">
       <label for="mktNewModule">归属侧边栏模块 *</label>
-      <select id="mktNewModule">${modOpts}</select>
+      <select id="mktNewModule">${n}</select>
       <label for="mktNewDesc">功能简介</label>
       <input type="text" id="mktNewDesc" placeholder="一句话描述插件用途">
       <div class="row u-mt-8" style="gap:8px;align-items:center">
@@ -81,123 +81,118 @@ function renderMarketSourcePanel(sc) {
       </div>
     </div>
   </div>`;
-    sc.panelSource.querySelector?.('#sourceDeveloper')?.addEventListener?.('click', () => void openDeveloperCenter());
-    upgradeMarketDynamicControls(sc.panelSource);
+  t.panelSource.querySelector?.("#sourceDeveloper")?.addEventListener?.("click", () => void openDeveloperCenter());
+  upgradeMarketDynamicControls(t.panelSource);
 }
 ensureMarketTabsMounted();
 function restoreDeveloperPage() {
-    try {
-        if (location.hash === '#market' && sessionStorage.getItem('market.developer') === '1')
-            void openDeveloperCenter();
-    }
-    catch {
-        globalThis.noteFallback?.('market:developer:restore');
-    }
+  try {
+    if (location.hash === "#market" && sessionStorage.getItem("market.developer") === "1")
+      void openDeveloperCenter();
+  } catch {
+    globalThis.noteFallback?.("market:developer:restore");
+  }
 }
-if (typeof window.addEventListener === 'function')
-    window.addEventListener('load', restoreDeveloperPage, { once: true });
-document.getElementById('extOpenMarketBtn')?.addEventListener?.('click', () => {
-    void openExtensionMarket({ tab: 'browse' });
+if (typeof window.addEventListener === "function")
+  window.addEventListener("load", restoreDeveloperPage, { once: true });
+document.getElementById("extOpenMarketBtn")?.addEventListener?.("click", () => {
+  void openExtensionMarket({ tab: "browse" });
 });
-document.getElementById('marketLocalInstallBtn')?.addEventListener?.('click', () => {
-    openLocalInstallModal();
+document.getElementById("marketLocalInstallBtn")?.addEventListener?.("click", () => {
+  openLocalInstallModal();
 });
-document.getElementById('marketOpenPublishBtn')?.addEventListener?.('click', () => {
-    void openModPublishModal('');
+document.getElementById("marketOpenPublishBtn")?.addEventListener?.("click", () => {
+  void openModPublishModal("");
 });
-// 本地安装弹窗事件绑定
-document.getElementById('localInstallCloseTopBtn')?.addEventListener?.('click', closeLocalInstallModal);
-document.getElementById('localInstallCancelBtn')?.addEventListener?.('click', closeLocalInstallModal);
-document.getElementById('localInstallModalOverlay')?.addEventListener?.('click', (ev) => {
-    if (ev.target?.id === 'localInstallModalOverlay')
-        closeLocalInstallModal();
+document.getElementById("localInstallCloseTopBtn")?.addEventListener?.("click", closeLocalInstallModal);
+document.getElementById("localInstallCancelBtn")?.addEventListener?.("click", closeLocalInstallModal);
+document.getElementById("localInstallModalOverlay")?.addEventListener?.("click", (t) => {
+  if (t.target?.id === "localInstallModalOverlay")
+    closeLocalInstallModal();
 });
-document.getElementById('localInstallPickFileBtn')?.addEventListener?.('click', (ev) => {
-    ev.stopPropagation?.();
-    const inp = document.getElementById('localInstallFileInput');
-    if (inp) {
-        inp.value = '';
-        inp.click();
-    }
+document.getElementById("localInstallPickFileBtn")?.addEventListener?.("click", (t) => {
+  t.stopPropagation?.();
+  const e = document.getElementById("localInstallFileInput");
+  if (e) {
+    e.value = "";
+    e.click();
+  }
 });
-document.getElementById('localInstallPickDirBtn')?.addEventListener?.('click', (ev) => {
-    ev.stopPropagation?.();
-    const inp = document.getElementById('localInstallDirInput');
-    if (inp) {
-        inp.value = '';
-        inp.click();
-    }
+document.getElementById("localInstallPickDirBtn")?.addEventListener?.("click", (t) => {
+  t.stopPropagation?.();
+  const e = document.getElementById("localInstallDirInput");
+  if (e) {
+    e.value = "";
+    e.click();
+  }
 });
-document.getElementById('localInstallFileInput')?.addEventListener?.('change', (ev) => {
-    const files = Array.from(ev.target?.files || []);
-    if (files.length)
-        void handleBrowserFileInstall(files.map((file) => ({ relPath: file.name, file })));
+document.getElementById("localInstallFileInput")?.addEventListener?.("change", (t) => {
+  const e = Array.from(t.target?.files || []);
+  if (e.length)
+    void handleBrowserFileInstall(e.map((l) => ({ relPath: l.name, file: l })));
 });
-document.getElementById('localInstallDirInput')?.addEventListener?.('change', (ev) => {
-    const files = Array.from(ev.target?.files || []);
-    if (files.length)
-        void handleBrowserFileInstall(files.map((file) => ({ relPath: file.webkitRelativePath || file.name, file })));
+document.getElementById("localInstallDirInput")?.addEventListener?.("change", (t) => {
+  const e = Array.from(t.target?.files || []);
+  if (e.length)
+    void handleBrowserFileInstall(e.map((l) => ({ relPath: l.webkitRelativePath || l.name, file: l })));
 });
-document.getElementById('localInstallByPathBtn')?.addEventListener?.('click', () => {
-    const specVal = document.getElementById('localInstallPathInput')?.value?.trim() || '';
-    if (!specVal) {
-        setLocalInstallStatus('请输入本机路径、pr:编号（如 pr:78）或 GitHub/HTTPS 插件链接', true);
-        return;
-    }
-    const overrides = collectLocalInstallModalOverrides();
-    if (isRemoteExtensionSpecClient(specVal)) {
-        void installLocalExtension({ remoteUrl: specVal, ...overrides });
-    }
-    else {
-        void installLocalExtension({ localPath: specVal, ...overrides });
-    }
+document.getElementById("localInstallByPathBtn")?.addEventListener?.("click", () => {
+  const t = document.getElementById("localInstallPathInput")?.value?.trim() || "";
+  if (!t) {
+    setLocalInstallStatus("请输入本机路径、pr:编号（如 pr:78）或 GitHub/HTTPS 插件链接", true);
+    return;
+  }
+  const e = collectLocalInstallModalOverrides();
+  if (isRemoteExtensionSpecClient(t)) {
+    void installLocalExtension({ remoteUrl: t, ...e });
+  } else {
+    void installLocalExtension({ localPath: t, ...e });
+  }
 });
-const __localDropZone = document.getElementById('localInstallDropZone');
+const __localDropZone = document.getElementById("localInstallDropZone");
 if (__localDropZone) {
-    __localDropZone.addEventListener?.('click', (ev) => {
-        if (ev.target?.closest?.('button'))
-            return;
-        const inp = document.getElementById('localInstallFileInput');
-        if (inp) {
-            inp.value = '';
-            inp.click();
-        }
-    });
-    __localDropZone.addEventListener?.('dragover', (ev) => {
-        ev.preventDefault?.();
-        __localDropZone.classList?.add('is-dragover');
-    });
-    __localDropZone.addEventListener?.('dragleave', () => {
-        __localDropZone.classList?.remove('is-dragover');
-    });
-    __localDropZone.addEventListener?.('drop', async (ev) => {
-        ev.preventDefault?.();
-        __localDropZone.classList?.remove('is-dragover');
-        try {
-            const records = await extractDroppedFileRecords(ev.dataTransfer);
-            if (records.length) {
-                await handleBrowserFileInstall(records);
-            }
-        }
-        catch (err) {
-            setLocalInstallStatus(err?.message || String(err), true);
-        }
-    });
+  __localDropZone.addEventListener?.("click", (t) => {
+    if (t.target?.closest?.("button"))
+      return;
+    const e = document.getElementById("localInstallFileInput");
+    if (e) {
+      e.value = "";
+      e.click();
+    }
+  });
+  __localDropZone.addEventListener?.("dragover", (t) => {
+    t.preventDefault?.();
+    __localDropZone.classList?.add("is-dragover");
+  });
+  __localDropZone.addEventListener?.("dragleave", () => {
+    __localDropZone.classList?.remove("is-dragover");
+  });
+  __localDropZone.addEventListener?.("drop", async (t) => {
+    t.preventDefault?.();
+    __localDropZone.classList?.remove("is-dragover");
+    try {
+      const e = await extractDroppedFileRecords(t.dataTransfer);
+      if (e.length) {
+        await handleBrowserFileInstall(e);
+      }
+    } catch (e) {
+      setLocalInstallStatus(e?.message || String(e), true);
+    }
+  });
 }
-const __marketSourcePill = document.getElementById('marketSourcePill');
+const __marketSourcePill = document.getElementById("marketSourcePill");
 if (__marketSourcePill) {
-    if (__marketSourcePill.style)
-        __marketSourcePill.style.cursor = 'pointer';
-    __marketSourcePill.addEventListener?.('click', () => {
-        void refreshExtensionMarket({ force: true });
-    });
+  if (__marketSourcePill.style)
+    __marketSourcePill.style.cursor = "pointer";
+  __marketSourcePill.addEventListener?.("click", () => {
+    void refreshExtensionMarket({ force: true });
+  });
 }
-document.getElementById('marketMainTabs')?.addEventListener?.('click', (ev) => {
-    const track = document.getElementById('marketMainTabs');
-    const btn = ev.target?.closest?.('.v2-main-tab') ||
-        getMarketTabButtons(track).find((b) => b === ev.target || b.contains?.(ev.target));
-    const tabKey = btn?.dataset?.marketTab || btn?.getAttribute?.('data-market-tab');
-    if (!tabKey)
-        return;
-    setMarketTab(tabKey, { animate: true });
+document.getElementById("marketMainTabs")?.addEventListener?.("click", (t) => {
+  const e = document.getElementById("marketMainTabs");
+  const l = t.target?.closest?.(".v2-main-tab") || getMarketTabButtons(e).find((n) => n === t.target || n.contains?.(t.target));
+  const o = l?.dataset?.marketTab || l?.getAttribute?.("data-market-tab");
+  if (!o)
+    return;
+  setMarketTab(o, { animate: true });
 });

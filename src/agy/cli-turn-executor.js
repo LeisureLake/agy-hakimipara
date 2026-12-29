@@ -57,7 +57,7 @@ export async function executeCliTurnWithSlot(session, job, isRetryWithoutConvers
         if (chosenBackend === 'client-ls')
             return this._runTurnViaClientLs(session, localJob);
         return runSelectedCli.call(this, session, localJob, isRetryWithoutConversation);
-    });
+    }, this.dataDir);
 }
 async function runSelectedCli(session, job, isRetryWithoutConversation) {
     const sessionId = session.sessionId;

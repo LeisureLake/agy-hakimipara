@@ -13,10 +13,22 @@ import path from 'node:path';
 import { execSync, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { copyTreeSafeSync, inferUpdateChannel, INSTALL_META_FILE, readGitHeadMeta, resolveRepoSlug, sameDependencies, } from '../src/self-updater.js';
-import { PRE_MANIFEST_SYNC_ITEMS, REQUIRED_DEP_FILES, verifyPluginRuntimeFiles, } from '../src/install-manifest.js';
+import { SIDECAR_PROFILE, desktopEntryAllowed, PRE_MANIFEST_SYNC_ITEMS, REQUIRED_DEP_FILES, verifyPluginRuntimeFiles, } from '../src/install-manifest.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
-export function installLocalPlugin({ destRoot = '' } = {}) {
+// A new profile never overwrites an existing desktop's hooks or user skills.
+function selectDesktopProfile(dst, requested) {
+    const marker = path.join(dst, SIDECAR_PROFILE);
+    if (fs.lstatSync(marker, { throwIfNoEntry: false }))
+        return true;
+    if (!requested)
+        return false;
+    if (fs.readdirSync(dst).length)
+        throw Error('请先将旧插件目录完整备份并移出 plugins，再安装仅侧车模式。');
+    fs.writeFileSync(marker, '1', { flag: 'wx' });
+    return true;
+}
+export function installLocalPlugin({ destRoot = '', sidecarOnly = false } = {}) {
     const pluginsDir = destRoot
         ? path.resolve(destRoot)
         : path.join(process.env.ANTIGRAVITY_CONFIG_DIR
@@ -39,6 +51,8 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
         }
     }
     if (fs.lstatSync(dstDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        if (sidecarOnly)
+            throw Error('仅侧车安装不覆盖链接目录');
         fs.rmSync(dstDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
     fs.mkdirSync(dstDir, { recursive: true });
@@ -46,7 +60,8 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
     // 防止客户端目录监听器在 plugin.json 落盘瞬间立即激活插件：
     // 1) 避免尚未拷入 author-avatar.jpg 导致缓存为默认拼图图标；
     // 2) 避免客户端提前拉起 MCP 服务（报 ERR_MODULE_NOT_FOUND）及 sidecar（并发触发第二次 npm install 写坏 node_modules）。
-    const itemsToCopy = PRE_MANIFEST_SYNC_ITEMS;
+    const minimal = selectDesktopProfile(dstDir, sidecarOnly);
+    const itemsToCopy = minimal ? PRE_MANIFEST_SYNC_ITEMS.filter(desktopEntryAllowed) : PRE_MANIFEST_SYNC_ITEMS;
     const sourcePackage = path.join(repoRoot, 'package.json');
     const targetPackage = path.join(dstDir, 'package.json');
     const hasValidDeps = (dir) => REQUIRED_DEP_FILES.every((segs) => fs.existsSync(path.join(dir, ...segs)));
@@ -61,9 +76,7 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
             skipExisting: rel === 'roles',
         });
     }
-    if (fs.existsSync(sourcePackage)) {
-        copyTreeSafeSync(sourcePackage, targetPackage);
-    }
+    copyTreeSafeSync(sourcePackage, targetPackage);
     // 清理历史版本遗留的废弃微信桥脚本与已迁移为按需下载的旧版内置表情包目录（仅清理插件代码目录，绝不触碰独立数据目录）
     for (const oldWxFile of [
         'bridge.py',
@@ -105,9 +118,7 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
             traceFallback('scripts.install-local:write:installLocalPlugin.writeFileSync');
         }
         try {
-            if (fs.existsSync(dstNodeModules)) {
-                fs.rmSync(dstNodeModules, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
-            }
+            fs.rmSync(dstNodeModules, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
             // Windows 上超时结束 cmd.exe 不会结束 npm，遗留进程会和离线复制、清理争用目录。
             const npmCli = [
                 process.env.npm_execpath,
@@ -148,10 +159,8 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
     });
     writeInstallMetadata(dstDir);
     // 所有代码、依赖、资源与元数据均就绪后，最后再写入 plugin.json 触发客户端插件加载
-    if (fs.existsSync(path.join(repoRoot, 'plugin.json'))) {
-        copyTreeSafeSync(path.join(repoRoot, 'plugin.json'), path.join(dstDir, 'plugin.json'));
-    }
-    return { dstDir };
+    copyTreeSafeSync(path.join(repoRoot, 'plugin.json'), path.join(dstDir, 'plugin.json'));
+    return { dstDir, minimal };
 }
 async function hotReloadInstalledRuntime(dstDir, dataDir) {
     const { execFileSync, spawn } = await import('node:child_process');
@@ -270,14 +279,14 @@ async function hotReloadInstalledRuntime(dstDir, dataDir) {
     }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-    const { dstDir } = installLocalPlugin();
+    const { dstDir, minimal } = installLocalPlugin({ sidecarOnly: process.argv.includes('--sidecar-only') });
     const { resolveDataDir } = await import('../src/runtime-paths.js');
     const dataDir = resolveDataDir();
     console.log(`[install] ✅ 已成功将 AGY哈基米控制台 (agy-hakimipara) 安装至: ${dstDir}`);
     console.log(`  客户端面板入口: [AGY哈基米控制台](sidecar://agy-hakimipara/cat_studio/)`);
     console.log(`  插件管理页入口: [AGY哈基米控制台](customization://agy-hakimipara)`);
     console.log(`  独立数据目录  : ${dataDir}`);
-    if (!process.argv.includes('--no-reload')) {
+    if (!minimal && !process.argv.includes('--no-reload')) {
         await hotReloadInstalledRuntime(dstDir, dataDir);
     }
 }

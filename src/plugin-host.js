@@ -61,6 +61,12 @@ export function stripSensitiveEnv(rawEnv = process.env, { sandboxHomeDir = '' } 
         }
         clean.HOME = abs;
         clean.USERPROFILE = abs;
+        // Windows Python Install Manager resolves managed installs under this profile.
+        // Never pass through the desktop user's roaming or local application paths.
+        if (process.platform === 'win32') {
+            clean.LOCALAPPDATA = path.join(abs, 'AppData', 'Local');
+            clean.APPDATA = path.join(abs, 'AppData', 'Roaming');
+        }
     }
     return clean;
 }

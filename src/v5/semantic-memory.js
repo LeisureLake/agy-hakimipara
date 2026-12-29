@@ -53,7 +53,7 @@ export function createDialogueTasks({ chatJsonWithMeta, chatJson }) {
             '返回 JSON：{"summary":"本批对话近况纪要(<=110字)","facts":[{"content":"客观第三人称事实(禁止编造原文未出现的具体数字)","category":"喜好|生活|事件|技术|身份|关系|共识|其他","importance":1到5整数,"factKey":"分类.属性 或 空串","ownerUid":"数字UID 或 空串","hooks":["可选触发词"]}]}',
         ].join('\n');
         const userPrompt = `会话范围: ${scope}\n近期聊天切片:\n${lines}`;
-        const parsed = await chatJson({ systemPrompt, userPrompt });
+        const parsed = await chatJson({ systemPrompt, userPrompt, taskKind: 'sleep_consolidation' });
         const facts = readRows(parsed.facts)
             .slice(0, 4)
             .map((row) => {
@@ -104,7 +104,7 @@ function formatChatLines(hasDialogue, dialogueEvents, cleanRole, userId, nicknam
     };
     const chatLines = hasDialogue
         ? dialogueEvents
-            .slice(-75)
+            .slice(0, 220)
             .map((ev) => {
             const text = String(ev?.text || '')
                 .replace(/\s+/g, ' ')
@@ -141,7 +141,8 @@ function formatChatLines(hasDialogue, dialogueEvents, cleanRole, userId, nicknam
 }
 function normalizeProfile(parsed) {
     const normList = (arr, maxLen, maxItemLen) => readRows(arr)
-        .map((x) => String(x || '')
+        .map((x) => typeof x === 'string' ? x : asMap(x).content)
+        .map((x) => String(typeof x === 'string' ? x : '')
         .trim()
         .slice(0, maxItemLen))
         .filter((x) => x.length >= 2)
@@ -220,7 +221,7 @@ export function createProfileTask(readCfg, chatJson, profileReference) {
             .trim()
             .slice(0, 24) || '当前角色';
         const hasDialogue = Array.isArray(dialogueEvents) && dialogueEvents.length > 0;
-        const rawOwnList = Array.isArray(messages) ? messages.slice(-50) : [];
+        const rawOwnList = Array.isArray(messages) ? messages.slice(0, 120) : [];
         if (!hasDialogue && !rawOwnList.length) {
             return {
                 relation: '',
@@ -291,6 +292,7 @@ export function createProfileTask(readCfg, chatJson, profileReference) {
         const parsed = await chatJson({
             systemPrompt,
             userPrompt,
+            taskKind: 'member_consolidate',
             timeoutMs: Math.max(Number(cfgNow.timeoutMs) || 0, 45_000),
         });
         return normalizeProfile(parsed);

@@ -53,6 +53,8 @@ function prepareMember(ports, profiles, options) {
             : Number(getProfileDeleteEpoch(gid, uid)) || 0
         : 0;
     return {
+        groupPages: options.drainAllBatches === true,
+        batchIndex: options.batchIndex ?? 1,
         llmConsolidate,
         isPrivate,
         gid,
@@ -99,6 +101,8 @@ function requestModel(ports, prepared, llmConsolidate, scopeKey, validOwnEvents,
         groupId: gid,
         userId: uid,
         nickname: sanitizeDisplayName(cur.nickname, 40) || uid,
+        batchMeta: { batchIndex: prepared.batchIndex, ownCount: validOwnEvents.length, dialogueCount: validDialogueEvents.length,
+            fromTs: validOwnEvents[0]?.createdAt || 0, toTs: validOwnEvents.at(-1)?.createdAt || 0 },
         messages: validOwnEvents.map((e) => ({ text: e.text, ts: e.createdAt })),
         dialogueEvents: validDialogueEvents,
         peerDirectory: ctxBundle.peerDirectory,
@@ -129,8 +133,12 @@ async function inferMember(ports, profiles, queries, prepared) {
     let insufficientEvents = false;
     let page = null;
     if (typeof llmConsolidate === 'function') {
-        page = isPrivate ? collectPrivatePage(gid, uid, commitProfileGen) : null;
-        if (isPrivate && !page && requireLlmEvents)
+        // Only explicit batch jobs advance the new group cursor. Legacy calls use the full context bundle.
+        if (isPrivate)
+            page = collectPrivatePage(gid, uid, commitProfileGen);
+        else if (prepared.groupPages)
+            page = profiles.collectGroupPage(gid, uid, commitProfileGen);
+        if ((isPrivate || prepared.groupPages) && !page && requireLlmEvents)
             return {
                 ok: true,
                 mode: 'skipped',
@@ -205,11 +213,42 @@ async function inferMember(ports, profiles, queries, prepared) {
     }
     return { insufficientEvents, llmFallbackReason, page, llmResult, dlqId };
 }
+function batchCounters(result, previous) {
+    return { count: result.processedGroupEvents ?? result.processedPrivateEvents ?? 0,
+        pending: result.pendingGroupEvents ?? result.pendingPrivateEvents ?? previous };
+}
+function recordPage({ db }, profiles, prepared, inferred, res) {
+    const { selectProfileForConsolidation, privatePendingCount } = profiles;
+    const { gid, uid } = prepared;
+    const { page, llmFallbackReason, insufficientEvents } = inferred;
+    // Failed, filtered, hollow and stale results never consume history.
+    if (page && res?.ok && res.mode === 'llm' && !llmFallbackReason && !insufficientEvents) {
+        const curAfter = selectProfileForConsolidation(gid, uid);
+        if (curAfter) {
+            db.prepareCached(`INSERT INTO member_consolidation_watermarks(group_id,user_id,profile_gen,last_event_id) VALUES(?,?,?,?)
+          ON CONFLICT(group_id,user_id) DO UPDATE SET profile_gen=excluded.profile_gen,last_event_id=excluded.last_event_id`).run(gid, uid, String(curAfter.profile_gen || ''), page.end);
+            if (prepared.isPrivate) {
+                res.processedPrivateEvents = page.bundle.ownEvents.length;
+                res.pendingPrivateEvents = privatePendingCount(gid, uid, page.end);
+            }
+            else {
+                res.processedGroupEvents = page.bundle.ownEvents.length;
+                res.pendingGroupEvents = profiles.groupPendingCount(gid, uid, page.end);
+            }
+        }
+    }
+    else if (page && res?.ok) {
+        if (prepared.isPrivate)
+            res.pendingPrivateEvents = privatePendingCount(gid, uid, page.cursor);
+        else
+            res.pendingGroupEvents = profiles.groupPendingCount(gid, uid, page.cursor);
+    }
+}
 function finishMember(ports, profiles, consolidateMember, prepared, inferred) {
-    const { privateCursor, selectProfileForConsolidation, privatePendingCount } = profiles;
+    const { privateCursor } = profiles;
     const { requireLlmEvents, isSyntheticBootstrap, gid, uid, startDeleteEpoch, commitProfileGen, nowMs, forceOverwrite, allowBootstrapPrivate, } = prepared;
     const { insufficientEvents, llmFallbackReason, page, llmResult, dlqId } = inferred;
-    const { getProfileDeleteEpoch = () => 0, db, rebuildWikiPages } = ports;
+    const { getProfileDeleteEpoch = () => 0, rebuildWikiPages } = ports;
     if (requireLlmEvents && insufficientEvents) {
         return {
             ok: true,
@@ -249,7 +288,7 @@ function finishMember(ports, profiles, consolidateMember, prepared, inferred) {
         return {
             ok: false,
             reason: 'page_already_processed',
-            error: '本批私聊历史已由其他整理请求处理，请重试',
+            error: '本批聊天历史已由其他整理请求处理，请重试',
             factsAdded: 0,
             tagsAdded: 0,
         };
@@ -264,18 +303,7 @@ function finishMember(ports, profiles, consolidateMember, prepared, inferred) {
         expectedProfileGen: commitProfileGen,
         pageBundle: page?.bundle || null,
     });
-    // Failed, filtered, hollow and stale results never consume history.
-    if (page && res?.ok && res.mode === 'llm' && !llmFallbackReason && !insufficientEvents) {
-        const curAfter = selectProfileForConsolidation(gid, uid);
-        if (curAfter) {
-            db.prepareCached(`INSERT INTO member_consolidation_watermarks(group_id,user_id,profile_gen,last_event_id) VALUES(?,?,?,?)
-          ON CONFLICT(group_id,user_id) DO UPDATE SET profile_gen=excluded.profile_gen,last_event_id=excluded.last_event_id`).run(gid, uid, String(curAfter.profile_gen || ''), page.end);
-            res.processedPrivateEvents = page.bundle.ownEvents.length;
-            res.pendingPrivateEvents = privatePendingCount(gid, uid, page.end);
-        }
-    }
-    else if (page && res?.ok)
-        res.pendingPrivateEvents = privatePendingCount(gid, uid, page.cursor);
+    recordPage(ports, profiles, prepared, inferred, res);
     if (insufficientEvents && res && typeof res === 'object') {
         res.insufficientEvents = true;
     }
@@ -300,7 +328,7 @@ export function createMemberConsolidators(ports, profiles, queries) {
     /**
      * 异步单人画像整理：自动采集本人发言 + 群聊互动上下文送入 LLM 深度归纳；失败时回退增强版 0 Token 规则。
      */
-    async function consolidateMemberAsync(options = {}) {
+    async function processPage(options = {}) {
         const prepared = prepareMember(ports, profiles, options);
         if (prepared.ok !== undefined)
             return prepared;
@@ -309,7 +337,20 @@ export function createMemberConsolidators(ports, profiles, queries) {
             const inferred = await inferMember(ports, profiles, queries, prepared);
             if (inferred.ok !== undefined)
                 return inferred;
-            return finishMember(ports, profiles, consolidateMember, prepared, inferred);
+            if (!inferred.page || isSyntheticBootstrap)
+                return finishMember(ports, profiles, consolidateMember, prepared, inferred);
+            ports.db.exec('SAVEPOINT member_page');
+            try {
+                const result = finishMember(ports, profiles, consolidateMember, prepared, inferred);
+                if (!result.ok)
+                    ports.db.exec('ROLLBACK TO member_page');
+                ports.db.exec('RELEASE member_page');
+                return result;
+            }
+            catch (error) {
+                ports.db.exec('ROLLBACK TO member_page; RELEASE member_page');
+                throw error;
+            }
         }
         finally {
             if (isSyntheticBootstrap) {
@@ -321,6 +362,56 @@ export function createMemberConsolidators(ports, profiles, queries) {
                 }
             }
         }
+    }
+    const busy = new Set();
+    async function consolidateMemberAsync(options = {}) {
+        const gid = normalizeProfileGroupId(options.groupId);
+        const raw = String(options.userId || '').trim();
+        const uid = raw.startsWith('name:') ? raw : raw.replace(/\D/g, '') || raw;
+        if (!gid || !uid || ports.isClosed())
+            return { ok: false, tagsAdded: 0 };
+        const key = JSON.stringify([gid, uid]);
+        if (busy.has(key))
+            return { ok: false, reason: 'member_busy', error: '该成员正在整理，请稍后重试', tagsAdded: 0 };
+        busy.add(key);
+        try {
+            const initial = profiles.selectProfileForConsolidation(gid, uid);
+            if (options.resetWatermark && options.forceOverwrite && options.llmConsolidate && initial) {
+                ports.db.prepareCached('DELETE FROM member_consolidation_watermarks WHERE group_id=? AND user_id=? AND profile_gen=?')
+                    .run(gid, uid, initial.profile_gen);
+            }
+            if (!options.drainAllBatches || !options.llmConsolidate)
+                return await processPage(options);
+            return await drain(options, gid, uid);
+        }
+        finally {
+            busy.delete(key);
+        }
+    }
+    async function drain(options, gid, uid) {
+        let batchesProcessed = 0, totalProcessedEvents = 0, remaining = 0, tagsAdded = 0, factsAdded = 0;
+        const addedFacts = [];
+        let expectedProfileGen = options.expectedProfileGen || '';
+        const limit = Math.max(1, Math.min(25, Math.floor(Number(options.maxBatches) || 25)));
+        let result = { ok: false, tagsAdded: 0 };
+        for (let i = 1; i <= limit; i++) {
+            result = await processPage({ ...options, expectedProfileGen, batchIndex: i, requireLlmEvents: true });
+            tagsAdded += result.tagsAdded;
+            factsAdded += result.factsAdded || 0;
+            addedFacts.push(...result.addedFacts || []);
+            const { count, pending } = batchCounters(result, remaining);
+            remaining = pending;
+            if (!result.ok || !count)
+                break;
+            totalProcessedEvents += count;
+            batchesProcessed++;
+            if (!expectedProfileGen)
+                expectedProfileGen = profiles.selectProfileForConsolidation(gid, uid)?.profile_gen || '';
+            options.onProgress?.({ batchesProcessed, totalProcessedEvents, remaining });
+            if (!remaining)
+                break;
+        }
+        return { ...result, tagsAdded, factsAdded, addedFacts, batchesProcessed, totalProcessedEvents, remaining };
     }
     return { consolidateMember, consolidateMemberAsync };
 }

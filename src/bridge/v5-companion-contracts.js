@@ -1,3 +1,7 @@
+import { memoryReady } from '../v5/semantic-memory-channel.js';
+export function memoryTaskReady(sc, allowBuiltin = false) {
+    return memoryReady({ ...sc, enabled: allowBuiltin || !!sc?.enabled });
+}
 export function browseError(e) {
     return e && typeof e === 'object' ? e : {};
 }

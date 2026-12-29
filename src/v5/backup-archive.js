@@ -16,6 +16,38 @@ const sections = [
     'state/extensions-state.json', 'state/current-role.json', 'state/hakimi-heart.json', plugins, owner, database,
 ];
 const format = 'hakimi-local-archive-v1';
+const groups = { config: '设置', roles: '角色及绑定', plugins: '插件', memory: '长期与共享记忆', owner: '主人互通', slang: '黑话', raw: '聊天原文' };
+function selection(input) {
+    const keys = Object.keys(groups).filter(key => key !== 'raw');
+    const values = input === undefined ? keys : input;
+    if (!Array.isArray(values) || !values.length || values.some(k => typeof k !== 'string' || !Object.hasOwn(groups, k)))
+        return fail();
+    if (values.includes('raw') && !values.includes('memory'))
+        return fail();
+    return new Set(values);
+}
+function group(name) {
+    if (name === 'config.json')
+        return 'config';
+    if (name === owner)
+        return 'owner';
+    if (name.startsWith('roles/') || name === 'state/current-role.json')
+        return 'roles';
+    if (name.startsWith('state/extensions-'))
+        return 'plugins';
+    return name.includes('slang') ? 'slang' : 'memory';
+}
+function selectFiles(all, pick) {
+    const names = all.filter(name => pick.has(group(name)));
+    return names.length ? names : fail();
+}
+function describe(names) {
+    return [...new Set(names.map(name => groups[group(name)]))].join('、');
+}
+async function sourceVersion() {
+    const pkg = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'));
+    return isObject(pkg) ? String(pkg.version) : fail();
+}
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const checksum = (data) => createHash('sha256').update(data).digest('hex');
 const fail = () => { throw Error('存档不完整、格式不受支持或校验不一致'); };
@@ -50,7 +82,7 @@ async function inventory(root) {
         if (await inspect(path.join(root, name)))
             names.push(name);
     }
-    if (!names.includes('config.json'))
+    if (!names.length)
         fail();
     if (!names.includes(database) && await inspect(path.join(root, database + '-wal')))
         fail();
@@ -78,6 +110,8 @@ async function readText(file) {
 function cleanSettings(input) {
     if (Array.isArray(input))
         return input.map(cleanSettings);
+    if (typeof input === 'string' && (path.win32.isAbsolute(input) || /^file:\/\//i.test(input)))
+        return '';
     if (!isObject(input))
         return input;
     const out = Object.create(null);
@@ -100,7 +134,7 @@ function convert(name, text, mode) {
             value.policy.version = randomUUID();
         }
     }
-    if (name === 'config.json' || name === plugins) {
+    if (name === 'config.json' || name === plugins || name === 'state/extensions-state.json') {
         if (!isObject(value))
             return fail();
         return JSON.stringify(cleanSettings(sanitizeConfigTree(value, { includeSecrets: true })), null, 2) + '\n';
@@ -131,9 +165,21 @@ async function stageText(root, stage, names, mode) {
         if (await readText(path.join(stage, name)) !== text)
             fail();
     }
-    planImport(bundle, stage, { applyConfig: true, applyRoles: true, applySlang: true });
+    planImport(bundle, stage, { applyConfig: names.includes('config.json'), applyRoles: true, applySlang: true });
 }
-async function snapshot(root, stage, mode) {
+// Only modify the newly created snapshot. Rebuild FTS and compact free pages before hashing.
+function omitRawEvents(db) {
+    const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
+    db.exec('PRAGMA secure_delete=ON');
+    if (exists.get('raw_events'))
+        db.exec('DELETE FROM raw_events');
+    if (exists.get('raw_events_fts'))
+        db.exec("INSERT INTO raw_events_fts(raw_events_fts) VALUES('rebuild')");
+    if (exists.get('memory_dlq'))
+        db.exec('DELETE FROM memory_dlq');
+    db.exec('VACUUM');
+}
+async function snapshot(root, stage, mode, includeRaw) {
     const { backup, DatabaseSync } = await import('node:sqlite');
     const source = path.join(root, database);
     const target = path.join(stage, database);
@@ -160,6 +206,8 @@ async function snapshot(root, stage, mode) {
     const saved = new DatabaseSync(target);
     try {
         saved.exec('PRAGMA trusted_schema=OFF');
+        if (!includeRaw)
+            omitRawEvents(saved);
         if (saved.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok')
             fail();
         if (!saved.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get())
@@ -192,25 +240,39 @@ async function verify(root, names, digest) {
         fail();
     const meta = JSON.parse(body);
     if (!isObject(meta) || meta.format !== format || JSON.stringify(meta.files) !== JSON.stringify(await records(root, names)))
-        fail();
+        return fail();
+    return meta;
 }
-async function assemble(root, stage, mode, digest) {
-    const names = await inventory(root);
-    const before = await fingerprint(root, names);
+async function preview(root, digest, pick) {
+    const all = await inventory(root);
+    await fingerprint(root, all);
+    const meta = await verify(root, all, digest);
+    const names = selectFiles(all, pick);
+    const version = String(meta.version || '');
+    const v = /^[0-9a-z.-]{1,40}$/i.test(version) ? version : '未记录';
+    const raw = pick.has('raw') && names.includes(database) ? '保留包内原文' : '不恢复原始事件';
+    return `来源 ${v} · ${format}。包含 ${describe(all)}。将恢复 ${describe(names)}（${names.length} 个文件，${raw}）。不覆盖当前目录。`;
+}
+async function assemble(root, stage, mode, digest, pick) {
+    const all = await inventory(root);
+    if (mode === 'create' && !all.includes('config.json'))
+        return fail();
+    const names = selectFiles(all, pick);
+    const before = await fingerprint(root, all);
     if (mode === 'restore')
-        await verify(root, names, digest);
+        await verify(root, all, digest);
     await fs.mkdir(path.join(stage, 'roles'));
     await fs.mkdir(path.join(stage, 'state'));
     await stageText(root, stage, names, mode);
     if (names.includes(database))
-        await snapshot(root, stage, mode);
+        await snapshot(root, stage, mode, pick.has('raw'));
     if (before !== await fingerprint(root, await inventory(root)))
         fail();
     if (mode === 'restore') {
-        await verify(root, names, digest);
+        await verify(root, all, digest);
         return '';
     }
-    const manifest = { format, created: new Date().toISOString(), files: await records(stage, names) };
+    const manifest = { format, version: await sourceVersion(), raw: pick.has('raw') && names.includes(database), created: new Date().toISOString(), files: await records(stage, names) };
     const body = JSON.stringify(manifest, null, 2) + '\n';
     await fs.writeFile(path.join(stage, 'manifest.json'), body, { flag: 'wx', mode: 0o600 });
     const sha = checksum(body);
@@ -219,25 +281,28 @@ async function assemble(root, stage, mode, digest) {
 }
 // Neither command writes to the currently running installation. Even recovery creates
 // a separate sibling. Only the operator can switch QQ_CAT_DATA_DIR after stopping it.
-export async function runArchive(root, mode, receipt = '') {
-    if (!root || !['create', 'restore'].includes(mode))
+export async function runArchive(root, mode, receipt = '', categories) {
+    const pick = selection(categories);
+    if (!root || !['create', 'restore', 'preview'].includes(mode))
         return fail();
     const live = path.resolve(root);
     const parent = path.dirname(live);
     if (live === parent || !(await inspect(live))?.isDirectory())
         return fail();
     const match = /^(hakimi-backup-[a-f0-9-]{36}):([a-f0-9]{64})$/.exec(receipt);
-    if (mode === 'restore' && !match)
+    if (mode !== 'create' && !match)
         return fail();
-    const source = mode === 'restore' ? path.join(parent, match[1]) : live;
+    const source = mode !== 'create' ? path.join(parent, match[1]) : live;
     if (!(await inspect(source))?.isDirectory())
         return fail();
+    if (mode === 'preview')
+        return preview(source, match[2], pick);
     const id = 'hakimi-' + (mode === 'create' ? 'backup' : 'recovered') + '-' + randomUUID();
     const stage = await fs.mkdtemp(path.join(parent, '.hakimi-partial-'));
     try {
         if (!hardenDir(stage).ok)
             fail();
-        const suffix = await assemble(source, stage, mode, match?.[2] ?? '');
+        const suffix = await assemble(source, stage, mode, match?.[2] ?? '', pick);
         await fs.rename(stage, path.join(parent, id));
         return id + suffix;
     }
@@ -247,12 +312,12 @@ export async function runArchive(root, mode, receipt = '') {
     }
 }
 let busy = false;
-export async function archiveJob(root, mode, receipt) {
+export async function archiveJob(root, mode, receipt, categories) {
     if (busy || receipt.length > 160)
         return fail();
     busy = true;
     try {
-        const args = [fileURLToPath(import.meta.url), mode, root, receipt];
+        const args = [fileURLToPath(import.meta.url), mode, root, receipt, JSON.stringify([...selection(categories)])];
         const { stdout } = await promisify(execFile)(process.execPath, args, { timeout: 180000, windowsHide: true, maxBuffer: 4096 });
         return stdout.trim();
     }
@@ -261,14 +326,14 @@ export async function archiveJob(root, mode, receipt) {
     }
 }
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-    const [, , mode, root, receipt] = process.argv;
-    if (!root || (mode !== 'create' && mode !== 'restore')) {
+    const [, , mode, root, receipt, categories] = process.argv;
+    if (!root || (mode !== 'create' && mode !== 'restore' && mode !== 'preview')) {
         console.error('node src/v5/backup-archive.js create <data-dir> | restore <data-dir> <receipt>');
         process.exitCode = 2;
     }
     else {
         try {
-            console.log(await runArchive(root, mode, receipt));
+            console.log(await runArchive(root, mode, receipt, categories ? JSON.parse(categories) : undefined));
         }
         catch {
             console.error('备份或恢复失败，原目录保持不变。请检查权限、空间、存档与校验码。');

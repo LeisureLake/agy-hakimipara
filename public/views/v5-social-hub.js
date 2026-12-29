@@ -1,491 +1,464 @@
-let v2HubTab = 'trigger';
-let v2HubFilter = 'all';
-let v2HubQuery = '';
+let v2HubTab = "trigger";
+let v2HubFilter = "all";
+let v2HubQuery = "";
 let v2HubSlangCfg = null;
 function v2HubToolFeatures() {
-    return Array.from(document.querySelectorAll('#section-social-v2 [data-v2-tool]')).map((input) => {
-        const label = input.closest('label');
-        const key = input.dataset.v2Tool;
-        return {
-            id: 'tool:' + key,
-            cat: 'tools',
-            tool: true,
-            name: label?.querySelector('b')?.textContent?.trim() || key,
-            cost: key === 'setStickerRemark' ? 'high' : 'low',
-            desc: label?.querySelector('.meta')?.textContent?.trim() || '',
-            input,
-            body: (on) => ({ tools: { [key]: on } }),
-        };
-    });
+  return Array.from(document.querySelectorAll("#section-social-v2 [data-v2-tool]")).map((e) => {
+    const t = e.closest("label");
+    const n = e.dataset.v2Tool;
+    return {
+      id: "tool:" + n,
+      cat: "tools",
+      tool: true,
+      name: t?.querySelector("b")?.textContent?.trim() || n,
+      cost: n === "setStickerRemark" ? "high" : "low",
+      desc: t?.querySelector(".meta")?.textContent?.trim() || "",
+      input: e,
+      body: (a) => ({ tools: { [n]: a } })
+    };
+  });
 }
 function v2HubAllFeatures() {
-    return [...V2_HUB_FEATURES, ...v2HubToolFeatures()];
+  return [...V2_HUB_FEATURES, ...v2HubToolFeatures()];
 }
-function v2HubIsOn(f) {
-    if (f.slang) {
-        if (!v2HubSlangCfg)
-            return Boolean(f.defaultOn);
-        return f.defaultOn ? v2HubSlangCfg[f.slang] !== false : v2HubSlangCfg[f.slang] === true;
-    }
-    const el = f.input || document.getElementById(f.el);
-    return Boolean(el && el.checked);
+function v2HubIsOn(e) {
+  if (e.slang) {
+    if (!v2HubSlangCfg)
+      return Boolean(e.defaultOn);
+    return e.defaultOn ? v2HubSlangCfg[e.slang] !== false : v2HubSlangCfg[e.slang] === true;
+  }
+  const t = e.input || document.getElementById(e.el);
+  return Boolean(t && t.checked);
 }
-function v2HubMatches(f) {
-    if (!v2HubQuery && v2HubTab && v2HubTab !== 'all' && f.cat !== v2HubTab)
-        return false;
-    const on = v2HubIsOn(f);
-    if (v2HubFilter === 'high' && f.cost !== 'high')
-        return false;
-    if (v2HubFilter === 'on' && !on)
-        return false;
-    if (v2HubFilter === 'off' && on)
-        return false;
-    if (v2HubQuery) {
-        const hay = `${f.name} ${f.desc} ${f.id}`.toLowerCase();
-        if (!hay.includes(v2HubQuery))
-            return false;
-    }
-    return true;
+function v2HubMatches(e) {
+  if (!v2HubQuery && v2HubTab && v2HubTab !== "all" && e.cat !== v2HubTab)
+    return false;
+  const t = v2HubIsOn(e);
+  if (v2HubFilter === "high" && e.cost !== "high")
+    return false;
+  if (v2HubFilter === "on" && !t)
+    return false;
+  if (v2HubFilter === "off" && t)
+    return false;
+  if (v2HubQuery) {
+    const n = `${e.name} ${e.desc} ${e.id}`.toLowerCase();
+    if (!n.includes(v2HubQuery))
+      return false;
+  }
+  return true;
 }
-let __v2HubLastTabsHtml = '';
-let __v2HubLastFiltersHtml = '';
-let __v2HubLastBodySig = '';
-let __v2HubLastSlangHtml = '';
-function v2HubMountWelcomeExtra(container) {
-    const slot = container.querySelector('[data-feat-id="welcome"] .v2-feat-extra');
-    const modeEl = document.getElementById('v2GroupWelcomeMode');
-    const tplEl = document.getElementById('v2GroupWelcomeTemplate');
-    if (!slot || !modeEl || !tplEl)
-        return;
-    modeEl.style.minWidth = '150px';
-    tplEl.style.minWidth = '160px';
-    tplEl.style.flex = '1';
-    slot.append(modeEl, tplEl);
+let __v2HubLastTabsHtml = "";
+let __v2HubLastFiltersHtml = "";
+let __v2HubLastBodySig = "";
+let __v2HubLastSlangHtml = "";
+function v2HubMountWelcomeExtra(e) {
+  const t = e.querySelector('[data-feat-id="welcome"] .v2-feat-extra');
+  const n = document.getElementById("v2GroupWelcomeMode");
+  const a = document.getElementById("v2GroupWelcomeTemplate");
+  if (!t || !n || !a)
+    return;
+  n.style.minWidth = "150px";
+  a.style.minWidth = "160px";
+  a.style.flex = "1";
+  t.append(n, a);
 }
 let v2HubWelcomeStash = null;
 let v2HubMessageMergeStash = null;
 let v2HubPreSleepStash = null;
 let v2HubRepeatChainStash = null;
-function formatPreSleepHintText(minVal) {
-    const secs = Math.round(minVal * 60);
-    return minVal < 1 ? `${secs}秒` : `${minVal}分钟 (${secs}秒)`;
+function formatPreSleepHintText(e) {
+  const t = Math.round(e * 60);
+  return e < 1 ? `${t}秒` : `${e}分钟 (${t}秒)`;
 }
-function syncPreSleepWaitUi(minVal) {
-    const advEl = document.getElementById('v2PreSleepWaitMin');
-    const cardEl = document.getElementById('v2PreSleepWaitCardMin');
-    const hintEl = document.getElementById('v2PreSleepWaitCardHint');
-    if (advEl)
-        advEl.value = String(minVal);
-    if (cardEl)
-        cardEl.value = String(minVal);
-    if (hintEl)
-        hintEl.textContent = formatPreSleepHintText(minVal);
+function syncPreSleepWaitUi(e) {
+  const t = document.getElementById("v2PreSleepWaitMin");
+  const n = document.getElementById("v2PreSleepWaitCardMin");
+  const a = document.getElementById("v2PreSleepWaitCardHint");
+  if (t)
+    t.value = String(e);
+  if (n)
+    n.value = String(e);
+  if (a)
+    a.textContent = formatPreSleepHintText(e);
 }
-// 重绘前把欢迎模式/模板控件收回原位，避免 innerHTML 重写时把带事件的原始控件一起销毁。
 function v2HubStashWelcomeExtra() {
-    const modeEl = document.getElementById('v2GroupWelcomeMode');
-    const tplEl = document.getElementById('v2GroupWelcomeTemplate');
-    if (!modeEl || !tplEl)
-        return;
-    if (!v2HubWelcomeStash)
-        v2HubWelcomeStash = modeEl.parentElement;
-    if (v2HubWelcomeStash && modeEl.parentElement !== v2HubWelcomeStash)
-        v2HubWelcomeStash.append(modeEl, tplEl);
+  const e = document.getElementById("v2GroupWelcomeMode");
+  const t = document.getElementById("v2GroupWelcomeTemplate");
+  if (!e || !t)
+    return;
+  if (!v2HubWelcomeStash)
+    v2HubWelcomeStash = e.parentElement;
+  if (v2HubWelcomeStash && e.parentElement !== v2HubWelcomeStash)
+    v2HubWelcomeStash.append(e, t);
 }
-// 重绘前把对话合并的等待秒数控件收回原位并隐藏，避免被 innerHTML 销毁。
 function v2HubStashMessageMergeExtra() {
-    const wrap = document.getElementById('v2MessageMergeExtraWrap');
-    if (!wrap)
-        return;
-    if (!v2HubMessageMergeStash)
-        v2HubMessageMergeStash = wrap.parentElement;
-    wrap.hidden = true;
-    if (v2HubMessageMergeStash && wrap.parentElement !== v2HubMessageMergeStash)
-        v2HubMessageMergeStash.append(wrap);
+  const e = document.getElementById("v2MessageMergeExtraWrap");
+  if (!e)
+    return;
+  if (!v2HubMessageMergeStash)
+    v2HubMessageMergeStash = e.parentElement;
+  e.hidden = true;
+  if (v2HubMessageMergeStash && e.parentElement !== v2HubMessageMergeStash)
+    v2HubMessageMergeStash.append(e);
 }
-function v2HubMountMessageMergeExtra(container) {
-    const slot = container.querySelector('[data-feat-id="messageMerge"] .v2-feat-extra');
-    const wrap = document.getElementById('v2MessageMergeExtraWrap');
-    if (!slot || !wrap)
-        return;
-    wrap.hidden = false;
-    slot.append(wrap);
+function v2HubMountMessageMergeExtra(e) {
+  const t = e.querySelector('[data-feat-id="messageMerge"] .v2-feat-extra');
+  const n = document.getElementById("v2MessageMergeExtraWrap");
+  if (!t || !n)
+    return;
+  n.hidden = false;
+  t.append(n);
 }
-// 重绘前把结束前蹲守的时长控件收回原位并隐藏，避免被 innerHTML 销毁。
 function v2HubStashPreSleepExtra() {
-    const wrap = document.getElementById('v2PreSleepExtraWrap');
-    if (!wrap)
-        return;
-    if (!v2HubPreSleepStash)
-        v2HubPreSleepStash = wrap.parentElement;
-    wrap.hidden = true;
-    if (v2HubPreSleepStash && wrap.parentElement !== v2HubPreSleepStash)
-        v2HubPreSleepStash.append(wrap);
+  const e = document.getElementById("v2PreSleepExtraWrap");
+  if (!e)
+    return;
+  if (!v2HubPreSleepStash)
+    v2HubPreSleepStash = e.parentElement;
+  e.hidden = true;
+  if (v2HubPreSleepStash && e.parentElement !== v2HubPreSleepStash)
+    v2HubPreSleepStash.append(e);
 }
 function v2HubStashRepeatChainExtra() {
-    const wrap = document.getElementById('v2RepeatChainExtraWrap');
-    if (!wrap)
-        return;
-    if (!v2HubRepeatChainStash)
-        v2HubRepeatChainStash = wrap.parentElement;
-    wrap.hidden = true;
-    if (v2HubRepeatChainStash && wrap.parentElement !== v2HubRepeatChainStash)
-        v2HubRepeatChainStash.append(wrap);
+  const e = document.getElementById("v2RepeatChainExtraWrap");
+  if (!e)
+    return;
+  if (!v2HubRepeatChainStash)
+    v2HubRepeatChainStash = e.parentElement;
+  e.hidden = true;
+  if (v2HubRepeatChainStash && e.parentElement !== v2HubRepeatChainStash)
+    v2HubRepeatChainStash.append(e);
 }
-function v2HubMountRepeatChainExtra(container) {
-    const slot = container.querySelector('[data-feat-id="repeat"] .v2-feat-extra');
-    const wrap = document.getElementById('v2RepeatChainExtraWrap');
-    if (!slot || !wrap)
-        return;
-    wrap.hidden = false;
-    slot.append(wrap);
+function v2HubMountRepeatChainExtra(e) {
+  const t = e.querySelector('[data-feat-id="repeat"] .v2-feat-extra');
+  const n = document.getElementById("v2RepeatChainExtraWrap");
+  if (!t || !n)
+    return;
+  n.hidden = false;
+  t.append(n);
 }
-let __v2HubLastStructSig = '';
-function v2HubSyncCardNodeState(card, f) {
-    if (!card || !f)
-        return;
-    const on = v2HubIsOn(f);
-    card.classList.toggle('is-off', !on);
-    const sw = card.querySelector('label.v2-switch');
-    if (sw)
-        sw.title = on ? '点击关闭' : '点击开启';
-    const inp = card.querySelector('[data-feat-toggle]');
-    if (inp) {
-        if (inp.checked !== on)
-            inp.checked = on;
-        inp.setAttribute('aria-checked', on ? 'true' : 'false');
-    }
+let __v2HubLastStructSig = "";
+function v2HubSyncCardNodeState(e, t) {
+  if (!e || !t)
+    return;
+  const n = v2HubIsOn(t);
+  e.classList.toggle("is-off", !n);
+  const a = e.querySelector("label.v2-switch");
+  if (a)
+    a.title = n ? "点击关闭" : "点击开启";
+  const s = e.querySelector("[data-feat-toggle]");
+  if (s) {
+    if (s.checked !== n)
+      s.checked = n;
+    s.setAttribute("aria-checked", n ? "true" : "false");
+  }
 }
-function renderHubTabs(all) {
-    const tabsEl = document.getElementById('v2HubTabs');
-    if (tabsEl) {
-        const catSig = V2_HUB_CATS.map((t) => t.id).join(',');
-        if (tabsEl.dataset.hubCatSig !== catSig || !tabsEl.querySelector('[data-hub-tab]')) {
-            tabsEl.dataset.hubCatSig = catSig;
-            tabsEl.innerHTML = V2_HUB_CATS.map((t) => `<button type="button" role="tab" data-hub-tab="${t.id}" class="v2-hub-tab${v2HubTab === t.id ? ' is-active' : ''}" aria-selected="${v2HubTab === t.id}">` +
-                `<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${t.icon}</svg>` +
-                `<span>${esc(t.name)}</span></button>`).join('');
-            if (typeof mountLiquidSegmented === 'function' && !tabsEl.__lgSeg) {
-                mountLiquidSegmented(tabsEl, {
-                    itemSelector: '[data-hub-tab]',
-                    activeClass: 'is-active',
-                    onPick: (btn) => {
-                        const nextId = btn?.dataset?.hubTab;
-                        if (!nextId || nextId === v2HubTab)
-                            return;
-                        v2HubTab = nextId;
-                        renderV2FeatureHub({ animate: true });
-                    },
-                });
-            }
-        }
-        else {
-            tabsEl.querySelectorAll('[data-hub-tab]').forEach((btn) => {
-                const active = btn.dataset.hubTab === v2HubTab;
-                btn.classList.toggle('is-active', active);
-                btn.setAttribute('aria-selected', String(active));
-            });
-        }
-        tabsEl.__lgSeg?.sync?.();
+function renderHubTabs(e) {
+  const t = document.getElementById("v2HubTabs");
+  if (t) {
+    const a = V2_HUB_CATS.map((s) => s.id).join(",");
+    if (t.dataset.hubCatSig !== a || !t.querySelector("[data-hub-tab]")) {
+      t.dataset.hubCatSig = a;
+      t.innerHTML = V2_HUB_CATS.map((s) => `<button type="button" role="tab" data-hub-tab="${s.id}" class="v2-hub-tab${v2HubTab === s.id ? " is-active" : ""}" aria-selected="${v2HubTab === s.id}"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${s.icon}</svg><span>${esc(s.name)}</span></button>`).join("");
+      if (typeof mountLiquidSegmented === "function" && !t.__lgSeg) {
+        mountLiquidSegmented(t, {
+          itemSelector: "[data-hub-tab]",
+          activeClass: "is-active",
+          onPick: (s) => {
+            const o = s?.dataset?.hubTab;
+            if (!o || o === v2HubTab)
+              return;
+            v2HubTab = o;
+            renderV2FeatureHub({ animate: true });
+          }
+        });
+      }
+    } else {
+      t.querySelectorAll("[data-hub-tab]").forEach((s) => {
+        const o = s.dataset.hubTab === v2HubTab;
+        s.classList.toggle("is-active", o);
+        s.setAttribute("aria-selected", String(o));
+      });
     }
-    const filtersEl = document.getElementById('v2HubFilters');
-    if (filtersEl) {
-        const onCount = all.filter(v2HubIsOn).length;
-        const filters = [
-            { id: 'all', name: '全部状态' },
-            { id: 'high', name: `高耗 ${all.filter((f) => f.cost === 'high').length}` },
-            { id: 'on', name: `已启用 ${onCount}` },
-            { id: 'off', name: `已关闭 ${all.length - onCount}` },
-        ];
-        const nextFiltersHtml = filters
-            .map((x) => `<button type="button" data-hub-filter="${x.id}" class="${v2HubFilter === x.id ? 'is-active' : ''}">${esc(x.name)}</button>`)
-            .join('');
-        if (nextFiltersHtml !== __v2HubLastFiltersHtml) {
-            __v2HubLastFiltersHtml = nextFiltersHtml;
-            filtersEl.innerHTML = nextFiltersHtml;
-        }
+    t.__lgSeg?.sync?.();
+  }
+  const n = document.getElementById("v2HubFilters");
+  if (n) {
+    const a = e.filter(v2HubIsOn).length;
+    const s = [
+      { id: "all", name: "全部状态" },
+      { id: "high", name: `高耗 ${e.filter((r) => r.cost === "high").length}` },
+      { id: "on", name: `已启用 ${a}` },
+      { id: "off", name: `已关闭 ${e.length - a}` }
+    ];
+    const o = s.map((r) => `<button type="button" data-hub-filter="${r.id}" class="${v2HubFilter === r.id ? "is-active" : ""}">${esc(r.name)}</button>`).join("");
+    if (o !== __v2HubLastFiltersHtml) {
+      __v2HubLastFiltersHtml = o;
+      n.innerHTML = o;
     }
+  }
 }
-function renderV2FeatureHub({ animate = false, force = false } = {}) {
-    const body = document.getElementById('v2HubBody');
-    if (!body) {
-        renderSlangQuickSwitches();
-        return;
-    }
-    v2HubBindToggles(body);
-    const all = v2HubAllFeatures();
-    const totalEl = document.getElementById('v2HubTotal');
-    if (totalEl)
-        totalEl.textContent = String(all.length);
-    if (!V2_HUB_CATS.some((c) => c.id === v2HubTab)) {
-        v2HubTab = V2_HUB_CATS[0].id;
-    }
-    renderHubTabs(all);
-    const nextBodySig = JSON.stringify([v2HubTab, v2HubFilter, v2HubQuery, all.map((f) => [f.id, v2HubIsOn(f)])]);
-    if (!animate && !force && nextBodySig === __v2HubLastBodySig && body.children.length > 0) {
-        renderSlangQuickSwitches();
-        return;
-    }
-    const visibleGroups = V2_HUB_CATS.map((cat) => {
-        const inCat = all.filter((f) => f.cat === cat.id);
-        const shown = inCat.filter(v2HubMatches);
-        return { cat, inCat, shown };
-    }).filter((g) => g.shown.length > 0);
-    const nextStructSig = JSON.stringify(visibleGroups.map((g) => [g.cat.id, g.shown.map((f) => f.id)]));
-    if (!animate && !force && visibleGroups.length > 0 && nextStructSig === __v2HubLastStructSig) {
-        const groupNodes = Array.from(body.querySelectorAll('.v2-hub-group'));
-        if (groupNodes.length === visibleGroups.length) {
-            let patchedAll = true;
-            for (let i = 0; i < visibleGroups.length; i += 1) {
-                const g = visibleGroups[i];
-                const gNode = groupNodes[i];
-                const gridEl = gNode.querySelector('.v2-hub-grid');
-                if (!v2HubPatchFeatListInPlace(gridEl, g.shown)) {
-                    patchedAll = false;
-                    break;
-                }
-                const countBtn = gNode.querySelector('.v2-hub-group-count');
-                if (countBtn) {
-                    const onInCat = g.inCat.filter(v2HubIsOn).length;
-                    const allOn = onInCat === g.inCat.length;
-                    countBtn.textContent = `${onInCat} / ${g.inCat.length} 已启用`;
-                    countBtn.title = `点击一键${allOn ? '关闭' : '开启'}本组全部 ${g.inCat.length} 项功能`;
-                }
-            }
-            if (patchedAll) {
-                __v2HubLastBodySig = nextBodySig;
-                renderSlangQuickSwitches();
-                return;
-            }
-        }
-    }
-    __v2HubLastBodySig = nextBodySig;
-    __v2HubLastStructSig = nextStructSig;
-    v2HubStashWelcomeExtra();
-    v2HubStashMessageMergeExtra();
-    v2HubStashPreSleepExtra();
-    v2HubStashRepeatChainExtra();
-    const groups = visibleGroups
-        .map(({ cat, inCat, shown }) => {
-        const onInCat = inCat.filter(v2HubIsOn).length;
-        const allOn = onInCat === inCat.length;
-        return (`<div class="v2-hub-group"><div class="v2-hub-group-head"><div>` +
-            `<div class="v2-hub-group-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${cat.icon}</svg>${esc(cat.name)}</div>` +
-            `<div class="v2-hub-group-desc">${esc(cat.desc)}</div></div>` +
-            `<button type="button" class="v2-hub-group-count" data-hub-group-toggle="${esc(cat.id)}" title="点击一键${allOn ? '关闭' : '开启'}本组全部 ${inCat.length} 项功能">${onInCat} / ${inCat.length} 已启用</button></div>` +
-            `<div class="v2-hub-grid">${shown.map(v2HubCardHtml).join('')}</div></div>`);
-    })
-        .join('');
-    body.innerHTML = groups || '<div class="v2-hub-empty">没有符合条件的功能</div>';
-    v2HubMountWelcomeExtra(body);
-    v2HubMountMessageMergeExtra(body);
-    v2HubMountPreSleepExtra(body);
-    v2HubMountRepeatChainExtra(body);
+function renderV2FeatureHub({ animate: e = false, force: t = false } = {}) {
+  const n = document.getElementById("v2HubBody");
+  if (!n) {
     renderSlangQuickSwitches();
-    if (animate) {
-        const nodes = Array.from(body.querySelectorAll('.v2-hub-group-head, .v2-feat')).slice(0, 24);
-        if (nodes.length > 0 && typeof window.staggerRevealCards === 'function') {
-            window.staggerRevealCards(nodes, { baseDelay: 12, stepMs: 24, maxDelay: 280, sortVisual: false });
+    return;
+  }
+  v2HubBindToggles(n);
+  const a = v2HubAllFeatures();
+  const s = document.getElementById("v2HubTotal");
+  if (s)
+    s.textContent = String(a.length);
+  if (!V2_HUB_CATS.some((l) => l.id === v2HubTab)) {
+    v2HubTab = V2_HUB_CATS[0].id;
+  }
+  renderHubTabs(a);
+  const o = JSON.stringify([v2HubTab, v2HubFilter, v2HubQuery, a.map((l) => [l.id, v2HubIsOn(l)])]);
+  if (!e && !t && o === __v2HubLastBodySig && n.children.length > 0) {
+    renderSlangQuickSwitches();
+    return;
+  }
+  const r = V2_HUB_CATS.map((l) => {
+    const u = a.filter((i) => i.cat === l.id);
+    const d = u.filter(v2HubMatches);
+    return { cat: l, inCat: u, shown: d };
+  }).filter((l) => l.shown.length > 0);
+  const c = JSON.stringify(r.map((l) => [l.cat.id, l.shown.map((u) => u.id)]));
+  if (!e && !t && r.length > 0 && c === __v2HubLastStructSig) {
+    const l = Array.from(n.querySelectorAll(".v2-hub-group"));
+    if (l.length === r.length) {
+      let u = true;
+      for (let d = 0; d < r.length; d += 1) {
+        const i = r[d];
+        const g = l[d];
+        const b = g.querySelector(".v2-hub-grid");
+        if (!v2HubPatchFeatListInPlace(b, i.shown)) {
+          u = false;
+          break;
         }
-        else if (typeof window.animateSubPanel === 'function') {
-            window.animateSubPanel(body);
+        const h = g.querySelector(".v2-hub-group-count");
+        if (h) {
+          const v = i.inCat.filter(v2HubIsOn).length;
+          const p = v === i.inCat.length;
+          h.textContent = `${v} / ${i.inCat.length} 已启用`;
+          h.title = `点击一键${p ? "关闭" : "开启"}本组全部 ${i.inCat.length} 项功能`;
         }
+      }
+      if (u) {
+        __v2HubLastBodySig = o;
+        renderSlangQuickSwitches();
+        return;
+      }
     }
+  }
+  __v2HubLastBodySig = o;
+  __v2HubLastStructSig = c;
+  v2HubStashWelcomeExtra();
+  v2HubStashMessageMergeExtra();
+  v2HubStashPreSleepExtra();
+  v2HubStashRepeatChainExtra();
+  const f = r.map(({ cat: l, inCat: u, shown: d }) => {
+    const i = u.filter(v2HubIsOn).length;
+    const g = i === u.length;
+    return `<div class="v2-hub-group"><div class="v2-hub-group-head"><div><div class="v2-hub-group-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${l.icon}</svg>${esc(l.name)}</div><div class="v2-hub-group-desc">${esc(l.desc)}</div></div><button type="button" class="v2-hub-group-count" data-hub-group-toggle="${esc(l.id)}" title="点击一键${g ? "关闭" : "开启"}本组全部 ${u.length} 项功能">${i} / ${u.length} 已启用</button></div><div class="v2-hub-grid">${d.map(v2HubCardHtml).join("")}</div></div>`;
+  }).join("");
+  n.innerHTML = f || '<div class="v2-hub-empty">没有符合条件的功能</div>';
+  v2HubMountWelcomeExtra(n);
+  v2HubMountMessageMergeExtra(n);
+  v2HubMountPreSleepExtra(n);
+  v2HubMountRepeatChainExtra(n);
+  renderSlangQuickSwitches();
+  if (e) {
+    const l = Array.from(n.querySelectorAll(".v2-hub-group-head, .v2-feat")).slice(0, 24);
+    if (l.length > 0 && typeof window.staggerRevealCards === "function") {
+      window.staggerRevealCards(l, { baseDelay: 12, stepMs: 24, maxDelay: 280, sortVisual: false });
+    } else if (typeof window.animateSubPanel === "function") {
+      window.animateSubPanel(n);
+    }
+  }
 }
 function renderSlangQuickSwitches() {
-    const box = document.getElementById('slangQuickSwitches');
-    if (!box)
-        return;
-    v2HubBindToggles(box);
-    const feats = V2_HUB_FEATURES.filter((f) => f.slang);
-    if (v2HubPatchFeatListInPlace(box, feats)) {
-        __v2HubLastSlangHtml = feats.map(v2HubCardHtml).join('');
-        return;
-    }
-    const nextHtml = feats.map(v2HubCardHtml).join('');
-    if (nextHtml === __v2HubLastSlangHtml && box.children.length > 0)
-        return;
-    __v2HubLastSlangHtml = nextHtml;
-    box.innerHTML = nextHtml;
+  const e = document.getElementById("slangQuickSwitches");
+  if (!e)
+    return;
+  v2HubBindToggles(e);
+  const t = V2_HUB_FEATURES.filter((a) => a.slang);
+  if (v2HubPatchFeatListInPlace(e, t)) {
+    __v2HubLastSlangHtml = t.map(v2HubCardHtml).join("");
+    return;
+  }
+  const n = t.map(v2HubCardHtml).join("");
+  if (n === __v2HubLastSlangHtml && e.children.length > 0)
+    return;
+  __v2HubLastSlangHtml = n;
+  e.innerHTML = n;
 }
 window.renderSlangQuickSwitches = renderSlangQuickSwitches;
-window.syncV2HubSlangCfg = function syncV2HubSlangCfg(nextCfg) {
-    v2HubSlangCfg = nextCfg && typeof nextCfg === 'object' ? { ...nextCfg } : {};
-    renderV2FeatureHub();
+window.syncV2HubSlangCfg = function e(t) {
+  v2HubSlangCfg = t && typeof t === "object" ? { ...t } : {};
+  renderV2FeatureHub();
 };
 renderSlangQuickSwitches();
-async function v2HubToggleGroup(catId, btn) {
-    const cat = V2_HUB_CATS.find((c) => c.id === catId);
-    const all = v2HubAllFeatures();
-    const inCat = all.filter((f) => f.cat === catId);
-    if (!inCat.length)
-        return;
-    const nextOn = inCat.some((f) => !v2HubIsOn(f));
-    const targets = inCat.filter((f) => v2HubIsOn(f) !== nextOn);
-    if (!targets.length)
-        return;
-    if (btn)
-        btn.disabled = true;
-    try {
-        const slangPatch = {};
-        const v2Patch = {};
-        let hasSlang = false;
-        let hasV2 = false;
-        for (const f of targets) {
-            if (f.slang) {
-                slangPatch[f.slang] = nextOn;
-                hasSlang = true;
-            }
-            else {
-                v2HubMergeConfigPatch(v2Patch, f.body(nextOn));
-                hasV2 = true;
-            }
-        }
-        if (hasSlang) {
-            const r = await api('/api/slang/config', 'POST', slangPatch);
-            if (!r || !r.ok)
-                throw new Error(r?.error || '黑话配置保存失败');
-        }
-        v2Patch.activePreset = '';
-        let presetRes = null;
-        if (hasV2) {
-            const r = await api('/api/socialV2/config', 'POST', v2Patch);
-            if (!r || !r.ok)
-                throw new Error(r?.error || '功能开关批量保存失败');
-            presetRes = r;
-        }
-        else if (hasSlang) {
-            try {
-                presetRes = await api('/api/socialV2/config', 'POST', { activePreset: '' });
-            }
-            catch {
-                globalThis.noteFallback?.('social-v2:fallback:v2HubToggleGroup.api');
-            }
-        }
-        for (const f of targets) {
-            if (f.slang) {
-                v2HubSlangCfg = { ...(v2HubSlangCfg || {}), [f.slang]: nextOn };
-                const pageEl = document.getElementById({
-                    enabled: 'slangEnabled',
-                    autoExtract: 'slangAutoExtract',
-                    autoResearch: 'slangAutoResearch',
-                    autoConfirm: 'slangAutoConfirm',
-                    onlineLookup: 'slangOnlineLookup',
-                }[f.slang]);
-                if (pageEl)
-                    pageEl.checked = nextOn;
-            }
-            else {
-                const src = f.input || document.getElementById(f.el);
-                if (src)
-                    src.checked = nextOn;
-            }
-        }
-        updateV2PromptOverheadCard();
-        renderV2FeatureHub({ force: true });
-        syncV2PresetCards(typeof presetRes?.config?.activePreset === 'string' ? presetRes.config.activePreset : '');
-        showConsoleToast(`${nextOn ? '✅ 已整组开启' : '⏸ 已整组关闭'}「${cat?.name || catId}」(${targets.length} 项)${catId === 'tools' ? '（重启 AGY 后生效）' : ''}`);
+async function v2HubToggleGroup(e, t) {
+  const n = V2_HUB_CATS.find((c) => c.id === e);
+  const a = v2HubAllFeatures();
+  const s = a.filter((c) => c.cat === e);
+  if (!s.length)
+    return;
+  const o = s.some((c) => !v2HubIsOn(c));
+  const r = s.filter((c) => v2HubIsOn(c) !== o);
+  if (!r.length)
+    return;
+  if (t)
+    t.disabled = true;
+  try {
+    const c = {};
+    const f = {};
+    let l = false;
+    let u = false;
+    for (const i of r) {
+      if (i.slang) {
+        c[i.slang] = o;
+        l = true;
+      } else {
+        v2HubMergeConfigPatch(f, i.body(o));
+        u = true;
+      }
     }
-    catch (err) {
-        showConsoleToast('❌ 整组切换失败：' + (err?.message ?? err));
+    if (l) {
+      const i = await api("/api/slang/config", "POST", c);
+      if (!i || !i.ok)
+        throw new Error(i?.error || "黑话配置保存失败");
     }
-    finally {
-        if (btn)
-            btn.disabled = false;
+    f.activePreset = "";
+    let d = null;
+    if (u) {
+      const i = await api("/api/socialV2/config", "POST", f);
+      if (!i || !i.ok)
+        throw new Error(i?.error || "功能开关批量保存失败");
+      d = i;
+    } else if (l) {
+      try {
+        d = await api("/api/socialV2/config", "POST", { activePreset: "" });
+      } catch {
+        globalThis.noteFallback?.("social-v2:fallback:v2HubToggleGroup.api");
+      }
     }
+    for (const i of r) {
+      if (i.slang) {
+        v2HubSlangCfg = { ...v2HubSlangCfg || {}, [i.slang]: o };
+        const g = document.getElementById({
+          enabled: "slangEnabled",
+          autoExtract: "slangAutoExtract",
+          autoResearch: "slangAutoResearch",
+          autoConfirm: "slangAutoConfirm",
+          onlineLookup: "slangOnlineLookup"
+        }[i.slang]);
+        if (g)
+          g.checked = o;
+      } else {
+        const g = i.input || document.getElementById(i.el);
+        if (g)
+          g.checked = o;
+      }
+    }
+    updateV2PromptOverheadCard();
+    renderV2FeatureHub({ force: true });
+    syncV2PresetCards(typeof d?.config?.activePreset === "string" ? d.config.activePreset : "");
+    showConsoleToast(`${o ? "✅ 已整组开启" : "⏸ 已整组关闭"}「${n?.name || e}」(${r.length} 项)${e === "tools" ? "（重启 AGY 后生效）" : ""}`);
+  } catch (c) {
+    showConsoleToast("❌ 整组切换失败：" + (c?.message ?? c));
+  } finally {
+    if (t)
+      t.disabled = false;
+  }
 }
 async function refreshV2HubSlangCfg() {
-    try {
-        const r = await api('/api/slang');
-        v2HubSlangCfg = r?.config || {};
+  try {
+    const e = await api("/api/slang");
+    v2HubSlangCfg = e?.config || {};
+  } catch {
+    v2HubSlangCfg = v2HubSlangCfg || {};
+  }
+  renderV2FeatureHub();
+  updateV2PromptOverheadCard();
+}
+async function v2HubToggle(e, t) {
+  if (t.__lgSaving)
+    return;
+  const n = t.checked;
+  t.__lgSaving = true;
+  const a = t.closest("label.v2-switch");
+  const s = t.closest(".v2-feat");
+  a?.classList.add("is-toggle-saving");
+  if (a)
+    a.title = n ? "点击关闭" : "点击开启";
+  s?.classList.toggle("is-off", !n);
+  t.setAttribute("aria-checked", String(n));
+  try {
+    let o;
+    let r = null;
+    if (e.slang) {
+      o = await api("/api/slang/config", "POST", { [e.slang]: n });
+      try {
+        r = await api("/api/socialV2/config", "POST", { activePreset: "" });
+      } catch {
+        globalThis.noteFallback?.("social-v2:fallback:v2HubToggle.api");
+      }
+    } else {
+      o = await api("/api/socialV2/config", "POST", { ...e.body(n), activePreset: "" });
+      r = o;
     }
-    catch {
-        v2HubSlangCfg = v2HubSlangCfg || {};
+    if (!o || !o.ok)
+      throw new Error(o?.error || "保存失败");
+    if (e.slang) {
+      v2HubSlangCfg = { ...v2HubSlangCfg || {}, [e.slang]: n };
+      const c = document.getElementById({
+        enabled: "slangEnabled",
+        autoExtract: "slangAutoExtract",
+        autoResearch: "slangAutoResearch",
+        autoConfirm: "slangAutoConfirm",
+        onlineLookup: "slangOnlineLookup"
+      }[e.slang]);
+      if (c)
+        c.checked = n;
+    } else {
+      const c = e.input || document.getElementById(e.el);
+      if (c)
+        c.checked = n;
+      if (n && (e.id === "voiceTts" || e.id === "voiceSpontaneous")) {
+        for (const f of ["#v2TtsEnabled", "#v2TtsAllowSpeakTool", '#v2Tools [data-v2-tool="sendVoice"]']) {
+          const l = document.querySelector(f);
+          if (l) {
+            l.checked = true;
+            window.__lgToggleEngine?.syncInput?.(l);
+          }
+        }
+        if (typeof syncTtsEnginePanels === "function")
+          syncTtsEnginePanels();
+      }
     }
-    renderV2FeatureHub();
     updateV2PromptOverheadCard();
+    renderV2FeatureHub();
+    syncV2PresetCards(typeof r?.config?.activePreset === "string" ? r.config.activePreset : "");
+    showConsoleToast(`${n ? "✅ 已开启" : "⏸ 已关闭"}「${e.name}」${e.tool ? "（重启 AGY 后从工具清单生效）" : ""}`);
+  } catch (o) {
+    t.checked = !n;
+    t.setAttribute("aria-checked", String(!n));
+    if (a)
+      a.title = !n ? "点击关闭" : "点击开启";
+    s?.classList.toggle("is-off", n);
+    window.__lgToggleEngine?.syncInput?.(t);
+    showConsoleToast("❌ 切换失败：" + (o?.message ?? o));
+  } finally {
+    t.__lgSaving = false;
+    a?.classList.remove("is-toggle-saving");
+  }
 }
-async function v2HubToggle(f, input) {
-    if (input.__lgSaving)
-        return;
-    const on = input.checked;
-    input.__lgSaving = true;
-    const swWrap = input.closest('label.v2-switch');
-    const cardEl = input.closest('.v2-feat');
-    swWrap?.classList.add('is-toggle-saving');
-    if (swWrap)
-        swWrap.title = on ? '点击关闭' : '点击开启';
-    cardEl?.classList.toggle('is-off', !on);
-    input.setAttribute('aria-checked', String(on));
-    try {
-        let r;
-        let presetRes = null;
-        if (f.slang) {
-            r = await api('/api/slang/config', 'POST', { [f.slang]: on });
-            try {
-                presetRes = await api('/api/socialV2/config', 'POST', { activePreset: '' });
-            }
-            catch {
-                globalThis.noteFallback?.('social-v2:fallback:v2HubToggle.api');
-            }
-        }
-        else {
-            r = await api('/api/socialV2/config', 'POST', { ...f.body(on), activePreset: '' });
-            presetRes = r;
-        }
-        if (!r || !r.ok)
-            throw new Error(r?.error || '保存失败');
-        if (f.slang) {
-            v2HubSlangCfg = { ...(v2HubSlangCfg || {}), [f.slang]: on };
-            const pageEl = document.getElementById({
-                enabled: 'slangEnabled',
-                autoExtract: 'slangAutoExtract',
-                autoResearch: 'slangAutoResearch',
-                autoConfirm: 'slangAutoConfirm',
-                onlineLookup: 'slangOnlineLookup',
-            }[f.slang]);
-            if (pageEl)
-                pageEl.checked = on;
-        }
-        else {
-            const src = f.input || document.getElementById(f.el);
-            if (src)
-                src.checked = on;
-            if (on && (f.id === 'voiceTts' || f.id === 'voiceSpontaneous')) {
-                for (const sel of ['#v2TtsEnabled', '#v2TtsAllowSpeakTool', '#v2Tools [data-v2-tool="sendVoice"]']) {
-                    const auxEl = document.querySelector(sel);
-                    if (auxEl) {
-                        auxEl.checked = true;
-                        window.__lgToggleEngine?.syncInput?.(auxEl);
-                    }
-                }
-                if (typeof syncTtsEnginePanels === 'function')
-                    syncTtsEnginePanels();
-            }
-        }
-        updateV2PromptOverheadCard();
-        renderV2FeatureHub();
-        syncV2PresetCards(typeof presetRes?.config?.activePreset === 'string' ? presetRes.config.activePreset : '');
-        showConsoleToast(`${on ? '✅ 已开启' : '⏸ 已关闭'}「${f.name}」${f.tool ? '（重启 AGY 后从工具清单生效）' : ''}`);
-    }
-    catch (err) {
-        input.checked = !on;
-        input.setAttribute('aria-checked', String(!on));
-        if (swWrap)
-            swWrap.title = !on ? '点击关闭' : '点击开启';
-        cardEl?.classList.toggle('is-off', on);
-        window.__lgToggleEngine?.syncInput?.(input);
-        showConsoleToast('❌ 切换失败：' + (err?.message ?? err));
-    }
-    finally {
-        input.__lgSaving = false;
-        swWrap?.classList.remove('is-toggle-saving');
-    }
-}
-document.getElementById('v2HubTabs')?.addEventListener('click', (ev) => {
-    const btn = ev.target.closest('[data-hub-tab]');
-    if (!btn || btn.dataset.hubTab === v2HubTab)
-        return;
-    v2HubTab = btn.dataset.hubTab;
-    renderV2FeatureHub({ animate: true });
+document.getElementById("v2HubTabs")?.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-hub-tab]");
+  if (!t || t.dataset.hubTab === v2HubTab)
+    return;
+  v2HubTab = t.dataset.hubTab;
+  renderV2FeatureHub({ animate: true });
 });

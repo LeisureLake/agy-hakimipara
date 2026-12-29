@@ -1,5 +1,6 @@
 import { extractTarEntriesSync, extractTarGzBuffer } from './v5/update-tar.js';
 export { MANIFEST_ITEMS_TO_SYNC, MINIMAL_CORE_VERIFY_FILES } from './v5/update-base.js';
+import { SIDECAR_PROFILE, desktopEntryAllowed } from './install-manifest.js';
 import zlib from 'node:zlib';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -369,13 +370,22 @@ async function stageRelease({ effectiveBranch, effectiveChannel, slug, standalon
     }
     return { stagingDir, remoteInfo, removedRelPaths, method, depsUnchanged };
 }
+async function desktopSyncItems(dstDir) {
+    const marker = await fs.promises.lstat(path.join(dstDir, SIDECAR_PROFILE)).catch((err) => {
+        if (err.code === 'ENOENT')
+            return null;
+        throw err;
+    });
+    return marker ? ITEMS_TO_SYNC.filter(desktopEntryAllowed) : ITEMS_TO_SYNC;
+}
 async function synchronizeFiles({ dstDir }, { stagingDir, removedRelPaths }, rollbackDir, tracker, emit) {
+    const items = await desktopSyncItems(dstDir);
     const syncFilter = createRelativeSyncFilter(stagingDir);
     const dstCleanFilter = createRelativeSyncFilter(dstDir);
-    for (let idx = 0; idx < ITEMS_TO_SYNC.length; idx += 1) {
-        const rel = ITEMS_TO_SYNC[idx];
-        const pct = 74 + Math.round(((idx + 1) / Math.max(1, ITEMS_TO_SYNC.length)) * 14);
-        emit('sync', pct, `同步目录 (${idx + 1}/${ITEMS_TO_SYNC.length})：${rel}`);
+    for (let idx = 0; idx < items.length; idx += 1) {
+        const rel = items[idx];
+        const pct = 74 + Math.round(((idx + 1) / Math.max(1, items.length)) * 14);
+        emit('sync', pct, `同步目录 (${idx + 1}/${items.length})：${rel}`);
         const srcItem = path.join(stagingDir, rel);
         if (!(await updatePathExists(srcItem)))
             continue;

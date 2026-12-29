@@ -1,515 +1,477 @@
-function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
-    if (__reducedMotionQuery && __reducedMotionQuery.matches)
-        return;
-    const streamlined = isStreamlinedMotionTheme();
-    const sign = dirY < 0 ? -1 : 1;
-    const shiftY = Math.round(sign * Math.min(26, 18 + Math.max(0, (Number(span) || 1) - 1) * 1.3));
-    const heading = document.querySelector('.page-heading');
-    const dockHost = document.getElementById('lgBottomDockHost');
-    const showDockPop = Boolean(dockHost && !dockHost.hidden && !streamlined);
-    const topCards = [];
-    const jumpNav = document.querySelector(`.page-jump-nav[data-page="${page}"]:not([hidden])`);
-    if (jumpNav && !jumpNav.classList?.contains('lg-bottom-dock'))
-        topCards.push(jumpNav);
-    if (page === 'persona') {
-        const pWrap = document.getElementById('personaSubNavWrap');
-        if (pWrap && !pWrap.hidden && !pWrap.classList?.contains('is-dock-emptied'))
-            topCards.push(pWrap);
+function triggerPageCardCascade(g, { dirY: l = 1, span: d = 1 } = {}) {
+  if (__reducedMotionQuery && __reducedMotionQuery.matches)
+    return;
+  const i = isStreamlinedMotionTheme();
+  const o = l < 0 ? -1 : 1;
+  const r = Math.round(o * Math.min(26, 18 + Math.max(0, (Number(d) || 1) - 1) * 1.3));
+  const n = document.querySelector(".page-heading");
+  const t = document.getElementById("lgBottomDockHost");
+  const u = Boolean(t && !t.hidden && !i);
+  const f = [];
+  const e = document.querySelector(`.page-jump-nav[data-page="${g}"]:not([hidden])`);
+  if (e && !e.classList?.contains("lg-bottom-dock"))
+    f.push(e);
+  if (g === "persona") {
+    const s = document.getElementById("personaSubNavWrap");
+    if (s && !s.hidden && !s.classList?.contains("is-dock-emptied"))
+      f.push(s);
+  }
+  if (g === "overview") {
+    const s = document.getElementById("onboardingQuickBanner");
+    if (s && !s.hidden)
+      f.push(s);
+    document.querySelectorAll("#overviewSummary:not([hidden]) > .metric").forEach((a) => f.push(a));
+  }
+  document.querySelectorAll(`section.card[data-page="${g}"]:not([hidden])`).forEach((s) => {
+    if (!s.classList?.contains("persona-tab-hidden")) {
+      f.push(s);
     }
-    if (page === 'overview') {
-        const banner = document.getElementById('onboardingQuickBanner');
-        if (banner && !banner.hidden)
-            topCards.push(banner);
-        document
-            .querySelectorAll('#overviewSummary:not([hidden]) > .metric')
-            .forEach((m) => topCards.push(m));
-    }
-    document.querySelectorAll(`section.card[data-page="${page}"]:not([hidden])`).forEach((sec) => {
-        if (!sec.classList?.contains('persona-tab-hidden')) {
-            topCards.push(sec);
-        }
-    });
-    // FastDOM 读写分离：先一次性批量读取所有主卡与子卡的几何位置（仅 1 次布局计算），再统一写入样式与动画重置
-    const measuredTop = topCards
-        .filter((el) => el.offsetParent !== null)
-        .map((el) => {
-        const r = el.getBoundingClientRect();
-        return { el, row: Math.round(r.top / 24), left: r.left };
-    })
-        .sort((a, b) => (a.row !== b.row ? a.row - b.row : a.left - b.left));
-    // 批量清理上一轮残留类名后再做单次重排刷新
-    if (heading) {
-        heading.style.setProperty('--lg-page-shift-y', `${Math.round(sign * 12)}px`);
-        heading.style.animation = 'none';
-    }
-    if (showDockPop) {
-        if (__dockPopTimer)
-            clearTimeout(__dockPopTimer);
-        dockHost.classList.remove('is-dock-page-pop');
-    }
-    if (heading || showDockPop) {
-        void (heading || dockHost).offsetWidth;
-    }
-    if (heading) {
-        heading.style.animation = '';
-    }
-    // 已完成预排序，显式禁用 staggerRevealCards 内部二次 getBoundingClientRect，并免除内部碎块套娃级联以保切页首帧满帧
-    staggerRevealCards(measuredTop.map((x) => x.el), { ...pageCascadeTiming(streamlined, shiftY), sortVisual: false });
-    if (showDockPop) {
-        dockHost.classList.add('is-dock-page-pop');
-        __dockPopTimer = setTimeout(() => {
-            __dockPopTimer = 0;
-            dockHost.classList.remove('is-dock-page-pop');
-        }, 560);
-    }
+  });
+  const c = f.filter((s) => s.offsetParent !== null).map((s) => {
+    const a = s.getBoundingClientRect();
+    return { el: s, row: Math.round(a.top / 24), left: a.left };
+  }).sort((s, a) => s.row !== a.row ? s.row - a.row : s.left - a.left);
+  if (n) {
+    n.style.setProperty("--lg-page-shift-y", `${Math.round(o * 12)}px`);
+    n.style.animation = "none";
+  }
+  if (u) {
+    if (__dockPopTimer)
+      clearTimeout(__dockPopTimer);
+    t.classList.remove("is-dock-page-pop");
+  }
+  if (n || u) {
+    void (n || t).offsetWidth;
+  }
+  if (n) {
+    n.style.animation = "";
+  }
+  staggerRevealCards(c.map((s) => s.el), { ...pageCascadeTiming(i, r), sortVisual: false });
+  if (u) {
+    t.classList.add("is-dock-page-pop");
+    __dockPopTimer = setTimeout(() => {
+      __dockPopTimer = 0;
+      t.classList.remove("is-dock-page-pop");
+    }, 560);
+  }
 }
 window.triggerPageCardCascade = triggerPageCardCascade;
-function resolveDetailsBodyContainer(det) {
-    let content = det.querySelector?.(':scope > .settings-content, :scope > .live-block-thinking-body, :scope > .live-tool-detail, :scope > .lg-details-body');
-    if (content)
-        return content;
-    const kids = Array.from(det.children || []).filter((c) => c.tagName !== 'SUMMARY');
-    if (kids.length === 1 && kids[0].tagName === 'DIV')
-        return kids[0];
-    if (kids.length > 0 && typeof document.createElement === 'function') {
-        const wrap = document.createElement('div');
-        wrap.className = 'lg-details-body';
-        kids.forEach((k) => wrap.appendChild(k));
-        det.appendChild(wrap);
-        return wrap;
-    }
-    return null;
+function resolveDetailsBodyContainer(g) {
+  let l = g.querySelector?.(":scope > .settings-content, :scope > .live-block-thinking-body, :scope > .live-tool-detail, :scope > .lg-details-body");
+  if (l)
+    return l;
+  const d = Array.from(g.children || []).filter((i) => i.tagName !== "SUMMARY");
+  if (d.length === 1 && d[0].tagName === "DIV")
+    return d[0];
+  if (d.length > 0 && typeof document.createElement === "function") {
+    const i = document.createElement("div");
+    i.className = "lg-details-body";
+    d.forEach((o) => i.appendChild(o));
+    g.appendChild(i);
+    return i;
+  }
+  return null;
 }
-document.addEventListener('click', (ev) => {
-    if ((__reducedMotionQuery && __reducedMotionQuery.matches) ||
-        document.documentElement?.classList?.contains('spring-reduced-motion'))
-        return;
-    const target = ev.target;
-    const summary = target && target.closest ? target.closest('details > summary') : null;
-    if (!summary)
-        return;
-    const det = summary.parentElement;
-    if (!det || det.tagName !== 'DETAILS')
-        return;
-    const content = resolveDetailsBodyContainer(det);
-    if (!content)
-        return;
-    ev.preventDefault();
-    const prev = __detailsState.get(det);
-    const timer = prev?.timer;
-    const wasInFlight = Boolean(timer);
-    if (timer)
-        clearTimeout(timer);
-    const isClosing = det.open && !det.classList.contains('is-closing');
-    const clearInline = () => {
-        content.style.transition = '';
-        content.style.height = '';
-        content.style.opacity = '';
-        content.style.transform = '';
-        content.style.overflow = '';
-        det.classList.remove('is-drawer-opening');
-    };
-    let liveOpacity = '';
-    let liveTransform = '';
-    if (wasInFlight && typeof window.getComputedStyle === 'function') {
-        const cs = window.getComputedStyle(content);
-        liveOpacity = cs && cs.opacity ? String(cs.opacity) : '';
-        liveTransform = cs && cs.transform && cs.transform !== 'none' ? String(cs.transform) : '';
+document.addEventListener("click", (g) => {
+  if (__reducedMotionQuery && __reducedMotionQuery.matches || document.documentElement?.classList?.contains("spring-reduced-motion"))
+    return;
+  const l = g.target;
+  const d = l && l.closest ? l.closest("details > summary") : null;
+  if (!d)
+    return;
+  const i = d.parentElement;
+  if (!i || i.tagName !== "DETAILS")
+    return;
+  const o = resolveDetailsBodyContainer(i);
+  if (!o)
+    return;
+  g.preventDefault();
+  const r = __detailsState.get(i);
+  const n = r?.timer;
+  const t = Boolean(n);
+  if (n)
+    clearTimeout(n);
+  const u = i.open && !i.classList.contains("is-closing");
+  const f = () => {
+    o.style.transition = "";
+    o.style.height = "";
+    o.style.opacity = "";
+    o.style.transform = "";
+    o.style.overflow = "";
+    i.classList.remove("is-drawer-opening");
+  };
+  let e = "";
+  let c = "";
+  if (t && typeof window.getComputedStyle === "function") {
+    const a = window.getComputedStyle(o);
+    e = a && a.opacity ? String(a.opacity) : "";
+    c = a && a.transform && a.transform !== "none" ? String(a.transform) : "";
+  }
+  const s = isStreamlinedMotionTheme();
+  if (u) {
+    const a = o.offsetHeight;
+    i.classList.remove("is-drawer-opening");
+    i.classList.add("is-closing");
+    o.style.overflow = "hidden";
+    o.style.transition = "none";
+    o.style.height = `${a}px`;
+    o.style.opacity = e || "1";
+    o.style.transform = c || "translate3d(0, 0, 0)";
+    void o.offsetHeight;
+    const y = s ? 115 : 170;
+    o.style.transition = s ? `height ${y}ms cubic-bezier(0.2, 0, 0, 1), opacity ${y}ms ease` : "height 0.17s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.15s ease, transform 0.17s cubic-bezier(0.32, 0.72, 0, 1)";
+    o.style.height = "0px";
+    o.style.opacity = "0";
+    if (!s)
+      o.style.transform = "translate3d(0, -5px, 0)";
+    const m = setTimeout(() => {
+      i.open = false;
+      i.classList.remove("is-closing");
+      f();
+      __detailsState.delete(i);
+    }, y + 14);
+    __detailsState.set(i, { timer: m });
+  } else {
+    const a = i.open ? o.offsetHeight : 0;
+    i.classList.remove("is-closing");
+    i.classList.add("is-drawer-opening");
+    i.open = true;
+    o.style.transition = "none";
+    o.style.height = "auto";
+    const y = o.scrollHeight;
+    o.style.overflow = "hidden";
+    o.style.height = `${a}px`;
+    o.style.opacity = e || (a > 0 ? "0.78" : "0");
+    if (!s) {
+      o.style.transform = c || (a > 0 ? "translate3d(0, -2px, 0)" : "translate3d(0, -6px, 0)");
     }
-    const fastMotion = isStreamlinedMotionTheme();
-    if (isClosing) {
-        const startH = content.offsetHeight;
-        det.classList.remove('is-drawer-opening');
-        det.classList.add('is-closing');
-        content.style.overflow = 'hidden';
-        content.style.transition = 'none';
-        content.style.height = `${startH}px`;
-        content.style.opacity = liveOpacity || '1';
-        content.style.transform = liveTransform || 'translate3d(0, 0, 0)';
-        void content.offsetHeight;
-        const dur = fastMotion ? 115 : 170;
-        content.style.transition = fastMotion
-            ? `height ${dur}ms cubic-bezier(0.2, 0, 0, 1), opacity ${dur}ms ease`
-            : 'height 0.17s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.15s ease, transform 0.17s cubic-bezier(0.32, 0.72, 0, 1)';
-        content.style.height = '0px';
-        content.style.opacity = '0';
-        if (!fastMotion)
-            content.style.transform = 'translate3d(0, -5px, 0)';
-        const timer = setTimeout(() => {
-            det.open = false;
-            det.classList.remove('is-closing');
-            clearInline();
-            __detailsState.delete(det);
-        }, dur + 14);
-        __detailsState.set(det, { timer });
+    void o.offsetHeight;
+    const m = s ? 130 : 230;
+    o.style.transition = s ? `height ${m}ms cubic-bezier(0.2, 0, 0, 1), opacity ${m}ms ease` : "height 0.23s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.19s ease, transform 0.23s cubic-bezier(0.22, 1, 0.36, 1)";
+    o.style.height = `${y}px`;
+    o.style.opacity = "1";
+    o.style.transform = "translate3d(0, 0, 0)";
+    const b = setTimeout(() => {
+      f();
+      __detailsState.delete(i);
+    }, m + 16);
+    __detailsState.set(i, { timer: b });
+    if (!s && !t) {
+      const h = i.querySelectorAll(".v2-tool-item");
+      if (h.length > 0) {
+        staggerRevealCards(Array.from(h).slice(0, 32), {
+          baseDelay: 8,
+          stepMs: 14,
+          maxDelay: 84,
+          sortVisual: true
+        });
+      } else if (i.classList.contains("settings-group")) {
+        const w = i.querySelectorAll(":scope > .settings-content > .row, :scope > .settings-content > pre, :scope > .settings-content > .tool-log-table");
+        staggerRevealCards(Array.from(w).slice(0, 14), {
+          baseDelay: 8,
+          stepMs: 16,
+          maxDelay: 84,
+          sortVisual: false
+        });
+      }
     }
-    else {
-        const curH = det.open ? content.offsetHeight : 0;
-        det.classList.remove('is-closing');
-        det.classList.add('is-drawer-opening');
-        det.open = true;
-        content.style.transition = 'none';
-        content.style.height = 'auto';
-        const endH = content.scrollHeight;
-        content.style.overflow = 'hidden';
-        content.style.height = `${curH}px`;
-        content.style.opacity = liveOpacity || (curH > 0 ? '0.78' : '0');
-        if (!fastMotion) {
-            content.style.transform =
-                liveTransform || (curH > 0 ? 'translate3d(0, -2px, 0)' : 'translate3d(0, -6px, 0)');
-        }
-        void content.offsetHeight;
-        const dur = fastMotion ? 130 : 230;
-        content.style.transition = fastMotion
-            ? `height ${dur}ms cubic-bezier(0.2, 0, 0, 1), opacity ${dur}ms ease`
-            : 'height 0.23s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.19s ease, transform 0.23s cubic-bezier(0.22, 1, 0.36, 1)';
-        content.style.height = `${endH}px`;
-        content.style.opacity = '1';
-        content.style.transform = 'translate3d(0, 0, 0)';
-        const timer = setTimeout(() => {
-            clearInline();
-            __detailsState.delete(det);
-        }, dur + 16);
-        __detailsState.set(det, { timer });
-        if (!fastMotion && !wasInFlight) {
-            const innerCards = det.querySelectorAll('.v2-tool-item');
-            if (innerCards.length > 0) {
-                staggerRevealCards(Array.from(innerCards).slice(0, 32), {
-                    baseDelay: 8,
-                    stepMs: 14,
-                    maxDelay: 84,
-                    sortVisual: true,
-                });
-            }
-            else if (det.classList.contains('settings-group')) {
-                const rows = det.querySelectorAll(':scope > .settings-content > .row, :scope > .settings-content > pre, :scope > .settings-content > .tool-log-table');
-                staggerRevealCards(Array.from(rows).slice(0, 14), {
-                    baseDelay: 8,
-                    stepMs: 16,
-                    maxDelay: 84,
-                    sortVisual: false,
-                });
-            }
-        }
-    }
+  }
 });
-// ── 全站模态弹窗 (.modal-overlay) 触发点锚定苹果弹簧绽放与可打断速度继承离场引擎 ─────────
-(function mountAppleModalChoreography() {
-    if (typeof MutationObserver !== 'function')
+(function g() {
+  if (typeof MutationObserver !== "function")
+    return;
+  let l = 0;
+  let d = 0;
+  let i = 0;
+  document.addEventListener?.("pointerdown", (t) => {
+    if (typeof t?.clientX === "number" && typeof t?.clientY === "number") {
+      l = t.clientX;
+      d = t.clientY;
+      i = Date.now();
+    }
+  }, { passive: true, capture: true });
+  const o = /* @__PURE__ */ new WeakMap();
+  const r = /* @__PURE__ */ new WeakMap();
+  const n = /* @__PURE__ */ new WeakMap();
+  document.querySelectorAll(".modal-overlay").forEach((t) => {
+    if (!t || t.classList?.contains("lg-modal-bound"))
+      return;
+    t.classList?.add("lg-modal-bound");
+    let u = t.classList.contains("open");
+    new MutationObserver(() => {
+      const f = t.classList.contains("open");
+      if (f === u)
         return;
-    let lastTriggerX = 0;
-    let lastTriggerY = 0;
-    let lastTriggerAt = 0;
-    document.addEventListener?.('pointerdown', (ev) => {
-        if (typeof ev?.clientX === 'number' && typeof ev?.clientY === 'number') {
-            lastTriggerX = ev.clientX;
-            lastTriggerY = ev.clientY;
-            lastTriggerAt = Date.now();
+      u = f;
+      const e = t.querySelector?.(":scope > .modal") || null;
+      const c = o.get(t);
+      const s = Boolean(c);
+      const a = r.get(t) || 0;
+      const y = !f && Date.now() - a < 250;
+      let m = "";
+      let b = "";
+      if (e && (s || y) && typeof window.getComputedStyle === "function") {
+        const p = window.getComputedStyle(e);
+        m = p && p.opacity ? String(p.opacity) : "";
+        b = p && p.transform && p.transform !== "none" ? String(p.transform) : "";
+      }
+      const h = e ? n.get(e) : null;
+      if (h) {
+        try {
+          h.cancel();
+        } catch (p) {
+          globalThis.noteFallback?.("navigation-motion:cleanup:mountAppleModalChoreography.cancel");
         }
-    }, { passive: true, capture: true });
-    const modalCloseTimers = new WeakMap();
-    const modalOpenTimestamps = new WeakMap();
-    const modalWaapiMap = new WeakMap();
-    document.querySelectorAll('.modal-overlay').forEach((overlay) => {
-        if (!overlay || overlay.classList?.contains('lg-modal-bound'))
-            return;
-        overlay.classList?.add('lg-modal-bound');
-        let wasOpen = overlay.classList.contains('open');
-        new MutationObserver(() => {
-            const isOpen = overlay.classList.contains('open');
-            if (isOpen === wasOpen)
-                return;
-            wasOpen = isOpen;
-            const modalEl = overlay.querySelector?.(':scope > .modal') || null;
-            const prevTimer = modalCloseTimers.get(overlay);
-            const wasClosingMidFlight = Boolean(prevTimer);
-            const openedAt = modalOpenTimestamps.get(overlay) || 0;
-            const wasOpeningMidFlight = !isOpen && Date.now() - openedAt < 250;
-            let snapOp = '';
-            let snapTf = '';
-            if (modalEl &&
-                (wasClosingMidFlight || wasOpeningMidFlight) &&
-                typeof window.getComputedStyle === 'function') {
-                const cs = window.getComputedStyle(modalEl);
-                snapOp = cs && cs.opacity ? String(cs.opacity) : '';
-                snapTf = cs && cs.transform && cs.transform !== 'none' ? String(cs.transform) : '';
+        n.delete(e);
+        if (e && e.style)
+          e.style.animation = "";
+      }
+      if (c) {
+        clearTimeout(c);
+        o.delete(t);
+      }
+      const w = Boolean(__reducedMotionQuery && __reducedMotionQuery.matches || document.documentElement?.classList?.contains("spring-reduced-motion"));
+      yieldForModalTransition(f, w);
+      if (f) {
+        r.set(t, Date.now());
+        document.getElementById("lgVolumetric")?.classList?.remove("is-playing");
+        t.classList.remove("is-closing");
+        if (!w && Date.now() - i < 900 && window.innerWidth > 0 && window.innerHeight > 0) {
+          const p = Math.max(-44, Math.min(44, (l - window.innerWidth * 0.5) * 0.12));
+          const S = Math.max(-32, Math.min(32, (d - window.innerHeight * 0.5) * 0.12));
+          t.style?.setProperty("--modal-ox", `${Math.round(p)}px`);
+          t.style?.setProperty("--modal-oy", `${Math.round(S)}px`);
+        } else {
+          t.style?.setProperty("--modal-ox", "0px");
+          t.style?.setProperty("--modal-oy", "12px");
+        }
+        if (!w && s && e && b && typeof e.animate === "function") {
+          e.style.animation = "none";
+          const p = e.animate([
+            { opacity: m || "0.5", transform: b },
+            { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" }
+          ], { duration: 210, easing: "cubic-bezier(0.22, 1.02, 0.36, 1)" });
+          n.set(e, p);
+          p.onfinish = () => {
+            if (n.get(e) === p) {
+              n.delete(e);
+              e.style.animation = "";
             }
-            const prevAnim = modalEl ? modalWaapiMap.get(modalEl) : null;
-            if (prevAnim) {
-                try {
-                    prevAnim.cancel();
-                }
-                catch (_) {
-                    globalThis.noteFallback?.('navigation-motion:cleanup:mountAppleModalChoreography.cancel');
-                }
-                modalWaapiMap.delete(modalEl);
-                if (modalEl && modalEl.style)
-                    modalEl.style.animation = '';
+          };
+        }
+      } else if (!w) {
+        t.classList.add("is-closing");
+        if (y && e && b && typeof e.animate === "function") {
+          e.style.animation = "none";
+          const S = e.animate([
+            { opacity: m || "0.85", transform: b },
+            { opacity: 0, transform: "translate3d(0, 6px, 0) scale(0.96)" }
+          ], { duration: 155, easing: "cubic-bezier(0.32, 0, 0.67, 0)" });
+          n.set(e, S);
+        }
+        const p = setTimeout(() => {
+          t.classList.remove("is-closing");
+          o.delete(t);
+          if (e) {
+            const S = n.get(e);
+            if (S) {
+              try {
+                S.cancel();
+              } catch (M) {
+                globalThis.noteFallback?.("navigation-motion:cleanup:mountAppleModalChoreography.cancel");
+              }
+              n.delete(e);
             }
-            if (prevTimer) {
-                clearTimeout(prevTimer);
-                modalCloseTimers.delete(overlay);
-            }
-            const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) ||
-                document.documentElement?.classList?.contains('spring-reduced-motion'));
-            yieldForModalTransition(isOpen, reduced);
-            if (isOpen) {
-                modalOpenTimestamps.set(overlay, Date.now());
-                document.getElementById('lgVolumetric')?.classList?.remove('is-playing');
-                overlay.classList.remove('is-closing');
-                if (!reduced && Date.now() - lastTriggerAt < 900 && window.innerWidth > 0 && window.innerHeight > 0) {
-                    const dx = Math.max(-44, Math.min(44, (lastTriggerX - window.innerWidth * 0.5) * 0.12));
-                    const dy = Math.max(-32, Math.min(32, (lastTriggerY - window.innerHeight * 0.5) * 0.12));
-                    overlay.style?.setProperty('--modal-ox', `${Math.round(dx)}px`);
-                    overlay.style?.setProperty('--modal-oy', `${Math.round(dy)}px`);
-                }
-                else {
-                    overlay.style?.setProperty('--modal-ox', '0px');
-                    overlay.style?.setProperty('--modal-oy', '12px');
-                }
-                if (!reduced && wasClosingMidFlight && modalEl && snapTf && typeof modalEl.animate === 'function') {
-                    modalEl.style.animation = 'none';
-                    const anim = modalEl.animate([
-                        { opacity: snapOp || '0.5', transform: snapTf },
-                        { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
-                    ], { duration: 210, easing: 'cubic-bezier(0.22, 1.02, 0.36, 1)' });
-                    modalWaapiMap.set(modalEl, anim);
-                    anim.onfinish = () => {
-                        if (modalWaapiMap.get(modalEl) === anim) {
-                            modalWaapiMap.delete(modalEl);
-                            modalEl.style.animation = '';
-                        }
-                    };
-                }
-            }
-            else if (!reduced) {
-                overlay.classList.add('is-closing');
-                if (wasOpeningMidFlight && modalEl && snapTf && typeof modalEl.animate === 'function') {
-                    modalEl.style.animation = 'none';
-                    const anim = modalEl.animate([
-                        { opacity: snapOp || '0.85', transform: snapTf },
-                        { opacity: 0, transform: 'translate3d(0, 6px, 0) scale(0.96)' },
-                    ], { duration: 155, easing: 'cubic-bezier(0.32, 0, 0.67, 0)' });
-                    modalWaapiMap.set(modalEl, anim);
-                }
-                const t = setTimeout(() => {
-                    overlay.classList.remove('is-closing');
-                    modalCloseTimers.delete(overlay);
-                    if (modalEl) {
-                        const curA = modalWaapiMap.get(modalEl);
-                        if (curA) {
-                            try {
-                                curA.cancel();
-                            }
-                            catch (_) {
-                                globalThis.noteFallback?.('navigation-motion:cleanup:mountAppleModalChoreography.cancel');
-                            }
-                            modalWaapiMap.delete(modalEl);
-                        }
-                        if (modalEl.style)
-                            modalEl.style.animation = '';
-                    }
-                }, 172);
-                modalCloseTimers.set(overlay, t);
-            }
-        }).observe(overlay, { attributes: true, attributeFilter: ['class'] });
-    });
+            if (e.style)
+              e.style.animation = "";
+          }
+        }, 172);
+        o.set(t, p);
+      }
+    }).observe(t, { attributes: true, attributeFilter: ["class"] });
+  });
 })();
 function createModalFocusStack() {
-    // ── Apple macOS 模态层与抽屉焦点闭环管理（Focus Trap + inert 背景隔离 + 触发源焦点归还）──
-    const FOCUSABLE_SEL = 'a[href], button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
-    const activeDialogStack = [];
-    const returnFocusMap = new WeakMap();
-    let lastFocusedTrigger = null;
-    document.addEventListener?.('pointerdown', (ev) => {
-        const btn = ev?.target?.closest?.('button, a[href], summary, [role="button"], [tabindex]');
-        if (btn)
-            lastFocusedTrigger = btn;
-    }, { passive: true, capture: true });
-    function getBackgroundShellNodes() {
-        return [
-            document.querySelector?.('.sidebar'),
-            document.querySelector?.('.workspace'),
-            document.getElementById?.('lgBottomDockHost'),
-        ].filter((node) => Boolean(node));
+  const g = 'a[href], button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+  const l = [];
+  const d = /* @__PURE__ */ new WeakMap();
+  let i = null;
+  document.addEventListener?.("pointerdown", (e) => {
+    const c = e?.target?.closest?.('button, a[href], summary, [role="button"], [tabindex]');
+    if (c)
+      i = c;
+  }, { passive: true, capture: true });
+  function o() {
+    return [
+      document.querySelector?.(".sidebar"),
+      document.querySelector?.(".workspace"),
+      document.getElementById?.("lgBottomDockHost")
+    ].filter((e) => Boolean(e));
+  }
+  function r() {
+    const e = l.length > 0;
+    for (const c of o()) {
+      if (e) {
+        c.inert = true;
+        c.setAttribute?.("aria-hidden", "true");
+      } else {
+        c.inert = false;
+        c.removeAttribute?.("aria-hidden");
+      }
     }
-    function syncBackgroundInertState() {
-        const shouldInert = activeDialogStack.length > 0;
-        for (const node of getBackgroundShellNodes()) {
-            if (shouldInert) {
-                node.inert = true;
-                node.setAttribute?.('aria-hidden', 'true');
-            }
-            else {
-                node.inert = false;
-                node.removeAttribute?.('aria-hidden');
-            }
-        }
-    }
-    function isElementVisibleForFocus(el) {
-        if (!el || el.hidden || el.disabled)
-            return false;
-        if (typeof el.closest === 'function' && el.closest('[hidden]'))
-            return false;
-        if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0)
-            return false;
-        return true;
-    }
-    function getFocusableWithin(container) {
-        if (!container || typeof container.querySelectorAll !== 'function')
-            return [];
-        return Array.from(container.querySelectorAll(FOCUSABLE_SEL)).filter(isElementVisibleForFocus);
-    }
-    function pushActiveDialog(hostEl, dialogContainer) {
-        if (!hostEl)
-            return;
-        const prevIdx = activeDialogStack.findIndex((x) => x.host === hostEl);
-        if (prevIdx !== -1)
-            activeDialogStack.splice(prevIdx, 1);
-        const activeEl = document.activeElement;
-        const opener = activeEl &&
-            activeEl !== document.body &&
-            activeEl !== document.documentElement &&
-            !hostEl.contains?.(activeEl)
-            ? activeEl
-            : lastFocusedTrigger;
-        if (opener)
-            returnFocusMap.set(hostEl, opener);
-        activeDialogStack.push({ host: hostEl, container: dialogContainer || hostEl });
-        syncBackgroundInertState();
-        setTimeout(() => {
-            if (!activeDialogStack.some((x) => x.host === hostEl))
-                return;
-            const box = dialogContainer || hostEl;
-            if (document.activeElement && box.contains?.(document.activeElement))
-                return;
-            const focusables = getFocusableWithin(box);
-            const preferred = box.querySelector?.('[autofocus]') || focusables[0] || box;
-            if (preferred && typeof preferred.focus === 'function') {
-                try {
-                    preferred.focus({ preventScroll: true });
-                }
-                catch {
-                    preferred.focus();
-                }
-            }
-        }, 18);
-    }
-    function popActiveDialog(hostEl) {
-        if (!hostEl)
-            return;
-        const idx = activeDialogStack.findIndex((x) => x.host === hostEl);
-        if (idx === -1)
-            return;
-        activeDialogStack.splice(idx, 1);
-        syncBackgroundInertState();
-        const opener = returnFocusMap.get(hostEl);
-        returnFocusMap.delete(hostEl);
-        if (activeDialogStack.length === 0 &&
-            opener &&
-            opener.isConnected &&
-            typeof opener.focus === 'function') {
-            setTimeout(() => {
-                if (activeDialogStack.length > 0)
-                    return;
-                try {
-                    opener.focus({ preventScroll: true });
-                }
-                catch {
-                    opener.focus();
-                }
-            }, 16);
-        }
-    }
-    return { activeDialogStack, pushActiveDialog, popActiveDialog, getFocusableWithin };
-}
-(function mountDialogFocus() {
-    if (typeof MutationObserver !== 'function')
+  }
+  function n(e) {
+    if (!e || e.hidden || e.disabled)
+      return false;
+    if (typeof e.closest === "function" && e.closest("[hidden]"))
+      return false;
+    if (typeof e.getClientRects === "function" && e.getClientRects().length === 0)
+      return false;
+    return true;
+  }
+  function t(e) {
+    if (!e || typeof e.querySelectorAll !== "function")
+      return [];
+    return Array.from(e.querySelectorAll(g)).filter(n);
+  }
+  function u(e, c) {
+    if (!e)
+      return;
+    const s = l.findIndex((m) => m.host === e);
+    if (s !== -1)
+      l.splice(s, 1);
+    const a = document.activeElement;
+    const y = a && a !== document.body && a !== document.documentElement && !e.contains?.(a) ? a : i;
+    if (y)
+      d.set(e, y);
+    l.push({ host: e, container: c || e });
+    r();
+    setTimeout(() => {
+      if (!l.some((w) => w.host === e))
         return;
-    const { activeDialogStack, pushActiveDialog, popActiveDialog, getFocusableWithin } = createModalFocusStack();
-    document.querySelectorAll('.modal-overlay').forEach((overlay) => {
-        const dialogBox = overlay.querySelector?.(':scope > .modal') || overlay;
-        let openState = overlay.classList.contains('open');
-        if (openState)
-            pushActiveDialog(overlay, dialogBox);
-        new MutationObserver(() => {
-            const nextOpen = overlay.classList.contains('open') && !overlay.classList.contains('is-closing');
-            if (nextOpen === openState)
-                return;
-            openState = nextOpen;
-            if (nextOpen)
-                pushActiveDialog(overlay, dialogBox);
-            else
-                popActiveDialog(overlay);
-        }).observe(overlay, { attributes: true, attributeFilter: ['class'] });
-    });
-    for (const extraId of ['sessionDetailDrawer', 'wpGalleryModal']) {
-        const extraEl = document.getElementById(extraId);
-        if (!extraEl)
-            continue;
-        let extraOpen = !extraEl.hidden && !extraEl.classList.contains('is-closing');
-        if (extraOpen)
-            pushActiveDialog(extraEl, extraEl);
-        new MutationObserver(() => {
-            const nextOpen = !extraEl.hidden && !extraEl.classList.contains('is-closing');
-            if (nextOpen === extraOpen)
-                return;
-            extraOpen = nextOpen;
-            if (nextOpen)
-                pushActiveDialog(extraEl, extraEl);
-            else
-                popActiveDialog(extraEl);
-        }).observe(extraEl, { attributes: true, attributeFilter: ['hidden', 'class'] });
+      const m = c || e;
+      if (document.activeElement && m.contains?.(document.activeElement))
+        return;
+      const b = t(m);
+      const h = m.querySelector?.("[autofocus]") || b[0] || m;
+      if (h && typeof h.focus === "function") {
+        try {
+          h.focus({ preventScroll: true });
+        } catch {
+          h.focus();
+        }
+      }
+    }, 18);
+  }
+  function f(e) {
+    if (!e)
+      return;
+    const c = l.findIndex((a) => a.host === e);
+    if (c === -1)
+      return;
+    l.splice(c, 1);
+    r();
+    const s = d.get(e);
+    d.delete(e);
+    if (l.length === 0 && s && s.isConnected && typeof s.focus === "function") {
+      setTimeout(() => {
+        if (l.length > 0)
+          return;
+        try {
+          s.focus({ preventScroll: true });
+        } catch {
+          s.focus();
+        }
+      }, 16);
     }
-    document.addEventListener?.('keydown', (ev) => {
-        if (activeDialogStack.length === 0)
-            return;
-        const top = activeDialogStack[activeDialogStack.length - 1];
-        if (!top || !top.container)
-            return;
-        if (ev.key === 'Escape') {
-            if (top.host.id === 'sessionDetailDrawer') {
-                const closeBtn = document.getElementById('sdCloseBtn');
-                if (closeBtn) {
-                    ev.preventDefault();
-                    closeBtn.click();
-                }
-            }
-            else if (top.host.classList?.contains('modal-overlay')) {
-                const closeTrigger = top.container.querySelector?.('[id$="CloseBtn"], [id$="Cancel"], .modal-close, button[aria-label*="关闭"]');
-                ev.preventDefault();
-                if (closeTrigger)
-                    closeTrigger.click();
-                else
-                    top.host.classList.remove('open');
-            }
-            return;
+  }
+  return { activeDialogStack: l, pushActiveDialog: u, popActiveDialog: f, getFocusableWithin: t };
+}
+(function g() {
+  if (typeof MutationObserver !== "function")
+    return;
+  const { activeDialogStack: l, pushActiveDialog: d, popActiveDialog: i, getFocusableWithin: o } = createModalFocusStack();
+  document.querySelectorAll(".modal-overlay").forEach((r) => {
+    const n = r.querySelector?.(":scope > .modal") || r;
+    let t = r.classList.contains("open");
+    if (t)
+      d(r, n);
+    new MutationObserver(() => {
+      const u = r.classList.contains("open") && !r.classList.contains("is-closing");
+      if (u === t)
+        return;
+      t = u;
+      if (u)
+        d(r, n);
+      else
+        i(r);
+    }).observe(r, { attributes: true, attributeFilter: ["class"] });
+  });
+  for (const r of ["sessionDetailDrawer", "wpGalleryModal"]) {
+    const n = document.getElementById(r);
+    if (!n)
+      continue;
+    let t = !n.hidden && !n.classList.contains("is-closing");
+    if (t)
+      d(n, n);
+    new MutationObserver(() => {
+      const u = !n.hidden && !n.classList.contains("is-closing");
+      if (u === t)
+        return;
+      t = u;
+      if (u)
+        d(n, n);
+      else
+        i(n);
+    }).observe(n, { attributes: true, attributeFilter: ["hidden", "class"] });
+  }
+  document.addEventListener?.("keydown", (r) => {
+    if (l.length === 0)
+      return;
+    const n = l[l.length - 1];
+    if (!n || !n.container)
+      return;
+    if (r.key === "Escape") {
+      if (n.host.id === "sessionDetailDrawer") {
+        const c = document.getElementById("sdCloseBtn");
+        if (c) {
+          r.preventDefault();
+          c.click();
         }
-        if (ev.key !== 'Tab')
-            return;
-        const list = getFocusableWithin(top.container);
-        if (list.length === 0) {
-            ev.preventDefault();
-            if (typeof top.container.focus === 'function')
-                top.container.focus();
-            return;
-        }
-        const first = list[0];
-        const last = list[list.length - 1];
-        const cur = document.activeElement;
-        if (ev.shiftKey) {
-            if (cur === first || !top.container.contains?.(cur)) {
-                ev.preventDefault();
-                last.focus();
-            }
-        }
-        else if (cur === last || !top.container.contains?.(cur)) {
-            ev.preventDefault();
-            first.focus();
-        }
-    }, true);
-    window.__appleModalFocusController = {
-        getStackSize: () => activeDialogStack.length,
-        getFocusableWithin,
-    };
+      } else if (n.host.classList?.contains("modal-overlay")) {
+        const c = n.container.querySelector?.('[id$="CloseBtn"], [id$="Cancel"], .modal-close, button[aria-label*="关闭"]');
+        r.preventDefault();
+        if (c)
+          c.click();
+        else
+          n.host.classList.remove("open");
+      }
+      return;
+    }
+    if (r.key !== "Tab")
+      return;
+    const t = o(n.container);
+    if (t.length === 0) {
+      r.preventDefault();
+      if (typeof n.container.focus === "function")
+        n.container.focus();
+      return;
+    }
+    const u = t[0];
+    const f = t[t.length - 1];
+    const e = document.activeElement;
+    if (r.shiftKey) {
+      if (e === u || !n.container.contains?.(e)) {
+        r.preventDefault();
+        f.focus();
+      }
+    } else if (e === f || !n.container.contains?.(e)) {
+      r.preventDefault();
+      u.focus();
+    }
+  }, true);
+  window.__appleModalFocusController = {
+    getStackSize: () => l.length,
+    getFocusableWithin: o
+  };
 })();

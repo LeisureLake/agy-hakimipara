@@ -1,7 +1,7 @@
 // Idempotent Hakimi Interop & Liquid Glass Weaver for upstream KCFindstr/hagemi-pet-agy updates.
 // Whenever a newer upstream Hagemi release (e.g. v0.2.6+) is fetched, this weaver injects
 // AGY Hakimipara's three-way Cat Memory interop, master switch dormancy, admin loopback RPC,
-// Liquid Glass adaptive theme, and single-canvas CPU-Skia compositing anti-artifact patch into
+// Liquid Glass adaptive theme, and pixel-aligned stage placement into
 // a temporary sandbox and runs full Node syntax + renderer bundle verification before commit.
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -170,29 +170,7 @@ export function weaveLinesMjs(src) {
 }
 export function weavePetJs(src) {
     let out = String(src || '').replace(/\r\n/g, '\n');
-    // 1) Offscreen WebGL + back/front FX into single CPU-backed 2D Skia canvas (zero DComp overlay box)
-    if (!out.includes('willReadFrequently')) {
-        out = out.replace(/const stage = make\('div',\s*'stage'\);\s*const backCanvas = make\('canvas',\s*'layer',\s*stage\);\s*const glCanvas = make\('canvas',\s*'layer',\s*stage\);\s*const frontCanvas = make\('canvas',\s*'layer',\s*stage\);/, `const stage = make('div', 'stage');
-  const backCanvas = document.createElement('canvas');
-  const bodyCanvas = make('canvas', 'layer', stage);
-  const bodyCtx = bodyCanvas.getContext('2d', { alpha: true, willReadFrequently: true }) || bodyCanvas.getContext('2d');
-  const glCanvas = document.createElement('canvas');
-  const frontCanvas = document.createElement('canvas');`);
-        out = out.replace(/rig\.resize\(pixelW,\s*pixelH\);\s*fx\.resize\(pixelW,\s*pixelH\);/, `if (bodyCanvas.width !== pixelW || bodyCanvas.height !== pixelH) {
-      bodyCanvas.width = pixelW;
-      bodyCanvas.height = pixelH;
-    }
-    rig.resize(pixelW, pixelH);
-    fx.resize(pixelW, pixelH);`);
-        out = out.replace(/rig\.draw\(current,\s*previous,\s*fade,\s*P,\s*clock,\s*frameData\.blink,\s*pixelRatio,\s*scale\);\s*fx\.draw\(([^;]+)\);/, `rig.draw(current, previous, fade, P, clock, frameData.blink, pixelRatio, scale);
-    const fxLayers = fx.draw($1);
-    if (bodyCtx && bodyCanvas.width > 0 && bodyCanvas.height > 0) {
-      bodyCtx.clearRect(0, 0, bodyCanvas.width, bodyCanvas.height);
-      if (fxLayers?.hasBack) bodyCtx.drawImage(backCanvas, 0, 0);
-      bodyCtx.drawImage(glCanvas, 0, 0);
-      if (fxLayers?.hasFront) bodyCtx.drawImage(frontCanvas, 0, 0);
-    }`);
-    }
+    // Keep upstream's three direct layers. Never route WebGL through a CPU canvas (#371).
     // 2) 2D left/top positioning on .stage instead of translate3d 3D compositor surface promotion
     if (!out.includes('lastStageLeft')) {
         out = out.replace(/let x = 0,\s*y = 0,\s*vx = 0,\s*vy = 0;/, "let x = 0, y = 0, vx = 0, vy = 0, lastStageLeft = '', lastStageTop = '';");
@@ -609,8 +587,8 @@ export async function verifySandboxIntegrity(sandboxRoot) {
             'main.mjs contains unbound legacyRuntimeDir shorthand',
         ],
         [
-            petSrc.includes('willReadFrequently') && petSrc.includes('lastStageLeft'),
-            'pet.js single-canvas anti-artifact patch missing',
+            ['back', 'gl', 'front'].every((name) => new RegExp(name + String.raw `Canvas\s*=\s*make\(\s*['"]canvas['"]\s*,\s*['"]layer['"]\s*,\s*stage\s*\)`).test(petSrc)) && petSrc.includes('lastStageLeft') && !/\.drawImage\(\s*glCanvas\b/.test(petSrc),
+            'pet.js requires direct, pixel-aligned layers without per-frame WebGL readback',
         ],
         [
             stylesSrc.includes('hagemiPopoverSpringIn') && stylesSrc.includes('data-home="desktop"'),

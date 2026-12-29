@@ -1,5 +1,5 @@
 import { normalizeProfileGroupId, memberRoleScope, memoryRoleName } from '../memory/text-and-member-heuristics.js';
-import { postMemoryV2Fact, postMemoryV2FactUpdate, postMemoryV2HabitReview, postMemoryV2TopicApproval, postMemoryV2FactUndoSupersede, postMemoryV2AffectionSet, postMemoryV2AffectionEval, postMemoryV2MemberConsolidate, postMemoryV2Relation, postMemoryV2GroupSummary, postMemoryV2ConflictResolve, postMemoryV2SelfFactDelete, } from '../v5/memory-edits.js';
+import { postMemoryV2Fact, postMemoryV2FactUpdate, postMemoryV2HabitReview, postMemoryV2TopicApproval, postMemoryV2FactUndoSupersede, postMemoryV2AffectionSet, postMemoryV2AffectionEval, postMemoryV2MemberConsolidate, memberJobStatus, postMemoryV2Relation, postMemoryV2GroupSummary, postMemoryV2ConflictResolve, postMemoryV2SelfFactDelete, } from '../v5/memory-edits.js';
 import { getMemoryV2Events, getMemoryV2Dlq, postMemoryV2DlqReplay, postMemoryV2DlqDiscard, getMemoryV2Wiki, getMemoryV2Recalls, getMemoryV2Preview, getMemoryV2V20Hub, postMemoryV2Promise, postMemoryV2SpecialDay, postMemoryV2WordGraphRebuild, } from '../v5/memory-recall-tools.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 /**
@@ -477,6 +477,8 @@ async function handleProfiles(input) {
         });
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/profile-delete')
         return postMemoryV2ProfileDelete({ readBody, sqliteMemory, dismissFriendProfile, sendJson });
+    if (req.method === 'GET' && url.pathname === '/api/memory-v2/member-consolidate/status')
+        return memberJobStatus(sqliteMemory, url.searchParams.get('taskId'), sendJson);
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/member-consolidate')
         return postMemoryV2MemberConsolidate({
             readBody,

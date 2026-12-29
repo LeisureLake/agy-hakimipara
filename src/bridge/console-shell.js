@@ -1,3 +1,4 @@
+import { memoryReady } from '../v5/semantic-memory-channel.js';
 import { memberRoleScope, memoryRoleName } from '../memory/text-and-member-heuristics.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 /**
@@ -195,12 +196,12 @@ async function handleDoctorFix(req, options) {
         try {
             const pendingCnt = Number(sqliteMemory?.getDlqStats?.()?.pending) || 0;
             if (pendingCnt > 0 || replayRequested) {
-                const sc = cfg.semanticAux || {};
+                const ready = memoryReady(cfg.semanticAux ?? {});
                 const rep = await sqliteMemory.replayAllPendingDlq({
-                    llmConsolidate: sc.enabled && typeof semanticAux?.consolidateEventsWithLlm === 'function'
+                    llmConsolidate: ready && typeof semanticAux?.consolidateEventsWithLlm === 'function'
                         ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: memoryRoleName(options, args.scope) })
                         : null,
-                    llmMemberConsolidate: sc.enabled && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
+                    llmMemberConsolidate: ready && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
                         ? (args) => semanticAux.consolidateMemberProfileWithLlm({
                             ...args,
                             roleName: memoryRoleName(options, memberRoleScope(args)),

@@ -1,3 +1,4 @@
+import { mentionedMemberHints } from './mentioned-members.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 /**
  * 长期记忆提示词注入拼装与召回轨迹落盘模块 (src/memory/prompt-injection.js)
@@ -471,6 +472,7 @@ export function createPromptInjectionMethods(ports) {
         const prompt = { ...speakers, lines };
         appendPersonalContext(services, prompt);
         appendProfile(services, prompt, lines);
+        lines.push(...mentionedMemberHints(services.db, prompt));
         const hints = appendRelationshipHints(services, prompt);
         return deliverPrompt(services, { ...prompt, ...hints });
     }

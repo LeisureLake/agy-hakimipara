@@ -4,6 +4,7 @@ import { createEmbedding, createConnectivity } from './v5/semantic-embedding.js'
 export { l2NormalizeVector, computeLocalSemanticVector } from './v5/semantic-embedding.js';
 import { createSemanticProvider } from './v5/semantic-provider.js';
 import { createDialogueTasks, createProfileTask, createAffectionTask } from './v5/semantic-memory.js';
+import { createMemoryChat, memoryDefaults, normalizeMemoryOptions } from './v5/semantic-memory-channel.js';
 /**
  * 统一双后端语义辅助层 (src/semantic-backend.js)
  *
@@ -35,6 +36,7 @@ export const DEFAULT_SEMANTIC_AUX_CONFIG = Object.freeze({
     wakeEmbedTimeoutMs: 150,
     historyEmbedTimeoutMs: 1200,
     llmSilenceJudgeEnabled: false,
+    ...memoryDefaults,
     sleepLlmEnabled: false,
     timeoutMs: 6000,
 });
@@ -157,6 +159,7 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
         antigravityModel: String(src.antigravityModel ?? prev.antigravityModel ?? DEFAULT_SEMANTIC_AUX_CONFIG.antigravityModel)
             .trim()
             .slice(0, 80) || DEFAULT_SEMANTIC_AUX_CONFIG.antigravityModel,
+        ...normalizeMemoryOptions(src, prev, openaiBaseUrl),
         openaiBaseUrl,
         openaiApiKey: k1,
         openaiChatModel,
@@ -181,6 +184,8 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
 export function protectSemanticAuxKeys(cfg, remember) {
     if (!cfg || typeof remember !== 'function')
         return;
+    if (cfg.memoryOpenaiApiKey)
+        remember(cfg.memoryOpenaiApiKey);
     if (cfg.openaiApiKey)
         remember(cfg.openaiApiKey);
     if (cfg.embeddingApiKey)
@@ -221,6 +226,11 @@ export function maskSemanticAuxConfig(cfg = DEFAULT_SEMANTIC_AUX_CONFIG) {
         wakeEmbedTimeoutMs: c.wakeEmbedTimeoutMs,
         historyEmbedTimeoutMs: c.historyEmbedTimeoutMs,
         llmSilenceJudgeEnabled: c.llmSilenceJudgeEnabled,
+        memoryModelBackend: c.memoryModelBackend, memoryOpenaiModel: c.memoryOpenaiModel,
+        memoryOpenaiBaseUrl: c.memoryOpenaiBaseUrl, memoryAntigravityModel: c.memoryAntigravityModel,
+        hasMemoryOpenaiApiKey: Boolean(c.memoryOpenaiApiKey), memoryModelFallbackToDefault: c.memoryModelFallbackToDefault,
+        autoMemberConsolidateEnabled: c.autoMemberConsolidateEnabled, autoMemberConsolidateMaxMembers: c.autoMemberConsolidateMaxMembers,
+        autoMemberConsolidateMinPending: c.autoMemberConsolidateMinPending,
         sleepLlmEnabled: c.sleepLlmEnabled,
         timeoutMs: c.timeoutMs,
     };
@@ -230,7 +240,7 @@ function configureClient({ getConfig, antigravityChatFn = null, antigravityReady
     const readCfg = () => normalizeSemanticAuxConfig(sourceCfg());
     function primaryUnchanged(saved) {
         const live = readCfg();
-        return ['enabled', 'backend', 'openaiBaseUrl', 'openaiChatModel', 'openaiApiKey', 'disableThinking', 'disableThinkingScope'].every((key) => live[key] === saved[key]);
+        return ['enabled', 'backend', 'openaiBaseUrl', 'openaiChatModel', 'openaiApiKey', 'memoryModelBackend', 'memoryOpenaiApiKey', 'memoryOpenaiModel', 'memoryOpenaiBaseUrl', 'disableThinking', 'disableThinkingScope'].every((key) => live[key] === saved[key]);
     }
     return {
         sourceCfg,
@@ -274,6 +284,7 @@ function createChatApi({ readCfg, antigravityChatFn }, callOpenAiChat) {
             throw new Error('Antigravity 无状态轻量模型通道当前不可用');
         }
         const result = await antigravityChatFn({
+            ...(taskKind === 'memory_override' ? { memoryOnly: true } : {}),
             model: cfg.antigravityModel,
             prompt: systemPrompt ? `${systemPrompt}\n\n${userPrompt}` : userPrompt,
             timeoutMs: effTimeout,
@@ -340,8 +351,9 @@ export function createSemanticAuxClient(options = {}) {
     const { chat, chatJson, chatJsonWithMeta } = api;
     const embedText = createEmbedding(context);
     const testConnectivity = createConnectivity(context, api, embedText);
-    const { judgeSilenceWithLlm, consolidateEventsWithLlm } = createDialogueTasks(api);
-    const consolidateMemberProfileWithLlm = createProfileTask(readCfg, chatJson, profileReference);
+    const memoryChat = createMemoryChat(readCfg, chatJson, context.log, options.onTrace);
+    const { judgeSilenceWithLlm, consolidateEventsWithLlm } = createDialogueTasks({ ...api, chatJson: memoryChat });
+    const consolidateMemberProfileWithLlm = createProfileTask(readCfg, memoryChat, profileReference);
     const evaluateAffectionWithLlm = createAffectionTask(chatJson);
     return {
         getConfig: readCfg,

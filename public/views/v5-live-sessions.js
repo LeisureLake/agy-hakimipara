@@ -1,469 +1,432 @@
-function isOrphanIdleAgySession(s) {
-    if (!s)
-        return false;
-    const k = typeof s === 'string' ? s : String(s.key || s.sessionId || '');
-    if (!k.startsWith('agy-session-'))
-        return false;
-    if (typeof s === 'string')
-        return true;
-    return !s.running && !(Number(s.queued) > 0);
+function isOrphanIdleAgySession(e) {
+  if (!e)
+    return false;
+  const i = typeof e === "string" ? e : String(e.key || e.sessionId || "");
+  if (!i.startsWith("agy-session-"))
+    return false;
+  if (typeof e === "string")
+    return true;
+  return !e.running && !(Number(e.queued) > 0);
 }
 function applyLiveFilter() {
-    const box = document.getElementById('liveTimeline');
-    if (box) {
-        for (const child of Array.from(box.children)) {
-            if (child.id === 'liveEmptyState')
-                continue;
-            child.hidden = shouldHideLiveNode(child);
-        }
+  const e = document.getElementById("liveTimeline");
+  if (e) {
+    for (const i of Array.from(e.children)) {
+      if (i.id === "liveEmptyState")
+        continue;
+      i.hidden = shouldHideLiveNode(i);
     }
-    updateLiveOutcomeCounts();
-    updateLiveEmptyVisibility();
-    renderLiveSessionChips();
-    scheduleLiveAutoScroll();
+  }
+  updateLiveOutcomeCounts();
+  updateLiveEmptyVisibility();
+  renderLiveSessionChips();
+  scheduleLiveAutoScroll();
 }
-function syncLiveInjectWhitelist(groups, privates) {
-    const list = [];
-    for (const g of Array.isArray(groups) ? groups : [])
-        list.push('group:' + g);
-    for (const p of Array.isArray(privates) ? privates : [])
-        list.push('private:' + p);
-    liveWhitelistKeys = list;
-    syncLiveSessionSelects();
+function syncLiveInjectWhitelist(e, i) {
+  const n = [];
+  for (const t of Array.isArray(e) ? e : [])
+    n.push("group:" + t);
+  for (const t of Array.isArray(i) ? i : [])
+    n.push("private:" + t);
+  liveWhitelistKeys = n;
+  syncLiveSessionSelects();
 }
 function syncLiveSessionSelects() {
-    const filterSel = document.getElementById('liveSessionFilter');
-    const injectSel = document.getElementById('liveInjectSelect');
-    const sessionKeys = [...liveSessionsMap.entries()]
-        .filter(([k, s]) => Boolean(k) && !isOrphanIdleAgySession(s))
-        .map(([k]) => k)
-        .sort();
-    if (filterSel) {
-        const sig = sessionKeys.map((k) => `${k}=${getLiveSessionDisplayName(k)}`).join('\u0000');
-        if (filterSel.dataset.sig !== sig) {
-            filterSel.dataset.sig = sig;
-            const prev = liveFilterKey;
-            filterSel.replaceChildren();
-            const allOpt = document.createElement('option');
-            allOpt.value = '';
-            allOpt.textContent = '全部会话';
-            filterSel.appendChild(allOpt);
-            for (const key of sessionKeys) {
-                const opt = document.createElement('option');
-                opt.value = key;
-                opt.textContent = formatLiveSessionOption(key);
-                filterSel.appendChild(opt);
-            }
-            if (prev && !sessionKeys.includes(prev)) {
-                const extra = document.createElement('option');
-                extra.value = prev;
-                extra.textContent = formatLiveSessionOption(prev);
-                filterSel.appendChild(extra);
-            }
-            if (document.activeElement !== filterSel)
-                filterSel.value = prev;
-        }
+  const e = document.getElementById("liveSessionFilter");
+  const i = document.getElementById("liveInjectSelect");
+  const n = [...liveSessionsMap.entries()].filter(([t, o]) => Boolean(t) && !isOrphanIdleAgySession(o)).map(([t]) => t).sort();
+  if (e) {
+    const t = n.map((o) => `${o}=${getLiveSessionDisplayName(o)}`).join("\0");
+    if (e.dataset.sig !== t) {
+      e.dataset.sig = t;
+      const o = liveFilterKey;
+      e.replaceChildren();
+      const s = document.createElement("option");
+      s.value = "";
+      s.textContent = "全部会话";
+      e.appendChild(s);
+      for (const l of n) {
+        const a = document.createElement("option");
+        a.value = l;
+        a.textContent = formatLiveSessionOption(l);
+        e.appendChild(a);
+      }
+      if (o && !n.includes(o)) {
+        const l = document.createElement("option");
+        l.value = o;
+        l.textContent = formatLiveSessionOption(o);
+        e.appendChild(l);
+      }
+      if (document.activeElement !== e)
+        e.value = o;
     }
-    if (injectSel) {
-        const combined = [...new Set([...sessionKeys, ...liveWhitelistKeys])];
-        const sig2 = combined
-            .map((k) => `${k}=${getLiveSessionDisplayName(k)}:${liveSessionsMap.has(k) ? 1 : 0}`)
-            .join('\u0000');
-        if (injectSel.dataset.sig !== sig2) {
-            injectSel.dataset.sig = sig2;
-            const prev = injectSel.value;
-            injectSel.replaceChildren();
-            const ph = document.createElement('option');
-            ph.value = '';
-            ph.textContent = '选择目标会话…';
-            injectSel.appendChild(ph);
-            for (const key of combined) {
-                const opt = document.createElement('option');
-                opt.value = key;
-                const active = liveSessionsMap.has(key);
-                const label = formatLiveSessionOption(key);
-                opt.textContent = active ? `${label}（活跃）` : label;
-                injectSel.appendChild(opt);
-            }
-            const customOpt = document.createElement('option');
-            customOpt.value = '__custom__';
-            customOpt.textContent = '手动输入会话 key…';
-            injectSel.appendChild(customOpt);
-            if (prev === '__custom__' || (prev && combined.includes(prev))) {
-                if (document.activeElement !== injectSel)
-                    injectSel.value = prev;
-            }
-            else if (!prev && combined.length && document.activeElement !== injectSel) {
-                injectSel.value = liveFilterKey && combined.includes(liveFilterKey) ? liveFilterKey : combined[0];
-            }
-        }
-        const keyInput = document.getElementById('liveInjectKey');
-        if (keyInput) {
-            if (!keyInput.value.trim() && document.activeElement !== keyInput && combined.length) {
-                keyInput.value = liveFilterKey || combined[0];
-            }
-            keyInput.hidden = Boolean(injectSel && injectSel.value !== '__custom__' && combined.length > 0);
-        }
+  }
+  if (i) {
+    const t = [.../* @__PURE__ */ new Set([...n, ...liveWhitelistKeys])];
+    const o = t.map((l) => `${l}=${getLiveSessionDisplayName(l)}:${liveSessionsMap.has(l) ? 1 : 0}`).join("\0");
+    if (i.dataset.sig !== o) {
+      i.dataset.sig = o;
+      const l = i.value;
+      i.replaceChildren();
+      const a = document.createElement("option");
+      a.value = "";
+      a.textContent = "选择目标会话…";
+      i.appendChild(a);
+      for (const d of t) {
+        const u = document.createElement("option");
+        u.value = d;
+        const f = liveSessionsMap.has(d);
+        const c = formatLiveSessionOption(d);
+        u.textContent = f ? `${c}（活跃）` : c;
+        i.appendChild(u);
+      }
+      const r = document.createElement("option");
+      r.value = "__custom__";
+      r.textContent = "手动输入会话 key…";
+      i.appendChild(r);
+      if (l === "__custom__" || l && t.includes(l)) {
+        if (document.activeElement !== i)
+          i.value = l;
+      } else if (!l && t.length && document.activeElement !== i) {
+        i.value = liveFilterKey && t.includes(liveFilterKey) ? liveFilterKey : t[0];
+      }
     }
+    const s = document.getElementById("liveInjectKey");
+    if (s) {
+      if (!s.value.trim() && document.activeElement !== s && t.length) {
+        s.value = liveFilterKey || t[0];
+      }
+      s.hidden = Boolean(i && i.value !== "__custom__" && t.length > 0);
+    }
+  }
 }
 function renderLiveSessionChips() {
-    const bar = document.getElementById('liveSessionChips');
-    if (!bar)
-        return;
-    const sessions = [...liveSessionsMap.values()]
-        .filter((s) => !isOrphanIdleAgySession(s))
-        .sort((a, b) => Number(b.running) - Number(a.running) || (b.updatedAt || 0) - (a.updatedAt || 0));
-    bar.replaceChildren();
-    if (!sessions.length) {
-        const hint = document.createElement('span');
-        hint.className = 'meta';
-        hint.textContent = '暂无活跃会话，等待 QQ 消息或下方管理员插话…';
-        bar.appendChild(hint);
-        return;
+  const e = document.getElementById("liveSessionChips");
+  if (!e)
+    return;
+  const i = [...liveSessionsMap.values()].filter((t) => !isOrphanIdleAgySession(t)).sort((t, o) => Number(o.running) - Number(t.running) || (o.updatedAt || 0) - (t.updatedAt || 0));
+  e.replaceChildren();
+  if (!i.length) {
+    const t = document.createElement("span");
+    t.className = "meta";
+    t.textContent = "暂无活跃会话，等待 QQ 消息或下方管理员插话…";
+    e.appendChild(t);
+    return;
+  }
+  const n = document.createElement("button");
+  n.type = "button";
+  n.className = "live-session-chip" + (liveFilterKey === "" ? " active" : "");
+  n.textContent = `全部 (${i.length})`;
+  n.addEventListener("click", () => {
+    liveFilterKey = "";
+    const t = document.getElementById("liveSessionFilter");
+    if (t)
+      t.value = "";
+    applyLiveFilter();
+    if (typeof window.staggerRevealCards === "function") {
+      window.staggerRevealCards(Array.from(document.querySelectorAll("#liveTimeline .live-turn:not([hidden])")).slice(-10), { baseDelay: 0, stepMs: 28, maxDelay: 240, sortVisual: false });
     }
-    const allBtn = document.createElement('button');
-    allBtn.type = 'button';
-    allBtn.className = 'live-session-chip' + (liveFilterKey === '' ? ' active' : '');
-    allBtn.textContent = `全部 (${sessions.length})`;
-    allBtn.addEventListener('click', () => {
-        liveFilterKey = '';
-        const sel = document.getElementById('liveSessionFilter');
-        if (sel)
-            sel.value = '';
-        applyLiveFilter();
-        if (typeof window.staggerRevealCards === 'function') {
-            window.staggerRevealCards(Array.from(document.querySelectorAll('#liveTimeline .live-turn:not([hidden])')).slice(-10), { baseDelay: 0, stepMs: 28, maxDelay: 240, sortVisual: false });
-        }
+  });
+  e.appendChild(n);
+  for (const t of i) {
+    const o = String(t.key || t.sessionId || "");
+    if (!o)
+      continue;
+    if (isOrphanIdleAgySession(t)) {
+      liveSessionsMap.delete(o);
+      continue;
+    }
+    const s = document.createElement("button");
+    s.type = "button";
+    s.className = "live-session-chip" + (t.running ? " running" : "") + (liveFilterKey === o ? " active" : "");
+    const l = getLiveSessionDisplayName(o);
+    const a = t.running && t.currentTool ? `${translateLiveToolName(t.currentTool)}` : t.running ? "思考中" : Number(t.queued) > 0 ? `排队 ${t.queued}` : "空闲";
+    const r = t.model || currentLiveModel || "";
+    const d = [l || o];
+    if (l)
+      d.push(o);
+    d.push(a);
+    if (r)
+      d.push(r);
+    s.title = d.join(" · ");
+    const u = document.createElement("span");
+    u.className = "live-chip-dot";
+    const f = document.createElement("strong");
+    f.textContent = l || o;
+    s.append(u, f);
+    if (t.running) {
+      const c = document.createElement("span");
+      c.className = "live-chip-state";
+      c.textContent = t.currentTool ? t.currentTool : "思考中";
+      s.appendChild(c);
+    }
+    s.addEventListener("click", () => {
+      liveFilterKey = liveFilterKey === o ? "" : o;
+      const c = document.getElementById("liveSessionFilter");
+      if (c)
+        c.value = liveFilterKey;
+      if (liveFilterKey) {
+        const m = document.getElementById("liveInjectKey");
+        if (m)
+          m.value = liveFilterKey;
+      }
+      applyLiveFilter();
+      if (typeof window.staggerRevealCards === "function") {
+        window.staggerRevealCards(Array.from(document.querySelectorAll("#liveTimeline .live-turn:not([hidden])")).slice(-10), { baseDelay: 0, stepMs: 28, maxDelay: 240, sortVisual: false });
+      }
     });
-    bar.appendChild(allBtn);
-    for (const s of sessions) {
-        const key = String(s.key || s.sessionId || '');
-        if (!key)
-            continue;
-        if (isOrphanIdleAgySession(s)) {
-            liveSessionsMap.delete(key);
-            continue;
-        }
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'live-session-chip' + (s.running ? ' running' : '') + (liveFilterKey === key ? ' active' : '');
-        const displayName = getLiveSessionDisplayName(key);
-        const statusText = s.running && s.currentTool
-            ? `${translateLiveToolName(s.currentTool)}`
-            : s.running
-                ? '思考中'
-                : Number(s.queued) > 0
-                    ? `排队 ${s.queued}`
-                    : '空闲';
-        const modelText = s.model || currentLiveModel || '';
-        const titleParts = [displayName || key];
-        if (displayName)
-            titleParts.push(key);
-        titleParts.push(statusText);
-        if (modelText)
-            titleParts.push(modelText);
-        btn.title = titleParts.join(' · ');
-        const dot = document.createElement('span');
-        dot.className = 'live-chip-dot';
-        const keyEl = document.createElement('strong');
-        keyEl.textContent = displayName || key;
-        btn.append(dot, keyEl);
-        if (s.running) {
-            const stateEl = document.createElement('span');
-            stateEl.className = 'live-chip-state';
-            stateEl.textContent = s.currentTool ? s.currentTool : '思考中';
-            btn.appendChild(stateEl);
-        }
-        btn.addEventListener('click', () => {
-            liveFilterKey = liveFilterKey === key ? '' : key;
-            const sel = document.getElementById('liveSessionFilter');
-            if (sel)
-                sel.value = liveFilterKey;
-            if (liveFilterKey) {
-                const injectKey = document.getElementById('liveInjectKey');
-                if (injectKey)
-                    injectKey.value = liveFilterKey;
-            }
-            applyLiveFilter();
-            if (typeof window.staggerRevealCards === 'function') {
-                window.staggerRevealCards(Array.from(document.querySelectorAll('#liveTimeline .live-turn:not([hidden])')).slice(-10), { baseDelay: 0, stepMs: 28, maxDelay: 240, sortVisual: false });
-            }
-        });
-        bar.appendChild(btn);
-    }
+    e.appendChild(s);
+  }
 }
-function applyLiveStatusSnapshot(status) {
-    if (!status || typeof status !== 'object')
-        return;
-    if (status.backend)
-        currentBackend = String(status.backend);
-    if (status.defaultModel || status.defaultEffort) {
-        const external = status.quotaFallbackBackend || status.backend;
-        const externalEffort = external === 'openai-compat' && status.externalApi ? externalEffortLabel(status.externalApi) : '';
-        const effort = status.quotaFallbackActive
-            ? externalEffort || 'none'
-            : (status.defaultEffort ?? currentLiveEffort);
-        updateLiveModelChip(status.defaultModel || currentLiveModel, effort);
+function applyLiveStatusSnapshot(e) {
+  if (!e || typeof e !== "object")
+    return;
+  if (e.backend)
+    currentBackend = String(e.backend);
+  if (e.defaultModel || e.defaultEffort) {
+    const l = e.quotaFallbackBackend || e.backend;
+    const a = l === "openai-compat" && e.externalApi ? externalEffortLabel(e.externalApi) : "";
+    const r = e.quotaFallbackActive ? a || "none" : e.defaultEffort ?? currentLiveEffort;
+    updateLiveModelChip(e.defaultModel || currentLiveModel, r);
+  }
+  const i = Array.isArray(e.sessions) ? e.sessions : [];
+  const n = /* @__PURE__ */ new Set();
+  let t = 0;
+  for (const l of i) {
+    const a = String(l.key || l.sessionId || "");
+    if (!a)
+      continue;
+    if (isOrphanIdleAgySession(l)) {
+      liveSessionsMap.delete(a);
+      continue;
     }
-    const sessions = Array.isArray(status.sessions) ? status.sessions : [];
-    const activeSessionKeys = new Set();
-    let runningCount = 0;
-    for (const s of sessions) {
-        const key = String(s.key || s.sessionId || '');
-        if (!key)
-            continue;
-        if (isOrphanIdleAgySession(s)) {
-            liveSessionsMap.delete(key);
-            continue;
-        }
-        activeSessionKeys.add(key);
-        if (s.running)
-            runningCount += 1;
-        const dn = String(s.displayName || '').trim();
-        if (dn)
-            liveSessionNames.set(key, dn);
-        liveSessionsMap.set(key, {
-            sessionId: s.sessionId || '',
-            key,
-            conversationId: s.conversationId || '',
-            model: s.model || status.defaultModel || '',
-            effort: s.effort || status.defaultEffort || '',
-            running: Boolean(s.running),
-            queued: Number(s.queued) || 0,
-            currentTool: s.currentTool || '',
-            updatedAt: Number(s.updatedAt) || Date.now(),
-            displayName: dn || getLiveSessionDisplayName(key),
-        });
-    }
-    for (const existingKey of [...liveSessionsMap.keys()]) {
-        if (!activeSessionKeys.has(existingKey))
-            liveSessionsMap.delete(existingKey);
-    }
-    const reportedTurns = Number(status.activeTurns);
-    const activeTurns = Number.isFinite(reportedTurns) ? reportedTurns : runningCount;
-    updateLiveActiveBadge(activeTurns);
-    syncLiveSessionSelects();
-    renderLiveSessionChips();
+    n.add(a);
+    if (l.running)
+      t += 1;
+    const r = String(l.displayName || "").trim();
+    if (r)
+      liveSessionNames.set(a, r);
+    liveSessionsMap.set(a, {
+      sessionId: l.sessionId || "",
+      key: a,
+      conversationId: l.conversationId || "",
+      model: l.model || e.defaultModel || "",
+      effort: l.effort || e.defaultEffort || "",
+      running: Boolean(l.running),
+      queued: Number(l.queued) || 0,
+      currentTool: l.currentTool || "",
+      updatedAt: Number(l.updatedAt) || Date.now(),
+      displayName: r || getLiveSessionDisplayName(a)
+    });
+  }
+  for (const l of [...liveSessionsMap.keys()]) {
+    if (!n.has(l))
+      liveSessionsMap.delete(l);
+  }
+  const o = Number(e.activeTurns);
+  const s = Number.isFinite(o) ? o : t;
+  updateLiveActiveBadge(s);
+  syncLiveSessionSelects();
+  renderLiveSessionChips();
 }
-function updateLiveSessionFromEvent(ev) {
-    const key = String(ev.key || ev.sessionId || '');
-    if (!key)
-        return;
-    const prev = liveSessionsMap.get(key) || {
-        sessionId: ev.sessionId || '',
-        key,
-        conversationId: '',
-        model: currentLiveModel || '',
-        effort: currentLiveEffort || '',
-        running: false,
-        queued: 0,
-        currentTool: '',
-        updatedAt: Date.now(),
-    };
-    if (ev.sessionId)
-        prev.sessionId = ev.sessionId;
-    if (ev.conversationId)
-        prev.conversationId = ev.conversationId;
-    if (ev.model)
-        prev.model = ev.model;
-    if (ev.effort)
-        prev.effort = ev.effort;
-    prev.updatedAt = Number(ev.ts) || Date.now();
-    if (ev.type === 'turn_start' || ev.type === 'init' || ev.type === 'text_delta' || ev.type === 'thinking_delta') {
-        prev.running = true;
-    }
-    else if (ev.type === 'tool_call') {
-        prev.running = true;
-        prev.currentTool = ev.toolName || 'tool';
-    }
-    else if (ev.type === 'tool_result') {
-        prev.currentTool = '';
-    }
-    else if (ev.type === 'turn_end' || ev.type === 'turn_error' || ev.type === 'turn_aborted') {
-        prev.running = false;
-        prev.currentTool = '';
-    }
-    liveSessionsMap.set(key, prev);
-    let active = 0;
-    for (const s of liveSessionsMap.values())
-        if (s.running)
-            active += 1;
-    updateLiveActiveBadge(active);
-    syncLiveSessionSelects();
-    renderLiveSessionChips();
+function updateLiveSessionFromEvent(e) {
+  const i = String(e.key || e.sessionId || "");
+  if (!i)
+    return;
+  const n = liveSessionsMap.get(i) || {
+    sessionId: e.sessionId || "",
+    key: i,
+    conversationId: "",
+    model: currentLiveModel || "",
+    effort: currentLiveEffort || "",
+    running: false,
+    queued: 0,
+    currentTool: "",
+    updatedAt: Date.now()
+  };
+  if (e.sessionId)
+    n.sessionId = e.sessionId;
+  if (e.conversationId)
+    n.conversationId = e.conversationId;
+  if (e.model)
+    n.model = e.model;
+  if (e.effort)
+    n.effort = e.effort;
+  n.updatedAt = Number(e.ts) || Date.now();
+  if (e.type === "turn_start" || e.type === "init" || e.type === "text_delta" || e.type === "thinking_delta") {
+    n.running = true;
+  } else if (e.type === "tool_call") {
+    n.running = true;
+    n.currentTool = e.toolName || "tool";
+  } else if (e.type === "tool_result") {
+    n.currentTool = "";
+  } else if (e.type === "turn_end" || e.type === "turn_error" || e.type === "turn_aborted") {
+    n.running = false;
+    n.currentTool = "";
+  }
+  liveSessionsMap.set(i, n);
+  let t = 0;
+  for (const o of liveSessionsMap.values())
+    if (o.running)
+      t += 1;
+  updateLiveActiveBadge(t);
+  syncLiveSessionSelects();
+  renderLiveSessionChips();
 }
 onLiveEventSession = updateLiveSessionFromEvent;
-document.getElementById('liveAutoScroll').addEventListener('change', () => {
-    scheduleLiveAutoScroll();
+document.getElementById("liveAutoScroll").addEventListener("change", () => {
+  scheduleLiveAutoScroll();
 });
 (() => {
-    const expandEl = document.getElementById('liveExpandThinking');
-    if (!expandEl)
-        return;
+  const e = document.getElementById("liveExpandThinking");
+  if (!e)
+    return;
+  try {
+    const n = typeof safeStorageGet === "function" ? safeStorageGet(LIVE_EXPAND_THINKING_STORAGE_KEY) : "";
+    if (n === "0")
+      e.checked = false;
+    else if (n === "1")
+      e.checked = true;
+  } catch {
+    globalThis.noteFallback?.("live:fallback:safeStorageGet");
+  }
+  e.addEventListener("change", () => {
+    const n = Boolean(e.checked);
     try {
-        const saved = typeof safeStorageGet === 'function' ? safeStorageGet(LIVE_EXPAND_THINKING_STORAGE_KEY) : '';
-        if (saved === '0')
-            expandEl.checked = false;
-        else if (saved === '1')
-            expandEl.checked = true;
+      if (typeof safeStorageSet === "function")
+        safeStorageSet(LIVE_EXPAND_THINKING_STORAGE_KEY, n ? "1" : "0");
+    } catch {
+      globalThis.noteFallback?.("live:fallback:safeStorageSet");
     }
-    catch {
-        globalThis.noteFallback?.('live:fallback:safeStorageGet');
-    }
-    expandEl.addEventListener('change', () => {
-        const open = Boolean(expandEl.checked);
-        try {
-            if (typeof safeStorageSet === 'function')
-                safeStorageSet(LIVE_EXPAND_THINKING_STORAGE_KEY, open ? '1' : '0');
-        }
-        catch {
-            globalThis.noteFallback?.('live:fallback:safeStorageSet');
-        }
-        document
-            .querySelectorAll('#liveTimeline details.live-block-thinking')
-            .forEach((details) => {
-            details.open = open;
-        });
+    document.querySelectorAll("#liveTimeline details.live-block-thinking").forEach((t) => {
+      t.open = n;
     });
-    const translateEl = document.getElementById('liveTranslateThinking');
-    if (translateEl) {
-        try {
-            const savedTr = typeof safeStorageGet === 'function' ? safeStorageGet(LIVE_TRANSLATE_THINKING_STORAGE_KEY) : '';
-            if (savedTr === '0')
-                translateEl.checked = false;
-            else if (savedTr === '1')
-                translateEl.checked = true;
-        }
-        catch {
-            globalThis.noteFallback?.('live:fallback:safeStorageGet');
-        }
-        translateEl.addEventListener('change', () => {
-            const enabled = Boolean(translateEl.checked);
-            try {
-                if (typeof safeStorageSet === 'function')
-                    safeStorageSet(LIVE_TRANSLATE_THINKING_STORAGE_KEY, enabled ? '1' : '0');
-            }
-            catch {
-                globalThis.noteFallback?.('live:fallback:safeStorageSet');
-            }
-            document
-                .querySelectorAll('#liveTimeline details.live-block-thinking')
-                .forEach((details) => {
-                const body = details.querySelector('.live-block-thinking-body');
-                const preview = details.querySelector('.live-thinking-preview');
-                if (!body)
-                    return;
-                if (!body.dataset.origText)
-                    body.dataset.origText = body.textContent || '';
-                applyThinkingBlockDisplay(body, preview);
-                if (enabled && !body.dataset.zhText) {
-                    requestThinkingBlockTranslate(body, preview, { immediate: true });
-                }
-            });
-        });
+  });
+  const i = document.getElementById("liveTranslateThinking");
+  if (i) {
+    try {
+      const n = typeof safeStorageGet === "function" ? safeStorageGet(LIVE_TRANSLATE_THINKING_STORAGE_KEY) : "";
+      if (n === "0")
+        i.checked = false;
+      else if (n === "1")
+        i.checked = true;
+    } catch {
+      globalThis.noteFallback?.("live:fallback:safeStorageGet");
     }
+    i.addEventListener("change", () => {
+      const n = Boolean(i.checked);
+      try {
+        if (typeof safeStorageSet === "function")
+          safeStorageSet(LIVE_TRANSLATE_THINKING_STORAGE_KEY, n ? "1" : "0");
+      } catch {
+        globalThis.noteFallback?.("live:fallback:safeStorageSet");
+      }
+      document.querySelectorAll("#liveTimeline details.live-block-thinking").forEach((t) => {
+        const o = t.querySelector(".live-block-thinking-body");
+        const s = t.querySelector(".live-thinking-preview");
+        if (!o)
+          return;
+        if (!o.dataset.origText)
+          o.dataset.origText = o.textContent || "";
+        applyThinkingBlockDisplay(o, s);
+        if (n && !o.dataset.zhText) {
+          requestThinkingBlockTranslate(o, s, { immediate: true });
+        }
+      });
+    });
+  }
 })();
-document.getElementById('liveClearBtn').addEventListener('click', () => {
-    clearLiveTimelineDom();
-    showConsoleToast('已清空实时时间线');
+document.getElementById("liveClearBtn").addEventListener("click", () => {
+  clearLiveTimelineDom();
+  showConsoleToast("已清空实时时间线");
 });
-document.getElementById('liveAbortBtn').addEventListener('click', async function () {
-    let targetKey = liveFilterKey;
-    if (!targetKey) {
-        const running = [...liveSessionsMap.values()].find((s) => s.running);
-        targetKey = running
-            ? running.key
-            : document.getElementById('liveInjectKey').value.trim();
+document.getElementById("liveAbortBtn").addEventListener("click", async function() {
+  let e = liveFilterKey;
+  if (!e) {
+    const n = [...liveSessionsMap.values()].find((t) => t.running);
+    e = n ? n.key : document.getElementById("liveInjectKey").value.trim();
+  }
+  const i = document.getElementById("liveInjectMsg");
+  if (!e) {
+    i.textContent = "请先筛选或选择一个会话再中止回合";
+    i.className = "meta err";
+    showConsoleToast("没有可中止的会话");
+    return;
+  }
+  this.disabled = true;
+  try {
+    const n = await api("/api/live/abort", "POST", { key: e });
+    if (n.ok) {
+      const t = n.stopped ? `✅ 已中止 ${e} 当前回合` : `${e} 当前没有正在运行的回合`;
+      i.textContent = t;
+      i.className = "meta ok";
+      showConsoleToast(t);
+    } else {
+      i.textContent = "❌ " + (n.error || "中止失败");
+      i.className = "meta err";
     }
-    const msg = document.getElementById('liveInjectMsg');
-    if (!targetKey) {
-        msg.textContent = '请先筛选或选择一个会话再中止回合';
-        msg.className = 'meta err';
-        showConsoleToast('没有可中止的会话');
-        return;
-    }
-    this.disabled = true;
-    try {
-        const r = await api('/api/live/abort', 'POST', { key: targetKey });
-        if (r.ok) {
-            const tip = r.stopped ? `✅ 已中止 ${targetKey} 当前回合` : `${targetKey} 当前没有正在运行的回合`;
-            msg.textContent = tip;
-            msg.className = 'meta ok';
-            showConsoleToast(tip);
-        }
-        else {
-            msg.textContent = '❌ ' + (r.error || '中止失败');
-            msg.className = 'meta err';
-        }
-    }
-    catch (error) {
-        msg.textContent = '❌ ' + (error?.message ?? error);
-        msg.className = 'meta err';
-    }
-    finally {
-        this.disabled = false;
-    }
+  } catch (n) {
+    i.textContent = "❌ " + (n?.message ?? n);
+    i.className = "meta err";
+  } finally {
+    this.disabled = false;
+  }
 });
-document.getElementById('liveInjectSelect').addEventListener('change', (ev) => {
-    const key = ev.target.value;
-    const keyInput = document.getElementById('liveInjectKey');
-    if (!keyInput)
-        return;
-    if (key === '__custom__') {
-        keyInput.hidden = false;
-        keyInput.focus?.();
-    }
-    else {
-        keyInput.hidden = true;
-        if (key)
-            keyInput.value = key;
-    }
+document.getElementById("liveInjectSelect").addEventListener("change", (e) => {
+  const i = e.target.value;
+  const n = document.getElementById("liveInjectKey");
+  if (!n)
+    return;
+  if (i === "__custom__") {
+    n.hidden = false;
+    n.focus?.();
+  } else {
+    n.hidden = true;
+    if (i)
+      n.value = i;
+  }
 });
-document.getElementById('liveInjectSend').addEventListener('click', sendLiveInject);
-document.getElementById('liveInjectText').addEventListener('keydown', (ev) => {
-    if ((ev.ctrlKey || ev.metaKey || (!ev.shiftKey && !ev.isComposing)) && ev.key === 'Enter') {
-        ev.preventDefault();
-        sendLiveInject();
-    }
+document.getElementById("liveInjectSend").addEventListener("click", sendLiveInject);
+document.getElementById("liveInjectText").addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey || !e.shiftKey && !e.isComposing) && e.key === "Enter") {
+    e.preventDefault();
+    sendLiveInject();
+  }
 });
-function setLiveViewMode(mode, { animate = true } = {}) {
-    const prevMode = liveViewMode === 'debug' ? 'debug' : 'simple';
-    liveViewMode = mode === 'debug' ? 'debug' : 'simple';
-    try {
-        if (typeof safeStorageSet === 'function')
-            safeStorageSet(LIVE_VIEW_MODE_STORAGE_KEY, liveViewMode);
+function setLiveViewMode(e, { animate: i = true } = {}) {
+  const n = liveViewMode === "debug" ? "debug" : "simple";
+  liveViewMode = e === "debug" ? "debug" : "simple";
+  try {
+    if (typeof safeStorageSet === "function")
+      safeStorageSet(LIVE_VIEW_MODE_STORAGE_KEY, liveViewMode);
+  } catch {
+    globalThis.noteFallback?.("live:fallback:setLiveViewMode.safeStorageSet");
+  }
+  const t = document.getElementById("liveTimeline");
+  if (t) {
+    t.dataset.viewMode = liveViewMode;
+    if (i && n !== liveViewMode && typeof currentConsolePage === "string" && currentConsolePage === "live") {
+      const s = liveViewMode === "debug" ? 1 : -1;
+      t.classList.remove("is-lg-tab-enter");
+      void t.offsetWidth;
+      t.style.setProperty("--lg-tab-shift", `${s * 13}px`);
+      t.style.setProperty("--lg-tab-dir", String(s));
+      t.classList.add("is-lg-tab-enter");
+      t.addEventListener("animationend", () => {
+        t.classList.remove("is-lg-tab-enter");
+        t.style.removeProperty("--lg-tab-shift");
+        t.style.removeProperty("--lg-tab-dir");
+      }, { once: true });
     }
-    catch {
-        globalThis.noteFallback?.('live:fallback:setLiveViewMode.safeStorageSet');
-    }
-    const tl = document.getElementById('liveTimeline');
-    if (tl) {
-        tl.dataset.viewMode = liveViewMode;
-        if (animate &&
-            prevMode !== liveViewMode &&
-            typeof currentConsolePage === 'string' &&
-            currentConsolePage === 'live') {
-            const dir = liveViewMode === 'debug' ? 1 : -1;
-            tl.classList.remove('is-lg-tab-enter');
-            void tl.offsetWidth;
-            tl.style.setProperty('--lg-tab-shift', `${dir * 13}px`);
-            tl.style.setProperty('--lg-tab-dir', String(dir));
-            tl.classList.add('is-lg-tab-enter');
-            tl.addEventListener('animationend', () => {
-                tl.classList.remove('is-lg-tab-enter');
-                tl.style.removeProperty('--lg-tab-shift');
-                tl.style.removeProperty('--lg-tab-dir');
-            }, { once: true });
-        }
-    }
-    document.querySelectorAll('#liveViewModeGroup [data-live-mode]').forEach((btn) => {
-        const active = btn.dataset.liveMode === liveViewMode;
-        btn.classList.toggle('is-active', active);
-        btn.setAttribute('aria-selected', String(active));
-    });
-    const seg = document.getElementById('liveViewModeGroup')?.__lgSeg;
-    if (seg && typeof seg.sync === 'function') {
-        requestAnimationFrame(() => seg.sync());
-    }
+  }
+  document.querySelectorAll("#liveViewModeGroup [data-live-mode]").forEach((s) => {
+    const l = s.dataset.liveMode === liveViewMode;
+    s.classList.toggle("is-active", l);
+    s.setAttribute("aria-selected", String(l));
+  });
+  const o = document.getElementById("liveViewModeGroup")?.__lgSeg;
+  if (o && typeof o.sync === "function") {
+    requestAnimationFrame(() => o.sync());
+  }
 }
 window.setLiveViewMode = setLiveViewMode;

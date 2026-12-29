@@ -453,7 +453,7 @@ async function handleLocalArchive({ req, ctx, readBody, sendJson }) {
         return false;
     const body = await readBody({ maxBytes: 1024 });
     const mode = body?.mode;
-    if (!ctx.ROOT || body?.confirm !== true || (mode !== 'create' && mode !== 'restore')) {
+    if (!ctx.ROOT || body?.confirm !== true || (mode !== 'create' && mode !== 'restore' && mode !== 'preview')) {
         sendJson({ ok: false, error: '请选择并确认本机操作' }, 400);
         return true;
     }
@@ -462,11 +462,11 @@ async function handleLocalArchive({ req, ctx, readBody, sendJson }) {
         return true;
     }
     try {
-        const archiveResult = await archiveJob(ctx.ROOT, mode, String(body?.receipt ?? ''));
+        const archiveResult = await archiveJob(ctx.ROOT, mode, String(body?.receipt ?? ''), body?.categories);
         sendJson({ ok: true, archiveResult });
     }
     catch {
-        sendJson({ ok: false, error: '操作未完成，请检查存档、空间、本机目录权限和凭据，稍后重试。' }, 409);
+        sendJson({ ok: false, error: '未写入当前目录。请选择存在的类别，检查存档完整性、格式、校验凭据、空间及权限。' }, 409);
     }
     return true;
 }

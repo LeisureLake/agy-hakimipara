@@ -1,4 +1,5 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { mkdir, lstat, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sniffImage } from './image-plan.js';
@@ -43,13 +44,12 @@ export function botPrompt(sessionId, content) {
         text.push('本轮附图 ' + images.length + ' 张，依序查看。若不可见，不猜测内容。');
     return { promptText: text.join('\n').trim(), botImages: images };
 }
-async function stageImages(directory, images) {
-    const files = [];
+async function stageImages(directory, images, files) {
     for (const image of images) {
         const ext = image.mimeType.split('/')[1];
         if (!/^(png|jpeg|webp)$/.test(ext))
             throw Error('不支持此图片格式');
-        const file = join(directory, String(files.length + 1) + '.' + ext);
+        const file = join(directory, 'img_' + randomBytes(16).toString('hex') + '.' + ext);
         await writeFile(file, image.base64, { encoding: 'base64', flag: 'wx', mode: 0o600 });
         files.push(file);
     }
@@ -57,14 +57,24 @@ async function stageImages(directory, images) {
         + files.map(file => JSON.stringify(file)).join('\n');
 }
 // LS/CLI can read local files during the turn. Never feed these paths to external providers.
-export async function withBotImages(images, run) {
+export async function withBotImages(images, run, dataDir) {
     if (!images?.length)
         return run('');
-    let directory;
+    const files = [];
+    let scratch;
     let guide;
     try {
-        directory = await mkdtemp(join(tmpdir(), 'agy-bot-'));
-        guide = await stageImages(directory, images);
+        // Without a configured data root, standalone adapters keep an ephemeral sandbox.
+        if (!dataDir)
+            scratch = await mkdtemp(join(tmpdir(), 'agy-bot-'));
+        const state = join(dataDir || scratch, 'state');
+        const directory = join(state, 'media-cache');
+        for (const path of [state, directory]) {
+            await mkdir(path, { recursive: true, mode: 0o700 });
+            if (!(await lstat(path)).isDirectory())
+                throw Error('图片缓存不能指向链接');
+        }
+        guide = await stageImages(directory, images, files);
     }
     catch (cause) {
         fallbackChannel.publish('bot-images:stage', cause);
@@ -74,8 +84,11 @@ export async function withBotImages(images, run) {
         return await run(guide);
     }
     finally {
-        if (directory)
-            await rm(directory, { recursive: true, force: true, maxRetries: 2 })
+        for (const file of files)
+            await rm(file, { force: true })
+                .catch(cause => fallbackChannel.publish('bot-images:unlink', cause));
+        if (scratch)
+            await rm(scratch, { recursive: true, force: true, maxRetries: 2 })
                 .catch(cause => fallbackChannel.publish('bot-images:cleanup', cause));
     }
 }

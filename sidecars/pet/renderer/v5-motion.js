@@ -59,7 +59,7 @@ function createPetArt(pet) {
             resizeHeight: 256,
             resizeQuality: 'high',
         });
-        if (state.running)
+        if (state.running && fx.setCloneImage)
             fx.setCloneImage(image);
         else
             image.close();
@@ -69,7 +69,7 @@ function createPetArt(pet) {
             return;
         state.wantedPose = name;
         ensurePose(name).then((pose) => {
-            if (!pose || state.wantedPose !== name || state.current === pose)
+            if (!state.running || !pose || state.wantedPose !== name || state.current === pose)
                 return;
             state.previous = state.current;
             state.current = pose;
@@ -112,7 +112,7 @@ function createPetArt(pet) {
     return { portrait, usePose, preloadClones };
 }
 function createPetLayout(pet) {
-    const { SIZES, STAGE, MARGIN, stage, hit, bodyCanvas, rig, fx, clamp, home } = pet.base;
+    const { SIZES, STAGE, MARGIN, stage, hit, rig, fx, clamp, home } = pet.base;
     const { state } = pet;
     function applySize() {
         const height = SIZES[state.settings.size] || SIZES.m;
@@ -130,10 +130,6 @@ function createPetLayout(pet) {
         hit.style.top = `${MARGIN * state.scale}px`;
         hit.style.width = `${STAGE.w * state.scale}px`;
         hit.style.height = `${state.spriteH}px`;
-        if (bodyCanvas.width !== pixelW || bodyCanvas.height !== pixelH) {
-            bodyCanvas.width = pixelW;
-            bodyCanvas.height = pixelH;
-        }
         rig.resize(pixelW, pixelH);
         fx.resize(pixelW, pixelH);
         keepInBounds();

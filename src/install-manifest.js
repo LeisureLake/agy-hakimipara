@@ -5,6 +5,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 /** 在写入触发版本指纹变更的 package.json / plugin.json 之前优先同步的目录与文件 */
+export const SIDECAR_PROFILE = '.hakimi-sidecar-only';
+export function desktopEntryAllowed(relative) {
+    return !['mcp_config.json', 'hooks.json', 'hooks', 'skills'].includes(relative);
+}
 export const PRE_MANIFEST_SYNC_ITEMS = Object.freeze([
     'mcp_config.json',
     'hooks.json',
@@ -101,7 +105,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
     ['src', 'routes', 'console-ops-hub.js'],
     ['src', 'decision-trace.js'],
     ['src', 'config-snapshots.js'],
-    ...v5Files('migration-files.js', 'migration-plan.js', 'whale-learner.js', 'role-import-and-prompts.js', 'whitelist-settings.js', 'workspace-settings.js', 'role-management.js', 'onebot-contacts.js', 'legacy-storage.js', 'agy-settings.js', 'extension-controls.js', 'sticker-official-packs.js', 'memory-edits.js', 'memory-recall-tools.js', 'session-controls.js', 'message-history.js', 'image-delivery.js', 'image-generation.js', 'sticker-delivery.js', 'wake-settings.js', 'message-actions.js', 'proactive-actions.js', 'memory-private-topics.js', 'memory-archives.js', 'memory-fact-writes.js', 'group-memory.js', 'shared-group-context.js', 'memory-event-writes.js', 'console-sections.js', 'memory-storage.js', 'memory-records.js', 'memory-search.js', 'memory-housekeeping.js', 'sleep-async-member.js', 'sleep-batches.js', 'sleep-cursors.js', 'sleep-nightly.js', 'sleep-profile.js', 'sleep-queries.js', 'sleep-types.js', 'idiom-online.js', 'slang-matching.js', 'slang-scope.js', 'tabletop-soups-first.js', 'tabletop-soups-second.js', 'qq-context.js'),
+    ...v5Files('migration-files.js', 'migration-plan.js', 'whale-learner.js', 'role-import-and-prompts.js', 'whitelist-settings.js', 'workspace-settings.js', 'role-management.js', 'onebot-contacts.js', 'legacy-storage.js', 'agy-settings.js', 'extension-controls.js', 'sticker-official-packs.js', 'memory-edits.js', 'memory-recall-tools.js', 'session-controls.js', 'message-history.js', 'image-delivery.js', 'image-generation.js', 'sticker-delivery.js', 'wake-settings.js', 'message-actions.js', 'proactive-actions.js', 'memory-private-topics.js', 'memory-archives.js', 'memory-fact-writes.js', 'group-memory.js', 'shared-group-context.js', 'memory-event-writes.js', 'console-sections.js', 'memory-storage.js', 'memory-records.js', 'memory-search.js', 'semantic-memory-channel.js', 'memory-housekeeping.js', 'sleep-async-member.js', 'sleep-batches.js', 'sleep-cursors.js', 'sleep-nightly.js', 'sleep-profile.js', 'sleep-queries.js', 'sleep-types.js', 'idiom-online.js', 'slang-matching.js', 'slang-scope.js', 'tabletop-soups-first.js', 'tabletop-soups-second.js', 'qq-context.js'),
     ['src', 'bridge', 'v5-qq-transport.js'],
     ['src', 'bridge', 'v5-qq-session.js'],
     ['src', 'bridge', 'v5-bootstrap-inputs.js'],
@@ -220,6 +224,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
     ['src', 'market-remote-import.js'],
     ['public', 'views', 'market-publish.js'],
     ['src', 'onebot-mcp', 'runtime-config-and-http.js'],
+    ['src', 'memory', 'mentioned-members.js'],
     ['src', 'memory', 'schema-and-migrations.js'],
     ['src', 'memory', 'erasure-guards.js'],
     ['src', 'memory', 'affection-sync.js'],

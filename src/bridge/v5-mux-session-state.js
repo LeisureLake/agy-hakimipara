@@ -38,7 +38,7 @@ function createPendingHandlers(parts, interceptOwnerCooldowns) {
         fast: {
             getSocialV2, v2SessionAllowed, log, saveSocialV2State, markReadCalledKeys, acknowledgeMessagesV2,
             ensureWakeableV2, shouldBlockSilentReply, readThroughSeqV2, getCfg, activeTurnReadOnlyLeases,
-            hostLookupUsedKeys, canonicalV2Key, ownerContext, deliverPrompt, armPendingWakeLease,
+            hostLookupUsedKeys, canonicalV2Key, ownerContext, deliverPrompt, armPendingWakeLease, pendingWakeKeys, disarmPendingWakeLease,
         },
         lifecycle: {
             getCfg, getCurrentMode, getSocialV2, socialState, log, isSilentMarker, SILENT_MARKER, isSocialEnabled,

@@ -244,7 +244,7 @@ async function discord(config, signal, receive, status) {
         await client.destroy();
     }
 }
-export function watchBotTurn(api, sessionId, row) {
+export function watchBotTurn(api, sessionId, row, onTurn) {
     let turn;
     return api.subscribeLive?.((event) => {
         if (event.sessionId !== sessionId)
@@ -253,6 +253,7 @@ export function watchBotTurn(api, sessionId, row) {
             turn ??= event.turnId;
         if (!turn || event.turnId !== turn)
             return;
+        onTurn?.(turn);
         if (event.model)
             row.model = event.model;
         if (event.type === 'thinking_delta') {
@@ -642,6 +643,7 @@ async function processReply({ state, config, signal, active, dirty }, services, 
         }
         if (media && canSpeak()) {
             await send('', config.quote && m.group, media);
+            result.delivered?.(result.replyText);
             row.answer = result.replyText;
             row.status = '已发送语音';
             return;
@@ -656,6 +658,7 @@ async function processReply({ state, config, signal, active, dirty }, services, 
         const part = chars.length <= 1000 ? result.replyText : chars.slice(i, i + 1000).join('');
         if (part.trim()) {
             await send(part, config.quote && m.group && !proactive && !row.answer);
+            result.delivered?.(part);
             row.answer += part;
             row.status = '已发送';
         }

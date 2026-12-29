@@ -54,13 +54,13 @@ function createPetShell(options) {
         return element;
     };
     const stage = make('div', 'stage');
-    const backCanvas = document.createElement('canvas');
-    const bodyCanvas = make('canvas', 'layer', stage);
-    // CPU-backed 2D Skia surface merges straight into the window's root sRGB paint tile instead of
-    // promoting an independent GPU SharedImage / DirectComposition SwapChain overlay rectangle.
-    const bodyCtx = bodyCanvas.getContext('2d', { alpha: true, willReadFrequently: true }) || bodyCanvas.getContext('2d');
-    const glCanvas = document.createElement('canvas');
-    const frontCanvas = document.createElement('canvas');
+    // Composite in the browser. Copying WebGL into software 2D each frame leaks
+    // shared sections on long-running Electron 45 transparent windows (#371).
+    const backCanvas = make('canvas', '', stage);
+    const glCanvas = make('canvas', 'layer', stage);
+    const frontCanvas = make('canvas', '', stage);
+    // Keep the software renderer independent: a canvas bound to WebGL cannot switch to 2D.
+    const spriteCanvas = document.createElement('canvas');
     const hit = make('div', 'hit', stage);
     // Nothing to catch until her first pose brings its outline.
     hit.style.clipPath = 'polygon(0 0, 0 0, 0 0)';
@@ -81,7 +81,6 @@ function createPetShell(options) {
         STAGE,
         MARGIN,
         stage,
-        bodyCanvas,
         clamp,
         home,
         bubble,
@@ -100,10 +99,76 @@ function createPetShell(options) {
         rand,
         lerp,
         FADE_MS,
-        bodyCtx,
         backCanvas,
         glCanvas,
+        spriteCanvas,
         frontCanvas,
+    };
+}
+// Hosts without WebGL2 can still play painted poses, blinking, position and
+// crossfades. The original full sprite already contains its uncut tail.
+function createPetSpriteRig(canvas) {
+    const ctx = canvas.getContext('2d');
+    if (!ctx || typeof OffscreenCanvas !== 'function' || typeof ctx.save !== 'function')
+        return null;
+    const { STAGE, MARGIN, util: { clamp } } = HAGEMI;
+    // Decode jobs close their ImageBitmaps immediately after buildPose.
+    function retain(image) {
+        const bitmap = new OffscreenCanvas(image.width, image.height);
+        bitmap.getContext('2d').drawImage(image, 0, 0);
+        return bitmap;
+    }
+    return {
+        buildPose(name, image, blink, _tail, _under, _cut, info) {
+            const offsetX = offsetFor(name, info);
+            const alpha = alphaGrid(image);
+            const pose = {
+                name, width: image.width, height: image.height, offsetX, alpha,
+                clipPath: HAGEMI.silhouette(alpha, offsetX), sprite: retain(image),
+            };
+            if (blink && info.blink)
+                pose.eyelids = { bitmap: retain(blink), at: info.blink };
+            return pose;
+        },
+        opaqueAt: petOpaqueAt,
+        resize(width, height) {
+            if (canvas.width !== width)
+                canvas.width = width;
+            if (canvas.height !== height)
+                canvas.height = height;
+        },
+        draw(current, previous, fade, P, _t, blink, pixelRatio, scale) {
+            const k = pixelRatio * scale;
+            ctx.resetTransform();
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.setTransform(k, 0, 0, k, 0, 0);
+            ctx.translate(MARGIN + STAGE.cx + P.shiftX, MARGIN + 400 + P.bob + P.shiftY);
+            ctx.rotate(P.rot);
+            ctx.translate(-STAGE.cx, -400);
+            if (previous && 'sprite' in previous && fade < 1) {
+                ctx.globalAlpha = P.opacity * clamp((1 - fade) * 2.2, 0, 1);
+                ctx.drawImage(previous.sprite, previous.offsetX, 0);
+            }
+            if (current && 'sprite' in current) {
+                ctx.globalAlpha = P.opacity * clamp(fade * 1.8, 0, 1);
+                ctx.drawImage(current.sprite, current.offsetX, 0);
+                if (current.eyelids && fade >= 1) {
+                    const { bitmap, at } = current.eyelids;
+                    ctx.globalAlpha = P.opacity * blink;
+                    ctx.drawImage(bitmap, current.offsetX + at[0], at[1]);
+                }
+            }
+        },
+        freePose(pose) {
+            if (!('sprite' in pose))
+                return;
+            pose.sprite.width = 0;
+            if (pose.eyelids)
+                pose.eyelids.bitmap.width = 0;
+        },
+        destroy() {
+            canvas.width = 0;
+        },
     };
 }
 function createPetBase(send, options, state, dispose) {
@@ -115,11 +180,15 @@ function createPetBase(send, options, state, dispose) {
             send({ type: 'remount' });
         }
     });
-    if (!glRig) {
+    const rig = glRig ?? createPetSpriteRig(shell.spriteCanvas);
+    if (!rig) {
         send({ type: 'error', message: 'webgl2-unavailable' });
         return null;
     }
-    const rig = glRig;
+    if (!glRig) {
+        glCanvas.replaceWith(shell.spriteCanvas);
+        shell.glCanvas = shell.spriteCanvas;
+    }
     const fx = HAGEMI.createFx(backCanvas, frontCanvas);
     const animator = HAGEMI.createAnimator(fx);
     const abort = new AbortController();

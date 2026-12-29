@@ -141,6 +141,8 @@ export function filterStickerEntries(entries, { includeBuiltin = true, includeDi
 }
 function stickerScopes(entry) {
     return {
+        ...(entry.disabled === true && ['dedup', 'deleted'].includes(String(entry.hiddenReason))
+            ? { hiddenReason: String(entry.hiddenReason) } : {}),
         noteScope: normalizeNoteScope(entry.noteScope),
         ...(entry.imagePublic === true && entry.collectedScope === 'global' ? { imagePublic: true } : {}),
         ...(entry.collectedScope ? { collectedScope: normalizeNoteScope(entry.collectedScope) } : {}),

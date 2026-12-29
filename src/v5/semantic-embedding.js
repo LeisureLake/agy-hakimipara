@@ -58,6 +58,9 @@ export function computeLocalSemanticVector(text, dim = 256) {
     }
     return l2NormalizeVector(vec);
 }
+function embeddingToken(cfg, base) {
+    return cfg.embeddingApiKey || (base === cfg.openaiBaseUrl ? cfg.openaiApiKey : '');
+}
 export function createEmbedding({ normalizeSemanticAuxConfig, readCfg, fetchImpl }) {
     async function embedText(text, { timeoutMs, configOverride = null } = {}) {
         const cfg = configOverride ? normalizeSemanticAuxConfig(configOverride, readCfg()) : readCfg();
@@ -74,7 +77,7 @@ export function createEmbedding({ normalizeSemanticAuxConfig, readCfg, fetchImpl
         if (!base) {
             throw new Error('未配置 Embedding API Base URL（若无外部向量接口，请切换为「纯本地 256 维多粒度特征向量」）');
         }
-        const tok = cfg.embeddingApiKey || cfg.openaiApiKey;
+        const tok = embeddingToken(cfg, base);
         const model = cfg.embeddingModel || 'text-embedding-3-small';
         const trimmedBase = String(base).trim().replace(/\/+$/, '');
         const isLegacyOllamaEmbeddings = /\/api\/embeddings$/i.test(trimmedBase);

@@ -1,309 +1,275 @@
-async function triggerDoctorFix(fixAction, btnEl = null) {
-    const orig = btnEl ? btnEl.textContent : '';
-    if (btnEl) {
-        btnEl.disabled = true;
-        btnEl.textContent = '修复中…';
+async function triggerDoctorFix(e, t = null) {
+  const s = t ? t.textContent : "";
+  if (t) {
+    t.disabled = true;
+    t.textContent = "修复中…";
+  }
+  try {
+    const a = await api("/api/doctor/fix", "POST", { action: e });
+    if (a?.ok) {
+      showConsoleToast(`✅ ${a.message || "自愈操作已完成"}`);
+      await runConsoleDoctor({ manual: false });
+    } else {
+      showConsoleToast("❌ 修复失败：" + (a?.error || "未知错误"));
     }
-    try {
-        const res = await api('/api/doctor/fix', 'POST', { action: fixAction });
-        if (res?.ok) {
-            showConsoleToast(`✅ ${res.message || '自愈操作已完成'}`);
-            await runConsoleDoctor({ manual: false });
-        }
-        else {
-            showConsoleToast('❌ 修复失败：' + (res?.error || '未知错误'));
-        }
+  } catch (a) {
+    showConsoleToast("❌ 修复请求失败：" + (a?.message ?? a));
+  } finally {
+    if (t) {
+      t.disabled = false;
+      t.textContent = s;
     }
-    catch (err) {
-        showConsoleToast('❌ 修复请求失败：' + (err?.message ?? err));
-    }
-    finally {
-        if (btnEl) {
-            btnEl.disabled = false;
-            btnEl.textContent = orig;
-        }
-    }
+  }
 }
-async function runConsoleDoctor({ manual = false } = {}) {
-    const box = presetNode('doctorReportBox');
-    const scoreBanner = presetNode('doctorScoreBanner');
-    const btn = presetNode('runDoctorBtn');
-    const timeEl = presetNode('doctorCheckedAt');
-    if (!box)
-        return;
-    const origLabel = btn ? btn.textContent : '立即全面体检';
-    if (btn) {
-        btn.disabled = true;
-        btn.textContent = '正在体检…';
+async function runConsoleDoctor({ manual: e = false } = {}) {
+  const t = presetNode("doctorReportBox");
+  const s = presetNode("doctorScoreBanner");
+  const a = presetNode("runDoctorBtn");
+  const c = presetNode("doctorCheckedAt");
+  if (!t)
+    return;
+  const C = a ? a.textContent : "立即全面体检";
+  if (a) {
+    a.disabled = true;
+    a.textContent = "正在体检…";
+  }
+  if (e) {
+    t.innerHTML = '<div class="meta">正在逐项检测本机链路、端口冲突、沙箱隔离与客户端 MCP 状态…</div>';
+  }
+  try {
+    const d = e ? new Promise((o) => setTimeout(o, 220)) : Promise.resolve();
+    const [r] = await Promise.all([api("/api/doctor"), d]);
+    if (!r || !Array.isArray(r.checks)) {
+      const o = r?.error || "未知错误";
+      t.innerHTML = `<div class="meta err">体检接口异常：${esc(o)}</div>`;
+      if (e)
+        showConsoleToast("❌ 体检失败：" + (r?.error || "未知错误"));
+      return;
     }
-    if (manual) {
-        box.innerHTML = '<div class="meta">正在逐项检测本机链路、端口冲突、沙箱隔离与客户端 MCP 状态…</div>';
+    lastDoctorReportCache = r;
+    let m = 0;
+    let i = 0;
+    let l = 0;
+    for (const o of r.checks) {
+      if (o.status === "ok")
+        m += 1;
+      else if (o.status === "warn")
+        i += 1;
+      else
+        l += 1;
     }
-    try {
-        const minSpin = manual ? new Promise((resolve) => setTimeout(resolve, 220)) : Promise.resolve();
-        const [r] = await Promise.all([api('/api/doctor'), minSpin]);
-        if (!r || !Array.isArray(r.checks)) {
-            const errorText = r?.error || '未知错误';
-            box.innerHTML = `<div class="meta err">体检接口异常：${esc(errorText)}</div>`;
-            if (manual)
-                showConsoleToast('❌ 体检失败：' + (r?.error || '未知错误'));
-            return;
-        }
-        lastDoctorReportCache = r;
-        let okCount = 0;
-        let warnCount = 0;
-        let failCount = 0;
-        for (const c of r.checks) {
-            if (c.status === 'ok')
-                okCount += 1;
-            else if (c.status === 'warn')
-                warnCount += 1;
-            else
-                failCount += 1;
-        }
-        const reportedScore = Number(r.score);
-        const score = Number.isFinite(reportedScore)
-            ? Number(r.score)
-            : Math.max(0, Math.round(((okCount + warnCount * 0.6) / Math.max(1, r.checks.length)) * 100));
-        if (scoreBanner) {
-            const scoreCls = failCount > 0 ? 'r' : warnCount > 0 ? 'b' : 'g';
-            const healthLabel = failCount > 0 ? '需处理异常' : warnCount > 0 ? '运行良好（有优化建议）' : '全链路健康';
-            const durText = Number.isFinite(Number(r.durationMs)) ? ` · 耗时 ${r.durationMs}ms` : '';
-            scoreBanner.hidden = false;
-            scoreBanner.innerHTML =
-                `<div class="wake-monitor-top">` +
-                    `<div><strong>健康度评分：<span style="font-size:16px;color:var(--accent)">${score} / 100</span></strong>` +
-                    `<span class="meta" style="margin-left:8px">Node ${esc(r.nodeVersion || '')}${esc(durText)}</span></div>` +
-                    `<div style="display:flex;gap:6px;flex-wrap:wrap">` +
-                    `<span class="pill ${scoreCls}">${healthLabel}</span>` +
-                    `<span class="pill g">${okCount} 正常</span>` +
-                    (warnCount ? `<span class="pill b">${warnCount} 注意</span>` : '') +
-                    (failCount ? `<span class="pill r">${failCount} 异常</span>` : '') +
-                    `</div></div>` +
-                    `<div class="meta" style="margin-top:4px">${esc(r.summary || `已完成 ${r.checks.length} 项环境与架构体检`)}</div>`;
-        }
-        box.innerHTML = r.checks
-            .map((c, idx) => {
-            const pillCls = c.status === 'ok' ? 'g' : c.status === 'warn' ? 'b' : 'r';
-            const pillText = c.status === 'ok' ? '正常' : c.status === 'warn' ? '注意' : '异常';
-            const titleText = c.title || c.name || `检查项 #${idx + 1}`;
-            const summaryText = c.detail || c.summary || '';
-            const latBadge = Number.isFinite(Number(c.latencyMs)) && Number(c.latencyMs) > 0
-                ? `<span class="pill">${Number(c.latencyMs)}ms</span>`
-                : '';
-            const qa = c.quickAction && typeof c.quickAction === 'object' ? c.quickAction : null;
-            let actionHtml = '';
-            if (qa && qa.type === 'fix' && qa.fixAction) {
-                actionHtml = `<button type="button" class="small primary" data-doc-fix="${esc(qa.fixAction)}">${esc(qa.label || '一键修复')}</button>`;
-            }
-            else if (qa && qa.type === 'jump' && qa.page) {
-                actionHtml = `<button type="button" class="small" data-doc-jump-page="${esc(qa.page)}" data-doc-jump-target="${esc(qa.target || '')}">${esc(qa.label || '前往设置')}</button>`;
-            }
-            return (`<div class="wake-monitor-item">` +
-                `<div class="wake-monitor-top"><strong>${esc(titleText)}</strong><div style="display:flex;gap:6px;align-items:center">${latBadge}${actionHtml}<span class="pill ${pillCls}">${pillText}</span></div></div>` +
-                `<div class="meta">${esc(summaryText)}</div>` +
-                (c.advice
-                    ? `<div class="meta" style="color:var(--accent);margin-top:3px">建议：${esc(c.advice)}</div>`
-                    : '') +
-                `</div>`);
-        })
-            .join('');
-        box.querySelectorAll('[data-doc-fix]').forEach((fixBtn) => {
-            fixBtn.addEventListener('click', () => void triggerDoctorFix(fixBtn.dataset.docFix, fixBtn));
-        });
-        box.querySelectorAll('[data-doc-jump-page]').forEach((jmpBtn) => {
-            jmpBtn.addEventListener('click', () => {
-                const page = jmpBtn.dataset.docJumpPage;
-                const target = jmpBtn.dataset.docJumpTarget;
-                if (typeof setConsolePage === 'function' && page) {
-                    setConsolePage(page, { focus: true });
-                }
-                if (target) {
-                    setTimeout(() => {
-                        presetNode(target)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    }, 80);
-                }
-            });
-        });
-        if (timeEl) {
-            const nowStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-            timeEl.textContent = `更新于 ${nowStr}（${score}分 · ${okCount}/${r.checks.length} 正常）`;
-        }
-        if (typeof window.staggerRevealCards === 'function') {
-            window.staggerRevealCards(box.querySelectorAll('.wake-monitor-item'), {
-                baseDelay: 15,
-                stepMs: 28,
-                maxDelay: 240,
-            });
-        }
-        if (manual) {
-            showConsoleToast(`${failCount ? '⚠️' : '✅'} 体检完成（${score}/100）：${okCount} 正常，${warnCount} 注意，${failCount} 异常`);
-        }
+    const v = Number(r.score);
+    const f = Number.isFinite(v) ? Number(r.score) : Math.max(0, Math.round((m + i * 0.6) / Math.max(1, r.checks.length) * 100));
+    if (s) {
+      const o = l > 0 ? "r" : i > 0 ? "b" : "g";
+      const p = l > 0 ? "需处理异常" : i > 0 ? "运行良好（有优化建议）" : "全链路健康";
+      const u = Number.isFinite(Number(r.durationMs)) ? ` · 耗时 ${r.durationMs}ms` : "";
+      s.hidden = false;
+      s.innerHTML = `<div class="wake-monitor-top"><div><strong>健康度评分：<span style="font-size:16px;color:var(--accent)">${f} / 100</span></strong><span class="meta" style="margin-left:8px">Node ${esc(r.nodeVersion || "")}${esc(u)}</span></div><div style="display:flex;gap:6px;flex-wrap:wrap"><span class="pill ${o}">${p}</span><span class="pill g">${m} 正常</span>` + (i ? `<span class="pill b">${i} 注意</span>` : "") + (l ? `<span class="pill r">${l} 异常</span>` : "") + `</div></div><div class="meta" style="margin-top:4px">${esc(r.summary || `已完成 ${r.checks.length} 项环境与架构体检`)}</div>`;
     }
-    catch (err) {
-        box.innerHTML = `<div class="meta err">体检请求失败：${esc(err?.message ?? err)}</div>`;
-        if (manual)
-            showConsoleToast('❌ 体检请求失败：' + (err?.message ?? err));
-    }
-    finally {
-        if (btn) {
-            btn.disabled = false;
-            btn.textContent = origLabel || '立即全面体检';
+    t.innerHTML = r.checks.map((o, p) => {
+      const u = o.status === "ok" ? "g" : o.status === "warn" ? "b" : "r";
+      const y = o.status === "ok" ? "正常" : o.status === "warn" ? "注意" : "异常";
+      const b = o.title || o.name || `检查项 #${p + 1}`;
+      const g = o.detail || o.summary || "";
+      const w = Number.isFinite(Number(o.latencyMs)) && Number(o.latencyMs) > 0 ? `<span class="pill">${Number(o.latencyMs)}ms</span>` : "";
+      const n = o.quickAction && typeof o.quickAction === "object" ? o.quickAction : null;
+      let h = "";
+      if (n && n.type === "fix" && n.fixAction) {
+        h = `<button type="button" class="small primary" data-doc-fix="${esc(n.fixAction)}">${esc(n.label || "一键修复")}</button>`;
+      } else if (n && n.type === "jump" && n.page) {
+        h = `<button type="button" class="small" data-doc-jump-page="${esc(n.page)}" data-doc-jump-target="${esc(n.target || "")}">${esc(n.label || "前往设置")}</button>`;
+      }
+      return `<div class="wake-monitor-item"><div class="wake-monitor-top"><strong>${esc(b)}</strong><div style="display:flex;gap:6px;align-items:center">${w}${h}<span class="pill ${u}">${y}</span></div></div><div class="meta">${esc(g)}</div>` + (o.advice ? `<div class="meta" style="color:var(--accent);margin-top:3px">建议：${esc(o.advice)}</div>` : "") + `</div>`;
+    }).join("");
+    t.querySelectorAll("[data-doc-fix]").forEach((o) => {
+      o.addEventListener("click", () => void triggerDoctorFix(o.dataset.docFix, o));
+    });
+    t.querySelectorAll("[data-doc-jump-page]").forEach((o) => {
+      o.addEventListener("click", () => {
+        const p = o.dataset.docJumpPage;
+        const u = o.dataset.docJumpTarget;
+        if (typeof setConsolePage === "function" && p) {
+          setConsolePage(p, { focus: true });
         }
+        if (u) {
+          setTimeout(() => {
+            presetNode(u)?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }, 80);
+        }
+      });
+    });
+    if (c) {
+      const o = (/* @__PURE__ */ new Date()).toLocaleTimeString("zh-CN", { hour12: false });
+      c.textContent = `更新于 ${o}（${f}分 · ${m}/${r.checks.length} 正常）`;
     }
+    if (typeof window.staggerRevealCards === "function") {
+      window.staggerRevealCards(t.querySelectorAll(".wake-monitor-item"), {
+        baseDelay: 15,
+        stepMs: 28,
+        maxDelay: 240
+      });
+    }
+    if (e) {
+      showConsoleToast(`${l ? "⚠️" : "✅"} 体检完成（${f}/100）：${m} 正常，${i} 注意，${l} 异常`);
+    }
+  } catch (d) {
+    t.innerHTML = `<div class="meta err">体检请求失败：${esc(d?.message ?? d)}</div>`;
+    if (e)
+      showConsoleToast("❌ 体检请求失败：" + (d?.message ?? d));
+  } finally {
+    if (a) {
+      a.disabled = false;
+      a.textContent = C || "立即全面体检";
+    }
+  }
 }
-presetNode('runDoctorBtn')?.addEventListener('click', () => void runConsoleDoctor({ manual: true }));
-presetNode('doctorAutoHealBtn')?.addEventListener('click', function () {
-    void triggerDoctorFix('auto_heal', this);
+presetNode("runDoctorBtn")?.addEventListener("click", () => void runConsoleDoctor({ manual: true }));
+presetNode("doctorAutoHealBtn")?.addEventListener("click", function() {
+  void triggerDoctorFix("auto_heal", this);
 });
-presetNode('doctorCopyReportBtn')?.addEventListener('click', async () => {
-    if (!lastDoctorReportCache || !Array.isArray(lastDoctorReportCache.checks)) {
-        await runConsoleDoctor({ manual: false });
-    }
-    const rep = lastDoctorReportCache;
-    if (!rep || !Array.isArray(rep.checks)) {
-        showConsoleToast('⚠️ 暂无可复制的体检报告');
-        return;
-    }
-    const lines = [
-        `### AGY哈基米 · 环境与架构体检报告 (${rep.score ?? '-'} / 100)`,
-        `- 时间：${rep.checkedAt || new Date().toISOString()} · Node ${rep.nodeVersion || ''} · 耗时 ${rep.durationMs ?? 0}ms`,
-        `- 结论：${redactDoctorText(rep.summary || '')}`,
-        '',
-        ...rep.checks.map((c) => {
-            const icon = c.status === 'ok' ? '✅' : c.status === 'warn' ? '⚠️' : '❌';
-            const adv = c.advice ? ` （建议：${redactDoctorText(c.advice)}）` : '';
-            return `- ${icon} **${c.title || c.name}**：${redactDoctorText(c.detail || c.summary || '')}${adv}`;
-        }),
-    ];
-    if (await copyTextWithFallback(lines.join('\n'))) {
-        showConsoleToast('📋 已复制脱敏后的 Markdown 体检报告');
-    }
-    else {
-        showConsoleToast('⚠️ 面板剪贴板受限，请重试');
-    }
+presetNode("doctorCopyReportBtn")?.addEventListener("click", async () => {
+  if (!lastDoctorReportCache || !Array.isArray(lastDoctorReportCache.checks)) {
+    await runConsoleDoctor({ manual: false });
+  }
+  const e = lastDoctorReportCache;
+  if (!e || !Array.isArray(e.checks)) {
+    showConsoleToast("⚠️ 暂无可复制的体检报告");
+    return;
+  }
+  const t = [
+    `### AGY哈基米 · 环境与架构体检报告 (${e.score ?? "-"} / 100)`,
+    `- 时间：${e.checkedAt || (/* @__PURE__ */ new Date()).toISOString()} · Node ${e.nodeVersion || ""} · 耗时 ${e.durationMs ?? 0}ms`,
+    `- 结论：${redactDoctorText(e.summary || "")}`,
+    "",
+    ...e.checks.map((s) => {
+      const a = s.status === "ok" ? "✅" : s.status === "warn" ? "⚠️" : "❌";
+      const c = s.advice ? ` （建议：${redactDoctorText(s.advice)}）` : "";
+      return `- ${a} **${s.title || s.name}**：${redactDoctorText(s.detail || s.summary || "")}${c}`;
+    })
+  ];
+  if (await copyTextWithFallback(t.join("\n"))) {
+    showConsoleToast("📋 已复制脱敏后的 Markdown 体检报告");
+  } else {
+    showConsoleToast("⚠️ 面板剪贴板受限，请重试");
+  }
 });
 void runConsoleDoctor({ manual: false });
-document.querySelectorAll('#obMcpAllowRulesList [data-copy-mcp-rule]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-        const rule = btn.getAttribute('data-copy-mcp-rule') || '';
-        const msgEl = presetNode('obCopyMcpRulesMsg');
-        const codeEl = btn.closest('.ob-copy-box')?.querySelector('.ob-mcp-rule-code');
-        if (await copyTextWithFallback(rule)) {
-            btn.textContent = '✅ 已复制';
-            if (msgEl) {
-                msgEl.textContent = `✅ 已复制 ${rule}，粘贴到 Antigravity 设置 → Permissions → MCP 添加为 Allow 即可。`;
-                msgEl.className = 'meta ok';
-            }
-            showConsoleToast(`✅ 已复制 ${rule}`);
-        }
-        else {
-            selectElementText(codeEl);
-            if (msgEl) {
-                msgEl.textContent = `⚠️ 面板剪贴板受限，已为你自动选中 ${rule}，直接按 Ctrl+C 复制即可。`;
-                msgEl.className = 'meta err';
-            }
-            showConsoleToast(`已选中 ${rule}，请按 Ctrl+C 复制`);
-        }
-    });
-});
-presetNode('obCopyMcpRulesBtn')?.addEventListener('click', async () => {
-    const rulesText = 'agy-hakimipara_onebot/*\nagy-hakimipara_onebot-host/*\nagy-hakimipara_web-search-safe/*';
-    const msgEl = presetNode('obCopyMcpRulesMsg');
-    if (await copyTextWithFallback(rulesText)) {
-        if (msgEl) {
-            msgEl.textContent =
-                '✅ 已复制全部 3 条规则！请前往 Antigravity 设置 → Permissions → MCP 中逐条添加为 Allow。';
-            msgEl.className = 'meta ok';
-        }
-        showConsoleToast('✅ 已复制 3 条客户端 MCP Allow 放行规则');
+document.querySelectorAll("#obMcpAllowRulesList [data-copy-mcp-rule]").forEach((e) => {
+  e.addEventListener("click", async () => {
+    const t = e.getAttribute("data-copy-mcp-rule") || "";
+    const s = presetNode("obCopyMcpRulesMsg");
+    const a = e.closest(".ob-copy-box")?.querySelector(".ob-mcp-rule-code");
+    if (await copyTextWithFallback(t)) {
+      e.textContent = "✅ 已复制";
+      if (s) {
+        s.textContent = `✅ 已复制 ${t}，粘贴到 Antigravity 设置 → Permissions → MCP 添加为 Allow 即可。`;
+        s.className = "meta ok";
+      }
+      showConsoleToast(`✅ 已复制 ${t}`);
+    } else {
+      selectElementText(a);
+      if (s) {
+        s.textContent = `⚠️ 面板剪贴板受限，已为你自动选中 ${t}，直接按 Ctrl+C 复制即可。`;
+        s.className = "meta err";
+      }
+      showConsoleToast(`已选中 ${t}，请按 Ctrl+C 复制`);
     }
-    else {
-        if (msgEl) {
-            msgEl.textContent = '⚠️ 面板剪贴板受限，可点击上方各行「复制」按钮选中单条规则后按 Ctrl+C 复制。';
-            msgEl.className = 'meta err';
-        }
-    }
+  });
 });
-presetNode('obMarkMcpDoneBtn')?.addEventListener('click', () => {
-    const nextDone = !isObMcpAllowDone();
-    setObMcpAllowDone(nextDone);
-    renderObMcpChecklistItem();
-    showConsoleToast(nextDone ? '✅ 已确认 MCP 放行规则（清单项已折叠）' : '已重新展开 MCP 放行规则');
+presetNode("obCopyMcpRulesBtn")?.addEventListener("click", async () => {
+  const e = "agy-hakimipara_onebot/*\nagy-hakimipara_onebot-host/*\nagy-hakimipara_web-search-safe/*";
+  const t = presetNode("obCopyMcpRulesMsg");
+  if (await copyTextWithFallback(e)) {
+    if (t) {
+      t.textContent = "✅ 已复制全部 3 条规则！请前往 Antigravity 设置 → Permissions → MCP 中逐条添加为 Allow。";
+      t.className = "meta ok";
+    }
+    showConsoleToast("✅ 已复制 3 条客户端 MCP Allow 放行规则");
+  } else {
+    if (t) {
+      t.textContent = "⚠️ 面板剪贴板受限，可点击上方各行「复制」按钮选中单条规则后按 Ctrl+C 复制。";
+      t.className = "meta err";
+    }
+  }
+});
+presetNode("obMarkMcpDoneBtn")?.addEventListener("click", () => {
+  const e = !isObMcpAllowDone();
+  setObMcpAllowDone(e);
+  renderObMcpChecklistItem();
+  showConsoleToast(e ? "✅ 已确认 MCP 放行规则（清单项已折叠）" : "已重新展开 MCP 放行规则");
 });
 async function saveOneBotLauncherConfig() {
-    const msgEl = presetNode('obLauncherMsg');
-    const body = {
-        enabled: Boolean(presetNode('obLauncherEnabled')?.checked),
-        autoRestart: Boolean(presetNode('obLauncherAutoRestart')?.checked),
-        executablePath: presetNode('obLauncherPath')?.value?.trim() || '',
-        args: presetNode('obLauncherArgs')?.value?.trim() || '',
-        cwd: presetNode('obLauncherCwd')?.value?.trim() || '',
-    };
-    const r = await api('/api/onebot/launcher/config', 'POST', body);
-    if (r?.ok) {
-        renderOneBotLauncher(r, { fillForm: true });
-        if (msgEl) {
-            msgEl.textContent = '✅ 托管配置已保存';
-            msgEl.className = 'meta ok';
-        }
-        showConsoleToast('✅ 协议端后台托管配置已保存');
-        return true;
+  const e = presetNode("obLauncherMsg");
+  const t = {
+    enabled: Boolean(presetNode("obLauncherEnabled")?.checked),
+    autoRestart: Boolean(presetNode("obLauncherAutoRestart")?.checked),
+    executablePath: presetNode("obLauncherPath")?.value?.trim() || "",
+    args: presetNode("obLauncherArgs")?.value?.trim() || "",
+    cwd: presetNode("obLauncherCwd")?.value?.trim() || ""
+  };
+  const s = await api("/api/onebot/launcher/config", "POST", t);
+  if (s?.ok) {
+    renderOneBotLauncher(s, { fillForm: true });
+    if (e) {
+      e.textContent = "✅ 托管配置已保存";
+      e.className = "meta ok";
     }
-    if (msgEl) {
-        msgEl.textContent = '❌ ' + (r?.error || '保存失败');
-        msgEl.className = 'meta err';
-    }
-    showConsoleToast('❌ ' + (r?.error || '保存失败'));
-    return false;
+    showConsoleToast("✅ 协议端后台托管配置已保存");
+    return true;
+  }
+  if (e) {
+    e.textContent = "❌ " + (s?.error || "保存失败");
+    e.className = "meta err";
+  }
+  showConsoleToast("❌ " + (s?.error || "保存失败"));
+  return false;
 }
-async function runOneBotLauncherAction(action, triggerBtn) {
-    const msgEl = presetNode('obLauncherMsg');
-    if (triggerBtn)
-        triggerBtn.disabled = true;
-    try {
-        if (action === 'start' || action === 'restart') {
-            await saveOneBotLauncherConfig();
-        }
-        const r = await api('/api/onebot/launcher/action', 'POST', { action });
-        if (r?.ok) {
-            renderOneBotLauncher(r, { fillForm: false });
-            const labelMap = {
-                start: '已在后台无黑窗拉起协议端',
-                stop: '已停止后台协议端',
-                restart: '已重启协议端',
-                clear_logs: '已清空接管日志',
-            };
-            if (msgEl) {
-                msgEl.textContent = '✅ ' + (labelMap[action] || '操作成功');
-                msgEl.className = 'meta ok';
-            }
-            showConsoleToast('✅ ' + (labelMap[action] || '操作成功'));
-        }
-        else {
-            if (msgEl) {
-                msgEl.textContent = '❌ ' + (r?.error || '操作失败');
-                msgEl.className = 'meta err';
-            }
-            showConsoleToast('❌ ' + (r?.error || '操作失败'));
-        }
+async function runOneBotLauncherAction(e, t) {
+  const s = presetNode("obLauncherMsg");
+  if (t)
+    t.disabled = true;
+  try {
+    if (e === "start" || e === "restart") {
+      await saveOneBotLauncherConfig();
     }
-    finally {
-        if (triggerBtn)
-            triggerBtn.disabled = false;
+    const a = await api("/api/onebot/launcher/action", "POST", { action: e });
+    if (a?.ok) {
+      renderOneBotLauncher(a, { fillForm: false });
+      const c = {
+        start: "已在后台无黑窗拉起协议端",
+        stop: "已停止后台协议端",
+        restart: "已重启协议端",
+        clear_logs: "已清空接管日志"
+      };
+      if (s) {
+        s.textContent = "✅ " + (c[e] || "操作成功");
+        s.className = "meta ok";
+      }
+      showConsoleToast("✅ " + (c[e] || "操作成功"));
+    } else {
+      if (s) {
+        s.textContent = "❌ " + (a?.error || "操作失败");
+        s.className = "meta err";
+      }
+      showConsoleToast("❌ " + (a?.error || "操作失败"));
     }
+  } finally {
+    if (t)
+      t.disabled = false;
+  }
 }
-presetNode('obLauncherSaveBtn')?.addEventListener('click', () => void saveOneBotLauncherConfig());
-presetNode('obLauncherStartBtn')?.addEventListener('click', function () {
-    void runOneBotLauncherAction('start', this);
+presetNode("obLauncherSaveBtn")?.addEventListener("click", () => void saveOneBotLauncherConfig());
+presetNode("obLauncherStartBtn")?.addEventListener("click", function() {
+  void runOneBotLauncherAction("start", this);
 });
-presetNode('obLauncherRestartBtn')?.addEventListener('click', function () {
-    void runOneBotLauncherAction('restart', this);
+presetNode("obLauncherRestartBtn")?.addEventListener("click", function() {
+  void runOneBotLauncherAction("restart", this);
 });
-presetNode('obLauncherStopBtn')?.addEventListener('click', function () {
-    void runOneBotLauncherAction('stop', this);
+presetNode("obLauncherStopBtn")?.addEventListener("click", function() {
+  void runOneBotLauncherAction("stop", this);
 });
-presetNode('obLauncherRefreshBtn')?.addEventListener('click', () => void loadOneBotLauncherPanel({ fillForm: false }));
-presetNode('obLauncherClearLogBtn')?.addEventListener('click', function () {
-    void runOneBotLauncherAction('clear_logs', this);
+presetNode("obLauncherRefreshBtn")?.addEventListener("click", () => void loadOneBotLauncherPanel({ fillForm: false }));
+presetNode("obLauncherClearLogBtn")?.addEventListener("click", function() {
+  void runOneBotLauncherAction("clear_logs", this);
 });

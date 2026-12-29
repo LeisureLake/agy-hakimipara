@@ -51,7 +51,7 @@ async function uploadStickerBatchFiles(fileList) {
 async function runStickerDedup(dryRun) {
     const outEl = stickerControl('stickerOpsResult');
     if (!dryRun &&
-        !(await uiConfirm('确认清理检测到的 dHash/MD5 重复表情吗？仅会删除用户本地重复图片，内置表情不会被删改。')))
+        !(await uiConfirm('确认清理检测到的 dHash/MD5 重复表情吗？本地重复文件将删除，QQ 和内置表情仅隐藏，不改动 QQ 端。')))
         return;
     if (outEl)
         outEl.innerHTML = `<span class="meta">${dryRun ? '正在扫描表情包 MD5 与 dHash 相似度…' : '正在清理重复表情…'}</span>`;
@@ -76,7 +76,7 @@ async function runStickerDedup(dryRun) {
                 `<div class="meta ok">🔍 扫描 ${r.totalScanned} 条（补算指纹 ${r.hashedCount || 0} 条），检出重复 <b>${r.totalDuplicates}</b> 条` +
                     (dryRun
                         ? '（预检模式，未删文件）'
-                        : `，已清理条目 ${r.removedCount} 条 / 本地文件 ${r.removedFiles} 个`) +
+                        : `，删除本地文件 ${r.removedFiles} 个 / 隐藏 QQ 或内置表情 ${r.hiddenCount} 条`) +
                     `</div>` +
                     (groupsHtml ? `<ul style="margin:6px 0 0 18px;font-size:12px">${groupsHtml}</ul>` : '');
         }
@@ -116,6 +116,26 @@ stickerControl('stickerBatchFileInput')?.addEventListener('change', (ev) => {
 })();
 stickerControl('stickerDedupScanBtn')?.addEventListener('click', () => void runStickerDedup(true));
 stickerControl('stickerDedupCleanBtn')?.addEventListener('click', () => void runStickerDedup(false));
+stickerControl('stickerVisionTagBtn')?.addEventListener('click', async function () {
+    const ids = [...stickerMgrSelectedIds];
+    if (!ids.length || ids.length > 5)
+        return showConsoleToast('请勾选 1 至 5 张无备注的 QQ 表情');
+    if (!await uiConfirm(`将从所选 ${ids.length} 张中，把已启用、无备注且图片和备注均公开的 QQ 表情发送至配置的视觉小模型。是否继续？`))
+        return;
+    this.disabled = true;
+    try {
+        const result = await api('/api/stickers/auto-tag', 'POST', { vision: true, ids });
+        if (!result?.ok)
+            return showConsoleToast(result?.error || '识别失败');
+        showConsoleToast(result.updatedCount ? `视觉识别已补标 ${result.updatedCount} 张` :
+            '未补标，请检查所选表情是否符合条件、OpenAI 兼容小模型是否启用并支持视觉。');
+        if (result.updatedCount)
+            await loadStickerManager();
+    }
+    finally {
+        this.disabled = false;
+    }
+});
 stickerControl('stickerAutoTagBtn')?.addEventListener('click', async function () {
     this.disabled = true;
     const outEl = stickerControl('stickerOpsResult');
@@ -270,8 +290,11 @@ function openStickerEditModal(item) {
         meta.textContent = stickerMetadata(item);
     }
     const en = stickerControl('stickerEditEnabled');
-    if (en)
+    if (en) {
         en.checked = item.disabled !== true;
+        en.disabled = Boolean(item.hiddenReason);
+        en.title = item.hiddenReason ? '请在表情卡片单张确认恢复' : '';
+    }
     const pk = stickerControl('stickerEditPack');
     if (pk)
         pk.value = item.pack || '';
@@ -317,10 +340,15 @@ function syncStickerGridSelectionInPlace(grid) {
             chk.checked = on;
     });
 }
+function stickerScopeCounts({ enabled = 0, globalEnabled = 0 }) {
+    return `启用 ${enabled}，其中全局 ${globalEnabled} / 会话限定 ${enabled - globalEnabled}`;
+}
 function stickerCounts(data) {
     const st = data?.stats || {};
     const builtinOffHint = data?.includeBuiltinStickers === false ? ' · ⚠ 全局内置总开关当前已关闭' : '';
-    return `总计 ${st.total || 0} 张（全局启用 ${st.enabled || 0} / 禁用 ${st.disabled || 0} · 内置 ${st.builtin || 0} / 用户 ${st.user || 0} / QQ ${st.qq || 0}）${builtinOffHint}${st.available === undefined ? "" : " · 指定会话可用 " + st.available + " 张"}`;
+    const limitHint = st.maxListCount && (st.qq || 0) >= st.maxListCount
+        ? ' · QQ 收藏可能已达拉取上限，请检查 maxListCount（最高 500）' : '';
+    return `总计 ${st.total || 0} 张（${stickerScopeCounts(st)} / 禁用 ${st.disabled || 0} · 内置 ${st.builtin || 0} / 用户 ${st.user || 0} / QQ ${st.qq || 0}）${builtinOffHint}${limitHint}${st.available === undefined ? "" : " · 指定会话可用 " + st.available + " 张"}`;
 }
 function renderStickerManageGrid(data) {
     const grid = stickerControl('stickerManageGrid');
@@ -342,7 +370,7 @@ function renderStickerManageGrid(data) {
             Boolean(data?.includeBuiltinStickers),
             items.map((x) => [
                 x.id,
-                Boolean(x.disabled),
+                Boolean(x.disabled), x.hiddenReason,
                 Boolean(x.packDisabled),
                 Boolean(x.effectiveDisabled),
                 x.desc || '',
@@ -554,13 +582,23 @@ async function runStickerBatchManage(action, extra = {}) {
     if (r?.ok) {
         if (action === 'delete')
             stickerMgrSelectedIds.clear();
-        showConsoleToast(`✅ 批量操作完成，共处理 ${r.changedCount || ids.length} 张`);
+        const detail = action === 'delete' ? `，删除本地文件 ${r.removedFiles} 个，隐藏 QQ 或内置 ${r.hiddenCount} 张`
+            : r.protectedCount ? `，已跳过隐藏表情 ${r.protectedCount} 张` : '';
+        showConsoleToast(`✅ 批量操作完成，共处理 ${r.changedCount ?? ids.length} 张${detail}`);
         await loadStickerManager();
     }
     else {
         showConsoleToast('❌ ' + (r?.error || '批量操作失败'));
     }
 }
+stickerControl('stickerBatchPublicBtn')?.addEventListener('click', async () => {
+    const ids = [...stickerMgrSelectedIds];
+    if (!ids.length)
+        return showConsoleToast('请先勾选表情');
+    if (await uiConfirm(`确认将选中的 ${ids.length} 张图片公开给所有会话？备注保持原有范围，待同步和异常归属图片将跳过。`)) {
+        await runStickerBatchManage('makePublic', { ids });
+    }
+});
 stickerControl('stickerBatchEnableBtn')?.addEventListener('click', () => void runStickerBatchManage('enable'));
 stickerControl('stickerBatchDisableBtn')?.addEventListener('click', () => void runStickerBatchManage('disable'));
 stickerControl('stickerBatchPackBtn')?.addEventListener('click', async () => {
@@ -577,7 +615,7 @@ stickerControl('stickerBatchDeleteBtn')?.addEventListener('click', async () => {
         showConsoleToast('请先勾选至少一张表情');
         return;
     }
-    if (!(await uiConfirm(`确定批量处理已勾选的 ${stickerMgrSelectedIds.size} 张表情吗？用户导入/QQ 收藏将移除，内置表情将自动转为持久化禁用。`)))
+    if (!(await uiConfirm(`确定批量处理已勾选的 ${stickerMgrSelectedIds.size} 张表情吗？本地文件将删除，QQ 收藏和内置表情只隐藏，不删除 QQ 端收藏。`)))
         return;
     void runStickerBatchManage('delete');
 });

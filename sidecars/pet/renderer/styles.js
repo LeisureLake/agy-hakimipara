@@ -59,7 +59,7 @@ HAGEMI.css = `
   visibility: hidden !important;
 }
 .stage { position: fixed; left: 0; top: 0; pointer-events: none; }
-.layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.layer, .stage > canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 /* Clipped to her outline (rig.js), so clicks anywhere else pass straight through to the app. */
 .hit { position: absolute; pointer-events: auto; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; clip-path: polygon(0 0, 0 0, 0 0); }
 .hit:active { cursor: grabbing; }

@@ -2,6 +2,7 @@ import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { createHmac, randomBytes } from 'node:crypto';
 import { normalizeSilenceJudgeConfig } from '../silence-judge.js';
 import { hasInsecureFallbackKey, protectSemanticAuxKeys } from '../semantic-backend.js';
+import { memoryChannelError } from './semantic-memory-channel.js';
 import path from 'node:path';
 export function createModelEdits(normFn, maskFn) {
     // 列表版本随顺序、启停或密钥变动而改变。进程密钥仅驻留内存，重启后旧表单需刷新。
@@ -18,6 +19,13 @@ export function createModelEdits(normFn, maskFn) {
         return true;
     }
     function acceptFallbackEdit(patch, previous, sendJson) {
+        if (patch) {
+            const error = memoryChannelError(normFn(patch, previous), patch);
+            if (error) {
+                sendJson({ ok: false, error }, 400);
+                return false;
+            }
+        }
         if (!patch || !Object.hasOwn(patch, 'openaiFallbacks'))
             return true;
         if (patch.openaiFallbacksRevision !== fallbackRevision(previous)) {

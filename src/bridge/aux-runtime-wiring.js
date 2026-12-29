@@ -180,10 +180,51 @@ async function availableCliPath(bin, SEMANTIC_AUX_WS_DIR) {
   }
   return '';
 }
+// Persist aggregates only. Coalesce bursts into one pending rewrite; never buffer prompts or credentials.
+export function createSemanticTraceWriter(directory) {
+  const file = path.join(directory, 'semantic-aux-traces.jsonl');
+  const history = [];
+  let dirty = false;
+  let pending;
+  async function flush() {
+    while (dirty) {
+      dirty = false;
+      const tmp = file + '.' + crypto.randomUUID() + '.tmp';
+      try {
+        await fs.promises.mkdir(directory, { recursive: true });
+        await fs.promises.writeFile(tmp, history.join('\n') + '\n', { flag: 'wx', mode: 0o600 });
+        await fs.promises.rename(tmp, file);
+      } catch (error) {
+        fallbackChannel.publish('memory.trace.write', error);
+        await fs.promises.rm(tmp, { force: true }).catch((cause) => fallbackChannel.publish('memory.trace.cleanup', cause));
+      }
+    }
+    pending = undefined;
+  }
+  return (row) => {
+    history.push(
+      JSON.stringify({
+        ts: Date.now(),
+        taskKind: row.taskKind === 'member_consolidate' ? 'member_consolidate' : 'sleep_consolidation',
+        backend: row.backend === 'antigravity' ? 'antigravity' : 'openai-compatible',
+        fallback: !!row.fallbackFrom,
+        ok: row.ok === true,
+        latencyMs: Number(row.latencyMs),
+      }),
+    );
+    if (history.length > 80) history.shift();
+    dirty = true;
+    return (pending ??= flush());
+  };
+}
+function defaultSemanticModel(model) {
+  return model || DEFAULT_AGY_MODEL;
+}
 function createSemanticService(ports, SEMANTIC_AUX_WS_DIR) {
   const { ROOT, STATE_DIR, getCfg, getApi, proxyAwareFetch, log } = ports;
   let activeSemanticAuxTurns = 0;
   const semanticAux = createSemanticAuxClient({
+    onTrace: createSemanticTraceWriter(STATE_DIR),
     getConfig: () => {
       const cfg = getCfg();
       const api = getApi();
@@ -205,12 +246,12 @@ function createSemanticService(ports, SEMANTIC_AUX_WS_DIR) {
       }
       return Boolean(await discoverClientLanguageServer({ force }));
     },
-    antigravityChatFn: async ({ model, prompt, timeoutMs }) => {
+    antigravityChatFn: async ({ model, prompt, timeoutMs, memoryOnly }) => {
       const cfg = getCfg();
       const api = getApi();
       activeSemanticAuxTurns += 1;
       try {
-        const targetModel = model || cfg.agy?.model || DEFAULT_AGY_MODEL;
+        const targetModel = model || defaultSemanticModel(cfg.agy?.model);
         const backendMode = String(cfg.agy?.backendMode || 'auto').toLowerCase();
         const cliBin = resolveAgyBinary(cfg.agy?.binaryPath || '', { dataDir: ROOT });
         const runCliFallback = async (binaryPath) => {
@@ -274,12 +315,10 @@ function createSemanticService(ports, SEMANTIC_AUX_WS_DIR) {
             timeoutMs: timeoutMs || 45_000,
             fetchImpl: proxyAwareFetch,
           });
-        try {
-          await fs.promises.mkdir(SEMANTIC_AUX_WS_DIR, { recursive: true });
-        } catch (cause) {
+        await fs.promises.mkdir(SEMANTIC_AUX_WS_DIR, { recursive: true }).catch((cause) => {
           fallbackChannel.publish('bridge.aux-runtime-wiring:write:antigravityChatFn.mkdir', cause);
-        }
-        if (isExternalChatBackendMode(backendMode)) return await runExt(backendMode, false);
+        });
+        if (!memoryOnly && isExternalChatBackendMode(backendMode)) return await runExt(backendMode, false);
         if (backendMode === 'agy-cli') return await runCliFallback((await availableCliPath(cliBin, SEMANTIC_AUX_WS_DIR)) || cliBin);
         if (backendMode === 'client-ls') return await runClientLs();
         try {
@@ -291,7 +330,7 @@ function createSemanticService(ports, SEMANTIC_AUX_WS_DIR) {
             return await runCliFallback(available);
           }
           const fbExt = api?.getFallbackExternalBackend?.();
-          if (fbExt) return await runExt(fbExt, true);
+          if (!memoryOnly && fbExt) return await runExt(fbExt, true);
           throw lsErr;
         }
       } finally {

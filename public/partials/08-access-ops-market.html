@@ -579,6 +579,24 @@
               </div>
             </div>
 
+            <details class="smh-tasks-drawer" id="smhMemory">
+              <summary>记忆专用模型与夜间群员画像</summary>
+              <div class="smh-tasks-body">
+                <p class="meta">仅用于记忆整理与画像归纳，不影响聊天、视觉或唤醒判断。选择独立通道后可单独使用。</p>
+                <label>整理通道 <select id="smhMemoryBackend" data-no-autosave="1"><option value="inherit">跟随小模型</option><option value="antigravity">Antigravity</option><option value="openai-compatible">OpenAI 兼容</option></select></label>
+                <label>AGY 模型 <input id="smhMemoryAgy" data-no-autosave="1" placeholder="模型 ID"></label>
+                <label>兼容 API 地址 <input id="smhMemoryBase" type="url" data-no-autosave="1" placeholder="留空跟随小模型地址"></label>
+                <label>兼容 API 模型 <input id="smhMemoryModel" data-no-autosave="1"></label>
+                <label>专用密钥 <input id="smhMemoryKey" type="password" autocomplete="new-password" data-no-autosave="1"></label>
+                <label><input type="checkbox" id="smhMemoryClear" data-no-autosave="1"> 清除专用密钥（同址可沿用小模型密钥）</label>
+                <label><input type="checkbox" id="smhMemoryFallback" data-no-autosave="1"> 失败时允许将本次整理请求交给默认通道</label>
+                <label><input type="checkbox" id="smhMemoryNight" data-no-autosave="1"> 夜间自动归纳近三天活跃群员画像（消耗模型额度，不含私聊）</label>
+                <label>每夜最多人数 <input id="smhMemoryLimit" type="number" min="1" max="30" value="5" data-no-autosave="1"></label>
+                <label>最少待处理发言 <input id="smhMemoryMin" type="number" min="1" max="50" value="5" data-no-autosave="1"></label>
+                <button type="button" class="primary" id="smhMemorySave">保存记忆设置</button>
+                <span class="meta" id="smhMemoryStatus" role="status"></span>
+              </div>
+            </details>
             <details class="smh-tasks-drawer" id="smhTasksDetails">
               <summary>小模型顺带接管的后台任务与规则阈值</summary>
               <div class="smh-tasks-body">
@@ -1038,11 +1056,20 @@
         <span class="meta" id="opsMigrationMsg" role="status"></span>
       </div>
       <h3>本机存档备份与隔离恢复</h3>
-      <div class="meta">包含角色卡、黑话、长期和共享记忆、主人互通设置及插件配置。配置中的常见密钥字段将清空，不复制会话凭据文件和插件代码。自由文本可能含隐私，请将明文备份保存在仅本人可读的位置。恢复只创建新目录，原目录可回切。</div>
+      <div class="meta">勾选要备份或恢复的类别。常见密钥及本机绝对路径会清空，不复制登录文件或插件代码。记忆、角色卡等自由文本可能含隐私，请妥善保管明文目录。换机时将完整备份目录放在新设备数据目录旁，输入原凭据并预览。仅恢复到独立新目录。</div>
+      <div id="opsArchiveCategories" class="row" style="flex-wrap:wrap">
+        <label><input class="u-w-auto" type="checkbox" value="config" checked> 基础设置</label>
+        <label><input class="u-w-auto" type="checkbox" value="roles" checked> 角色卡与绑定</label>
+        <label><input class="u-w-auto" type="checkbox" value="plugins" checked> 插件设置</label>
+        <label><input class="u-w-auto" type="checkbox" value="memory" checked> 长期与共享记忆</label>
+        <label><input class="u-w-auto" type="checkbox" value="slang" checked> 黑话</label>
+        <label><input class="u-w-auto" type="checkbox" value="owner" checked> 主人互通与授权记忆</label>
+        <label><input class="u-w-auto" type="checkbox" value="raw"> 含记忆库聊天原文及失败任务（需选记忆）</label>
+      </div>
       <div class="ops-mig-bar u-mt-10">
         <button type="button" class="small" id="opsArchive-create">创建本机备份</button>
         <label>备份凭据 <input id="opsMigReceipt" type="text" maxlength="160" autocomplete="off" placeholder="目录名:SHA-256"></label>
-        <button type="button" class="small" id="opsArchive-restore">校验并隔离恢复</button>
+        <button type="button" class="small" id="opsArchive-restore">预览并隔离恢复</button>
         <span class="meta" id="opsArchiveStatus" role="status"></span>
       </div>
     </section>

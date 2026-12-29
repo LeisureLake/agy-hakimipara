@@ -1,3 +1,4 @@
+import { captureWake, releaseWake } from '../v5/wake-ownership.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
 import { computeTurnReadOnlyLeaseMs } from '../v5/turn-access-policy.js';
@@ -84,7 +85,7 @@ export function createSlangLookup(ports) {
         if (prevLease) {
             activeTurnReadOnlyLeases.set(canonFastKey, {
                 ...prevLease,
-                expiresAt: Date.now() + computeTurnReadOnlyLeaseMs(cfg),
+                expiresAt: Date.now() + computeTurnReadOnlyLeaseMs(getCfg()),
             });
         }
         log(`[reserved2] ⚡ 同栈原位代查 <lookup type="${lkp.lookupType}" query="${lkp.query}"/> (${key}, 来源=${lkp.source || 'local'}, 命中 ${lkp.hitCount} 条)，0 拆建热续写二跳`);
@@ -155,14 +156,23 @@ async function settleSilent(ports, event, fastEnv, socialV2) {
     }
     return { matched: true, fastEnvelopeHandled, fastSilentPreBlocked, earlyReturn: false };
 }
+function releaseLookupFrame(event) {
+    const { v2TurnStartAt, frame, collectors, turnLeaseNoted, sendToolSucceededSessions, pendingSendToolCalls, toolCallNames, } = event;
+    v2TurnStartAt.delete(frame.sessionId);
+    collectors.delete(frame.sessionId);
+    turnLeaseNoted.delete(frame.sessionId);
+    sendToolSucceededSessions.delete(frame.sessionId);
+    pendingSendToolCalls.delete(frame.sessionId);
+    toolCallNames.delete(frame.sessionId);
+}
 async function continueLookup(ports, event, fastEnv) {
     const { runAsyncHostLookupForSession, clearPendingRoamCover } = ports;
     const { canonicalV2Key, hostLookupUsedKeys, getCfg, ownerContext, readThroughSeqV2, activeTurnReadOnlyLeases, armPendingWakeLease, log, deliverPrompt, acknowledgeMessagesV2, ensureWakeableV2, markReadCalledKeys, saveSocialV2State, } = ports;
-    const { key, stFast, v2TurnStartAt, frame, collectors, turnLeaseNoted, sendToolSucceededSessions, pendingSendToolCalls, toolCallNames, priority, wakeTiming, nowFast, } = event;
+    const { key, stFast, priority, wakeTiming, nowFast, } = event;
     const canonFastKey = canonicalV2Key(key) || key;
     if (!hostLookupUsedKeys.has(canonFastKey)) {
         hostLookupUsedKeys.add(canonFastKey);
-        const cfg = getCfg();
+        const owns = captureWake(ports.pendingWakeKeys, key);
         const lookupAt = Date.now();
         let lkp;
         if (ownerContext?.isTargetKey?.(key)) {
@@ -212,22 +222,31 @@ async function continueLookup(ports, event, fastEnv) {
         else {
             lkp = await runAsyncHostLookupForSession(key, fastEnv, stFast);
         }
+        if (!owns())
+            return { matched: true, earlyReturn: true };
         const prevLease = activeTurnReadOnlyLeases.get(canonFastKey);
         if (prevLease) {
             activeTurnReadOnlyLeases.set(canonFastKey, {
                 ...prevLease,
-                expiresAt: Date.now() + computeTurnReadOnlyLeaseMs(cfg),
+                expiresAt: Date.now() + computeTurnReadOnlyLeaseMs(getCfg()),
             });
         }
         armPendingWakeLease(key);
-        v2TurnStartAt.delete(frame.sessionId);
-        collectors.delete(frame.sessionId);
-        turnLeaseNoted.delete(frame.sessionId);
-        sendToolSucceededSessions.delete(frame.sessionId);
-        pendingSendToolCalls.delete(frame.sessionId);
-        toolCallNames.delete(frame.sessionId);
+        releaseLookupFrame(event);
         log(`[reserved2] 🔍 宿主只读代查 <lookup type="${lkp.lookupType}" query="${lkp.query}"/> (${key}, 来源=${lkp.source || 'local'}, 命中 ${lkp.hitCount} 条)，投递二轮单飞续写`);
-        void deliverPrompt(key, lkp.continuationPrompt, {
+        const lease = activeTurnReadOnlyLeases.get(canonFastKey);
+        const failed = () => {
+            if (activeTurnReadOnlyLeases.get(canonFastKey) !== lease)
+                return;
+            if (!releaseWake(ports.pendingWakeKeys, key, ports.disarmPendingWakeLease, owns))
+                return;
+            activeTurnReadOnlyLeases.delete(canonFastKey);
+            hostLookupUsedKeys.delete(canonFastKey);
+            clearPendingRoamCover(key);
+            log('[reserved2] <lookup/> 续写投递失败，已释放当前轮租约');
+        };
+        const dispatch = async () => deliverPrompt(key, lkp.continuationPrompt, {
+            beforeDispatch: owns,
             silent: true,
             lookupContinuation: priority && priority !== 'background'
                 ? {
@@ -242,10 +261,9 @@ async function continueLookup(ports, event, fastEnv) {
                 : undefined,
             isProviderContinuation: true,
             promptPreview: `[lookup:${lkp.lookupType}] ${lkp.query || '(近期记忆)'}`,
-        }).catch((lkpErr) => {
-            clearPendingRoamCover(key);
-            log(`[reserved2] <lookup/> 续写投递异常 ${key}: ${lkpErr?.message ?? lkpErr}`);
         });
+        void dispatch().then(result => { if (result?.ok === false)
+            failed(); }, failed);
         return { matched: true, keepPendingRoamCover: true, continuingLookup: true, earlyReturn: true };
     }
     acknowledgeMessagesV2(stFast, readThroughSeqV2(stFast));

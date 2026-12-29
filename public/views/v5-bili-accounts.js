@@ -1,573 +1,529 @@
-function biliNode(id) { return document.getElementById(id); }
-function renderBiliNavBadge(biliSummary) {
-    const navBadge = biliNode('navBiliBadge');
-    if (!navBadge)
-        return;
-    if (biliSummary && biliSummary.loggedIn) {
-        navBadge.textContent = biliSummary.enabled ? '监听中' : '已连接';
-    }
-    else {
-        navBadge.textContent = '扫码';
-    }
+function biliNode(e) {
+  return document.getElementById(e);
+}
+function renderBiliNavBadge(e) {
+  const t = biliNode("navBiliBadge");
+  if (!t)
+    return;
+  if (e && e.loggedIn) {
+    t.textContent = e.enabled ? "监听中" : "已连接";
+  } else {
+    t.textContent = "扫码";
+  }
 }
 function stopBiliQrPollLoop() {
-    if (biliQrPollTimer) {
-        clearInterval(biliQrPollTimer);
-        biliQrPollTimer = null;
-    }
+  if (biliQrPollTimer) {
+    clearInterval(biliQrPollTimer);
+    biliQrPollTimer = null;
+  }
 }
 var biliShareCandidatesCache = globalThis.biliShareCandidatesCache || [];
 var biliMemberBindingsState = [];
 var biliJoinedGroupsCache = [];
 var biliGroupMembersCache = [];
 function renderBiliMemberBindingsList() {
-    const box = biliNode('biliMemberBindingsList');
-    if (!box)
-        return;
-    if (!Array.isArray(biliMemberBindingsState) || biliMemberBindingsState.length === 0) {
-        box.textContent = '当前尚未绑定 B 站好友与群友对应关系。';
-        return;
-    }
-    box.innerHTML = '';
-    const wrap = document.createElement('div');
-    wrap.className = 'row';
-    wrap.style.cssText = 'gap:6px;flex-wrap:wrap';
-    biliMemberBindingsState.forEach((b, idx) => {
-        const chip = document.createElement('span');
-        chip.className = 'pill';
-        chip.style.cssText = 'display:inline-flex;align-items:center;gap:6px';
-        const plat = b.platform === 'wechat' ? '微信群' : 'QQ群';
-        const grp = b.groupName ? `${b.groupName}(${b.groupId})` : b.groupId;
-        const nick = b.nickname ? `${b.nickname}(${b.userId})` : b.userId;
-        const txt = document.createElement('span');
-        txt.textContent = `UID:${b.mid} ↔ [${plat} ${grp}] ${nick}`;
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'small';
-        delBtn.style.cssText = 'padding:0 6px;min-height:20px;line-height:18px';
-        delBtn.textContent = '解绑';
-        delBtn.addEventListener('click', () => {
-            biliMemberBindingsState.splice(idx, 1);
-            renderBiliMemberBindingsList();
-        });
-        chip.appendChild(txt);
-        chip.appendChild(delBtn);
-        wrap.appendChild(chip);
+  const e = biliNode("biliMemberBindingsList");
+  if (!e)
+    return;
+  if (!Array.isArray(biliMemberBindingsState) || biliMemberBindingsState.length === 0) {
+    e.textContent = "当前尚未绑定 B 站好友与群友对应关系。";
+    return;
+  }
+  e.innerHTML = "";
+  const t = document.createElement("div");
+  t.className = "row";
+  t.style.cssText = "gap:6px;flex-wrap:wrap";
+  biliMemberBindingsState.forEach((i, o) => {
+    const n = document.createElement("span");
+    n.className = "pill";
+    n.style.cssText = "display:inline-flex;align-items:center;gap:6px";
+    const r = i.platform === "wechat" ? "微信群" : "QQ群";
+    const l = i.groupName ? `${i.groupName}(${i.groupId})` : i.groupId;
+    const a = i.nickname ? `${i.nickname}(${i.userId})` : i.userId;
+    const c = document.createElement("span");
+    c.textContent = `UID:${i.mid} ↔ [${r} ${l}] ${a}`;
+    const s = document.createElement("button");
+    s.type = "button";
+    s.className = "small";
+    s.style.cssText = "padding:0 6px;min-height:20px;line-height:18px";
+    s.textContent = "解绑";
+    s.addEventListener("click", () => {
+      biliMemberBindingsState.splice(o, 1);
+      renderBiliMemberBindingsList();
     });
-    box.appendChild(wrap);
+    n.appendChild(c);
+    n.appendChild(s);
+    t.appendChild(n);
+  });
+  e.appendChild(t);
 }
 async function loadBiliJoinedGroupsForBinding() {
-    const sel = biliNode('biliBindGroupSelect');
-    if (!sel)
-        return;
-    try {
-        const r = await api('/api/bili/admin/joined-groups');
-        if (!r?.ok || !Array.isArray(r.groups))
-            return;
-        biliJoinedGroupsCache = r.groups;
-        const prevVal = sel.value;
-        sel.innerHTML = '<option value="">选择已加入的群…</option>';
-        for (const g of r.groups) {
-            const opt = document.createElement('option');
-            opt.value = `${g.platform}:${g.groupId}`;
-            opt.textContent = g.label || `${g.groupName} (${g.groupId})`;
-            opt.dataset.groupName = g.groupName || '';
-            sel.appendChild(opt);
-        }
-        if (prevVal && Array.from(sel.options).some((o) => o.value === prevVal)) {
-            sel.value = prevVal;
-        }
+  const e = biliNode("biliBindGroupSelect");
+  if (!e)
+    return;
+  try {
+    const t = await api("/api/bili/admin/joined-groups");
+    if (!t?.ok || !Array.isArray(t.groups))
+      return;
+    biliJoinedGroupsCache = t.groups;
+    const i = e.value;
+    e.innerHTML = '<option value="">选择已加入的群…</option>';
+    for (const o of t.groups) {
+      const n = document.createElement("option");
+      n.value = `${o.platform}:${o.groupId}`;
+      n.textContent = o.label || `${o.groupName} (${o.groupId})`;
+      n.dataset.groupName = o.groupName || "";
+      e.appendChild(n);
     }
-    catch {
-        globalThis.noteFallback?.('bilibili:fallback:loadBiliJoinedGroupsForBinding.api');
+    if (i && Array.from(e.options).some((o) => o.value === i)) {
+      e.value = i;
     }
+  } catch {
+    globalThis.noteFallback?.("bilibili:fallback:loadBiliJoinedGroupsForBinding.api");
+  }
 }
-async function loadBiliGroupMembersForBinding(compositeGroupVal) {
-    const memSel = biliNode('biliBindMemberSelect');
-    if (!memSel)
-        return;
-    if (!compositeGroupVal || !compositeGroupVal.includes(':')) {
-        memSel.innerHTML = '<option value="">先选择群后再选群友…</option>';
-        biliGroupMembersCache = [];
-        return;
+async function loadBiliGroupMembersForBinding(e) {
+  const t = biliNode("biliBindMemberSelect");
+  if (!t)
+    return;
+  if (!e || !e.includes(":")) {
+    t.innerHTML = '<option value="">先选择群后再选群友…</option>';
+    biliGroupMembersCache = [];
+    return;
+  }
+  const [i, o] = e.split(":");
+  t.innerHTML = '<option value="">正在加载群友…</option>';
+  try {
+    const n = await api(`/api/bili/admin/group-members?platform=${encodeURIComponent(i)}&groupId=${encodeURIComponent(o)}`);
+    const r = Array.isArray(n?.members) ? n.members : [];
+    biliGroupMembersCache = r;
+    t.innerHTML = r.length ? '<option value="">选择对应群友…</option>' : '<option value="">未读到在线群成员（确认 OneBot 在线或群内已有发言记录）</option>';
+    for (const l of r) {
+      const a = document.createElement("option");
+      a.value = l.userId;
+      a.textContent = l.label || `${l.displayName || l.userId} (${l.userId})`;
+      a.dataset.nickname = l.displayName || l.card || l.nickname || "";
+      t.appendChild(a);
     }
-    const [platform, groupId] = compositeGroupVal.split(':');
-    memSel.innerHTML = '<option value="">正在加载群友…</option>';
-    try {
-        const r = await api(`/api/bili/admin/group-members?platform=${encodeURIComponent(platform)}&groupId=${encodeURIComponent(groupId)}`);
-        const list = Array.isArray(r?.members) ? r.members : [];
-        biliGroupMembersCache = list;
-        memSel.innerHTML = list.length
-            ? '<option value="">选择对应群友…</option>'
-            : '<option value="">未读到在线群成员（确认 OneBot 在线或群内已有发言记录）</option>';
-        for (const m of list) {
-            const opt = document.createElement('option');
-            opt.value = m.userId;
-            opt.textContent = m.label || `${m.displayName || m.userId} (${m.userId})`;
-            opt.dataset.nickname = m.displayName || m.card || m.nickname || '';
-            memSel.appendChild(opt);
-        }
-    }
-    catch {
-        memSel.innerHTML = '<option value="">加载群成员失败</option>';
-    }
+  } catch {
+    t.innerHTML = '<option value="">加载群成员失败</option>';
+  }
 }
-async function refreshBiliAdmin({ verify = false, fillForm = false } = {}) {
-    try {
-        const r = await api(`/api/bili/admin/status${verify ? '?verify=1' : ''}`);
-        if (r && r.ok) {
-            renderBiliStatusCard(r);
-            if (fillForm && r.config)
-                fillBiliConfigForm(r.config);
-        }
-        return r;
+async function refreshBiliAdmin({ verify: e = false, fillForm: t = false } = {}) {
+  try {
+    const i = await api(`/api/bili/admin/status${e ? "?verify=1" : ""}`);
+    if (i && i.ok) {
+      renderBiliStatusCard(i);
+      if (t && i.config)
+        fillBiliConfigForm(i.config);
     }
-    catch (err) {
-        return { ok: false, error: err?.message ?? String(err) };
-    }
+    return i;
+  } catch (i) {
+    return { ok: false, error: i?.message ?? String(i) };
+  }
 }
 async function startBiliQrFlow() {
-    const stage = biliNode('biliQrStage');
-    const img = biliNode('biliQrImg');
-    const title = biliNode('biliQrStatusTitle');
-    const hint = biliNode('biliQrStatusHint');
-    const startBtn = biliNode('biliQrStartBtn');
-    const refreshBtn = biliNode('biliQrRefreshBtn');
-    const metaEl = biliNode('biliAccountMeta');
-    stopBiliQrPollLoop();
-    biliActiveQrId = '';
-    const prevLabel = startBtn ? startBtn.textContent : '生成扫码二维码';
-    if (startBtn) {
-        startBtn.disabled = true;
-        startBtn.textContent = '正在生成…';
+  const e = biliNode("biliQrStage");
+  const t = biliNode("biliQrImg");
+  const i = biliNode("biliQrStatusTitle");
+  const o = biliNode("biliQrStatusHint");
+  const n = biliNode("biliQrStartBtn");
+  const r = biliNode("biliQrRefreshBtn");
+  const l = biliNode("biliAccountMeta");
+  stopBiliQrPollLoop();
+  biliActiveQrId = "";
+  const a = n ? n.textContent : "生成扫码二维码";
+  if (n) {
+    n.disabled = true;
+    n.textContent = "正在生成…";
+  }
+  if (r)
+    r.disabled = true;
+  try {
+    const c = await api("/api/bili/admin/qr/start", "POST", {});
+    if (!c || !c.ok || !c.image) {
+      const d = c?.error || "生成二维码失败";
+      if (l)
+        l.textContent = "❌ " + d;
+      showConsoleToast("❌ " + d);
+      return;
     }
-    if (refreshBtn)
-        refreshBtn.disabled = true;
-    try {
-        const r = await api('/api/bili/admin/qr/start', 'POST', {});
-        if (!r || !r.ok || !r.image) {
-            const errMsg = r?.error || '生成二维码失败';
-            if (metaEl)
-                metaEl.textContent = '❌ ' + errMsg;
-            showConsoleToast('❌ ' + errMsg);
-            return;
+    const s = c.id;
+    biliActiveQrId = c.id;
+    t.src = c.image;
+    i.textContent = "请使用手机哔哩哔哩 App 扫描二维码";
+    o.textContent = "打开 B 站 App →「我的」右上角扫一扫 → 在手机上点击确认登录（有效期 3 分钟）";
+    e.hidden = false;
+    if (typeof animateSubPanel === "function")
+      animateSubPanel(e);
+    e.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    biliQrPollTimer = setInterval(async () => {
+      if (document.hidden || currentConsolePage !== "bilibili" || !biliActiveQrId)
+        return;
+      try {
+        const d = await api("/api/bili/admin/qr/poll", "POST", { id: s });
+        if (s !== biliActiveQrId)
+          return;
+        if (!d.ok) {
+          i.textContent = "扫码状态异常";
+          o.textContent = d.error || "请点击重新生成";
+          stopBiliQrPollLoop();
+          return;
         }
-        const scanId = r.id;
-        biliActiveQrId = r.id;
-        img.src = r.image;
-        title.textContent = '请使用手机哔哩哔哩 App 扫描二维码';
-        hint.textContent = '打开 B 站 App →「我的」右上角扫一扫 → 在手机上点击确认登录（有效期 3 分钟）';
-        stage.hidden = false;
-        if (typeof animateSubPanel === 'function')
-            animateSubPanel(stage);
-        stage.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        biliQrPollTimer = setInterval(async () => {
-            if (document.hidden || currentConsolePage !== 'bilibili' || !biliActiveQrId)
-                return;
-            try {
-                const p = await api('/api/bili/admin/qr/poll', 'POST', { id: scanId });
-                if (scanId !== biliActiveQrId)
-                    return;
-                if (!p.ok) {
-                    title.textContent = '扫码状态异常';
-                    hint.textContent = p.error || '请点击重新生成';
-                    stopBiliQrPollLoop();
-                    return;
-                }
-                if (p.status === 'scanned') {
-                    title.textContent = '📱 已扫码！请在手机上点击「确认登录」';
-                    hint.textContent = '等待手机端确认授权中…';
-                }
-                else if (p.status === 'expired') {
-                    title.textContent = '⌛ 二维码已过期';
-                    hint.textContent = '请点击下方「重新生成」获取新二维码';
-                    stopBiliQrPollLoop();
-                }
-                else if (p.status === 'success') {
-                    stopBiliQrPollLoop();
-                    biliActiveQrId = '';
-                    stage.hidden = true;
-                    showConsoleToast(`🎉 B站扫码成功：${p.account?.uname || ''} (UID:${p.account?.mid || ''})`);
-                    await refreshBiliAdmin({ verify: true, fillForm: !biliFormLoaded });
-                }
-                else if (p.status === 'error' || p.status === 'cancelled') {
-                    title.textContent = '扫码已结束';
-                    hint.textContent = p.error || '请点击重新生成';
-                    stopBiliQrPollLoop();
-                }
-            }
-            catch {
-                globalThis.noteFallback?.('bilibili:cleanup:startBiliQrFlow.stopBiliQrPollLoop');
-            }
-        }, 2200);
-    }
-    catch (err) {
-        const errMsg = '二维码生成失败：' + (err?.message ?? err);
-        if (metaEl)
-            metaEl.textContent = '❌ ' + errMsg;
-        showConsoleToast('❌ ' + errMsg);
-    }
-    finally {
-        if (startBtn) {
-            startBtn.disabled = false;
-            startBtn.textContent = prevLabel;
+        if (d.status === "scanned") {
+          i.textContent = "📱 已扫码！请在手机上点击「确认登录」";
+          o.textContent = "等待手机端确认授权中…";
+        } else if (d.status === "expired") {
+          i.textContent = "⌛ 二维码已过期";
+          o.textContent = "请点击下方「重新生成」获取新二维码";
+          stopBiliQrPollLoop();
+        } else if (d.status === "success") {
+          stopBiliQrPollLoop();
+          biliActiveQrId = "";
+          e.hidden = true;
+          showConsoleToast(`🎉 B站扫码成功：${d.account?.uname || ""} (UID:${d.account?.mid || ""})`);
+          await refreshBiliAdmin({ verify: true, fillForm: !biliFormLoaded });
+        } else if (d.status === "error" || d.status === "cancelled") {
+          i.textContent = "扫码已结束";
+          o.textContent = d.error || "请点击重新生成";
+          stopBiliQrPollLoop();
         }
-        if (refreshBtn)
-            refreshBtn.disabled = false;
+      } catch {
+        globalThis.noteFallback?.("bilibili:cleanup:startBiliQrFlow.stopBiliQrPollLoop");
+      }
+    }, 2200);
+  } catch (c) {
+    const s = "二维码生成失败：" + (c?.message ?? c);
+    if (l)
+      l.textContent = "❌ " + s;
+    showConsoleToast("❌ " + s);
+  } finally {
+    if (n) {
+      n.disabled = false;
+      n.textContent = a;
     }
+    if (r)
+      r.disabled = false;
+  }
 }
-biliNode('biliQrStartBtn')?.addEventListener('click', startBiliQrFlow);
-biliNode('biliQrRefreshBtn')?.addEventListener('click', startBiliQrFlow);
-biliNode('biliQrCancelBtn')?.addEventListener('click', async () => {
-    stopBiliQrPollLoop();
-    const id = biliActiveQrId;
-    biliActiveQrId = '';
-    biliNode('biliQrStage').hidden = true;
-    if (id) {
-        try {
-            await api('/api/bili/admin/qr/cancel', 'POST', { id });
-        }
-        catch {
-            globalThis.noteFallback?.('bilibili:fallback:api');
-        }
-    }
-});
-biliNode('biliVerifyBtn')?.addEventListener('click', async () => {
-    const r = await refreshBiliAdmin({ verify: true, fillForm: !biliFormLoaded });
-    if (r?.ok && r.status?.loggedIn) {
-        showConsoleToast(`✅ B站在线校验正常：${r.status.account?.uname} (UID:${r.status.account?.mid})`);
-    }
-    else {
-        showConsoleToast(r?.status?.onlineError || '当前尚未登录 B 站账号');
-    }
-});
-biliNode('biliLogoutBtn')?.addEventListener('click', async () => {
-    const ok = await uiConfirm('确定要退出当前连接的 B 站账号并清除本机保存的登录凭据吗？');
-    if (!ok)
-        return;
-    stopBiliQrPollLoop();
-    biliActiveQrId = '';
-    biliNode('biliQrStage').hidden = true;
-    await api('/api/bili/admin/logout', 'POST', {});
-    await refreshBiliAdmin({ verify: false, fillForm: false });
-    showConsoleToast('已退出 B 站账号');
-});
-biliNode('biliSaveCookieBtn')?.addEventListener('click', async () => {
-    const msgEl = biliNode('biliCookieMsg');
-    const rawCookie = biliNode('biliRawCookie').value.trim();
-    const sessdata = biliNode('biliSessdata').value.trim();
-    const bili_jct = biliNode('biliJct').value.trim();
-    msgEl.textContent = '正在向 B 站校验凭据…';
-    msgEl.className = 'meta';
+biliNode("biliQrStartBtn")?.addEventListener("click", startBiliQrFlow);
+biliNode("biliQrRefreshBtn")?.addEventListener("click", startBiliQrFlow);
+biliNode("biliQrCancelBtn")?.addEventListener("click", async () => {
+  stopBiliQrPollLoop();
+  const e = biliActiveQrId;
+  biliActiveQrId = "";
+  biliNode("biliQrStage").hidden = true;
+  if (e) {
     try {
-        const r = await api('/api/bili/admin/cookie', 'POST', { rawCookie, sessdata, bili_jct });
-        if (r.ok && r.account) {
-            biliNode('biliRawCookie').value = '';
-            biliNode('biliSessdata').value = '';
-            biliNode('biliJct').value = '';
-            msgEl.textContent = `✅ 已验证并登录：${r.account.uname} (UID: ${r.account.mid})`;
-            msgEl.className = 'meta ok';
-            await refreshBiliAdmin({ verify: true, fillForm: !biliFormLoaded });
-        }
-        else {
-            msgEl.textContent = '❌ ' + (r.error || 'Cookie 验证失败');
-            msgEl.className = 'meta err';
-        }
+      await api("/api/bili/admin/qr/cancel", "POST", { id: e });
+    } catch {
+      globalThis.noteFallback?.("bilibili:fallback:api");
     }
-    catch (err) {
-        msgEl.textContent = '❌ ' + (err?.message ?? err);
-        msgEl.className = 'meta err';
-    }
+  }
 });
-biliNode('biliRoamTargetAddBtn')?.addEventListener('click', () => {
-    const picker = biliNode('biliRoamTargetPicker');
-    const input = biliNode('biliRoamShareTarget');
-    if (!picker || !input)
-        return;
-    const val = String(picker.value || '').trim();
-    if (!val) {
-        showConsoleToast('请先在下拉框选择一个白名单 QQ 群 / 私聊或 B 站私信');
-        return;
-    }
-    const cur = splitBiliRoamTargetInput(input.value).map(normalizeBiliRoamTokenClient).filter(Boolean);
-    if (!cur.includes(val))
-        cur.push(val);
-    input.value = [...new Set(cur)].join(', ');
-    picker.value = '';
-    renderBiliTargetChips();
+biliNode("biliVerifyBtn")?.addEventListener("click", async () => {
+  const e = await refreshBiliAdmin({ verify: true, fillForm: !biliFormLoaded });
+  if (e?.ok && e.status?.loggedIn) {
+    showConsoleToast(`✅ B站在线校验正常：${e.status.account?.uname} (UID:${e.status.account?.mid})`);
+  } else {
+    showConsoleToast(e?.status?.onlineError || "当前尚未登录 B 站账号");
+  }
 });
-biliNode('biliRoamShareTarget')?.addEventListener('input', () => {
-    renderBiliTargetChips();
+biliNode("biliLogoutBtn")?.addEventListener("click", async () => {
+  const e = await uiConfirm("确定要退出当前连接的 B 站账号并清除本机保存的登录凭据吗？");
+  if (!e)
+    return;
+  stopBiliQrPollLoop();
+  biliActiveQrId = "";
+  biliNode("biliQrStage").hidden = true;
+  await api("/api/bili/admin/logout", "POST", {});
+  await refreshBiliAdmin({ verify: false, fillForm: false });
+  showConsoleToast("已退出 B 站账号");
 });
-async function saveBiliConfig(msgEl) {
-    if (msgEl) {
-        msgEl.textContent = '保存中…';
-        msgEl.className = 'meta';
+biliNode("biliSaveCookieBtn")?.addEventListener("click", async () => {
+  const e = biliNode("biliCookieMsg");
+  const t = biliNode("biliRawCookie").value.trim();
+  const i = biliNode("biliSessdata").value.trim();
+  const o = biliNode("biliJct").value.trim();
+  e.textContent = "正在向 B 站校验凭据…";
+  e.className = "meta";
+  try {
+    const n = await api("/api/bili/admin/cookie", "POST", { rawCookie: t, sessdata: i, bili_jct: o });
+    if (n.ok && n.account) {
+      biliNode("biliRawCookie").value = "";
+      biliNode("biliSessdata").value = "";
+      biliNode("biliJct").value = "";
+      e.textContent = `✅ 已验证并登录：${n.account.uname} (UID: ${n.account.mid})`;
+      e.className = "meta ok";
+      await refreshBiliAdmin({ verify: true, fillForm: !biliFormLoaded });
+    } else {
+      e.textContent = "❌ " + (n.error || "Cookie 验证失败");
+      e.className = "meta err";
     }
-    try {
-        const rawShareStr = biliNode('biliRoamShareTarget').value.trim();
-        const rawShareList = splitBiliRoamTargetInput(rawShareStr);
-        const payload = {
-            ownerMid: biliNode('biliOwnerMid').value.trim(),
-            ownerName: biliNode('biliOwnerName').value.trim() || '主人',
-            allowMids: biliNode('biliAllowMids').value.trim(),
-            memberBindings: biliMemberBindingsState.map((b) => ({ ...b })),
-            enabled: biliNode('biliEnabled').checked,
-            listenDm: biliNode('biliListenDm').checked,
-            listenMentions: biliNode('biliListenMentions').checked,
-            allowSendDm: biliNode('biliAllowSendDm').checked,
-            allowPublicComment: biliNode('biliAllowPublicComment').checked,
-            digestForwardEnabled: Boolean(biliNode('biliDigestForwardEnabled')?.checked),
-            digestForwardIncludeVideo: Boolean(biliNode('biliDigestForwardIncludeVideo')?.checked ?? true),
-            digestForwardMaxVideoSec: (() => {
-                const raw = biliNode('biliDigestForwardMaxVideoSec')?.value?.trim() ??
-                    '';
-                return raw === '' ? 300 : Number(raw);
-            })(),
-            pollIntervalSec: Number(biliNode('biliPollSec').value) || 25,
-            dailyCommentLimit: biliNode('biliDailyCommentLimit').value.trim() === ''
-                ? 10
-                : Number(biliNode('biliDailyCommentLimit').value),
-            roamEnabled: biliNode('biliRoamEnabled').checked,
-            roamWindow: biliNode('biliRoamWindow').value.trim() || '20:00-23:30',
-            roamDailyMax: biliNode('biliRoamDailyMax').value.trim() === ''
-                ? 5
-                : Number(biliNode('biliRoamDailyMax').value),
-            roamShareTarget: rawShareStr,
-            roamShareTargets: rawShareList,
-            roamShareCover: Boolean(biliNode('biliRoamShareCover')?.checked ?? true),
-            roamCommentEnabled: Boolean(biliNode('biliRoamCommentEnabled')?.checked),
-            roamKeywords: biliNode('biliRoamKeywords').value.trim(),
-            roamBlacklist: biliNode('biliRoamBlacklist').value.trim(),
-        };
-        const r = await api('/api/bili/admin/config', 'POST', { config: payload });
-        if (r.ok) {
-            renderBiliStatusCard(r);
-            fillBiliConfigForm(r.config);
-            if (msgEl) {
-                msgEl.textContent = r.warn ? `✅ 已保存 · ⚠️ ${r.warn}` : '✅ 已保存并立即生效';
-                msgEl.className = r.warn ? 'meta warn' : 'meta ok';
-            }
-            showConsoleToast(r.warn ? '已保存配置（请注意警告提示）' : '已保存 B 站接入配置');
-        }
-        else {
-            if (msgEl) {
-                msgEl.textContent = '❌ ' + (r.error || '保存失败');
-                msgEl.className = 'meta err';
-            }
-        }
+  } catch (n) {
+    e.textContent = "❌ " + (n?.message ?? n);
+    e.className = "meta err";
+  }
+});
+biliNode("biliRoamTargetAddBtn")?.addEventListener("click", () => {
+  const e = biliNode("biliRoamTargetPicker");
+  const t = biliNode("biliRoamShareTarget");
+  if (!e || !t)
+    return;
+  const i = String(e.value || "").trim();
+  if (!i) {
+    showConsoleToast("请先在下拉框选择一个白名单 QQ 群 / 私聊或 B 站私信");
+    return;
+  }
+  const o = splitBiliRoamTargetInput(t.value).map(normalizeBiliRoamTokenClient).filter(Boolean);
+  if (!o.includes(i))
+    o.push(i);
+  t.value = [...new Set(o)].join(", ");
+  e.value = "";
+  renderBiliTargetChips();
+});
+biliNode("biliRoamShareTarget")?.addEventListener("input", () => {
+  renderBiliTargetChips();
+});
+async function saveBiliConfig(e) {
+  if (e) {
+    e.textContent = "保存中…";
+    e.className = "meta";
+  }
+  try {
+    const t = biliNode("biliRoamShareTarget").value.trim();
+    const i = splitBiliRoamTargetInput(t);
+    const o = {
+      ownerMid: biliNode("biliOwnerMid").value.trim(),
+      ownerName: biliNode("biliOwnerName").value.trim() || "主人",
+      allowMids: biliNode("biliAllowMids").value.trim(),
+      memberBindings: biliMemberBindingsState.map((r) => ({ ...r })),
+      enabled: biliNode("biliEnabled").checked,
+      listenDm: biliNode("biliListenDm").checked,
+      listenMentions: biliNode("biliListenMentions").checked,
+      allowSendDm: biliNode("biliAllowSendDm").checked,
+      allowPublicComment: biliNode("biliAllowPublicComment").checked,
+      digestForwardEnabled: Boolean(biliNode("biliDigestForwardEnabled")?.checked),
+      digestForwardIncludeVideo: Boolean(biliNode("biliDigestForwardIncludeVideo")?.checked ?? true),
+      digestForwardMaxVideoSec: (() => {
+        const r = biliNode("biliDigestForwardMaxVideoSec")?.value?.trim() ?? "";
+        return r === "" ? 300 : Number(r);
+      })(),
+      pollIntervalSec: Number(biliNode("biliPollSec").value) || 25,
+      dailyCommentLimit: biliNode("biliDailyCommentLimit").value.trim() === "" ? 10 : Number(biliNode("biliDailyCommentLimit").value),
+      roamEnabled: biliNode("biliRoamEnabled").checked,
+      roamWindow: biliNode("biliRoamWindow").value.trim() || "20:00-23:30",
+      roamDailyMax: biliNode("biliRoamDailyMax").value.trim() === "" ? 5 : Number(biliNode("biliRoamDailyMax").value),
+      roamShareTarget: t,
+      roamShareTargets: i,
+      roamShareCover: Boolean(biliNode("biliRoamShareCover")?.checked ?? true),
+      roamCommentEnabled: Boolean(biliNode("biliRoamCommentEnabled")?.checked),
+      roamKeywords: biliNode("biliRoamKeywords").value.trim(),
+      roamBlacklist: biliNode("biliRoamBlacklist").value.trim()
+    };
+    const n = await api("/api/bili/admin/config", "POST", { config: o });
+    if (n.ok) {
+      renderBiliStatusCard(n);
+      fillBiliConfigForm(n.config);
+      if (e) {
+        e.textContent = n.warn ? `✅ 已保存 · ⚠️ ${n.warn}` : "✅ 已保存并立即生效";
+        e.className = n.warn ? "meta warn" : "meta ok";
+      }
+      showConsoleToast(n.warn ? "已保存配置（请注意警告提示）" : "已保存 B 站接入配置");
+    } else {
+      if (e) {
+        e.textContent = "❌ " + (n.error || "保存失败");
+        e.className = "meta err";
+      }
     }
-    catch (err) {
-        if (msgEl) {
-            msgEl.textContent = '❌ ' + (err?.message ?? err);
-            msgEl.className = 'meta err';
-        }
+  } catch (t) {
+    if (e) {
+      e.textContent = "❌ " + (t?.message ?? t);
+      e.className = "meta err";
     }
+  }
 }
-biliNode('biliBindGroupSelect')?.addEventListener('change', function () {
-    void loadBiliGroupMembersForBinding(this.value);
+biliNode("biliBindGroupSelect")?.addEventListener("change", function() {
+  void loadBiliGroupMembersForBinding(this.value);
 });
-biliNode('biliBindRefreshGroupsBtn')?.addEventListener('click', async () => {
-    await loadBiliJoinedGroupsForBinding();
-    const curGrp = biliNode('biliBindGroupSelect')?.value || '';
-    if (curGrp)
-        await loadBiliGroupMembersForBinding(curGrp);
-    if (typeof showConsoleToast === 'function')
-        showConsoleToast('已刷新群与群友列表');
+biliNode("biliBindRefreshGroupsBtn")?.addEventListener("click", async () => {
+  await loadBiliJoinedGroupsForBinding();
+  const e = biliNode("biliBindGroupSelect")?.value || "";
+  if (e)
+    await loadBiliGroupMembersForBinding(e);
+  if (typeof showConsoleToast === "function")
+    showConsoleToast("已刷新群与群友列表");
 });
-biliNode('biliBindMemberSelect')?.addEventListener('change', function () {
-    const nickInput = biliNode('biliBindNickInput');
-    const selOpt = this.options?.[this.selectedIndex];
-    if (nickInput && selOpt?.dataset?.nickname && !nickInput.value.trim()) {
-        nickInput.value = selOpt.dataset.nickname;
-    }
+biliNode("biliBindMemberSelect")?.addEventListener("change", function() {
+  const e = biliNode("biliBindNickInput");
+  const t = this.options?.[this.selectedIndex];
+  if (e && t?.dataset?.nickname && !e.value.trim()) {
+    e.value = t.dataset.nickname;
+  }
 });
-biliNode('biliBindAddBtn')?.addEventListener('click', () => {
-    const grpSel = biliNode('biliBindGroupSelect');
-    const memSel = biliNode('biliBindMemberSelect');
-    const midEl = biliNode('biliBindMidInput');
-    const nickEl = biliNode('biliBindNickInput');
-    const grpVal = String(grpSel?.value || '').trim();
-    const userId = String(memSel?.value || '').trim();
-    const mid = String(midEl?.value || '').trim();
-    const ownerMid = String(biliNode('biliOwnerMid')?.value || '').trim();
-    if (!grpVal || !grpVal.includes(':')) {
-        showConsoleToast('⚠️ 请先选择一个已加入的群');
-        return;
+biliNode("biliBindAddBtn")?.addEventListener("click", () => {
+  const e = biliNode("biliBindGroupSelect");
+  const t = biliNode("biliBindMemberSelect");
+  const i = biliNode("biliBindMidInput");
+  const o = biliNode("biliBindNickInput");
+  const n = String(e?.value || "").trim();
+  const r = String(t?.value || "").trim();
+  const l = String(i?.value || "").trim();
+  const a = String(biliNode("biliOwnerMid")?.value || "").trim();
+  if (!n || !n.includes(":")) {
+    showConsoleToast("⚠️ 请先选择一个已加入的群");
+    return;
+  }
+  if (!r) {
+    showConsoleToast("⚠️ 请选择要绑定的群友");
+    return;
+  }
+  if (!/^[1-9]\d{0,19}$/.test(l)) {
+    showConsoleToast("⚠️ 请输入有效的 B 站数字 UID");
+    return;
+  }
+  if (a && l === a) {
+    showConsoleToast("⚠️ 该 UID 与主人 B 站 UID 相同，无需作为普通群友绑定");
+    return;
+  }
+  const [c, s] = n.split(":");
+  const d = e.options?.[e.selectedIndex];
+  const v = t.options?.[t.selectedIndex];
+  const f = String(d?.dataset?.groupName || "").trim();
+  const g = String(o?.value || "").trim() || String(v?.dataset?.nickname || "").trim() || r;
+  const b = biliMemberBindingsState.findIndex((m) => String(m.mid) === l);
+  const p = { mid: l, platform: c, groupId: s, groupName: f, userId: r, nickname: g };
+  if (b >= 0)
+    biliMemberBindingsState[b] = p;
+  else
+    biliMemberBindingsState.push(p);
+  const u = biliNode("biliAllowMids");
+  if (u) {
+    const m = u.value.split(/[\s,，;；]+/).map((C) => C.trim()).filter(Boolean);
+    if (!m.includes(l)) {
+      m.push(l);
+      u.value = m.join(", ");
     }
-    if (!userId) {
-        showConsoleToast('⚠️ 请选择要绑定的群友');
-        return;
-    }
-    if (!/^[1-9]\d{0,19}$/.test(mid)) {
-        showConsoleToast('⚠️ 请输入有效的 B 站数字 UID');
-        return;
-    }
-    if (ownerMid && mid === ownerMid) {
-        showConsoleToast('⚠️ 该 UID 与主人 B 站 UID 相同，无需作为普通群友绑定');
-        return;
-    }
-    const [platform, groupId] = grpVal.split(':');
-    const grpOpt = grpSel.options?.[grpSel.selectedIndex];
-    const memOpt = memSel.options?.[memSel.selectedIndex];
-    const groupName = String(grpOpt?.dataset?.groupName || '').trim();
-    const nickname = String(nickEl?.value || '').trim() || String(memOpt?.dataset?.nickname || '').trim() || userId;
-    const existingIdx = biliMemberBindingsState.findIndex((x) => String(x.mid) === mid);
-    const entry = { mid, platform, groupId, groupName, userId, nickname };
-    if (existingIdx >= 0)
-        biliMemberBindingsState[existingIdx] = entry;
-    else
-        biliMemberBindingsState.push(entry);
-    const allowEl = biliNode('biliAllowMids');
-    if (allowEl) {
-        const curMids = allowEl.value
-            .split(/[\s,，;；]+/)
-            .map((s) => s.trim())
-            .filter(Boolean);
-        if (!curMids.includes(mid)) {
-            curMids.push(mid);
-            allowEl.value = curMids.join(', ');
-        }
-    }
-    if (midEl)
-        midEl.value = '';
-    if (nickEl)
-        nickEl.value = '';
-    renderBiliMemberBindingsList();
-    void saveBiliConfig(biliNode('biliSaveConfigMsg'));
+  }
+  if (i)
+    i.value = "";
+  if (o)
+    o.value = "";
+  renderBiliMemberBindingsList();
+  void saveBiliConfig(biliNode("biliSaveConfigMsg"));
 });
-biliNode('biliSaveConfigBtn')?.addEventListener('click', () => {
-    void saveBiliConfig(biliNode('biliSaveConfigMsg'));
+biliNode("biliSaveConfigBtn")?.addEventListener("click", () => {
+  void saveBiliConfig(biliNode("biliSaveConfigMsg"));
 });
-biliNode('biliSaveRoamBtn')?.addEventListener('click', () => {
-    void saveBiliConfig(biliNode('biliSaveRoamMsg'));
+biliNode("biliSaveRoamBtn")?.addEventListener("click", () => {
+  void saveBiliConfig(biliNode("biliSaveRoamMsg"));
 });
-biliNode('biliRoamCommentEnabled')?.addEventListener('change', function () {
-    const pubChk = biliNode('biliAllowPublicComment');
-    if (this.checked && pubChk && !pubChk.checked) {
-        showConsoleToast('⚠️ 请同步勾选上方「允许发表公开 B 站评论/回复」总开关并保存，否则主动留评不会实际触发');
-    }
+biliNode("biliRoamCommentEnabled")?.addEventListener("change", function() {
+  const e = biliNode("biliAllowPublicComment");
+  if (this.checked && e && !e.checked) {
+    showConsoleToast("⚠️ 请同步勾选上方「允许发表公开 B 站评论/回复」总开关并保存，否则主动留评不会实际触发");
+  }
 });
-biliNode('biliTestDmBtn')?.addEventListener('click', async () => {
-    const msgEl = biliNode('biliTestDmMsg');
-    const toMid = biliNode('biliTestDmMid').value.trim() ||
-        biliNode('biliOwnerMid').value.trim();
-    const text = biliNode('biliTestDmText').value.trim();
-    msgEl.textContent = '发送中…';
-    msgEl.className = 'meta';
-    try {
-        const r = await api('/api/bili/admin/test-dm', 'POST', { toMid, text });
-        if (r.ok) {
-            msgEl.textContent = `✅ 已送达 UID:${r.toMid}（回执: ${(r.receipts || []).join(', ')}）`;
-            msgEl.className = 'meta ok';
-        }
-        else {
-            msgEl.textContent = '❌ ' + (r.error || '发送失败');
-            msgEl.className = 'meta err';
-        }
+biliNode("biliTestDmBtn")?.addEventListener("click", async () => {
+  const e = biliNode("biliTestDmMsg");
+  const t = biliNode("biliTestDmMid").value.trim() || biliNode("biliOwnerMid").value.trim();
+  const i = biliNode("biliTestDmText").value.trim();
+  e.textContent = "发送中…";
+  e.className = "meta";
+  try {
+    const o = await api("/api/bili/admin/test-dm", "POST", { toMid: t, text: i });
+    if (o.ok) {
+      e.textContent = `✅ 已送达 UID:${o.toMid}（回执: ${(o.receipts || []).join(", ")}）`;
+      e.className = "meta ok";
+    } else {
+      e.textContent = "❌ " + (o.error || "发送失败");
+      e.className = "meta err";
     }
-    catch (err) {
-        msgEl.textContent = '❌ ' + (err?.message ?? err);
-        msgEl.className = 'meta err';
-    }
+  } catch (o) {
+    e.textContent = "❌ " + (o?.message ?? o);
+    e.className = "meta err";
+  }
 });
-biliNode('biliRoamNowBtn')?.addEventListener('click', async function () {
-    this.disabled = true;
-    const msgEl = biliNode('biliRoamNowMsg');
-    msgEl.textContent = '⏳ 正在按选题偏好静默搜片并唤醒哈基米品鉴…';
-    msgEl.className = 'meta';
-    try {
-        const r = await api('/api/bili/admin/roam-now', 'POST', {});
-        if (!r.ok) {
-            msgEl.textContent = '❌ ' + (r.error || '试逛失败');
-            msgEl.className = 'meta err';
-        }
-        else if (!r.triggered) {
-            msgEl.textContent = `ℹ️ 未触发新分享（原因：${r.reason || '暂无未看过的候选视频'}）`;
-            msgEl.className = 'meta';
-        }
-        else if (!r.deliveredTo && r.warn) {
-            msgEl.textContent = `⚠️ 已挑出《${r.title}》(${r.bvid}) · ${r.warn}`;
-            msgEl.className = 'meta warn';
-        }
-        else {
-            const covNote = Array.isArray(r.coverSentTargets) && r.coverSentTargets.length
-                ? `（开口分享时自动附封面：${r.coverSentTargets.join(', ')}）`
-                : '';
-            const warnNote = r.warn ? ` · ⚠️ ${r.warn}` : '';
-            msgEl.textContent = `✅ 已刷到《${r.title}》(${r.bvid})，已投递给 ${r.deliveredTo}${covNote}${warnNote}！可前往「实时围观」查看`;
-            msgEl.className = r.warn ? 'meta warn' : 'meta ok';
-        }
+biliNode("biliRoamNowBtn")?.addEventListener("click", async function() {
+  this.disabled = true;
+  const e = biliNode("biliRoamNowMsg");
+  e.textContent = "⏳ 正在按选题偏好静默搜片并唤醒哈基米品鉴…";
+  e.className = "meta";
+  try {
+    const t = await api("/api/bili/admin/roam-now", "POST", {});
+    if (!t.ok) {
+      e.textContent = "❌ " + (t.error || "试逛失败");
+      e.className = "meta err";
+    } else if (!t.triggered) {
+      e.textContent = `ℹ️ 未触发新分享（原因：${t.reason || "暂无未看过的候选视频"}）`;
+      e.className = "meta";
+    } else if (!t.deliveredTo && t.warn) {
+      e.textContent = `⚠️ 已挑出《${t.title}》(${t.bvid}) · ${t.warn}`;
+      e.className = "meta warn";
+    } else {
+      const i = Array.isArray(t.coverSentTargets) && t.coverSentTargets.length ? `（开口分享时自动附封面：${t.coverSentTargets.join(", ")}）` : "";
+      const o = t.warn ? ` · ⚠️ ${t.warn}` : "";
+      e.textContent = `✅ 已刷到《${t.title}》(${t.bvid})，已投递给 ${t.deliveredTo}${i}${o}！可前往「实时围观」查看`;
+      e.className = t.warn ? "meta warn" : "meta ok";
     }
-    catch (err) {
-        msgEl.textContent = '❌ ' + (err?.message ?? err);
-        msgEl.className = 'meta err';
-    }
-    finally {
-        this.disabled = false;
-    }
+  } catch (t) {
+    e.textContent = "❌ " + (t?.message ?? t);
+    e.className = "meta err";
+  } finally {
+    this.disabled = false;
+  }
 });
-biliNode('biliPreviewBtn')?.addEventListener('click', async function () {
-    const target = biliNode('biliPreviewTarget').value.trim();
-    const visualMode = biliNode('biliPreviewVisualMode')?.value || 'auto';
-    const msgEl = biliNode('biliPreviewMsg');
-    const outEl = biliNode('biliPreviewOutput');
-    const visWrap = biliNode('biliPreviewVisualWrap');
-    const visImg = biliNode('biliPreviewVisualImg');
-    const visCap = biliNode('biliPreviewVisualCaption');
-    if (!target) {
-        msgEl.textContent = '❌ 请输入 BV 号或视频链接';
-        msgEl.className = 'meta err';
-        return;
+biliNode("biliPreviewBtn")?.addEventListener("click", async function() {
+  const e = biliNode("biliPreviewTarget").value.trim();
+  const t = biliNode("biliPreviewVisualMode")?.value || "auto";
+  const i = biliNode("biliPreviewMsg");
+  const o = biliNode("biliPreviewOutput");
+  const n = biliNode("biliPreviewVisualWrap");
+  const r = biliNode("biliPreviewVisualImg");
+  const l = biliNode("biliPreviewVisualCaption");
+  if (!e) {
+    i.textContent = "❌ 请输入 BV 号或视频链接";
+    i.className = "meta err";
+    return;
+  }
+  this.disabled = true;
+  i.textContent = t === "grid" ? "⏳ 正在拉取视频并调用本机 FFmpeg 抽取 3×3 九宫格雪碧图…" : "⏳ 正在拉取视频信息、画面、字幕与热评…";
+  i.className = "meta";
+  o.hidden = true;
+  if (n)
+    n.hidden = true;
+  try {
+    const a = await api(`/api/bili/admin/video-preview?target=${encodeURIComponent(e)}&visual=${encodeURIComponent(t)}`);
+    if (!a.ok) {
+      i.textContent = "❌ " + (a.error || "解析失败");
+      i.className = "meta err";
+      return;
     }
-    this.disabled = true;
-    msgEl.textContent =
-        visualMode === 'grid'
-            ? '⏳ 正在拉取视频并调用本机 FFmpeg 抽取 3×3 九宫格雪碧图…'
-            : '⏳ 正在拉取视频信息、画面、字幕与热评…';
-    msgEl.className = 'meta';
-    outEl.hidden = true;
-    if (visWrap)
-        visWrap.hidden = true;
-    try {
-        const r = await api(`/api/bili/admin/video-preview?target=${encodeURIComponent(target)}&visual=${encodeURIComponent(visualMode)}`);
-        if (!r.ok) {
-            msgEl.textContent = '❌ ' + (r.error || '解析失败');
-            msgEl.className = 'meta err';
-            return;
-        }
-        msgEl.textContent = `✅ 解析成功：${r.bvid}（时长 ${r.durationText}${r.visual ? ' · ' + r.visual.note : ''}）`;
-        msgEl.className = 'meta ok';
-        if (visWrap && visImg && r.visual?.base64 && r.visual?.mimeType) {
-            visImg.src = `data:${r.visual.mimeType};base64,${r.visual.base64}`;
-            if (visCap)
-                visCap.textContent = `${r.visual.note}（约 ${Math.round((r.visual.bytes || 0) / 1024)} KB，仅占 1 张多模态图 Token）`;
-            visWrap.hidden = false;
-        }
-        const lines = [
-            `【标题】${r.title}`,
-            `【UP主】${r.owner?.name} (UID: ${r.owner?.mid})  ｜  播放 ${r.stat?.view} · 弹幕 ${r.stat?.danmaku} · 点赞 ${r.stat?.like} · 硬币 ${r.stat?.coin}`,
-            r.desc ? `【简介】${r.desc.slice(0, 220)}${r.desc.length > 220 ? '…' : ''}` : '',
-            r.subtitle
-                ? `\n【字幕 (${r.subtitle.lanDoc || r.subtitle.lan}, 共 ${r.subtitle.totalLines} 行)】\n` +
-                    r.subtitle.lines.slice(0, 8).join('\n')
-                : '\n【字幕】（该视频暂无公开 CC/AI 字幕轨道，已自动启用视觉画面模式兜底）',
-            Array.isArray(r.comments) && r.comments.length
-                ? `\n【热门评论 (${r.comments.length} 条)】\n` +
-                    r.comments
-                        .slice(0, 5)
-                        .map((c, idx) => `${idx + 1}. [♥${c.like}] ${c.uname}：${c.message}`)
-                        .join('\n')
-                : '',
-        ].filter(Boolean);
-        outEl.textContent = lines.join('\n');
-        outEl.hidden = false;
+    i.textContent = `✅ 解析成功：${a.bvid}（时长 ${a.durationText}${a.visual ? " · " + a.visual.note : ""}）`;
+    i.className = "meta ok";
+    if (n && r && a.visual?.base64 && a.visual?.mimeType) {
+      r.src = `data:${a.visual.mimeType};base64,${a.visual.base64}`;
+      if (l)
+        l.textContent = `${a.visual.note}（约 ${Math.round((a.visual.bytes || 0) / 1024)} KB，仅占 1 张多模态图 Token）`;
+      n.hidden = false;
     }
-    catch (err) {
-        msgEl.textContent = '❌ ' + (err?.message ?? err);
-        msgEl.className = 'meta err';
-    }
-    finally {
-        this.disabled = false;
-    }
+    const c = [
+      `【标题】${a.title}`,
+      `【UP主】${a.owner?.name} (UID: ${a.owner?.mid})  ｜  播放 ${a.stat?.view} · 弹幕 ${a.stat?.danmaku} · 点赞 ${a.stat?.like} · 硬币 ${a.stat?.coin}`,
+      a.desc ? `【简介】${a.desc.slice(0, 220)}${a.desc.length > 220 ? "…" : ""}` : "",
+      a.subtitle ? `
+【字幕 (${a.subtitle.lanDoc || a.subtitle.lan}, 共 ${a.subtitle.totalLines} 行)】
+` + a.subtitle.lines.slice(0, 8).join("\n") : "\n【字幕】（该视频暂无公开 CC/AI 字幕轨道，已自动启用视觉画面模式兜底）",
+      Array.isArray(a.comments) && a.comments.length ? `
+【热门评论 (${a.comments.length} 条)】
+` + a.comments.slice(0, 5).map((s, d) => `${d + 1}. [♥${s.like}] ${s.uname}：${s.message}`).join("\n") : ""
+    ].filter(Boolean);
+    o.textContent = c.join("\n");
+    o.hidden = false;
+  } catch (a) {
+    i.textContent = "❌ " + (a?.message ?? a);
+    i.className = "meta err";
+  } finally {
+    this.disabled = false;
+  }
 });

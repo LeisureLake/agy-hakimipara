@@ -398,7 +398,27 @@ export function openRequest(input, server, ports) {
   }
   return { ...result, isWallpaperWebSiteReq, isTrustedPluginOrigin, boundPort, boundBridgePort, isWhaleReq };
 }
-export async function serveStatic({ req, url, isSidecarReq, res, SECURITY_HEADERS, CODE_ROOT }) {
+async function serveDeveloperGuide({ res, SECURITY_HEADERS, CODE_ROOT }) {
+  try {
+    const asset = await readHttpAsset(path.join(CODE_ROOT, 'public', 'views', 'hakimipara-ai.md'));
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      'content-type': 'text/markdown; charset=utf-8',
+      'content-disposition': 'attachment; filename="HakimiPara-AI.md"',
+      'cache-control': 'no-cache',
+    });
+    res.end(asset.raw);
+  } catch {
+    res.writeHead(404, SECURITY_HEADERS);
+    res.end();
+  }
+  return true;
+}
+export async function serveStatic(input) {
+  if (input.req.method === 'GET' && input.url.pathname === '/views/hakimipara-ai.md') return serveDeveloperGuide(input);
+  return serveConsoleFiles(input);
+}
+async function serveConsoleFiles({ req, url, isSidecarReq, res, SECURITY_HEADERS, CODE_ROOT }) {
   if (req.method === 'GET' && url.pathname === '/preload.js' && isSidecarReq) {
     const preloadShim = `(function(){var p=new URLSearchParams(window.location.search);var tok=p.get('token')||'';var cid=p.get('conversationId')||'';if(!window.sidecar){window.sidecar={conversationId:cid,fetch:function(u,o){var init=Object.assign({},o||{});var h=new Headers(init.headers||{});if(tok&&!h.has('X-Sidecar-Token'))h.set('X-Sidecar-Token',tok);if(init.body&&typeof init.body==='string'&&!h.has('Content-Type'))h.set('Content-Type','application/json');init.headers=h;return window.fetch(u,init);}};}})();`;
     res.writeHead(200, {
@@ -455,23 +475,6 @@ export async function serveStatic({ req, url, isSidecarReq, res, SECURITY_HEADER
         ...(useGz ? { 'content-encoding': 'gzip' } : {}),
       });
       res.end(useGz ? asset.gz : asset.raw);
-    } catch {
-      res.writeHead(404, SECURITY_HEADERS);
-      res.end();
-    }
-    return true;
-  }
-  // Only the bundled, non-personalized template is served here.
-  if (req.method === 'GET' && url.pathname === '/views/hakimipara-ai.md') {
-    try {
-      const asset = await readHttpAsset(path.join(CODE_ROOT, 'public', 'views', 'hakimipara-ai.md'));
-      res.writeHead(200, {
-        ...SECURITY_HEADERS,
-        'content-type': 'text/markdown; charset=utf-8',
-        'content-disposition': 'attachment; filename="HakimiPara-AI.md"',
-        'cache-control': 'no-cache',
-      });
-      res.end(asset.raw);
     } catch {
       res.writeHead(404, SECURITY_HEADERS);
       res.end();

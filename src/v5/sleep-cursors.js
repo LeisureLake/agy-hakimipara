@@ -168,14 +168,48 @@ function createPrivateCursors(ports) {
             },
         };
     }
-    return { privateCursor, privatePendingCount, collectPrivatePage };
+    function groupPendingCount(gid, uid, cursor) {
+        const scopes = expandQqCompatibleScopes(formatProfileScope(gid, uid));
+        return Number(db.prepareCached(`SELECT COUNT(*) AS c FROM raw_events
+      WHERE group_id=? AND user_id=? AND is_self=0 AND id>? AND TRIM(text)<>''
+      AND scope IN (${scopes.map(() => '?').join(',')})`).get(gid, uid, cursor, ...scopes)?.c) || 0;
+    }
+    function collectGroupPage(gid, uid, generation) {
+        const cursor = privateCursor(gid, uid, generation);
+        const scopes = expandQqCompatibleScopes(formatProfileScope(gid, uid));
+        const base = `SELECT id, scope, group_id AS groupId, user_id AS userId, nickname, text,
+      is_self AS isSelf, created_at AS createdAt FROM raw_events
+      WHERE group_id=? AND scope IN (${scopes.map(() => '?').join(',')}) AND TRIM(text)<>''`;
+        const normalize = (r) => ({ ...r, nickname: sanitizeDisplayName(r.nickname, 40), isSelf: Boolean(r.isSelf) });
+        const ownEvents = db.prepareCached(base + ' AND user_id=? AND is_self=0 AND id>? ORDER BY id LIMIT 60')
+            .all(gid, ...scopes, uid, cursor).map(normalize);
+        if (!ownEvents.length)
+            return null;
+        // Bound the neighbourhood even when months separate two posts. Never include future pages of the target.
+        const ids = new Set();
+        for (const e of ownEvents)
+            for (const delta of [-2, -1, 1, 2])
+                ids.add(e.id + delta);
+        const around = db.prepareCached(base + ` AND id IN (${Array(ids.size).fill('?').join(',')})
+      AND (user_id<>? OR is_self=1) ORDER BY is_self DESC, id`).all(gid, ...scopes, ...ids, uid);
+        const mentionEvents = around.filter(r => ownEvents.some(e => Math.abs(e.id - r.id) <= 2 &&
+            Math.abs(e.createdAt - r.createdAt) <= 900000)).slice(0, 180 - ownEvents.length).map(normalize);
+        const dialogueEvents = [...ownEvents, ...mentionEvents].sort((a, b) => a.id - b.id);
+        const peers = new Map();
+        for (const row of mentionEvents)
+            if (!row.isSelf && /^\d{5,20}$/.test(row.userId) && row.nickname)
+                peers.set(row.userId, row.nickname);
+        const peerDirectory = Array.from(peers, ([userId, nickname]) => ({ userId, nickname })).slice(0, 16);
+        return { cursor, end: ownEvents.at(-1).id, bundle: { ownEvents, mentionEvents, dialogueEvents, peerDirectory } };
+    }
+    return { privateCursor, privatePendingCount, collectPrivatePage, groupPendingCount, collectGroupPage };
 }
 export function createProfileCursors(ports, queries) {
     const { isClosed, db, isPrivateProfileGroupId } = ports;
     const lookup = createLookup(ports, queries);
     const { selectProfileForConsolidation, probePrivateBootstrapCandidate } = lookup;
     const ensurePrivateProfileForConsolidation = createBootstrap(ports, queries, lookup);
-    const { privateCursor, privatePendingCount, collectPrivatePage } = createPrivateCursors(ports);
+    const { privateCursor, privatePendingCount, collectPrivatePage, groupPendingCount, collectGroupPage } = createPrivateCursors(ports);
     function listStaleProfilesForConsolidation({ minMsgCount = 5 } = {}) {
         if (isClosed())
             return [];
@@ -203,8 +237,7 @@ export function createProfileCursors(ports, queries) {
             const lastSeenAt = Number(r.last_seen_at) || 0;
             const consolidatedAt = Number(r.consolidated_at) || 0;
             const isPriority = !sum || autoSummaryRe.test(sum);
-            const pending = isPriv &&
-                privatePendingCount(r.group_id, r.user_id, privateCursor(r.group_id, r.user_id, r.profile_gen || ''));
+            const pending = (isPriv ? privatePendingCount : groupPendingCount)(r.group_id, r.user_id, privateCursor(r.group_id, r.user_id, r.profile_gen || ''));
             if (pending || isPriority || src !== 'llm' || (lastSeenAt > 0 && lastSeenAt > consolidatedAt)) {
                 out.push({
                     groupId: r.group_id,
@@ -213,6 +246,7 @@ export function createProfileCursors(ports, queries) {
                     summarySource: r.summary_source || '',
                     dmSummary: r.dm_summary || '',
                     dmSummarySource: r.dm_summary_source || '',
+                    pendingCount: pending, profileGen: r.profile_gen,
                     msgCount: Number(r.msg_count) || 0,
                     lastSeenAt,
                     consolidatedAt,
@@ -225,7 +259,7 @@ export function createProfileCursors(ports, queries) {
         selectProfileForConsolidation,
         ensurePrivateProfileForConsolidation,
         probePrivateBootstrapCandidate,
-        collectPrivatePage,
+        collectPrivatePage, groupPendingCount, collectGroupPage,
         privateCursor,
         privatePendingCount,
         listStaleProfilesForConsolidation,

@@ -1,216 +1,198 @@
-function bindWakeCardActions(listEl, foldAllBtn, pageConvs) {
-    listEl.querySelectorAll('[data-wake-toggle-fold]').forEach((head) => {
-        const toggle = () => {
-            const k = head.dataset.wakeToggleFold;
-            if (!k)
-                return;
-            const detail = head
-                .closest('[data-wake-card-key]')
-                ?.querySelector('[data-wake-detail-body]');
-            const arrow = head.querySelector('[data-wake-fold-arrow]');
-            const nextOpen = !__v2WakeExpandedKeys.has(k);
-            if (nextOpen)
-                __v2WakeExpandedKeys.add(k);
-            else
-                __v2WakeExpandedKeys.delete(k);
-            head.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
-            if (detail)
-                detail.hidden = !nextOpen;
-            if (arrow)
-                arrow.textContent = nextOpen ? '▾' : '▸';
-            if (foldAllBtn)
-                foldAllBtn.textContent =
-                    pageConvs.length > 0 && pageConvs.every((it) => __v2WakeExpandedKeys.has(it.key))
-                        ? '全部收起'
-                        : '全部展开';
-        };
-        head.addEventListener('click', toggle);
-        head.addEventListener('keydown', (ev) => {
-            if (ev.key === 'Enter' || ev.key === ' ') {
-                ev.preventDefault();
-                toggle();
-            }
-        });
+function bindWakeCardActions(s, l, c) {
+  s.querySelectorAll("[data-wake-toggle-fold]").forEach((o) => {
+    const e = () => {
+      const t = o.dataset.wakeToggleFold;
+      if (!t)
+        return;
+      const a = o.closest("[data-wake-card-key]")?.querySelector("[data-wake-detail-body]");
+      const n = o.querySelector("[data-wake-fold-arrow]");
+      const r = !__v2WakeExpandedKeys.has(t);
+      if (r)
+        __v2WakeExpandedKeys.add(t);
+      else
+        __v2WakeExpandedKeys.delete(t);
+      o.setAttribute("aria-expanded", r ? "true" : "false");
+      if (a)
+        a.hidden = !r;
+      if (n)
+        n.textContent = r ? "▾" : "▸";
+      if (l)
+        l.textContent = c.length > 0 && c.every((d) => __v2WakeExpandedKeys.has(d.key)) ? "全部收起" : "全部展开";
+    };
+    o.addEventListener("click", e);
+    o.addEventListener("keydown", (t) => {
+      if (t.key === "Enter" || t.key === " ") {
+        t.preventDefault();
+        e();
+      }
     });
-    listEl.querySelectorAll('[data-wake-model-select]').forEach((sel) => {
-        sel.addEventListener('change', async () => {
-            const key = sel.dataset.wakeModelSelect;
-            const val = String(sel.value || '__inherit__').trim();
-            const prev = sel.dataset.prevModel || '__inherit__';
-            const effSel = Array.from(listEl.querySelectorAll('[data-wake-effort-select]')).find((el) => el.dataset.wakeEffortSelect === key);
-            sel.disabled = true;
-            if (effSel)
-                effSel.disabled = true;
-            try {
-                if (val === '__inherit__') {
-                    await saveSessionModelOverride(key, { inherit: true });
-                    showConsoleToast(`✅ 已将 ${key} 恢复跟随全局默认模型`);
-                }
-                else {
-                    const desiredEffort = effSel?.value || msGlobalModelState?.effort || 'medium';
-                    const resolved = typeof resolveModelFamilyRoute === 'function'
-                        ? resolveModelFamilyRoute(val, desiredEffort)
-                        : { modelId: val, effort: desiredEffort };
-                    await saveSessionModelOverride(key, { model: resolved.modelId, effort: resolved.effort });
-                    showConsoleToast(`✅ 已将 ${key} 模型切换为 ${resolved.modelId} (${resolved.effort})`);
-                }
-            }
-            catch (err) {
-                sel.value = prev;
-                showConsoleToast('❌ 模型切换失败：' + (err?.message || err));
-                void renderV2WakeMonitor();
-            }
-        });
+  });
+  s.querySelectorAll("[data-wake-model-select]").forEach((o) => {
+    o.addEventListener("change", async () => {
+      const e = o.dataset.wakeModelSelect;
+      const t = String(o.value || "__inherit__").trim();
+      const a = o.dataset.prevModel || "__inherit__";
+      const n = Array.from(s.querySelectorAll("[data-wake-effort-select]")).find((r) => r.dataset.wakeEffortSelect === e);
+      o.disabled = true;
+      if (n)
+        n.disabled = true;
+      try {
+        if (t === "__inherit__") {
+          await saveSessionModelOverride(e, { inherit: true });
+          showConsoleToast(`✅ 已将 ${e} 恢复跟随全局默认模型`);
+        } else {
+          const r = n?.value || msGlobalModelState?.effort || "medium";
+          const d = typeof resolveModelFamilyRoute === "function" ? resolveModelFamilyRoute(t, r) : { modelId: t, effort: r };
+          await saveSessionModelOverride(e, { model: d.modelId, effort: d.effort });
+          showConsoleToast(`✅ 已将 ${e} 模型切换为 ${d.modelId} (${d.effort})`);
+        }
+      } catch (r) {
+        o.value = a;
+        showConsoleToast("❌ 模型切换失败：" + (r?.message || r));
+        void renderV2WakeMonitor();
+      }
     });
-    listEl.querySelectorAll('[data-wake-effort-select]').forEach((sel) => {
-        sel.addEventListener('change', async () => {
-            const key = sel.dataset.wakeEffortSelect;
-            const nextEffort = String(sel.value || 'medium')
-                .trim()
-                .toLowerCase();
-            const prev = sel.dataset.prevEffort || 'medium';
-            const modelSel = Array.from(listEl.querySelectorAll('[data-wake-model-select]')).find((el) => el.dataset.wakeModelSelect === key);
-            const baseId = String(modelSel?.value || '').trim();
-            if (!baseId || baseId === '__inherit__')
-                return;
-            sel.disabled = true;
-            if (modelSel)
-                modelSel.disabled = true;
-            try {
-                const resolved = typeof resolveModelFamilyRoute === 'function'
-                    ? resolveModelFamilyRoute(baseId, nextEffort)
-                    : { modelId: baseId, effort: nextEffort };
-                await saveSessionModelOverride(key, { model: resolved.modelId, effort: resolved.effort });
-                showConsoleToast(`✅ 已将 ${key} 思考强度设为 ${resolved.effort}`);
-            }
-            catch (err) {
-                sel.value = prev;
-                showConsoleToast('❌ 思考强度切换失败：' + (err?.message || err));
-                void renderV2WakeMonitor();
-            }
-        });
+  });
+  s.querySelectorAll("[data-wake-effort-select]").forEach((o) => {
+    o.addEventListener("change", async () => {
+      const e = o.dataset.wakeEffortSelect;
+      const t = String(o.value || "medium").trim().toLowerCase();
+      const a = o.dataset.prevEffort || "medium";
+      const n = Array.from(s.querySelectorAll("[data-wake-model-select]")).find((d) => d.dataset.wakeModelSelect === e);
+      const r = String(n?.value || "").trim();
+      if (!r || r === "__inherit__")
+        return;
+      o.disabled = true;
+      if (n)
+        n.disabled = true;
+      try {
+        const d = typeof resolveModelFamilyRoute === "function" ? resolveModelFamilyRoute(r, t) : { modelId: r, effort: t };
+        await saveSessionModelOverride(e, { model: d.modelId, effort: d.effort });
+        showConsoleToast(`✅ 已将 ${e} 思考强度设为 ${d.effort}`);
+      } catch (d) {
+        o.value = a;
+        showConsoleToast("❌ 思考强度切换失败：" + (d?.message || d));
+        void renderV2WakeMonitor();
+      }
     });
-    bindWakePresetsAndDetails(listEl);
+  });
+  bindWakePresetsAndDetails(s);
 }
-function bindWakeGroupSettings(listEl) {
-    upgradeLgGlassSliders(listEl);
-    const groupWakeTimers = new Map();
-    const saveGroupWakeForKey = async (key) => {
-        const sl = Array.from(listEl.querySelectorAll('[data-group-prob-slider]')).find((el) => el.dataset.groupProbSlider === key);
-        const hrInp = Array.from(listEl.querySelectorAll('[data-group-hour-input]')).find((el) => el.dataset.groupHourInput === key);
-        const stSpan = Array.from(listEl.querySelectorAll('[data-group-save-status]')).find((el) => el.dataset.groupSaveStatus === key);
-        const btn = Array.from(listEl.querySelectorAll('[data-group-save-wake]')).find((el) => el.dataset.groupSaveWake === key);
-        const prob = Number((Math.max(0, Math.min(30, Number(sl?.value) || 0)) / 100).toFixed(2));
-        const rawHr = hrInp?.value?.trim() || '';
-        const customHr = rawHr === '' ? 0 : Math.min(200, Math.max(0, Math.round(Number(rawHr) || 0)));
-        if (btn)
-            btn.disabled = true;
-        if (stSpan)
-            stSpan.textContent = '保存中…';
-        try {
-            const res = await api('/api/socialV2/wake-config', 'POST', {
-                key,
-                config: {
-                    mode: 'diving',
-                    maxWakePerHour: customHr,
-                    triggers: {
-                        anyMessage: false,
-                        probability: prob,
-                        atMention: true,
-                        nameMention: true,
-                        poke: true,
-                        question: false,
-                    },
-                },
-            });
-            if (res && res.ok) {
-                if (stSpan)
-                    stSpan.textContent = '✅ 已保存';
-                showConsoleToast(`✅ 已自动保存 ${key} 独立频率（${Math.round(prob * 100)}%${customHr > 0 ? `，上限 ${customHr} 次/时` : '，上限跟随全局'}）`);
-                void renderV2WakeMonitor();
-            }
-            else {
-                if (stSpan)
-                    stSpan.textContent = '❌ 失败';
-                showConsoleToast('❌ 保存失败：' + (res?.error || '未知错误'));
-            }
+function bindWakeGroupSettings(s) {
+  upgradeLgGlassSliders(s);
+  const l = /* @__PURE__ */ new Map();
+  const c = async (e) => {
+    const t = Array.from(s.querySelectorAll("[data-group-prob-slider]")).find((i) => i.dataset.groupProbSlider === e);
+    const a = Array.from(s.querySelectorAll("[data-group-hour-input]")).find((i) => i.dataset.groupHourInput === e);
+    const n = Array.from(s.querySelectorAll("[data-group-save-status]")).find((i) => i.dataset.groupSaveStatus === e);
+    const r = Array.from(s.querySelectorAll("[data-group-save-wake]")).find((i) => i.dataset.groupSaveWake === e);
+    const d = Number((Math.max(0, Math.min(30, Number(t?.value) || 0)) / 100).toFixed(2));
+    const f = a?.value?.trim() || "";
+    const u = f === "" ? 0 : Math.min(200, Math.max(0, Math.round(Number(f) || 0)));
+    if (r)
+      r.disabled = true;
+    if (n)
+      n.textContent = "保存中…";
+    try {
+      const i = await api("/api/socialV2/wake-config", "POST", {
+        key: e,
+        config: {
+          mode: "diving",
+          maxWakePerHour: u,
+          triggers: {
+            anyMessage: false,
+            probability: d,
+            atMention: true,
+            nameMention: true,
+            poke: true,
+            question: false
+          }
         }
-        finally {
-            if (btn)
-                btn.disabled = false;
+      });
+      if (i && i.ok) {
+        if (n)
+          n.textContent = "✅ 已保存";
+        showConsoleToast(`✅ 已自动保存 ${e} 独立频率（${Math.round(d * 100)}%${u > 0 ? `，上限 ${u} 次/时` : "，上限跟随全局"}）`);
+        void renderV2WakeMonitor();
+      } else {
+        if (n)
+          n.textContent = "❌ 失败";
+        showConsoleToast("❌ 保存失败：" + (i?.error || "未知错误"));
+      }
+    } finally {
+      if (r)
+        r.disabled = false;
+    }
+  };
+  const o = (e, t = 280) => {
+    const a = l.get(e);
+    if (a)
+      clearTimeout(a);
+    l.set(e, setTimeout(() => {
+      l.delete(e);
+      void c(e);
+    }, t));
+  };
+  s.querySelectorAll("[data-group-prob-slider]").forEach((e) => {
+    setLgSliderPct(e);
+    e.addEventListener("input", () => {
+      setLgSliderPct(e);
+      const t = Array.from(s.querySelectorAll("[data-group-prob-label]")).find((a) => a.dataset.groupProbLabel === e.dataset.groupProbSlider);
+      if (t)
+        t.textContent = `${e.value}%`;
+    });
+    e.addEventListener("change", () => o(e.dataset.groupProbSlider, 260));
+  });
+  s.querySelectorAll("[data-group-hour-input]").forEach((e) => {
+    e.addEventListener("change", () => o(e.dataset.groupHourInput, 260));
+  });
+  s.querySelectorAll("[data-group-save-wake]").forEach((e) => {
+    e.addEventListener("click", () => {
+      const t = e.dataset.groupSaveWake;
+      const a = l.get(t);
+      if (a) {
+        clearTimeout(a);
+        l.delete(t);
+      }
+      void c(t);
+    });
+  });
+  s.querySelectorAll("[data-wake-reset-diving]").forEach((e) => {
+    e.addEventListener("click", async () => {
+      const t = e.dataset.wakeResetDiving;
+      const a = Number(e.dataset.wakeProb ?? 0.05) || 0;
+      const n = await api("/api/socialV2/wake-config", "POST", {
+        key: t,
+        config: {
+          mode: "diving",
+          triggers: {
+            anyMessage: false,
+            probability: a,
+            atMention: true,
+            nameMention: true,
+            poke: true,
+            question: false
+          }
         }
-    };
-    const scheduleGroupWakeSave = (key, delayMs = 280) => {
-        const prev = groupWakeTimers.get(key);
-        if (prev)
-            clearTimeout(prev);
-        groupWakeTimers.set(key, setTimeout(() => {
-            groupWakeTimers.delete(key);
-            void saveGroupWakeForKey(key);
-        }, delayMs));
-    };
-    listEl.querySelectorAll('[data-group-prob-slider]').forEach((sl) => {
-        setLgSliderPct(sl);
-        sl.addEventListener('input', () => {
-            setLgSliderPct(sl);
-            const lbl = Array.from(listEl.querySelectorAll('[data-group-prob-label]')).find((el) => el.dataset.groupProbLabel === sl.dataset.groupProbSlider);
-            if (lbl)
-                lbl.textContent = `${sl.value}%`;
-        });
-        sl.addEventListener('change', () => scheduleGroupWakeSave(sl.dataset.groupProbSlider, 260));
+      });
+      if (n && n.ok) {
+        showConsoleToast(`🌙 已将 ${t} 强制切回省流潜水（概率 ${Math.round(a * 100)}%）`);
+        void renderV2WakeMonitor();
+      } else {
+        showConsoleToast("❌ 操作失败：" + (n?.error || "未知错误"));
+      }
     });
-    listEl.querySelectorAll('[data-group-hour-input]').forEach((inp) => {
-        inp.addEventListener('change', () => scheduleGroupWakeSave(inp.dataset.groupHourInput, 260));
+  });
+  s.querySelectorAll("[data-wake-reset-quota]").forEach((e) => {
+    e.addEventListener("click", async () => {
+      const t = e.dataset.wakeResetQuota;
+      const a = await api("/api/socialV2/wake-quota-reset", "POST", { key: t });
+      if (a && a.ok) {
+        showConsoleToast(`↻ 已清零 ${t} 本小时唤醒计数`);
+        void renderV2WakeMonitor();
+      } else {
+        showConsoleToast("❌ 清零失败：" + (a?.error || "未知错误"));
+      }
     });
-    listEl.querySelectorAll('[data-group-save-wake]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-            const key = btn.dataset.groupSaveWake;
-            const prev = groupWakeTimers.get(key);
-            if (prev) {
-                clearTimeout(prev);
-                groupWakeTimers.delete(key);
-            }
-            void saveGroupWakeForKey(key);
-        });
-    });
-    listEl.querySelectorAll('[data-wake-reset-diving]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-            const key = btn.dataset.wakeResetDiving;
-            const prob = Number(btn.dataset.wakeProb ?? 0.05) || 0;
-            const res = await api('/api/socialV2/wake-config', 'POST', {
-                key,
-                config: {
-                    mode: 'diving',
-                    triggers: {
-                        anyMessage: false,
-                        probability: prob,
-                        atMention: true,
-                        nameMention: true,
-                        poke: true,
-                        question: false,
-                    },
-                },
-            });
-            if (res && res.ok) {
-                showConsoleToast(`🌙 已将 ${key} 强制切回省流潜水（概率 ${Math.round(prob * 100)}%）`);
-                void renderV2WakeMonitor();
-            }
-            else {
-                showConsoleToast('❌ 操作失败：' + (res?.error || '未知错误'));
-            }
-        });
-    });
-    listEl.querySelectorAll('[data-wake-reset-quota]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-            const key = btn.dataset.wakeResetQuota;
-            const res = await api('/api/socialV2/wake-quota-reset', 'POST', { key });
-            if (res && res.ok) {
-                showConsoleToast(`↻ 已清零 ${key} 本小时唤醒计数`);
-                void renderV2WakeMonitor();
-            }
-            else {
-                showConsoleToast('❌ 清零失败：' + (res?.error || '未知错误'));
-            }
-        });
-    });
+  });
 }
