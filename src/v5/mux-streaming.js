@@ -2,10 +2,11 @@ import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { recordReplySuccess } from '../reply-completion.js';
 import { classifyGroupSendError } from '../onebot/group-send-recovery.js';
 import { sessionSendConfig } from '../send-limits.js';
-import { canStreamIncomingReply } from '../bridge/group-member-reply-resolver.js';
+import { canStreamIncomingReply } from './incoming-reply.js';
 import { truncateText } from '../md-to-plain.js';
 import { parsePlatformKey } from '../platform-key.js';
-import { parseV2FastEnvelope, extractStreamableFastReplyPrefix, evaluateReplyGuard, } from '../v2-hybrid-speedup.js';
+import { parseV2FastEnvelope, extractStreamableFastReplyPrefix } from './fast-envelope.js';
+import { evaluateReplyGuard } from './reply-output-guard.js';
 import { stripHiddenProactiveTags } from '../owner-proactive.js';
 import { DEFAULT_KAOMOJI_CONFIG, normalizeKaomojiConfig, evaluateKaomojiTurnGate, pickKaomojiSample, replaceKaomojiPlaceholders, stripKaomojiPlaceholders, stripKaomojiFromText, } from '../kaomoji-lib.js';
 import { detectEmptyToolPromise } from '../empty-promise-guard.js';
@@ -67,9 +68,11 @@ function mayStreamText(deps, turn) {
 function queueTextDelta(deps, turn) {
     const { isOwnerChatSessionKey, canonicalV2Key, getSocialV2State, readThroughSeqV2, fastStreamStates, activeTurnIds, wakeTimings, nonSendToolCounts, emptyPromiseRetriedKeys, } = deps;
     const { key, cfg, api, frame, socialV2 } = turn;
-    const stepNo = Number.isFinite(Number(frame.event.data?.step)) ? Number(frame.event.data.step) : 0;
-    const deltaText = String(frame.event.data?.delta ?? '');
-    const fullText = typeof frame.event.data?.fullText === 'string' ? frame.event.data.fullText : null;
+    const data = frame.event.data;
+    const step = Number(data?.step);
+    const stepNo = Number.isFinite(step) ? step : 0;
+    const deltaText = String(data?.delta ?? '');
+    const fullText = typeof data?.fullText === 'string' ? data.fullText : null;
     let stStream = fastStreamStates.get(frame.sessionId);
     if (!stStream) {
         stStream = {
@@ -201,84 +204,87 @@ function prepareStreamBubble(deps, job) {
         stStream.sleepTagNoted = true;
         onOwnerRawSleepTagV2?.(key);
     }
-    if (typeof sqliteMemory?.applyRoleBondTagsForSession === 'function') {
-        try {
-            sqliteMemory.applyRoleBondTagsForSession(key, String(rawBubble || ''));
-        }
-        catch (cause) {
-            fallbackChannel.publish('v5.mux-streaming:fallback:processStreamingDelta.applyRoleBondTagsForSession', cause);
-        }
-    }
-    let cleanMsg = truncateText(stripHiddenProactiveTags(rawBubble), maxCharsStream);
-    const guardRes = evaluateReplyGuard(cleanMsg, {
-        shouldAudit: shouldAuditKey(key),
-        hasKnownTokenFragment,
-    });
-    if (!guardRes.allowed || (shouldAuditKey(key) && SENSITIVE_RE.test(cleanMsg))) {
-        stStream.poisoned = true;
-        log(`⚠️ [reply-guard] 流式极速气泡被安全策略拦截 (${key})`);
-        appendActivity(`${key} 流式极速回复被安全守卫拦截（疑似敏感路径/令牌/系统指令片段）`);
-        return;
-    }
-    const kaomojiCfgLive = normalizeKaomojiConfig(cfg.socialV2?.kaomoji ?? DEFAULT_KAOMOJI_CONFIG);
-    const hasPhLive = /\{\{\s*k\s*[:：]/i.test(cleanMsg);
-    if (!kaomojiCfgLive.enabled) {
-        cleanMsg = stripKaomojiFromText(stripKaomojiPlaceholders(cleanMsg)) || stripKaomojiPlaceholders(cleanMsg);
-    }
-    else if (hasPhLive) {
-        if (!stStream.kaomojiEvaluated) {
-            stStream.kaomojiEvaluated = true;
-            stStream.kaomojiAllowed = Boolean(evaluateKaomojiTurnGate(stFastLive, kaomojiCfgLive)?.allowed);
-        }
-        cleanMsg = stStream.kaomojiAllowed
-            ? replaceKaomojiPlaceholders(cleanMsg)
-            : stripKaomojiPlaceholders(cleanMsg);
-    }
-    else if (pref.kaomoji && pref.isClosed && rawIdx === cappedPref.length - 1) {
-        if (!stStream.kaomojiEvaluated) {
-            stStream.kaomojiEvaluated = true;
-            stStream.kaomojiAllowed = Boolean(evaluateKaomojiTurnGate(stFastLive, kaomojiCfgLive)?.allowed);
-        }
-        if (stStream.kaomojiAllowed) {
-            const sampleLive = pickKaomojiSample(pref.kaomoji);
-            if (sampleLive && cleanMsg.length + 1 + sampleLive.length <= maxCharsStream) {
-                cleanMsg = `${cleanMsg} ${sampleLive}`;
+    const finishStreamBubble = () => {
+        if (typeof sqliteMemory?.applyRoleBondTagsForSession === 'function') {
+            try {
+                sqliteMemory.applyRoleBondTagsForSession(key, String(rawBubble || ''));
+            }
+            catch (cause) {
+                fallbackChannel.publish('v5.mux-streaming:fallback:processStreamingDelta.applyRoleBondTagsForSession', cause);
             }
         }
-    }
-    cleanMsg = prepareBubble(stStream, cleanMsg);
-    if (!cleanMsg) {
-        stStream.streamedRawCount = rawIdx + 1;
-        return;
-    }
-    if (!stStream.permEvaluated) {
-        stStream.permEvaluated = true;
-        const ptLive = parsePlatformKey(key);
-        if (ptLive?.kind === 'group') {
-            const permLive = botPermissions.evaluate({
-                action: 'sendText',
-                actorRole: 'autonomous',
-                groupId: String(ptLive.id),
-                sessionKey: key,
-                commit: true,
-            });
-            if (!permLive.allowed) {
-                stStream.abortedByPerm = true;
-                return;
+        let cleanMsg = truncateText(stripHiddenProactiveTags(rawBubble), maxCharsStream);
+        const guardRes = evaluateReplyGuard(cleanMsg, {
+            shouldAudit: shouldAuditKey(key),
+            hasKnownTokenFragment,
+        });
+        if (!guardRes.allowed || (shouldAuditKey(key) && SENSITIVE_RE.test(cleanMsg))) {
+            stStream.poisoned = true;
+            log(`⚠️ [reply-guard] 流式极速气泡被安全策略拦截 (${key})`);
+            appendActivity(`${key} 流式极速回复被安全守卫拦截（疑似敏感路径/令牌/系统指令片段）`);
+            return;
+        }
+        const kaomojiCfgLive = normalizeKaomojiConfig(cfg.socialV2?.kaomoji ?? DEFAULT_KAOMOJI_CONFIG);
+        const hasPhLive = /\{\{\s*k\s*[:：]/i.test(cleanMsg);
+        if (!kaomojiCfgLive.enabled) {
+            cleanMsg = stripKaomojiFromText(stripKaomojiPlaceholders(cleanMsg)) || stripKaomojiPlaceholders(cleanMsg);
+        }
+        else if (hasPhLive) {
+            if (!stStream.kaomojiEvaluated) {
+                stStream.kaomojiEvaluated = true;
+                stStream.kaomojiAllowed = Boolean(evaluateKaomojiTurnGate(stFastLive, kaomojiCfgLive)?.allowed);
+            }
+            cleanMsg = stStream.kaomojiAllowed
+                ? replaceKaomojiPlaceholders(cleanMsg)
+                : stripKaomojiPlaceholders(cleanMsg);
+        }
+        else if (pref.kaomoji && pref.isClosed && rawIdx === cappedPref.length - 1) {
+            if (!stStream.kaomojiEvaluated) {
+                stStream.kaomojiEvaluated = true;
+                stStream.kaomojiAllowed = Boolean(evaluateKaomojiTurnGate(stFastLive, kaomojiCfgLive)?.allowed);
+            }
+            if (stStream.kaomojiAllowed) {
+                const sampleLive = pickKaomojiSample(pref.kaomoji);
+                if (sampleLive && cleanMsg.length + 1 + sampleLive.length <= maxCharsStream) {
+                    cleanMsg = `${cleanMsg} ${sampleLive}`;
+                }
             }
         }
-    }
-    const nowLive = Date.now();
-    const maxPerMinLive = Number(sendCfgStream.maxSendPerMinute) || 0;
-    const maxPerHrLive = Number(sendCfgStream.maxSendPerHour) || 0;
-    const recMinLive = (stFastLive.sendTimes || []).filter((t) => nowLive - t < 60000).length;
-    const recHrLive = (stFastLive.sendTimes || []).filter((t) => nowLive - t < 3600000).length;
-    if ((maxPerMinLive > 0 && recMinLive + 1 > maxPerMinLive) ||
-        (maxPerHrLive > 0 && recHrLive + 1 > maxPerHrLive)) {
-        stStream.abortedByPerm = true;
-        return;
-    }
-    return { cleanMsg, stFastLive };
+        cleanMsg = prepareBubble(stStream, cleanMsg);
+        if (!cleanMsg) {
+            stStream.streamedRawCount = rawIdx + 1;
+            return;
+        }
+        if (!stStream.permEvaluated) {
+            stStream.permEvaluated = true;
+            const ptLive = parsePlatformKey(key);
+            if (ptLive?.kind === 'group') {
+                const permLive = botPermissions.evaluate({
+                    action: 'sendText',
+                    actorRole: 'autonomous',
+                    groupId: String(ptLive.id),
+                    sessionKey: key,
+                    commit: true,
+                });
+                if (!permLive.allowed) {
+                    stStream.abortedByPerm = true;
+                    return;
+                }
+            }
+        }
+        const nowLive = Date.now();
+        const maxPerMinLive = Number(sendCfgStream.maxSendPerMinute) || 0;
+        const maxPerHrLive = Number(sendCfgStream.maxSendPerHour) || 0;
+        const recMinLive = (stFastLive.sendTimes || []).filter((t) => nowLive - t < 60000).length;
+        const recHrLive = (stFastLive.sendTimes || []).filter((t) => nowLive - t < 3600000).length;
+        if ((maxPerMinLive > 0 && recMinLive + 1 > maxPerMinLive) ||
+            (maxPerHrLive > 0 && recHrLive + 1 > maxPerHrLive)) {
+            stStream.abortedByPerm = true;
+            return;
+        }
+        return { cleanMsg, stFastLive };
+    };
+    return finishStreamBubble();
 }
 async function deliverStreamBubble(deps, job) {
     const { resolveReplyTargetV2, markDispatch, sendMessagesV2, recordSentMessagesV2, log, activeTurnIds, emitFastReplyLive, } = deps;

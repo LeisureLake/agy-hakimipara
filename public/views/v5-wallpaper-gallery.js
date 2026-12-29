@@ -175,15 +175,10 @@ class PrismGallery {
         };
         return map[kind] || String(kind || '壁纸').toUpperCase();
     }
-    syncControlsUi(statusObj) {
-        const { popStatusBadge, prismSyncBar, prismSyncTitle, prismSyncSub, prismSyncBtn, modalPrismSyncBtn, passThroughRow, passThroughChk, activeCard, activeKindPill, activeTitleEl, quickMuteBtn, modalMuteChk, volumeRange, volumeVal, pauseHiddenChk, interactiveWebChk, slideIntervalSelect, modalSub, } = this;
-        if (!statusObj)
-            return;
-        var wp = statusObj.wallpaper || {};
-        var prism = statusObj.prism || {};
-        var steam = statusObj.steam || {};
-        const activeItem = statusObj.activeItem;
-        var isDynamic = wp.mode === 'item' || wp.mode === 'prism_sync';
+    syncStatusBadge(statusObj) {
+        const { popStatusBadge } = this;
+        const { activeItem } = statusObj;
+        const wp = statusObj.wallpaper || {};
         if (popStatusBadge) {
             if (wp.mode === 'prism_sync') {
                 popStatusBadge.textContent = '联动 Prism 中';
@@ -198,6 +193,17 @@ class PrismGallery {
                 popStatusBadge.textContent = '未启用';
             }
         }
+    }
+    syncControlsUi(statusObj) {
+        const { prismSyncBar, prismSyncTitle, prismSyncSub, prismSyncBtn, modalPrismSyncBtn, passThroughRow, passThroughChk, activeCard, activeKindPill, activeTitleEl, quickMuteBtn, modalMuteChk, volumeRange, volumeVal, pauseHiddenChk, interactiveWebChk, slideIntervalSelect, modalSub, } = this;
+        if (!statusObj)
+            return;
+        var wp = statusObj.wallpaper || {};
+        var prism = statusObj.prism || {};
+        var steam = statusObj.steam || {};
+        const activeItem = statusObj.activeItem;
+        var isDynamic = wp.mode === 'item' || wp.mode === 'prism_sync';
+        this.syncStatusBadge(statusObj);
         if (prismSyncBar) {
             prismSyncBar.hidden = !prism.installed;
             prismSyncBar.classList.toggle('is-synced', wp.mode === 'prism_sync');
@@ -248,7 +254,8 @@ class PrismGallery {
         if (modalMuteChk)
             modalMuteChk.checked = wp.muted !== false;
         if (volumeRange) {
-            var pct = Math.round((Number.isFinite(Number(wp.volume)) ? Number(wp.volume) : 0.4) * 100);
+            const volume = Number(wp.volume);
+            var pct = Math.round((Number.isFinite(volume) ? volume : 0.4) * 100);
             volumeRange.value = String(pct);
             if (typeof setLgSliderPct === 'function')
                 setLgSliderPct(volumeRange);

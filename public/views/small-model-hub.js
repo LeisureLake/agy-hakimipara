@@ -503,10 +503,11 @@
             return true;
         }
         catch (err) {
+            const failureReason = (err?.message || err);
             if (statusMsg)
-                statusMsg.textContent = '保存失败：' + (err?.message || err);
+                statusMsg.textContent = '保存失败：' + failureReason;
             if (typeof showConsoleToast === 'function')
-                showConsoleToast('❌ 小模型配置保存失败：' + (err?.message || err));
+                showConsoleToast('❌ 小模型配置保存失败：' + failureReason);
         }
         finally {
             if (fallbackList?.inert) {

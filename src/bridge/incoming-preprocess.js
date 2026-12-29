@@ -1,3 +1,4 @@
+import { createMentionFilter } from '../v5/mention-guard.js';
 import { pickServices as pickInbound } from './send-chain-utils.js';
 /**
  * 入站消息准入、有界并发昵称/引用解析、语音自动转写与媒体暂存预处理 (src/bridge/incoming-preprocess.js)
@@ -126,6 +127,13 @@ function createNameResolver({ bounded, ticket, key, kind, incomingChannel, cfg, 
                 sourceBot._httpEpoch === httpEpoch)) &&
         isSessionAllowedInCurrentMode(key);
     const commits = [];
+    function selfNickname(id) {
+        const wechat = incomingChannel === 'wechat';
+        const selfId = wechat ? wechatHealth.selfId : getSelfUserId();
+        if (id !== String(event.self_id ?? selfId ?? ''))
+            return null;
+        return wechat ? wechatHealth.nickname || cfg.wechat?.selfName || '' : getSelfDisplayName();
+    }
     const atPromiseByQq = new Map();
     const resolveAtName = (qq) => {
         if (kind !== 'group')
@@ -134,16 +142,13 @@ function createNameResolver({ bounded, ticket, key, kind, incomingChannel, cfg, 
         if (atPromiseByQq.has(qqKey))
             return atPromiseByQq.get(qqKey);
         const p = (async () => {
-            const activeNick = incomingChannel === 'wechat'
-                ? wechatHealth.nickname || cfg.wechat?.selfName || ''
-                : getSelfDisplayName();
-            const activeSelfId = incomingChannel === 'wechat' ? wechatHealth.selfId || '' : getSelfUserId();
-            if (activeNick && qqKey === String(event.self_id ?? activeSelfId ?? '')) {
-                return activeNick;
-            }
+            const fallback = selfNickname(qqKey);
+            if (fallback && (!ticket?.liveOneBot || typeof resolveGroupMemberName !== 'function'))
+                return fallback;
             if (!bounded)
-                return resolveGroupMemberName(event.group_id, qq, incomingChannel);
-            return readBefore('intakeNameMs', start + NAME_BUDGET_MS, current, commits, (scope) => resolveGroupMemberName(event.group_id, qq, incomingChannel, scope));
+                return (await resolveGroupMemberName(event.group_id, qq, incomingChannel)) || fallback;
+            const name = await readBefore('intakeNameMs', start + NAME_BUDGET_MS, current, commits, (scope) => resolveGroupMemberName(event.group_id, qq, incomingChannel, scope));
+            return name || fallback;
         })();
         atPromiseByQq.set(qqKey, p);
         return p;
@@ -346,9 +351,13 @@ function selectIntake(deps) {
 }
 export function assembleIntake(groups, order) {
     const ports = { ...groups, order };
+    const rejectFlood = createMentionFilter(order.stateDir, order.muted ?? (() => true), groups.control.sendToQQ);
     return async function preprocessIncomingMessage(kind, id, event, cfg, ticket = null) {
         const admitted = admit({ ports, kind, id, event, cfg, ticket });
         if (!admitted)
+            return { handled: true };
+        if (kind === 'group' && admitted.incomingChannel === 'qq' && order.stateDir &&
+            await rejectFlood(admitted.key, event, admitted.checkOwner(event.user_id, 'qq'), Date.now(), ticket))
             return { handled: true };
         const lookup = Object.assign(admitted, createNameResolver(admitted));
         return parseMessage(Object.assign(lookup, createQuoteResolver(lookup), prepareVoice(admitted)));

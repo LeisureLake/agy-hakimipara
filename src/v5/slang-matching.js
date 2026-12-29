@@ -240,13 +240,9 @@ export function selectConfirmedSlangForPrompt(entries, max = 8, currentKey = '',
         // fail-closed：没有 currentKey 时只放行全局条目，不能因为"不知道是谁"就把别人的私有解释注入。
         .filter(({ e }) => slangScopeVisible(e.scope, currentKey))
         .sort(baseOrder);
-    if (!rawVisible.length)
-        return [];
     const cleanQuery = String(contextQuery || '').trim();
     const queryTerms = cleanQuery ? extractSlangQueryTerms(cleanQuery) : [];
-    const visible = rawVisible.filter((item) => {
-        if (disableRotation === true)
-            return true;
+    const visible = disableRotation === true ? rawVisible : rawVisible.filter((item) => {
         const directHit = Boolean(cleanQuery && scoreSlangContextMatch(item.e, cleanQuery, queryTerms, vectorScores) >= 12);
         // 对暗号/接龙梗平时绝不占常规轮换席位，只在群友抛出上句（directHit）时精准放行
         if (item.e.kind === SLANG_KIND.CALL_RESPONSE && !directHit)

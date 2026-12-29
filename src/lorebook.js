@@ -481,13 +481,20 @@ export function inspectImportedCardWarnings(card) {
 }
 // ─────────────────────────────── 世界书运行时管理器 (含会话级 Sticky 余温)
 export function createLorebookManager({ stateDir = '', defaultSticky = 2, scanDepth = 2 } = {}) {
-    const { getLoreFilePath, loadEntriesForRole, saveEntriesForRole } = createLorebookStorage(stateDir);
+    const { getLoreFilePath, loadEntriesForRole, loadAsync, saveEntriesForRole } = createLorebookStorage(stateDir);
     /**
      * 评估当前轮命中的世界书条目（平时无文件或未命中时 0 开销返回空串）。
      */
-    function buildPromptInjection({ roleName = '', sessionState = null, query = '', recentTexts = [], charName = '', userLabel = '对方', maxChars = 480, rng = Math.random, } = {}) {
-        const roleEntries = roleName ? loadEntriesForRole(roleName) : [];
-        const globalEntries = loadEntriesForRole('global');
+    function buildPromptInjection(input = {}) {
+        const roleEntries = input.roleName ? loadEntriesForRole(input.roleName) : [];
+        return render(input, roleEntries, loadEntriesForRole('global'));
+    }
+    // Capture only the files. Matching, random draws and sticky mutations belong to the accepted turn.
+    async function preparePromptInjection(role = '') {
+        const [entries, global] = await Promise.all([role ? loadAsync(role) : [], loadAsync('global')]);
+        return (input = {}) => render(input, entries, global);
+    }
+    function render({ roleName = '', sessionState = null, query = '', recentTexts = [], charName = '', userLabel = '对方', maxChars = 480, rng = Math.random, }, roleEntries, globalEntries) {
         if (!roleEntries.length && !globalEntries.length)
             return '';
         const allEntries = [
@@ -567,39 +574,75 @@ export function createLorebookManager({ stateDir = '', defaultSticky = 2, scanDe
         const ordered = [...matched.values()]
             .map((x) => x.entry)
             .sort((a, b) => a.order - b.order || a.id - b.id);
-        const renderList = (items) => {
-            if (!items.length)
-                return '';
-            const lines = items.map((x) => `- ${replaceCardMacros(x.content, charName || roleName || '我', userLabel)
-                .replace(/\s+/g, ' ')
-                .trim()}`);
-            return `【角色世界书设定（按话题自动唤起）】\n${lines.join('\n')}`;
-        };
-        const pool = ordered.slice();
-        let out = renderList(pool);
-        while (pool.length > 0 && maxChars > 0 && out.length > maxChars) {
-            let worstIdx = 0;
-            for (let i = 1; i < pool.length; i += 1) {
-                if (pool[i].priority < pool[worstIdx].priority ||
-                    (pool[i].priority === pool[worstIdx].priority && i > worstIdx)) {
-                    worstIdx = i;
-                }
+        const heading = '【角色世界书设定（按话题自动唤起）】';
+        const lines = ordered.map(({ content }) => `- ${replaceCardMacros(content, charName || roleName || '我', userLabel)
+            .replace(/\s+/g, ' ')
+            .trim()}`);
+        let length = lines.reduce((total, line) => total + line.length + 1, heading.length);
+        if (maxChars > 0 && length > maxChars) {
+            const victims = ordered.map(({ priority }, index) => ({ priority, index }))
+                .sort((a, b) => a.priority - b.priority || b.index - a.index);
+            for (const { index } of victims) {
+                if (length <= maxChars)
+                    break;
+                length -= lines[index].length + 1;
+                lines[index] = '';
             }
-            pool.splice(worstIdx, 1);
-            out = renderList(pool);
         }
-        return out;
+        const body = lines.filter(Boolean).join('\n');
+        return body ? `${heading}\n${body}` : '';
     }
     return {
         getLoreFilePath,
         loadEntriesForRole,
         saveEntriesForRole,
         buildPromptInjection,
+        preparePromptInjection,
     };
 }
 function createLorebookStorage(stateDir) {
     const loreDir = stateDir ? path.join(stateDir, 'lorebooks') : '';
-    const fileCache = new Map(); // roleKey -> { mtimeMs, size, entries }
+    const fileCache = new Map();
+    function versionOf(st) {
+        return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':');
+    }
+    function cacheText(fp, version, text) {
+        const entries = extractLoreEntriesFromAny(JSON.parse(text.replace(/^\uFEFF/, '')));
+        fileCache.set(fp, { version, entries });
+        return entries;
+    }
+    async function loadAsync(role, retry = true) {
+        const fp = getLoreFilePath(role);
+        if (!fp)
+            return [];
+        const before = fileCache.get(fp);
+        const stat = await fs.promises.stat(fp, { bigint: true }).catch(() => null);
+        if (!stat) {
+            if (fileCache.get(fp) === before)
+                fileCache.delete(fp);
+            return [];
+        }
+        const version = versionOf(stat);
+        const cached = fileCache.get(fp);
+        if (cached?.version === version)
+            return cached.entries;
+        try {
+            const text = await fs.promises.readFile(fp, 'utf8');
+            // Editors and saveEntriesForRole replace files atomically. Never publish a superseded read.
+            const current = await fs.promises.stat(fp, { bigint: true });
+            if (version !== versionOf(current) || fileCache.get(fp) !== cached) {
+                if (retry)
+                    return loadAsync(role, false);
+                return fileCache.get(fp)?.entries ?? [];
+            }
+            return cacheText(fp, version, text);
+        }
+        catch (error) {
+            if (error.code === 'ENOENT' && retry)
+                return loadAsync(role, false);
+            return fileCache.get(fp)?.entries ?? [];
+        }
+    }
     function safeRoleFileKey(roleName = 'global') {
         const clean = String(roleName || 'global')
             .trim()
@@ -618,21 +661,19 @@ function createLorebookStorage(stateDir) {
             return [];
         let st;
         try {
-            st = fs.statSync(fp);
+            st = fs.statSync(fp, { bigint: true });
         }
         catch {
             fileCache.delete(fp);
             return [];
         }
         const cached = fileCache.get(fp);
-        if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        const version = versionOf(st);
+        if (cached?.version === version) {
             return cached.entries;
         }
         try {
-            const raw = JSON.parse(fs.readFileSync(fp, 'utf8').replace(/^\uFEFF/, ''));
-            const entries = extractLoreEntriesFromAny(raw);
-            fileCache.set(fp, { mtimeMs: st.mtimeMs, size: st.size, entries });
-            return entries;
+            return cacheText(fp, version, fs.readFileSync(fp, 'utf8'));
         }
         catch {
             return cached ? cached.entries : [];
@@ -669,5 +710,5 @@ function createLorebookStorage(stateDir) {
         fileCache.delete(fp);
         return { ok: true, count: base.length, added };
     }
-    return { getLoreFilePath, loadEntriesForRole, saveEntriesForRole };
+    return { getLoreFilePath, loadEntriesForRole, loadAsync, saveEntriesForRole };
 }

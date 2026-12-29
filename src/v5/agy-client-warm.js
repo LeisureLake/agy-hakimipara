@@ -163,13 +163,13 @@ export function prepareStandbySession(sessionId, { reason = 'prewash', allowFres
         return { prepared: false, reason: 'already_fresh' };
     }
     const autoLs = this.backendMode === 'auto' && !this._hasCustomSpawn && this._clientLsStatus?.connected;
+    const turnModel = String(s.model || this.defaultModel).trim();
     if (autoLs && this._standbyWarmPool.has(sid))
         this._closeStandbyWarmProcess(sid);
     if (this.warmPoolEnabled && this.backendMode !== 'client-ls' && !autoLs) {
         if (this._effectiveMaxWarmProcesses() <= this.disableStandbyAtOrBelow) {
             return { prepared: false, reason: 'small_concurrency_pool' };
         }
-        const turnModel = String(s.model || this.defaultModel).trim();
         const turnEffort = normalizeEffortValue(s.effort || this.defaultEffort, this.defaultEffort);
         const { boundKey, boundToken, mcpProfile, configSig } = this._buildWarmConfigSig(sid, { turnModel, turnEffort });
         const existing = this._standbyWarmPool.get(sid);
@@ -209,10 +209,8 @@ export function prepareStandbySession(sessionId, { reason = 'prewash', allowFres
         return { prepared: true, reused: false, mode: 'warm-cli', reason };
     }
     if (!this._hasCustomSpawn && this.backendMode !== 'agy-cli') {
-        const turnModel = String(s.model || this.defaultModel).trim();
         const existingLs = this._standbyClientLsCascades.get(sid);
-        if (existingLs &&
-            existingLs.cascadeId &&
+        if (existingLs?.cascadeId &&
             existingLs.requestedModel === turnModel &&
             Date.now() - (Number(existingLs.createdAt) || 0) < 25 * 60_000) {
             // Move recently used entries to the back without extending absolute expiry.

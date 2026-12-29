@@ -1,3 +1,4 @@
+import { evaluateScopedMcpAccess } from '../v5/turn-access-policy.js';
 import { requestSnapshot } from '../v5/routes-sessions-and-live-services.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { getContextGuard, postContextGuardCompact, getPending, postLiveAbort, postSessionReset, } from '../v5/session-controls.js';
@@ -233,7 +234,7 @@ async function handleSessionList(request) {
         const overviewCacheRef = { profiles: null };
         const list = [];
         const seenSessionIds = new Set();
-        for (const [key, sessionId] of Object.entries(state.sessions)) {
+        for (const [key, sessionId] of displaySessions(ctx, state.sessions)) {
             seenSessionIds.add(sessionId);
             const ctxStats = isAgyBackend && typeof api.getSessionContextStats === 'function'
                 ? api.getSessionContextStats(sessionId)
@@ -241,7 +242,7 @@ async function handleSessionList(request) {
             list.push({
                 key,
                 sessionId,
-                owner: key === `private:${String(cfg.ownerQQ ?? '')}`,
+                owner: liveKey(ctx, key) === `qq:private:${String(cfg.ownerQQ ?? '')}`,
                 ...ctx.resolveSessionDisplayMeta(key, contacts, overviewCacheRef),
                 ...(ctxStats ? { context: ctxStats } : {}),
             });
@@ -309,6 +310,21 @@ async function handleSessionList(request) {
         return getPending({ ctx, sendJson });
     return false;
 }
+function displaySessions(ctx, sessions) {
+    const result = new Map();
+    for (const [source, id] of Object.entries(sessions)) {
+        const key = liveKey(ctx, source);
+        if (source === key || !result.has(key))
+            result.set(key, id);
+    }
+    return result;
+}
+function liveKey(ctx, key) {
+    if (!/^(?:group|private):/.test(key))
+        return key;
+    const resolved = ctx.resolveSessionPlatform?.(key);
+    return resolved?.ok && resolved.key ? resolved.key : key;
+}
 function matchLiveStatus(request) {
     const { req, url } = request;
     if (req.method === 'GET' && url.pathname === '/api/live/status') {
@@ -324,7 +340,7 @@ async function runLiveStatus(request) {
     const rawStatus = isAgyBackend
         ? api.getLiveStatus()
         : { backend: 'dsh', activeTurns: ctx.collectors.size, sessions: [] };
-    const history = isAgyBackend ? api.getLiveHistory({ key, limit }) : [];
+    const history = isAgyBackend ? api.getLiveHistory({ key, limit, resolveKey: k => liveKey(ctx, k) }) : [];
     let contacts = ctx.memContactsCache;
     try {
         ctx.seedContactsCacheFromDisk();
@@ -409,7 +425,7 @@ async function runLiveStream(request) {
     const rawInitStatus = isAgyBackend
         ? api.getLiveStatus()
         : { backend: 'dsh', activeTurns: ctx.collectors.size, sessions: [] };
-    const initHistory = isAgyBackend ? api.getLiveHistory({ key, limit }) : [];
+    const initHistory = isAgyBackend ? api.getLiveHistory({ key, limit, resolveKey: k => liveKey(ctx, k) }) : [];
     let initContacts = ctx.memContactsCache;
     try {
         ctx.seedContactsCacheFromDisk();
@@ -434,10 +450,10 @@ async function runLiveStream(request) {
                 cleanup();
                 return;
             }
-            if (key && entry?.key && entry.key !== key)
+            if (key && entry?.key && liveKey(ctx, entry.key) !== liveKey(ctx, key))
                 return;
             try {
-                res.write(`event: live\ndata: ${JSON.stringify(entry)}\n\n`);
+                res.write(`event: live\ndata: ${JSON.stringify(entry?.key ? { ...entry, key: liveKey(ctx, entry.key) } : entry)}\n\n`);
             }
             catch {
                 cleanup();
@@ -457,6 +473,47 @@ async function runLiveStream(request) {
         }
     }, 15_000);
     return true;
+}
+function consoleReplyMode(ctx, target, group) {
+    if (ctx.currentMode !== 'reserved2')
+        return 'legacy';
+    const opts = ctx.cfg.socialV2?.fastPath;
+    const external = ['gemini-api', 'openai-compat'].includes(ctx.cfg.agy?.backendMode ?? '');
+    if (group && (opts?.enabled !== false || external))
+        return 'tags';
+    const key = ctx.canonicalV2Key?.(target) || target;
+    const lease = ctx.activeTurnReadOnlyLeases?.get?.(key);
+    const access = evaluateScopedMcpAccess({
+        boundKey: key, requestedKey: key, toolName: 'qq_send_message',
+        scopedReadOnlyMcp: opts?.scopedReadOnlyMcp ?? 'auto',
+        denyWritesWithoutLease: opts?.denyWritesWithoutLease !== false,
+        turnPolicy: lease && lease.expiresAt > Date.now() ? lease : null,
+    });
+    return access.allowed ? 'tools' : 'quiet';
+}
+function consoleSendGuide(mode, key, header, ctx) {
+    const bound = ctx.isCliProcessIdentityBound?.() && !header.includes('【会话令牌】');
+    const readGuide = bound ? '若需调用本会话只读工具，参数 key="' + key + '"，可省略 token。' : '';
+    if (mode === 'tags')
+        return readGuide + '如确需在本群发言，仅输出 <cat-reply>独立正文</cat-reply>，否则输出 <cat-silent/>。由宿主核验并投递一次，不调用发送工具。';
+    if (mode === 'quiet')
+        return '当前仅供内部参考，保持静默，不调用任何发送工具。';
+    if (mode === 'legacy')
+        return '如果不需要发言，请不要输出会对外发送的内容。';
+    const token = bound ? '，可省略 token' : '并带上会话令牌';
+    return '文本不会自动发出。确需发言时仅调用一次 qq_send_message 或 qq_reply，参数 key="' + key + '"' + token + '。';
+}
+function markSilentNotice(ctx, sessionId) {
+    const id = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+    const queue = ctx.social.silentTurns;
+    queue.set(sessionId, [...(queue.get(sessionId) ?? []), { id, ts: Date.now() }]);
+    return () => {
+        const next = (queue.get(sessionId) ?? []).filter((x) => x.id !== id);
+        if (next.length)
+            queue.set(sessionId, next);
+        else
+            queue.delete(sessionId);
+    };
 }
 function matchLiveInjection(request) {
     const { req, url } = request;
@@ -478,6 +535,11 @@ async function runLiveInjection(request) {
         sendJson({ ok: false, error: '指令过长（上限 4000 字）' }, 400);
         return true;
     }
+    const logCommand = (session) => {
+        const preview = `共 ${textInput.length} 字`;
+        log(`控制台实时围观插话 (${session}): ${preview}`);
+        appendActivity(`${session} 管理员控制台指令：${preview}`);
+    };
     const biliKeyMatch = /^(bili-dm|bili-inbox):(\d{1,20})$/.exec(key);
     if (biliKeyMatch) {
         if (!ctx.dshReady) {
@@ -490,8 +552,7 @@ async function runLiveInjection(request) {
             fromAdmin: true,
             promptPreview: `[管理员插话] ${textInput}`,
         });
-        log(`控制台实时围观插话 (${key}): ${textInput.slice(0, 80)}`);
-        appendActivity(`${key} 管理员控制台指令：${textInput.slice(0, 80)}`);
+        logCommand(key);
         sendJson({ ok: true, key });
         return true;
     }
@@ -516,6 +577,7 @@ async function runLiveInjection(request) {
     }
     const sessionDeliverKey = state.sessions[targetKey] ? targetKey : state.sessions[key] ? key : targetKey;
     const isV2 = currentMode === 'reserved2';
+    const mode = consoleReplyMode(ctx, targetKey, kind === 'group');
     let roleLine = '';
     let identityLine = '';
     let tokenLine = `【目标会话】${targetKey}\n\n`;
@@ -534,27 +596,21 @@ async function runLiveInjection(request) {
         }
         identityLine = ctx.selfIdentityTextV2(targetKey);
         const stV2 = ctx.getSocialV2State(targetKey);
-        tokenLine = ctx.buildV2TargetTokenHeader(targetKey, stV2.agentToken);
+        if (mode === 'tags')
+            tokenLine = ctx.buildV2TargetTokenHeader(targetKey, stV2.agentToken, { readOnlyFastTurn: true });
+        else if (mode === 'tools')
+            tokenLine = ctx.buildV2TargetTokenHeader(targetKey, stV2.agentToken);
     }
-    const cliBound = isV2 &&
-        (typeof ctx.isCliProcessIdentityBound === 'function'
-            ? Boolean(ctx.isCliProcessIdentityBound())
-            : !tokenLine.includes('【会话令牌】'));
-    const v2SendGuide = isV2
-        ? cliBound
-            ? `当前为二代仿真模式，目标会话为 ${targetKey}（会话令牌已自动安全绑定），如需发言请调用 qq_send_message / qq_reply 等发送工具（参数 key="${targetKey}"，可省略 token）。`
-            : `当前为二代仿真模式，目标会话为 ${targetKey}，如需发言请调用 qq_send_message / qq_reply 等发送工具（参数 key="${targetKey}" 并带上会话令牌）。`
-        : '';
+    const v2SendGuide = consoleSendGuide(mode, targetKey, tokenLine, ctx);
     const promptText = `${roleLine}${identityLine}${tokenLine}【管理员控制台指令】\n${textInput}\n\n（以上为管理员从网页控制台下发的实时指令，请立即响应执行；绝对不要复述指令原文或泄露会话令牌。${v2SendGuide}）`;
     try {
         ctx.extensionManager?.interruptReplyDelivery?.();
         const result = await ctx.deliverPrompt(sessionDeliverKey, promptText, {
-            silent: isV2,
+            silent: isV2 && mode !== 'tags',
             promptPreview: `[管理员插话] ${textInput}`,
         });
         if (result?.ok) {
-            log(`控制台实时围观插话 (${targetKey}): ${textInput.slice(0, 80)}`);
-            appendActivity(`${targetKey} 管理员控制台指令：${textInput.slice(0, 80)}`);
+            logCommand(targetKey);
             sendJson({ ok: true, key: targetKey, ...(result.queued ? { queued: true } : {}) });
         }
         else {
@@ -597,6 +653,7 @@ async function notifyAgent(request) {
     }
     const sessionDeliverKey = state.sessions[targetKey] ? targetKey : state.sessions[key] ? key : targetKey;
     const isV2 = currentMode === 'reserved2';
+    const mode = consoleReplyMode(ctx, targetKey, kind === 'group');
     const activeRole = ctx.ownerContext?.isTargetKey?.(sessionDeliverKey)
         ? ''
         : typeof ctx.resolveSessionRole === 'function'
@@ -613,42 +670,31 @@ async function notifyAgent(request) {
     let tokenLine = `【目标会话】${targetKey}\n\n`;
     if (isV2) {
         const stV2 = ctx.getSocialV2State(targetKey);
-        tokenLine = ctx.buildV2TargetTokenHeader(targetKey, stV2.agentToken);
+        if (mode === 'tags')
+            tokenLine = ctx.buildV2TargetTokenHeader(targetKey, stV2.agentToken, { readOnlyFastTurn: true });
+        else if (mode === 'tools')
+            tokenLine = ctx.buildV2TargetTokenHeader(targetKey, stV2.agentToken);
     }
-    const cliBound = isV2 &&
-        (typeof ctx.isCliProcessIdentityBound === 'function'
-            ? Boolean(ctx.isCliProcessIdentityBound())
-            : !tokenLine.includes('【会话令牌】'));
-    const v2NotifyGuide = isV2
-        ? `当前是二代仿真模式：你的文本输出不会自动发出；如果需要发言，请使用发送工具（qq_send_message / qq_reply，参数 key="${targetKey}"${cliBound ? '，会话令牌已自动安全绑定可省略 token' : ' 并带上会话令牌'}）。如果不需要发言，可以 qq_mark_read 或 qq_set_wake_config 收尾。`
-        : '如果不需要发言，请不要输出会对外发送的内容。';
+    const v2NotifyGuide = consoleSendGuide(mode, targetKey, tokenLine, ctx);
     const promptText = `${roleLine}${tokenLine}【后台控制端提醒】（来自控制台/管理端，不是群友消息）\n${message}\n\n这是后台给你的引导或提醒，请据此调整你的行为。绝对不要复述、转发或原样发送这条后台提醒，也不要发送其中的会话令牌；它只用于你内部调整行为。${v2NotifyGuide}`;
     let popSilent = null;
     try {
         ctx.extensionManager?.interruptReplyDelivery?.();
         const sessionId = await ctx.ensureSession(sessionDeliverKey);
-        const silentId = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
-        const arr = ctx.social.silentTurns.get(sessionId) ?? [];
-        ctx.social.silentTurns.set(sessionId, [...arr, { id: silentId, ts: Date.now() }]);
-        popSilent = () => {
-            const list = ctx.social.silentTurns.get(sessionId) ?? [];
-            const next = list.filter((x) => x.id !== silentId);
-            if (next.length > 0)
-                ctx.social.silentTurns.set(sessionId, next);
-            else
-                ctx.social.silentTurns.delete(sessionId);
-        };
+        // The normal mux owns tagged group replies. Registering a silent turn would suppress that consumer.
+        if (mode !== 'tags')
+            popSilent = markSilentNotice(ctx, sessionId);
         const result = await ctx.deliverPrompt(sessionDeliverKey, promptText, {
-            silent: true,
+            silent: mode !== 'tags',
             promptPreview: `[后台提醒] ${message}`,
         });
         if (result.ok) {
             log(`控制台：已向 ${key} 的 DSH 发送后台提醒`);
-            appendActivity(`${key} 控制台后台提醒：${message.slice(0, 80)}`);
+            appendActivity(`${key} 控制台后台提醒：共 ${message.length} 字`);
             sendJson({ ok: true, key, sessionId });
         }
         else {
-            popSilent();
+            popSilent?.();
             sendJson({ ok: false, error: result.error || '投递失败' }, 500);
         }
     }

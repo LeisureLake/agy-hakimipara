@@ -184,17 +184,16 @@ export function parseRelativeDueAt(text = '', nowMs = Date.now()) {
     const s = String(text ?? '').trim();
     if (!s)
         return 0;
-    const minMatch = /(\d+|[一二两三四五六七八九十半]+)\s*分钟(?:后|之后|以后)/.exec(s);
-    if (minMatch) {
-        const n = parseSmallCnNumber(minMatch[1]);
-        if (Number.isFinite(n) && n > 0)
-            return Math.round(nowMs + n * 60_000);
-    }
-    const hourMatch = /(\d+|[一二两三四五六七八九十半]+)\s*(?:个)?小时(?:后|之后|以后)/.exec(s);
-    if (hourMatch) {
-        const n = parseSmallCnNumber(hourMatch[1]);
-        if (Number.isFinite(n) && n > 0)
-            return Math.round(nowMs + n * 3_600_000);
+    for (const [pattern, unit] of [
+        [/(\d+|[一二两三四五六七八九十半]+)\s*分钟(?:后|之后|以后)/, 60_000],
+        [/(\d+|[一二两三四五六七八九十半]+)\s*(?:个)?小时(?:后|之后|以后)/, 3_600_000],
+    ]) {
+        const match = pattern.exec(s);
+        if (!match)
+            continue;
+        const amount = parseSmallCnNumber(match[1]);
+        if (Number.isFinite(amount) && amount > 0)
+            return Math.round(nowMs + amount * unit);
     }
     if (/半小时(?:后|之后|以后)/.test(s)) {
         return nowMs + 30 * 60_000;

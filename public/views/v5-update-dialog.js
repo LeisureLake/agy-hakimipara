@@ -291,10 +291,7 @@ class UpdateDialog {
                 this.checkBtn.disabled = false;
         }
     }
-    renderAvailable(r, silent, isBetaChan, chanPrefix, locDisp) {
-        if (!this.updateInProgress)
-            this.applyBtn.disabled = false;
-        const rem = r.remote || {};
+    renderRemoteVersion(rem) {
         const remDisp = rem.displayVersion ? rem.displayVersion : rem.version ? this.fmtVer(rem.version) : '';
         const remVerLabel = remDisp ? `v${remDisp}` : '未知版本';
         this.remoteVerEl.textContent = `${remVerLabel}${rem.shortSha ? ' · ' + rem.shortSha : ''}`;
@@ -304,8 +301,16 @@ class UpdateDialog {
         if (rem.commitDate)
             remBits.push(new Date(rem.commitDate).toLocaleString('zh-CN', { hour12: false }));
         this.remoteMetaEl.textContent = remBits.join(' ｜ ') || rem.repo || '';
+        return remDisp;
+    }
+    renderAvailable(r, silent, isBetaChan, chanPrefix, locDisp) {
+        if (!this.updateInProgress)
+            this.applyBtn.disabled = false;
+        const rem = r.remote || {};
+        const remDisp = this.renderRemoteVersion(rem);
         if (r.hasUpdate) {
-            this.currentRemoteUpdateKey = `${isBetaChan ? 'beta' : 'stable'}:${remDisp ? `v${remDisp}` : 'commit'}@${rem.shortSha || ''}`;
+            const shortSha = rem.shortSha || '';
+            this.currentRemoteUpdateKey = `${isBetaChan ? 'beta' : 'stable'}:${remDisp ? `v${remDisp}` : 'commit'}@${shortSha}`;
             this.openBtn.classList.add('has-update');
             this.badgeDot.hidden = false;
             this.btnLabel.textContent = remDisp
@@ -318,7 +323,7 @@ class UpdateDialog {
             this.applyBtn.textContent = remDisp
                 ? `🚀 立即升级至 ${chanPrefix}v${remDisp} 并热重启`
                 : `🚀 立即升级至最新 ${chanPrefix}版本并热重启`;
-            if (this.bannerEl) {
+            const notifyAvailableUpdate = (activeBannerEl) => {
                 const isDismissed = this.readDismissedUpdateKey() === this.currentRemoteUpdateKey;
                 if (this.bannerTitleEl) {
                     this.bannerTitleEl.textContent = isBetaChan
@@ -338,7 +343,7 @@ class UpdateDialog {
                         : '';
                     this.bannerDescEl.textContent = `${summary}${datePart}（独立数据目录白名单与猫猫记忆 100% 保留）`;
                 }
-                this.bannerEl.hidden = isDismissed;
+                activeBannerEl.hidden = isDismissed;
                 if (!isDismissed &&
                     this.lastToastedUpdateKey !== this.currentRemoteUpdateKey &&
                     typeof showConsoleToast === 'function') {
@@ -349,15 +354,19 @@ class UpdateDialog {
                             ? `🚀 发现插件新版本 v${remDisp}，点击顶部横幅或右上角按钮即可一键热更新！`
                             : `🚀 发现 GitHub 新提交 (${rem.shortSha || '最新'})，点击顶部横幅或右上角按钮即可一键热更新！`);
                 }
+            };
+            if (this.bannerEl) {
+                notifyAvailableUpdate(this.bannerEl);
             }
             if (!silent) {
+                const summary = rem.commitMessage || '点击下方按钮即可一键无损升级';
                 this.statusMsgEl.textContent = isBetaChan
-                    ? `🧪 发现 Beta 尝鲜更新 ${remDisp ? `v${remDisp} ` : ''}(${rem.shortSha || ''})：${rem.commitMessage || '点击下方按钮即可一键升级尝鲜'}`
+                    ? `🧪 发现 Beta 尝鲜更新 ${remDisp ? `v${remDisp} ` : ''}(${shortSha})：${rem.commitMessage || '点击下方按钮即可一键升级尝鲜'}`
                     : remDisp
                         ? r.versionBump
-                            ? `🔔 发现新版本 v${remDisp}：${rem.commitMessage || '点击下方按钮即可一键无损升级'}`
-                            : `🔔 发现 v${remDisp} 新补丁 (${rem.shortSha || ''})：${rem.commitMessage || '点击下方按钮即可一键无损升级'}`
-                        : `🔔 发现新提交 (${rem.shortSha || ''})：${rem.commitMessage || '点击下方按钮即可一键无损升级'}`;
+                            ? `🔔 发现新版本 v${remDisp}：${summary}`
+                            : `🔔 发现 v${remDisp} 新补丁 (${shortSha})：${summary}`
+                        : `🔔 发现新提交 (${rem.shortSha || ''})：${summary}`;
                 this.statusMsgEl.className = 'meta ok';
             }
         }

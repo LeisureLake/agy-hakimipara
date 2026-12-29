@@ -163,17 +163,17 @@ function createWikiImport(store) {
             for (const row of normalizedList.slice(0, maxItems)) {
                 const term = cleanWikiField(row.term, 50);
                 const meaning = cleanWikiField(row.meaning, 300);
-                const usage = cleanWikiField(row.usage, 200);
-                const example = cleanWikiField(row.example, 160);
                 if (term.length < 2 || meaning.length < 2) {
                     skipped += 1;
                     continue;
                 }
+                const usage = cleanWikiField(row.usage, 200);
                 const combined = `${term} ${meaning} ${usage}`;
                 if (HIGH_RISK_SLANG_RE.test(combined) || SENSITIVE_RE.test(combined)) {
                     skipped += 1;
                     continue;
                 }
+                const example = cleanWikiField(row.example, 160);
                 const termKey = term.toLowerCase();
                 stmtUpsert.run(termKey, term, meaning, usage, example, cleanWikiField(row.category || category, 40), cleanWikiField(source, 40), now);
                 imported += 1;

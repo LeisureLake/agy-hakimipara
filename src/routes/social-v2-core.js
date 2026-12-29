@@ -3,7 +3,7 @@ import { applyAffectionMood } from '../affection-mood.js';
 import { recordReplySuccess } from '../reply-completion.js';
 import { createSocialV2RouteHelpers, isPlainObj, parseOptionalFiniteNumber } from './social-v2-route-helpers.js';
 import { createSocialV2WakeAndWaitRoutes } from './social-v2-wake-and-wait.js';
-import { buildAssistantStickerRecord, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs, } from '../bridge/outbound-reply-pipeline.js';
+import { buildAssistantStickerRecord, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs, } from '../v5/outbound-reply-pipeline.js';
 import { pickContextualAutoSticker, shouldConvertReplyToAutoVoice } from '../group-enhancements.js';
 import { truncateText } from '../md-to-plain.js';
 import { evaluateStickerTurnGate, filterStickerEntries } from '../sticker-lib.js';
@@ -185,9 +185,9 @@ async function getSocialV2HistoryContext({ url, sendJson, req, ctx, }) {
                 const after = parseSnapshotContextCount(rawAfter);
                 // QQ messageId 与 SQLite eventId 独立。只返回授权快照里的文本窗口，
                 // 不猜数据库 id，也不返回媒体路径等运行时字段。
-                const items = visible
-                    .slice(Math.max(0, anchor - before), anchor + after + 1)
-                    .map(formatSnapshotHistoryItem);
+                const start = Math.max(0, anchor - before);
+                const end = Math.min(visible.length, anchor + after + 1);
+                const items = Array.from({ length: end - start }, (_, i) => formatSnapshotHistoryItem(visible[start + i]));
                 sendJson({
                     ok: true,
                     scope: key,

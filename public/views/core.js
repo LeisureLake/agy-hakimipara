@@ -442,22 +442,19 @@ async function sendConsoleApi(path, method, body, _retried, relPath) {
     const fetchFn = window.sidecar && typeof window.sidecar.fetch === 'function'
         ? window.sidecar.fetch.bind(window.sidecar)
         : window.fetch.bind(window);
+    const options = {
+        method: method || 'GET',
+        headers,
+        ...(body ? { body: JSON.stringify(body) } : {}),
+    };
     let res;
     try {
-        res = await fetchFn(relPath, {
-            method: method || 'GET',
-            headers,
-            ...(body ? { body: JSON.stringify(body) } : {}),
-        });
+        res = await fetchFn(relPath, options);
     }
     catch (netErr) {
         // 若客户端 Sidecar Gateway 因后台重启更换了随机端口，自动回退直连固定本地桥接端口（默认 3120）
         if (sidecarBoot && sidecarBoot.bridgePort && token) {
-            res = await window.fetch(`http://127.0.0.1:${sidecarBoot.bridgePort}/${relPath}`, {
-                method: method || 'GET',
-                headers,
-                ...(body ? { body: JSON.stringify(body) } : {}),
-            });
+            res = await window.fetch(`http://127.0.0.1:${sidecarBoot.bridgePort}/${relPath}`, options);
         }
         else {
             throw netErr;

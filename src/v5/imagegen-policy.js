@@ -344,11 +344,10 @@ export function resolveTurnImageCallerContext({ st = null, cfg = {}, sessionKey 
     }
     const unread = (Array.isArray(st?.unread) ? st.unread : []).filter((m) => m && !m.isSelf);
     const recent = (Array.isArray(st?.recentMessages) ? st.recentMessages : []).filter((m) => m && !m.isSelf);
-    const repStr = replyToMessageId !== undefined && replyToMessageId !== null ? String(replyToMessageId).trim() : '';
+    const repStr = String(replyToMessageId ?? '').trim();
     if (repStr) {
-        const hit = [...unread, ...recent]
-            .reverse()
-            .find((m) => String(m.messageId ?? '') === repStr || String(m.seq ?? '') === repStr);
+        const matches = (m) => String(m.messageId ?? '') === repStr || String(m.seq ?? '') === repStr;
+        const hit = recent.findLast(matches) ?? unread.findLast(matches);
         if (hit) {
             const uid = String(hit.userId ?? hit.senderId ?? '').trim();
             return { userId: uid, isOwner: checkUidOwner(uid, hit.isOwner === true), source: 'reply_target' };

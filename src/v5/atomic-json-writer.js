@@ -8,33 +8,46 @@ function errorDetail(err) {
 function temporaryPath(file) {
     return file + '.' + process.pid + '.' + crypto.randomBytes(8).toString('hex') + '.tmp';
 }
-function writeSync(file, data) {
+export function writeSync(file, data, trailingNewline = true) {
+    const text = JSON.stringify(data, null, 2) + (trailingNewline ? '\n' : '');
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = temporaryPath(file);
+    let written = false;
     try {
-        fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+        fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+        written = true;
         fs.renameSync(tmp, file);
     }
-    finally {
-        try {
-            fs.rmSync(tmp, { force: true });
+    catch (error) {
+        if (written || error.code !== 'EEXIST') {
+            try {
+                fs.rmSync(tmp, { force: true });
+            }
+            catch (cause) {
+                fallbackChannel.publish('v2-hybrid-speedup:cleanup:flushSync.unlinkSync', cause);
+            }
         }
-        catch (cause) {
-            fallbackChannel.publish('v2-hybrid-speedup:cleanup:flushSync.unlinkSync', cause);
-        }
+        throw error;
     }
 }
-async function publish(file, text, current, stage) {
+export async function publishAtomicText(file, text, current = () => true, stage = {}) {
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     const tmp = temporaryPath(file);
-    let published = false;
+    let cleanup = true;
     try {
-        await fs.promises.writeFile(tmp, text, { encoding: 'utf8', mode: 0o600 });
+        try {
+            await fs.promises.writeFile(tmp, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+        }
+        catch (error) {
+            if (error.code === 'EEXIST')
+                cleanup = false;
+            throw error;
+        }
         for (let attempt = 0; current(); attempt++) {
             try {
                 stage.renaming = tmp;
                 await fs.promises.rename(tmp, file);
-                published = true;
+                cleanup = false;
                 return;
             }
             catch (error) {
@@ -47,7 +60,7 @@ async function publish(file, text, current, stage) {
     }
     finally {
         delete stage.renaming;
-        if (!published) {
+        if (cleanup) {
             try {
                 await fs.promises.rm(tmp, { force: true });
             }
@@ -97,7 +110,7 @@ export function createAsyncAtomicJsonWriter(filePath, { debounceMs = 350, syncWr
                 const data = build(latest);
                 const text = serializeOffThread ? await serializeOffThread(data) : JSON.stringify(data, null, 2) + '\n';
                 if (owner === epoch)
-                    await publish(file, text, () => owner === epoch, stage);
+                    await publishAtomicText(file, text, () => owner === epoch, stage);
                 if (owner === epoch)
                     retries = 0;
             }
@@ -163,4 +176,41 @@ export function createAsyncAtomicJsonWriter(filePath, { debounceMs = 350, syncWr
             await pump();
     }
     return { schedule, flushSync, flushAsync, isPending: () => Boolean(dirty || timer || inFlight) };
+}
+function configSection(value) {
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+function readConfigForUpdate(read, file) {
+    try {
+        const current = read(file);
+        if (!current || typeof current !== 'object' || Array.isArray(current))
+            throw new Error('配置必须为对象');
+        return current;
+    }
+    catch (error) {
+        // The bridge wraps filesystem failures. Only the requested file being
+        // absent permits a first write, never a parser failure or permission error.
+        const cause = (error instanceof Error ? error.cause ?? error : error);
+        if (cause?.code === 'ENOENT' && cause.path === file)
+            return {};
+        throw error;
+    }
+}
+// The injected read and atomic publish are synchronous. Re-read both views
+// after the request body arrives, with no yield between the read and commit.
+// Never pass unknown disk-only fields through to public response objects.
+export function updateConfigSection(store, section, normalize, apply) {
+    const live = store.getCfg?.() ?? store.cfg ?? {};
+    const current = configSection(live[section]);
+    const previous = normalize(current);
+    const file = store.ROOT && path.join(store.ROOT, 'config.json');
+    const write = store.atomicWriteJson?.bind(store);
+    const disk = file && store.readConfigObject && write
+        ? readConfigForUpdate(store.readConfigObject.bind(store), file) : undefined;
+    const persisted = configSection(disk?.[section]);
+    const next = apply({ ...current, ...persisted });
+    if (disk && file && write)
+        write(file, { ...disk, [section]: { ...persisted, ...next } });
+    live[section] = { ...current, ...next };
+    return { previous, next };
 }

@@ -1,3 +1,4 @@
+import { allowsBackground } from '../v5/lite-runtime-mode.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { safeFetchBuffer } from '../safe-fetch.js';
 import { sniffImage } from '../media-normalize.js';
@@ -41,8 +42,9 @@ function createBiliTargets({ STICKER_FILE, USER_STICKERS_DIR, BUILTIN_STICKERS_D
         const found = findSticker(getVisibleStickerEntries(merged, ''), id);
         if (!found)
             return '';
-        if (found.filePath && fs.existsSync(found.filePath)) {
-            return found.filePath;
+        const directPath = found.filePath;
+        if (directPath && await fs.promises.access(directPath).then(() => true, () => false)) {
+            return directPath;
         }
         const url = String(found.url || '').trim();
         if (url.startsWith('local://')) {
@@ -57,12 +59,13 @@ function createBiliTargets({ STICKER_FILE, USER_STICKERS_DIR, BUILTIN_STICKERS_D
                 if (!cand.startsWith(rootDir + path.sep))
                     return '';
                 try {
-                    if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+                    if ((await fs.promises.stat(cand)).isFile())
                         return cand;
-                    }
                 }
                 catch (cause) {
-                    fallbackChannel.publish('bridge.bili-poll-runtime:lookup:resolveBiliStickerFilePath.statSync', cause);
+                    if (cause?.code === 'ENOENT')
+                        continue;
+                    fallbackChannel.publish('bridge.bili-poll-runtime:lookup:resolveBiliStickerFilePath.stat', cause);
                 }
             }
         }
@@ -85,14 +88,29 @@ function createBiliTargets({ STICKER_FILE, USER_STICKERS_DIR, BUILTIN_STICKERS_D
     }
     return { recordBiliCommentTarget, getAllowedBiliMids, resolveBiliStickerFilePath };
 }
+function activeBiliConfig(getCfg) {
+    if (!allowsBackground())
+        return null;
+    const cfg = normalizeBiliConfig(getCfg().bilibili);
+    return cfg.enabled || cfg.roamEnabled ? cfg : null;
+}
 export function createBiliPollRuntime(ports) {
     const { getCfg, biliRuntime, biliClient, triggerBiliRoamShare, dispatchBiliWakePrompt, appendActivity, log, } = ports;
     const { recordBiliCommentTarget, getAllowedBiliMids, resolveBiliStickerFilePath } = createBiliTargets(ports);
+    function groupDmBySender(dms) {
+        const byMid = new Map();
+        for (const dm of dms) {
+            const list = byMid.get(dm.talkerMid) || [];
+            list.push(dm);
+            byMid.set(dm.talkerMid, list);
+        }
+        return byMid;
+    }
     async function runBiliPollTickImpl() {
         if (biliRuntime.busy)
             return;
-        const bCfg = normalizeBiliConfig(getCfg().bilibili);
-        if (!bCfg.enabled && !bCfg.roamEnabled) {
+        const bCfg = activeBiliConfig(getCfg);
+        if (!bCfg) {
             biliRuntime.running = false;
             return;
         }
@@ -111,13 +129,7 @@ export function createBiliPollRuntime(ports) {
             }
             if (dms.length > 0) {
                 await biliClient.cacheDmPictures?.(dms);
-                const byMid = new Map();
-                for (const dm of dms) {
-                    const list = byMid.get(dm.talkerMid) || [];
-                    list.push(dm);
-                    byMid.set(dm.talkerMid, list);
-                }
-                for (const [mid, list] of byMid.entries()) {
+                for (const [mid, list] of groupDmBySender(dms)) {
                     const isOwner = Boolean(bCfg.ownerMid && mid === bCfg.ownerMid);
                     const boundMember = !isOwner ? findBiliMemberBindingByMid(bCfg, mid) : null;
                     const speakerLabel = isOwner
@@ -193,8 +205,8 @@ export function createBiliPollRuntime(ports) {
             clearInterval(biliRuntime.timer);
             biliRuntime.timer = null;
         }
-        const bCfg = normalizeBiliConfig(getCfg().bilibili);
-        if (!bCfg.enabled && !bCfg.roamEnabled) {
+        const bCfg = activeBiliConfig(getCfg);
+        if (!bCfg) {
             biliRuntime.running = false;
             return;
         }

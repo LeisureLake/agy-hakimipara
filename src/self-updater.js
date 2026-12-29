@@ -1,4 +1,4 @@
-import { extractTarEntriesSync } from './v5/update-tar.js';
+import { extractTarEntriesSync, extractTarGzBuffer } from './v5/update-tar.js';
 export { MANIFEST_ITEMS_TO_SYNC, MINIMAL_CORE_VERIFY_FILES } from './v5/update-base.js';
 import zlib from 'node:zlib';
 import path from 'node:path';
@@ -6,10 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { proxyAwareFetch } from './system-proxy.js';
 import { fallbackChannel, DEFAULT_BETA_BRANCH, isSafeGitBranchName, normalizeUpdateChannel, inferUpdateChannel, DEFAULT_BRANCH, getInstalledPluginDir, requireUpdateChannel, getLocalVersionInfo, resolveRepoSlug, requireStandaloneVersion, readGitHeadMeta, isStandalonePackage, createRelativeSyncFilter, INSTALL_META_FILE, acquireSelfUpdateLock, releaseSelfUpdateLock, } from './v5/update-base.js';
-import { tryIncrementalPatchToStaging, parseGitProgressChunk, readResponseBytesWithIdleTimeout, isSafeSyncRelativePath, } from './v5/update-incremental.js';
-import { runCommandAsync, assertSufficientDiskSpace, copyTreeSafeSync, verifyStagingIntegrity, sameDependencies, syncTreeTrackedSync, findReparsePointInPath, recordProtectedSkip, writeFileAtomicWithBackupSync, rollbackTrackedFiles, } from './v5/update-io.js';
+import { verifyStagedFiles, tryIncrementalPatchToStaging, parseGitProgressChunk, readResponseBytesWithIdleTimeout, isSafeSyncRelativePath, } from './v5/update-incremental.js';
+import { runCommandAsync, assertSufficientDiskSpace, copyToStage, sameDependencies, syncTreeTracked, findReparsePointInPath, recordProtectedSkip, publishTrackedFile, rollbackTrackedFiles, } from './v5/update-io.js';
 import { CODE_ROOT } from './runtime-paths.js';
-import { spawnSync } from 'node:child_process';
 import { fetchRemoteLatestInfo } from './v5/update-remote.js';
 export { DEFAULT_GITHUB_REPO, DEFAULT_BRANCH, DEFAULT_BETA_BRANCH, UPDATE_CHANNELS, INSTALL_META_FILE, SELF_UPDATE_LOCK_FILE, acquireSelfUpdateLock, releaseSelfUpdateLock, isSafeGitBranchName, normalizeUpdateChannel, inferUpdateChannel, normalizeUpdaterConfig, resolveUpdaterTarget, formatDisplayVersion, compareVersions, REQUIRED_VERIFY_FILES, resolveRepoSlug, readGitHeadMeta, getInstalledPluginDir, clearLocalVersionInfoCache, getLocalVersionInfo, requireUpdateChannel, } from './v5/update-base.js';
 export { verifyStagingIntegrity, sameDependencies, findReparsePointInPath, copyTreeSafeSync, runCommandAsync, } from './v5/update-io.js';
@@ -53,7 +52,7 @@ export function extractTarGzBufferSync(gzBuf, destDir, { stripComponents = 1 } =
     const tarBuf = zlib.gunzipSync(gzBuf, { maxOutputLength: 256 * 1024 * 1024 });
     return extractTarEntriesSync(tarBuf, destDir, stripComponents);
 }
-async function downloadSourceToStaging({ slug, branch, tmpBase, baseDir = '', baseSha = '', headSha = '', fetchImpl = proxyAwareFetch, allowGitClone = fetchImpl === proxyAwareFetch, tarballIdleTimeoutMs = 35_000, tarballMaxTotalMs = 900_000, onDownloadProgress = null, }) {
+async function downloadSourceToStaging({ signal, slug, branch, tmpBase, baseDir = '', baseSha = '', headSha = '', fetchImpl = proxyAwareFetch, allowGitClone = fetchImpl === proxyAwareFetch, tarballIdleTimeoutMs = 35_000, tarballMaxTotalMs = 900_000, onDownloadProgress = null, }) {
     // 方式 0：当本地已有旧版 Commit SHA 时，优先尝试 GitHub Compare 差量极速同步（仅下载百 KB 级变更源码，跳过 55MB+ 未变表情包）
     const incRes = await tryIncrementalPatchToStaging({
         slug,
@@ -119,18 +118,19 @@ async function downloadSourceToStaging({ slug, branch, tmpBase, baseDir = '', ba
                 });
             },
         });
-        if (gitClone.status === 0 && fs.existsSync(path.join(gitStagingDir, 'package.json'))) {
+        if (gitClone.status === 0 && await updatePathExists(path.join(gitStagingDir, 'package.json'))) {
             return { method: 'git-clone', stagingDir: gitStagingDir, removedRelPaths: [] };
         }
         // Windows 下被杀死的 git 进程可能短暂持有目录句柄，忽略清理异常并改用全新独立目录 staging-tarball，根除 EPERM！
         try {
-            fs.rmSync(gitStagingDir, { recursive: true, force: true });
+            await fs.promises.rm(gitStagingDir, { recursive: true, force: true });
         }
         catch (cause) {
             fallbackChannel.publish('self-updater:cleanup:downloadSourceToStaging.rmSync', cause);
         }
     }
     return downloadTarball({
+        signal,
         slug,
         branch,
         tmpBase,
@@ -140,10 +140,10 @@ async function downloadSourceToStaging({ slug, branch, tmpBase, baseDir = '', ba
         tarballMaxTotalMs,
     });
 }
-async function downloadTarball({ slug, branch, tmpBase, fetchImpl = proxyAwareFetch, onDownloadProgress = null, tarballIdleTimeoutMs = 35000, tarballMaxTotalMs = 900000, }) {
+async function downloadTarball({ signal, slug, branch, tmpBase, fetchImpl = proxyAwareFetch, onDownloadProgress = null, tarballIdleTimeoutMs = 35000, tarballMaxTotalMs = 900000, }) {
     // 方式 B：在全新的独立目录 staging-tarball 流式下载 GitHub 官方 tar.gz（基于数据活动的空闲超时看门狗，慢速不误杀、断流不挂死）
     const tarStagingDir = path.join(tmpBase, 'staging-tarball');
-    fs.mkdirSync(tarStagingDir, { recursive: true });
+    await fs.promises.mkdir(tarStagingDir, { recursive: true });
     const tarUrl = `https://codeload.github.com/${slug}/tar.gz/refs/heads/${encodeURIComponent(branch)}`;
     const tarAc = new AbortController();
     const headerTimeoutMs = Math.max(500, Math.min(30_000, Number(tarballIdleTimeoutMs) || 30_000));
@@ -153,7 +153,7 @@ async function downloadTarball({ slug, branch, tmpBase, fetchImpl = proxyAwareFe
     try {
         res = await fetchImpl(tarUrl, {
             headers: { 'User-Agent': 'agy-hakimipara-updater' },
-            signal: tarAc.signal,
+            signal: signal ? AbortSignal.any([tarAc.signal, signal]) : tarAc.signal,
         });
     }
     catch (errValue) {
@@ -201,18 +201,22 @@ async function downloadTarball({ slug, branch, tmpBase, fetchImpl = proxyAwareFe
         });
     }
     try {
-        extractTarGzBufferSync(buf, tarStagingDir, { stripComponents: 1 });
+        await extractTarGzBuffer(buf, tarStagingDir, { stripComponents: 1, signal });
     }
     catch (errValue) {
+        signal?.throwIfAborted();
         const err = errValue;
         throw new Error(`解压更新包失败：${err?.message ?? err}`);
     }
-    if (!fs.existsSync(path.join(tarStagingDir, 'package.json'))) {
+    if (!await updatePathExists(path.join(tarStagingDir, 'package.json'))) {
         throw new Error('解压更新包失败：未找到有效插件根目录 package.json');
     }
     return { method: 'tarball', stagingDir: tarStagingDir, removedRelPaths: [] };
 }
-function prepareUpdate({ codeRoot = CODE_ROOT, targetPluginDir = '', repo = '', branch = '', channel = '', betaBranch = DEFAULT_BETA_BRANCH, }, emit) {
+async function updatePathExists(file) {
+    return fs.promises.access(file).then(() => true, () => false);
+}
+async function prepareUpdate({ codeRoot = CODE_ROOT, targetPluginDir = '', repo = '', branch = '', channel = '', betaBranch = DEFAULT_BETA_BRANCH, }, emit) {
     const safeBetaBranch = isSafeGitBranchName(betaBranch) ? String(betaBranch).trim() : DEFAULT_BETA_BRANCH;
     const explicitBranch = String(branch || '').trim();
     const effectiveChannel = channel
@@ -227,13 +231,14 @@ function prepareUpdate({ codeRoot = CODE_ROOT, targetPluginDir = '', repo = '', 
     const dstDir = targetPluginDir ? path.resolve(targetPluginDir) : getInstalledPluginDir();
     const standalone = requireUpdateChannel(codeRoot, dstDir, repo);
     // 安全保护：若当前直接在带有 .git 的本地开发仓库运行且目标也是该开发仓库，检查是否有未提交改动
-    if (path.resolve(codeRoot) === dstDir && fs.existsSync(path.join(dstDir, '.git'))) {
-        const dirty = spawnSync('git', ['status', '--porcelain'], {
+    if (path.resolve(codeRoot) === dstDir && await updatePathExists(path.join(dstDir, '.git'))) {
+        const dirty = await runCommandAsync('git', ['status', '--porcelain'], {
             cwd: dstDir,
-            encoding: 'utf8',
-            windowsHide: true,
+            timeoutMs: 30000,
         });
-        if (dirty.status === 0 && dirty.stdout.trim()) {
+        if (dirty.status !== 0)
+            throw new Error('无法确认开发仓库工作区状态，已停止更新');
+        if (dirty.stdout.trim()) {
             throw new Error('当前处于 Git 开发仓库且存在未提交的本地修改，已拒绝覆盖以保护你的代码');
         }
     }
@@ -247,11 +252,11 @@ function prepareUpdate({ codeRoot = CODE_ROOT, targetPluginDir = '', repo = '', 
     const slug = resolveRepoSlug(codeRoot, repo || localBefore.repo);
     let tmpBase = '';
     try {
-        fs.mkdirSync(dstParentDir, { recursive: true });
-        tmpBase = fs.mkdtempSync(path.join(dstParentDir, '.hakimipara-online-update-'));
+        await fs.promises.mkdir(dstParentDir, { recursive: true });
+        tmpBase = await fs.promises.mkdtemp(path.join(dstParentDir, '.hakimipara-online-update-'));
     }
     catch {
-        tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimipara-online-update-'));
+        tmpBase = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'hakimipara-online-update-'));
     }
     return {
         safeBetaBranch,
@@ -264,15 +269,15 @@ function prepareUpdate({ codeRoot = CODE_ROOT, targetPluginDir = '', repo = '', 
         tmpBase,
     };
 }
-async function stageRelease({ effectiveBranch, effectiveChannel, slug, standalone, dstDir, tmpBase, localBefore }, { fetchImpl = proxyAwareFetch, sourceTarballDir = '' }, emit) {
+async function stageRelease({ effectiveBranch, effectiveChannel, slug, standalone, dstDir, tmpBase, localBefore }, { fetchImpl = proxyAwareFetch, sourceTarballDir = '', signal }, emit) {
     let remoteInfo;
     let stagingDir = path.join(tmpBase, 'staging-mock');
     let method = 'local-mock';
     let removedRelPaths = [];
-    if (sourceTarballDir && fs.existsSync(sourceTarballDir)) {
+    if (sourceTarballDir && await updatePathExists(sourceTarballDir)) {
         emit('download', 32, '读取离线更新源…');
-        copyTreeSafeSync(sourceTarballDir, stagingDir);
-        const pkg = JSON.parse(fs.readFileSync(path.join(stagingDir, 'package.json'), 'utf8'));
+        await copyToStage(sourceTarballDir, stagingDir, tmpBase);
+        const pkg = JSON.parse(await fs.promises.readFile(path.join(stagingDir, 'package.json'), 'utf8'));
         remoteInfo = {
             repo: slug,
             branch: effectiveBranch,
@@ -306,6 +311,7 @@ async function stageRelease({ effectiveBranch, effectiveChannel, slug, standalon
             lastDataAt: Date.now(),
         });
         const dl = await downloadSourceToStaging({
+            signal,
             slug,
             branch: effectiveBranch,
             tmpBase,
@@ -334,15 +340,16 @@ async function stageRelease({ effectiveBranch, effectiveChannel, slug, standalon
             remoteInfo.commitMessage = gitHead.commitMessage || remoteInfo.commitMessage;
         }
     }
+    signal?.throwIfAborted();
     emit('verify', 68, '校验文件完整性…', { speedBps: 0 });
     if (standalone && !isStandalonePackage(stagingDir)) {
         throw new Error('待安装包不是 5.0 独立版，已停止更新');
     }
-    verifyStagingIntegrity(stagingDir);
-    fs.mkdirSync(dstDir, { recursive: true });
-    const depsUnchanged = fs.existsSync(path.join(dstDir, 'node_modules', '@modelcontextprotocol', 'sdk')) &&
+    await verifyStagedFiles(stagingDir);
+    await fs.promises.mkdir(dstDir, { recursive: true });
+    const depsUnchanged = await updatePathExists(path.join(dstDir, 'node_modules', '@modelcontextprotocol', 'sdk')) &&
         sameDependencies(path.join(dstDir, 'package.json'), path.join(stagingDir, 'package.json'));
-    const prebuiltOfflineMods = Boolean(sourceTarballDir && fs.existsSync(path.join(stagingDir, 'node_modules', '@modelcontextprotocol', 'sdk')));
+    const prebuiltOfflineMods = Boolean(sourceTarballDir && await updatePathExists(path.join(stagingDir, 'node_modules', '@modelcontextprotocol', 'sdk')));
     if (!depsUnchanged && !prebuiltOfflineMods) {
         emit('deps', 70, '检测到依赖变更，正在预安装并校验依赖…');
         const npmArgs = ['install', '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts'];
@@ -362,7 +369,7 @@ async function stageRelease({ effectiveBranch, effectiveChannel, slug, standalon
     }
     return { stagingDir, remoteInfo, removedRelPaths, method, depsUnchanged };
 }
-function synchronizeFiles({ dstDir }, { stagingDir, removedRelPaths }, rollbackDir, tracker, emit) {
+async function synchronizeFiles({ dstDir }, { stagingDir, removedRelPaths }, rollbackDir, tracker, emit) {
     const syncFilter = createRelativeSyncFilter(stagingDir);
     const dstCleanFilter = createRelativeSyncFilter(dstDir);
     for (let idx = 0; idx < ITEMS_TO_SYNC.length; idx += 1) {
@@ -370,9 +377,9 @@ function synchronizeFiles({ dstDir }, { stagingDir, removedRelPaths }, rollbackD
         const pct = 74 + Math.round(((idx + 1) / Math.max(1, ITEMS_TO_SYNC.length)) * 14);
         emit('sync', pct, `同步目录 (${idx + 1}/${ITEMS_TO_SYNC.length})：${rel}`);
         const srcItem = path.join(stagingDir, rel);
-        if (!fs.existsSync(srcItem))
+        if (!(await updatePathExists(srcItem)))
             continue;
-        syncTreeTrackedSync(srcItem, path.join(dstDir, rel), rollbackDir, rel, tracker, {
+        await syncTreeTracked(srcItem, path.join(dstDir, rel), rollbackDir, rel, tracker, {
             filter: syncFilter,
             guardRoot: dstDir,
             skipExisting: rel === 'roles',
@@ -380,17 +387,17 @@ function synchronizeFiles({ dstDir }, { stagingDir, removedRelPaths }, rollbackD
     }
     // 若全量包或增量包已将历史内置扩展表情迁出 assets/stickers/，自动纳入带回滚备份的清理清单（仅限插件代码目录）
     const effectiveRemovedRels = new Set(removedRelPaths);
-    if (fs.existsSync(path.join(stagingDir, 'assets', 'stickers'))) {
+    if (await updatePathExists(path.join(stagingDir, 'assets', 'stickers'))) {
         for (const retiredPack of ['gemini-neko', 'gemini-flash']) {
-            if (fs.existsSync(path.join(stagingDir, 'assets', 'stickers', retiredPack)))
+            if (await updatePathExists(path.join(stagingDir, 'assets', 'stickers', retiredPack)))
                 continue;
             const oldPackDir = path.join(dstDir, 'assets', 'stickers', retiredPack);
-            if (!fs.existsSync(oldPackDir) || findReparsePointInPath(dstDir, oldPackDir))
+            if (!(await updatePathExists(oldPackDir)) || findReparsePointInPath(dstDir, oldPackDir))
                 continue;
             try {
-                if (!fs.lstatSync(oldPackDir).isDirectory())
+                if (!(await fs.promises.lstat(oldPackDir)).isDirectory())
                     continue;
-                for (const ent of fs.readdirSync(oldPackDir, { withFileTypes: true })) {
+                for (const ent of await fs.promises.readdir(oldPackDir, { withFileTypes: true })) {
                     if (ent.isFile())
                         effectiveRemovedRels.add(`assets/stickers/${retiredPack}/${ent.name}`);
                 }
@@ -411,7 +418,7 @@ function synchronizeFiles({ dstDir }, { stagingDir, removedRelPaths }, rollbackD
         }
         let st = null;
         try {
-            st = fs.lstatSync(dstItem);
+            st = await fs.promises.lstat(dstItem);
         }
         catch (cause) {
             fallbackChannel.publish('self-updater:lookup:performOnlineUpdate.lstatSync', cause);
@@ -424,32 +431,52 @@ function synchronizeFiles({ dstDir }, { stagingDir, removedRelPaths }, rollbackD
         }
         if (st.isFile() && dstCleanFilter(dstItem)) {
             const bakPath = path.join(rollbackDir, rmRel);
-            fs.mkdirSync(path.dirname(bakPath), { recursive: true });
-            fs.copyFileSync(dstItem, bakPath);
+            await fs.promises.mkdir(path.dirname(bakPath), { recursive: true });
+            await fs.promises.copyFile(dstItem, bakPath, fs.constants.COPYFILE_EXCL);
+            if (findReparsePointInPath(dstDir, dstItem))
+                throw Error('清理路径已变化');
             tracker.overwritten.push({ rel: rmRel, dstPath: dstItem, bakPath });
-            fs.rmSync(dstItem, { force: true });
+            await fs.promises.rm(dstItem, { force: true });
             try {
                 const parentDir = path.dirname(dstItem);
-                if (fs.readdirSync(parentDir).length === 0)
-                    fs.rmdirSync(parentDir);
+                await fs.promises.rmdir(parentDir);
             }
             catch (cause) {
-                fallbackChannel.publish('self-updater:lookup:performOnlineUpdate.readdirSync', cause);
+                if (cause.code !== 'ENOTEMPTY')
+                    fallbackChannel.publish('self-updater:cleanup:performOnlineUpdate.rmdir', cause);
             }
         }
     }
+}
+async function restoreDependencies(swap, dst, saved) {
+    if (swap.moved && !(await updatePathExists(saved)))
+        throw Error('缺少原依赖备份');
+    const current = await fs.promises.lstat(dst).catch((err) => {
+        if (err.code !== 'ENOENT')
+            throw err;
+        return null;
+    });
+    // A callback or external installer may have replaced node_modules. Never
+    // recursively remove a directory unless this transaction installed it.
+    if (current) {
+        if (current.dev !== swap.installed?.dev || current.ino !== swap.installed.ino)
+            throw Error('依赖目录已在更新期间被其他程序替换');
+        await fs.promises.rm(dst, { recursive: true, force: true, maxRetries: 2, retryDelay: 30 });
+    }
+    if (swap.moved)
+        await fs.promises.rename(saved, dst);
 }
 async function replaceDependencies({ dstDir }, { stagingDir, depsUnchanged }, dstMods, backupMods, backup, _depsBackupTestHook, emit) {
     if (!depsUnchanged) {
         emit('deps', 89, '同步更新后的依赖目录…');
         const stageMods = path.join(stagingDir, 'node_modules');
-        if (fs.existsSync(stageMods)) {
-            if (fs.existsSync(dstMods)) {
+        if (await updatePathExists(stageMods)) {
+            if (await updatePathExists(dstMods)) {
                 try {
                     if (typeof _depsBackupTestHook === 'function') {
                         await _depsBackupTestHook({ dstMods, backupMods });
                     }
-                    fs.renameSync(dstMods, backupMods);
+                    await fs.promises.rename(dstMods, backupMods);
                     backup.moved = true;
                 }
                 catch (backupErrValue) {
@@ -457,8 +484,10 @@ async function replaceDependencies({ dstDir }, { stagingDir, depsUnchanged }, ds
                     throw new Error(`备份旧版 node_modules 失败（已中止替换依赖并保留原依赖目录）：${backupErr?.message ?? backupErr}`);
                 }
             }
+            const incoming = await fs.promises.lstat(stageMods);
             try {
-                fs.renameSync(stageMods, dstMods);
+                await fs.promises.rename(stageMods, dstMods);
+                backup.installed = incoming;
             }
             catch {
                 const npmArgs = [
@@ -476,6 +505,11 @@ async function replaceDependencies({ dstDir }, { stagingDir, depsUnchanged }, ds
                         windowsVerbatimArguments: true,
                     })
                     : await runCommandAsync('npm', npmArgs, { cwd: dstDir, timeoutMs: 180_000 });
+                backup.installed = await fs.promises.lstat(dstMods).catch((err) => {
+                    if (err.code !== 'ENOENT')
+                        throw err;
+                    return null;
+                });
                 if (npmRes2.status !== 0) {
                     throw new Error(`同步 npm 依赖到生产目录失败：${(npmRes2.stderr || npmRes2.stdout || '').slice(0, 300)}`);
                 }
@@ -483,10 +517,10 @@ async function replaceDependencies({ dstDir }, { stagingDir, depsUnchanged }, ds
         }
     }
 }
-function finalizeRelease({ effectiveChannel, effectiveBranch, safeBetaBranch, slug, dstDir, localBefore }, { remoteInfo, method }, rollbackDir, tracker) {
+async function finalizeRelease({ effectiveChannel, effectiveBranch, safeBetaBranch, slug, dstDir, localBefore }, { remoteInfo, method }, rollbackDir, tracker) {
     let finalVersion = remoteInfo.version || localBefore.version || '2.0.0';
     try {
-        const newPkg = JSON.parse(fs.readFileSync(path.join(dstDir, 'package.json'), 'utf8'));
+        const newPkg = JSON.parse(await fs.promises.readFile(path.join(dstDir, 'package.json'), 'utf8'));
         if (newPkg?.version)
             finalVersion = String(newPkg.version);
     }
@@ -510,8 +544,8 @@ function finalizeRelease({ effectiveChannel, effectiveBranch, safeBetaBranch, sl
         branch: effectiveBranch,
         method,
     };
-    writeFileAtomicWithBackupSync(path.join(dstDir, INSTALL_META_FILE), (p) => fs.writeFileSync(p, `${JSON.stringify(metaPayload, null, 2)}\n`, 'utf8'), rollbackDir, INSTALL_META_FILE, tracker, { guardRoot: dstDir });
-    verifyStagingIntegrity(dstDir);
+    await publishTrackedFile(path.join(dstDir, INSTALL_META_FILE), Buffer.from(`${JSON.stringify(metaPayload, null, 2)}\n`, 'utf8'), rollbackDir, INSTALL_META_FILE, tracker, dstDir);
+    await verifyStagedFiles(dstDir);
 }
 /**
  * 执行一键在线无损更新：
@@ -527,7 +561,8 @@ export async function performOnlineUpdate(options = {}) {
             fallbackChannel.publish('self-updater:fallback:emit.onProgress', cause);
         }
     };
-    const target = prepareUpdate(options, emit);
+    options.signal?.throwIfAborted();
+    const target = await prepareUpdate(options, emit);
     const { tmpBase, dstDir, localBefore } = target;
     let keepRollbackMaterial = false;
     let selfUpdateLockPath = '';
@@ -535,7 +570,7 @@ export async function performOnlineUpdate(options = {}) {
         const staged = await stageRelease(target, options, emit);
         const { stagingDir, remoteInfo, method, depsUnchanged } = staged;
         const rollbackDir = path.join(tmpBase, 'rollback');
-        fs.mkdirSync(rollbackDir, { recursive: true });
+        await fs.promises.mkdir(rollbackDir, { recursive: true });
         const tracker = {
             overwritten: [],
             createdFiles: [],
@@ -545,21 +580,23 @@ export async function performOnlineUpdate(options = {}) {
         const dstMods = path.join(dstDir, 'node_modules');
         const backupMods = path.join(dstDir, `.node_modules.rollback-${process.pid}-${Date.now()}`);
         const backup = { moved: false };
+        options.signal?.throwIfAborted();
         selfUpdateLockPath = acquireSelfUpdateLock(dstDir, {
             version: remoteInfo?.version || '',
             commitSha: remoteInfo?.commitSha || '',
         });
         try {
-            synchronizeFiles(target, staged, rollbackDir, tracker, emit);
+            await synchronizeFiles(target, staged, rollbackDir, tracker, emit);
             await replaceDependencies(target, staged, dstMods, backupMods, backup, _depsBackupTestHook, emit);
             emit('finalize', 92, '写入版本元信息并复核完整性…');
             if (typeof _beforeFinalizeTestHook === 'function') {
                 await _beforeFinalizeTestHook({ dstDir, stagingDir });
             }
-            finalizeRelease(target, staged, rollbackDir, tracker);
+            options.signal?.throwIfAborted();
+            await finalizeRelease(target, staged, rollbackDir, tracker);
             if (backup.moved) {
                 try {
-                    fs.rmSync(backupMods, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+                    await fs.promises.rm(backupMods, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
                 }
                 catch (cause) {
                     fallbackChannel.publish('self-updater:cleanup:performOnlineUpdate.rmSync', cause);
@@ -569,12 +606,9 @@ export async function performOnlineUpdate(options = {}) {
         catch (applyErrValue) {
             const applyErr = applyErrValue;
             const rollbackErrors = await rollbackTrackedFiles(tracker, dstDir, rollbackDir, _rollbackInjectTestHook);
-            if (backup.moved && fs.existsSync(backupMods)) {
+            if (backup.moved || backup.installed) {
                 try {
-                    if (fs.existsSync(dstMods)) {
-                        fs.rmSync(dstMods, { recursive: true, force: true, maxRetries: 2, retryDelay: 30 });
-                    }
-                    fs.renameSync(backupMods, dstMods);
+                    await restoreDependencies(backup, dstMods, backupMods);
                 }
                 catch (modsRbErrValue) {
                     const modsRbErr = modsRbErrValue;
@@ -610,7 +644,7 @@ export async function performOnlineUpdate(options = {}) {
         }
         if (!keepRollbackMaterial) {
             try {
-                fs.rmSync(tmpBase, { recursive: true, force: true });
+                await fs.promises.rm(tmpBase, { recursive: true, force: true });
             }
             catch (cause) {
                 fallbackChannel.publish('self-updater:cleanup:performOnlineUpdate.rmSync', cause);

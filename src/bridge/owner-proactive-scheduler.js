@@ -139,9 +139,10 @@ function createSentHandler(ctx, { enterOwnerSleepModeV2 }, scheduleOwnerProactiv
                 }
                 op.activeOutboxId = '';
             }
-            if (Number(op.pendingPromiseId) > 0) {
+            const pendingPromiseId = Number(op.pendingPromiseId);
+            if (pendingPromiseId > 0) {
                 try {
-                    sqliteMemory?.markPromiseNotified?.(Number(op.pendingPromiseId), { nowMs: now });
+                    sqliteMemory?.markPromiseNotified?.(pendingPromiseId, { nowMs: now });
                 }
                 catch (cause) {
                     fallbackChannel.publish('bridge.owner-proactive-scheduler:fallback:onOwnerPrivateSentV2.markPromiseNotified', cause);

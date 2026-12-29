@@ -163,11 +163,16 @@ export function subscribeLive(fn) {
         this._liveListeners.delete(fn);
     };
 }
-export function getLiveHistory({ key = '', limit = 150 } = {}) {
-    const filterKey = String(key || '').trim();
+export function getLiveHistory({ key = '', limit = 150, resolveKey = (k) => k } = {}) {
+    const filterKey = resolveKey(String(key || '').trim());
     const maxItems = Math.max(1, Math.min(this._maxLiveHistory, Number(limit) || 150));
-    const list = filterKey ? this._liveHistory.filter((item) => item.key === filterKey || item.type === 'model_changed') : this._liveHistory;
-    return list.slice(-maxItems);
+    const list = filterKey ? this._liveHistory.filter((item) => resolveKey(String(item.key || '')) === filterKey || (!item.key && item.type === 'model_changed')) : this._liveHistory;
+    return list.slice(-maxItems).map(item => {
+        if (!item.key)
+            return item;
+        const key = resolveKey(String(item.key));
+        return key === item.key ? item : { ...item, key };
+    });
 }
 export function setBackendMode(mode) {
     const m = String(mode || '').trim();

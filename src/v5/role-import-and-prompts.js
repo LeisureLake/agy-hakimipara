@@ -3,7 +3,7 @@ import { createSoulMarketManager } from '../soul-market.js';
 import { parseRoleFrontmatter, ROLE_FRONTMATTER_FIELD_ORDER, serializeRoleFrontmatter } from '../role-card.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { saveRoleSnapshot } from '../role-card.js';
+import { backupRole, readRoleRevision, roleUnchanged } from './role-management.js';
 import { convertCardToRoleMarkdown, createLorebookManager, inspectImportedCardWarnings, readSillyTavernCard, } from '../lorebook.js';
 export async function postRolesImportCard({ req, sendJson, readBody, ctx, STATE_DIR, ROOT, atomicWriteJson, log, }) {
     if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
@@ -11,7 +11,8 @@ export async function postRolesImportCard({ req, sendJson, readBody, ctx, STATE_
         return true;
     }
     const body = await readBody({ maxBytes: 14_000_000 });
-    const parsed = readSillyTavernCard(body?.data ?? body?.card ?? body);
+    const rawInput = body?.data ?? body?.card;
+    const parsed = readSillyTavernCard(rawInput ?? body);
     if (!parsed || (!parsed.card && (!Array.isArray(parsed.loreEntries) || !parsed.loreEntries.length))) {
         sendJson({ ok: false, error: '无法解析为有效的 SillyTavern 角色卡 (PNG/JSON) 或世界书' }, 400);
         return true;
@@ -38,25 +39,20 @@ export async function postRolesImportCard({ req, sendJson, readBody, ctx, STATE_
             sendJson({ ok: false, error: error.message }, 400);
             return true;
         }
-        const exists = fs.existsSync(ctx.roleFilePath(roleName));
-        if (exists && body?.overwrite !== true) {
-            sendJson({ ok: false, exists: true, error: `人格「${roleName}」已存在，如需覆盖请传 overwrite=true` }, 409);
+        const previous = await readRoleRevision(ctx, roleName);
+        if (previous !== null) {
+            if (body?.overwrite !== true) {
+                sendJson({ ok: false, exists: true, error: `人格「${roleName}」已存在，如需覆盖请传 overwrite=true` }, 409);
+                return true;
+            }
+            if (!await backupRole(ctx, sendJson, roleName, previous, 'before_import_card'))
+                return true;
+        }
+        if (!roleUnchanged(ctx, sendJson, roleName, previous))
             return true;
-        }
-        if (exists) {
-            try {
-                saveRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, roleName, ctx.readRoleContent(roleName), {
-                    reason: 'before_import_card',
-                });
-            }
-            catch (cause) {
-                fallbackChannel.publish('routes.console-admin:write:handleConsoleAdminRoutes.saveRoleSnapshot', cause);
-            }
-        }
         // 若导入源为 SillyTavern PNG 图片角色卡，自动提取 PNG 原图存入角色头像库，并支持一键同步至 ⭐本人参考图
         let importedAvatarFile = '';
         let selfRefSynced = null;
-        const rawInput = body?.data ?? body?.card;
         if (typeof rawInput === 'string') {
             const b64Match = /^data:image\/(?:png|webp|jpeg);base64,([A-Za-z0-9+/=\s]+)$/i.exec(rawInput.trim());
             if (b64Match) {
@@ -278,7 +274,7 @@ export async function postPresetSimPromptRestore({ readBody, ctx, sendJson, atom
             sendJson({ ok: false, error: '没有可用的备份' }, 400);
             return true;
         }
-        const restored = fs.readFileSync(path.join(ctx.PRESET_BACKUP_DIR, target), 'utf8');
+        const restored = await fs.promises.readFile(path.join(ctx.PRESET_BACKUP_DIR, target), 'utf8');
         ctx.backupPresetFile(preset);
         atomicWriteText(ctx.catAgentsMdPath(), restored);
         ctx.invalidateRolePresetCache?.();

@@ -85,71 +85,74 @@ function renderOwnerProactiveLiveCards(st) {
             hint.textContent = `主人通道：${ownerChannelsDesc} · 当前目标：${activeTargetLabel} · 到点结合北京时间、猫的记忆与双端近期对话自主决定是否搭话。`;
         }
     }
-    if (nextCd && nextClk) {
-        if (!st.enabled) {
-            nextCd.textContent = '未开启';
-            nextClk.textContent = '打开右上角开关后自动排期';
+    const refreshProactiveTimers = () => {
+        if (nextCd && nextClk) {
+            if (!st.enabled) {
+                nextCd.textContent = '未开启';
+                nextClk.textContent = '打开右上角开关后自动排期';
+            }
+            else if (st.statusMode === 'sleeping') {
+                nextCd.textContent = st.wakeUpAt > now ? formatOpRemain(st.wakeUpAt - now) : '等待早安唤醒';
+                nextClk.textContent = st.wakeUpAt > 0 ? `早安闹钟：北京时间 ${formatOpBjClock(st.wakeUpAt)}` : '休眠中';
+            }
+            else if (st.statusMode === 'paused_unanswered') {
+                nextCd.textContent = '等待回复解锁';
+                nextClk.textContent = '你发送任意私聊消息后立即恢复循环';
+            }
+            else if (st.nextCheckAt > now) {
+                nextCd.textContent = formatOpRemain(st.nextCheckAt - now);
+                nextClk.textContent = `预计北京时间 ${formatOpBjClock(st.nextCheckAt)}${st.statusMode === 'slot_sleep' ? ' 结束休眠时段' : ' 唤醒思考'}`;
+            }
+            else {
+                nextCd.textContent = '即将检查';
+                nextClk.textContent = '等待下一轮排期…';
+            }
         }
-        else if (st.statusMode === 'sleeping') {
-            nextCd.textContent = st.wakeUpAt > now ? formatOpRemain(st.wakeUpAt - now) : '等待早安唤醒';
-            nextClk.textContent = st.wakeUpAt > 0 ? `早安闹钟：北京时间 ${formatOpBjClock(st.wakeUpAt)}` : '休眠中';
+        if (nowPeriod && nowClk) {
+            const slotName = st.currentSlot?.name || '未知时段';
+            nowPeriod.textContent = st.isTempActive
+                ? `${slotName} · 临时活跃`
+                : `${slotName}（${st.effectiveTierLabel || '--'}）`;
+            nowClk.textContent = `北京时间 ${formatOpBjClock(now)}`;
         }
-        else if (st.statusMode === 'paused_unanswered') {
-            nextCd.textContent = '等待回复解锁';
-            nextClk.textContent = '你发送任意私聊消息后立即恢复循环';
+        const alarms = Array.isArray(st.eventAlarms) ? st.eventAlarms : [];
+        const tabAlarmBadge = document.getElementById('v2OpTabAlarmBadge');
+        if (tabAlarmBadge) {
+            tabAlarmBadge.textContent = String(alarms.length);
+            tabAlarmBadge.hidden = alarms.length === 0;
         }
-        else if (st.nextCheckAt > now) {
-            nextCd.textContent = formatOpRemain(st.nextCheckAt - now);
-            nextClk.textContent = `预计北京时间 ${formatOpBjClock(st.nextCheckAt)}${st.statusMode === 'slot_sleep' ? ' 结束休眠时段' : ' 唤醒思考'}`;
+        if (alarmCountEl && nextAlarmHint) {
+            alarmCountEl.textContent = `${alarms.length} 个`;
+            if (alarms.length > 0) {
+                const sorted = [...alarms].sort((a, b) => (a.nextFireAt || 0) - (b.nextFireAt || 0));
+                const soon = sorted[0];
+                nextAlarmHint.textContent =
+                    soon.nextFireAt > now
+                        ? `最近：「${soon.title}」${formatOpRemain(soon.nextFireAt - now)}后`
+                        : `最近：「${soon.title}」即将触发`;
+            }
+            else {
+                nextAlarmHint.textContent = '暂无待触发闹钟';
+            }
         }
-        else {
-            nextCd.textContent = '即将检查';
-            nextClk.textContent = '等待下一轮排期…';
+        if (unans && cdHint) {
+            const silentTxt = (st.consecutiveSilentCount || 0) > 0 ? ` · 连续沉默 ${st.consecutiveSilentCount} 次` : '';
+            unans.textContent = `未回复 ${st.unansweredProactiveCount ?? 0} / ${st.maxUnanswered ?? 2}${silentTxt}`;
+            if (st.cooldownUntil > now) {
+                cdHint.textContent = `冷却中：剩余 ${formatOpRemain(st.cooldownUntil - now)}`;
+            }
+            else if (st.lastChatTime > 0) {
+                cdHint.textContent = `上次聊天 ${formatOpBjClock(st.lastChatTime)}（已过 ${Math.floor((now - st.lastChatTime) / 60000)} 分钟）`;
+            }
+            else {
+                cdHint.textContent = '已过冷却期，可正常唤醒';
+            }
         }
-    }
-    if (nowPeriod && nowClk) {
-        const slotName = st.currentSlot?.name || '未知时段';
-        nowPeriod.textContent = st.isTempActive
-            ? `${slotName} · 临时活跃`
-            : `${slotName}（${st.effectiveTierLabel || '--'}）`;
-        nowClk.textContent = `北京时间 ${formatOpBjClock(now)}`;
-    }
-    const alarms = Array.isArray(st.eventAlarms) ? st.eventAlarms : [];
-    const tabAlarmBadge = document.getElementById('v2OpTabAlarmBadge');
-    if (tabAlarmBadge) {
-        tabAlarmBadge.textContent = String(alarms.length);
-        tabAlarmBadge.hidden = alarms.length === 0;
-    }
-    if (alarmCountEl && nextAlarmHint) {
-        alarmCountEl.textContent = `${alarms.length} 个`;
-        if (alarms.length > 0) {
-            const sorted = [...alarms].sort((a, b) => (a.nextFireAt || 0) - (b.nextFireAt || 0));
-            const soon = sorted[0];
-            nextAlarmHint.textContent =
-                soon.nextFireAt > now
-                    ? `最近：「${soon.title}」${formatOpRemain(soon.nextFireAt - now)}后`
-                    : `最近：「${soon.title}」即将触发`;
-        }
-        else {
-            nextAlarmHint.textContent = '暂无待触发闹钟';
-        }
-    }
-    if (unans && cdHint) {
-        const silentTxt = (st.consecutiveSilentCount || 0) > 0 ? ` · 连续沉默 ${st.consecutiveSilentCount} 次` : '';
-        unans.textContent = `未回复 ${st.unansweredProactiveCount ?? 0} / ${st.maxUnanswered ?? 2}${silentTxt}`;
-        if (st.cooldownUntil > now) {
-            cdHint.textContent = `冷却中：剩余 ${formatOpRemain(st.cooldownUntil - now)}`;
-        }
-        else if (st.lastChatTime > 0) {
-            cdHint.textContent = `上次聊天 ${formatOpBjClock(st.lastChatTime)}（已过 ${Math.floor((now - st.lastChatTime) / 60000)} 分钟）`;
-        }
-        else {
-            cdHint.textContent = '已过冷却期，可正常唤醒';
-        }
-    }
-    renderOwnerRhythm(st);
-    renderOwnerSignals(st);
-    renderOwnerAlarms(st, alarms, now);
+        renderOwnerRhythm(st);
+        renderOwnerSignals(st);
+        renderOwnerAlarms(st, alarms, now);
+    };
+    refreshProactiveTimers();
 }
 function renderOwnerRhythm(st) {
     const circBadge = document.getElementById('v2OpCircadianBadge');
@@ -276,6 +279,7 @@ function renderOwnerSignals(st) {
     const gateSum = document.getElementById('v2OpGateSummary');
     const transHint = document.getElementById('v2OpTransientHint');
     if (gateBadge && gateSum && transHint) {
+        const dueCount = Number(st.duePromisesCount) || 0;
         const lg = st.localGate || null;
         if (!st.configured) {
             gateBadge.className = 'mem-clarity-pill is-trace';
@@ -294,12 +298,12 @@ function renderOwnerSignals(st) {
         }
         else {
             gateBadge.className = 'mem-clarity-pill is-clear';
-            gateBadge.textContent = (Number(st.duePromisesCount) || 0) > 0 ? '到期约定优先放行' : '放行就绪 (0 空转)';
+            gateBadge.textContent = (dueCount) > 0 ? '到期约定优先放行' : '放行就绪 (0 空转)';
             gateSum.textContent = lg?.reason || '当前无忙碌/道别静默阻断，到达排期时间点才会按需唤醒';
         }
         const tsState = st.transientUserState;
         const tsLabel = tsState?.label ? `${tsState.label}（2h 镜像生效中）` : '暂无';
-        transHint.textContent = `瞬时状态镜像：${tsLabel} · 到期约定：${Number(st.duePromisesCount) || 0} 项`;
+        transHint.textContent = `瞬时状态镜像：${tsLabel} · 到期约定：${dueCount} 项`;
     }
     const recBadge = document.getElementById('v2OpReceptivityBadge');
     const socBar = document.getElementById('v2OpSocialEnergyBar');

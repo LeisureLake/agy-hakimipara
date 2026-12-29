@@ -59,53 +59,50 @@ function formatResetPair(isoStr) {
         cn: fmtCn.format(d),
     };
 }
-function atomicWriteSnapshotJson(filePath, payload) {
+async function atomicWriteSnapshotJson(filePath, payload) {
     const dir = path.dirname(filePath);
-    fs.mkdirSync(dir, { recursive: true });
-    if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink())
+    await fs.promises.mkdir(dir, { recursive: true });
+    const previous = await fs.promises.lstat(filePath).catch((cause) => {
+        if (cause.code !== 'ENOENT')
+            throw cause;
+        return null;
+    });
+    if (previous?.isSymbolicLink())
         return false;
     const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
-        fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-        fs.renameSync(tmp, filePath);
+        await fs.promises.writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+        await fs.promises.rename(tmp, filePath);
         return true;
     }
-    finally {
-        try {
-            if (fs.existsSync(tmp))
-                fs.unlinkSync(tmp);
-        }
-        catch (cause) {
-            fallbackChannel.publish('quota-sense-sync:cleanup:atomicWriteSnapshotJson.unlinkSync', cause);
-        }
+    catch (error) {
+        await fs.promises.rm(tmp, { force: true }).catch((cause) => fallbackChannel.publish('quota-sense-sync:cleanup:atomicWriteSnapshotJson.rm', cause));
+        throw error;
     }
 }
-function readExistingSnapshotSafe(filePath) {
+async function readExistingSnapshotSafe(filePath) {
     try {
-        if (!filePath || !fs.existsSync(filePath))
-            return null;
-        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        const parsed = JSON.parse(await fs.promises.readFile(filePath, 'utf8'));
         return isStored(parsed) ? parsed : null;
     }
     catch {
         return null;
     }
 }
-function readRefreshReqTimestamp(quotaDirs) {
+async function readRefreshReqTimestamp(quotaDirs) {
     let latest = 0;
     for (const dir of quotaDirs) {
         const reqFile = path.join(dir, 'refresh.req');
         try {
-            if (!fs.existsSync(reqFile))
-                continue;
-            const raw = Number(String(fs.readFileSync(reqFile, 'utf8')).trim());
-            const st = fs.statSync(reqFile);
-            const ts = Number.isFinite(raw) && raw > 0 ? raw : st.mtimeMs;
+            const raw = Number((await fs.promises.readFile(reqFile, 'utf8')).trim());
+            const ts = Number.isFinite(raw) && raw > 0 ? raw : (await fs.promises.stat(reqFile)).mtimeMs;
             if (ts > latest)
                 latest = ts;
         }
         catch (cause) {
-            fallbackChannel.publish('quota-sense-sync:lookup:readRefreshReqTimestamp.readFileSync', cause);
+            if (cause?.code !== 'ENOENT') {
+                fallbackChannel.publish('quota-sense-sync:lookup:readRefreshReqTimestamp.readFile', cause);
+            }
         }
     }
     return latest;
@@ -173,32 +170,48 @@ export function buildQuotaSenseSnapshotFromRpc(rawResp, nowMs = Date.now()) {
         source: 'RetrieveUserQuotaSummary',
     };
 }
+async function publishQuotaSnapshots(quotaDirs, snap) {
+    const writtenPaths = [];
+    for (const dir of quotaDirs) {
+        const fp = path.join(dir, 'snapshot.json');
+        if (!await atomicWriteSnapshotJson(fp, snap))
+            continue;
+        writtenPaths.push(fp);
+        const reqFp = path.join(dir, 'refresh.req');
+        try {
+            await fs.promises.rm(reqFp, { force: true });
+        }
+        catch (cause) {
+            fallbackChannel.publish('quota-sense-sync:cleanup:publishQuotaSnapshots.rm', cause);
+        }
+    }
+    return writtenPaths;
+}
 const inflightByStateDir = new Map();
 export async function syncQuotaSenseSnapshots({ stateDir = '', sandboxHomeDir = '', homeDir = undefined, endpoint = null, discoverClientLanguageServer = defaultDiscoverClientLs, callClientLsRpc = defaultCallClientLsRpc, fetchImpl = fetch, force = false, maxAgeMs = 60_000, nowFn = () => Date.now(), } = {}) {
     const quotaDirs = resolveQuotaSenseDirs({ stateDir, sandboxHomeDir });
     if (quotaDirs.length === 0)
         return { ok: false, reason: 'no_state_dir', snapshot: null };
-    const nowMs = nowFn();
-    const refreshReqAt = readRefreshReqTimestamp(quotaDirs);
-    const existingSnapshots = quotaDirs.map((d) => readExistingSnapshotSafe(path.join(d, 'snapshot.json')));
-    const allPresentAndFresh = !force &&
-        existingSnapshots.every((s) => s &&
-            Number(s.updatedAt) > 0 &&
-            nowMs - Number(s.updatedAt) < maxAgeMs &&
-            Number(s.updatedAt) >= refreshReqAt);
-    if (allPresentAndFresh) {
-        return {
-            ok: true,
-            cached: true,
-            snapshot: existingSnapshots[0],
-            paths: quotaDirs.map((d) => path.join(d, 'snapshot.json')),
-        };
-    }
     const lockKey = quotaDirs.join('|');
-    if (!force && inflightByStateDir.has(lockKey)) {
-        return inflightByStateDir.get(lockKey);
-    }
+    const pending = inflightByStateDir.get(lockKey);
+    if (pending && !force)
+        return pending;
     const task = (async () => {
+        // Serialize forced refreshes too, so the two snapshot destinations cannot interleave.
+        if (pending)
+            await pending;
+        const nowMs = nowFn();
+        const refreshReqAt = await readRefreshReqTimestamp(quotaDirs);
+        const existingSnapshots = await Promise.all(quotaDirs.map((d) => readExistingSnapshotSafe(path.join(d, 'snapshot.json'))));
+        const fresh = (updatedAt) => updatedAt > 0 && nowMs - updatedAt < maxAgeMs && updatedAt >= refreshReqAt;
+        if (!force && existingSnapshots.every((s) => s && fresh(Number(s.updatedAt)))) {
+            return {
+                ok: true,
+                cached: true,
+                snapshot: existingSnapshots[0],
+                paths: quotaDirs.map((d) => path.join(d, 'snapshot.json')),
+            };
+        }
         try {
             const ep = endpoint ||
                 (await discoverClientLanguageServer?.({
@@ -212,20 +225,7 @@ export async function syncQuotaSenseSnapshots({ stateDir = '', sandboxHomeDir = 
             const snap = buildQuotaSenseSnapshotFromRpc(resp, nowFn());
             if (!snap)
                 return { ok: false, reason: 'empty_buckets', snapshot: existingSnapshots.find(Boolean) || null };
-            const writtenPaths = [];
-            for (const dir of quotaDirs) {
-                const fp = path.join(dir, 'snapshot.json');
-                if (atomicWriteSnapshotJson(fp, snap))
-                    writtenPaths.push(fp);
-                const reqFp = path.join(dir, 'refresh.req');
-                try {
-                    if (fs.existsSync(reqFp))
-                        fs.unlinkSync(reqFp);
-                }
-                catch (cause) {
-                    fallbackChannel.publish('quota-sense-sync:cleanup:syncQuotaSenseSnapshots.unlinkSync', cause);
-                }
-            }
+            const writtenPaths = await publishQuotaSnapshots(quotaDirs, snap);
             return { ok: true, cached: false, snapshot: snap, paths: writtenPaths };
         }
         catch (err) {

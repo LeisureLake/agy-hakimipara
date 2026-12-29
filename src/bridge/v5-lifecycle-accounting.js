@@ -73,11 +73,11 @@ export function createAccounting({ runtimeDb, reverse, log, collectors, v2TurnSt
             if (event?.type === 'assistant/message' && event?.data?.usage && runtimeDb) {
                 const u = event.data.usage;
                 const buckets = normalizeUsage({
-                    inputTokens: Number(u.inputTokens ?? u.input_tokens ?? 0) || 0,
-                    cacheReadTokens: Number(u.cacheReadTokens ?? u.cache_read_tokens ?? 0) || 0,
-                    cacheWriteTokens: Number(u.cacheWriteTokens ?? u.cache_write_tokens ?? 0) || 0,
-                    outputTokens: Number(u.outputTokens ?? u.output_tokens ?? 0) || 0,
-                    reasoningTokens: Number(u.reasoningTokens ?? u.thinking_tokens ?? 0) || 0,
+                    inputTokens: u.inputTokens ?? u.input_tokens,
+                    cacheReadTokens: u.cacheReadTokens ?? u.cache_read_tokens,
+                    cacheWriteTokens: u.cacheWriteTokens ?? u.cache_write_tokens,
+                    outputTokens: u.outputTokens ?? u.output_tokens,
+                    reasoningTokens: u.reasoningTokens ?? u.thinking_tokens,
                 });
                 if (buckets.cacheMiss || buckets.cacheHit || buckets.cacheWrite || buckets.output || buckets.reasoning) {
                     const resolvedKey = reverse.get(sessionId) || String(sessionId || 'unknown');

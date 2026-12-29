@@ -389,18 +389,16 @@ function createFileQueue(state) {
     const { pruneExpiredOutboxItems, resolveChatRecordOrThrow, enqueueStickerOrImageBuffer, resolveEffectiveFileOutboxDir, bridgeActionQueue, notifyOutboxPollWaiters, bridgeActionPollWaiters, } = state;
     async function enqueueFileSend(arg1, arg2, arg3 = {}) {
         const isPositional = typeof arg1 === 'string' || typeof arg1 === 'number' || Boolean(arg1?.wxid && arg2 !== undefined);
-        const target = isPositional ? arg1 : requestOptions(arg1).target;
-        const sourceFilePath = isPositional
-            ? arg2
-            : (requestOptions(arg1).sourceFilePath ?? requestOptions(arg1).filePath);
         const opts = isPositional ? arg3 || {} : requestOptions(arg1);
+        const target = isPositional ? arg1 : opts.target;
+        const sourceFilePath = isPositional ? arg2 : (opts.sourceFilePath ?? opts.filePath);
         const sendAsFile = Boolean(opts.sendAsFile);
         const waitMs = Number(opts.waitMs) || 0;
         const customFileName = String(opts.fileName || '').trim();
         pruneExpiredOutboxItems();
         const rec = resolveChatRecordOrThrow(target);
         const resolvedSrc = path.resolve(String(sourceFilePath || '').trim());
-        const st = fs.statSync(resolvedSrc);
+        const st = await fs.promises.stat(resolvedSrc);
         if (!st.isFile() || st.size <= 0) {
             throw new Error('待发送文件不存在或为空文件');
         }
@@ -414,7 +412,7 @@ function createFileQueue(state) {
         if (!sendAsFile &&
             st.size <= MAX_STICKER_STAGE_BYTES &&
             (/\.(?:png|jpe?g|gif|webp)$/i.test(baseName) || !path.extname(baseName))) {
-            const buf = fs.readFileSync(resolvedSrc);
+            const buf = await fs.promises.readFile(resolvedSrc);
             const detectedFmt = detectImageFormatFromBytes(buf);
             if (detectedFmt) {
                 const ext = detectedFmt.ext || '.png';
@@ -450,9 +448,9 @@ function createFileQueue(state) {
         const outDir = resolveEffectiveFileOutboxDir();
         const safeName = baseName.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 120) || 'file.bin';
         const subDir = path.join(outDir, `${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`);
-        fs.mkdirSync(subDir, { recursive: true, mode: 0o700 });
+        await fs.promises.mkdir(subDir, { recursive: true, mode: 0o700 });
         const stagedPath = path.join(subDir, safeName);
-        fs.copyFileSync(resolvedSrc, stagedPath);
+        await fs.promises.copyFile(resolvedSrc, stagedPath);
         const id = `wxact_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
         const item = {
             id,

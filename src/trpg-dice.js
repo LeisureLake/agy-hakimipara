@@ -88,16 +88,16 @@ export function handleTrpgCommand({ text = '', sessionKey = '', userId = '', sen
     })) {
         return { handled: false };
     }
-    const uid = String(userId || senderName || '调查员').trim();
-    const activeRuleSet = store?.getRoomRule?.(sessionKey) || cfg.ruleSet || 'coc7';
-    const activeCopyPreset = store?.getSessionCopyPreset?.(sessionKey) || cfg.copyPreset || 'standard';
-    const copyOpts = { preset: activeCopyPreset, customCopy: cfg.customCopy };
     // .botlist 在静默状态下也允许配置，方便多骰群先设避让再开机
     if (cmd === 'botlist') {
         const { cleanedRest, targets } = extractMentionsFromRest(rawRest, mentions);
         const blRes = handleBotListCommand({ cleanedRest, targets, sessionKey, isOwner, store });
         return { ...blRes, critEvent: null };
     }
+    const uid = String(userId || senderName || '调查员').trim();
+    const activeRuleSet = store?.getRoomRule?.(sessionKey) || cfg.ruleSet || 'coc7';
+    const activeCopyPreset = store?.getSessionCopyPreset?.(sessionKey) || cfg.copyPreset || 'standard';
+    const copyOpts = { preset: activeCopyPreset, customCopy: cfg.customCopy };
     // .bot on / off / status 始终优先响应
     if (cmd === 'bot') {
         const low = rawRest.toLowerCase();

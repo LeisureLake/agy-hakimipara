@@ -687,9 +687,7 @@ let bindGlassSprings;
                 }
                 if (env.reducedMotion || isGlassScrolling())
                     return;
-                var curMetric = ptrTarget && ptrTarget.closest
-                    ? ptrTarget.closest('.overview-summary .metric')
-                    : null;
+                const curMetric = ptrTarget?.closest?.('.overview-summary .metric') ?? null;
                 if (lastLitMetric && lastLitMetric !== curMetric && lastLitMetric !== pressedCardGlowEl) {
                     lastLitMetric.__lgLastLitO = '0';
                     lastLitMetric.style.setProperty('--lit-o', '0');
@@ -702,9 +700,8 @@ let bindGlassSprings;
                 else {
                     lastLitMetric = null;
                 }
-                var inStarmapStage = Boolean(ptrTarget && ptrTarget.closest && ptrTarget.closest('.mem-starmap-canvas-wrap'));
-                var curCard = !curMetric && !inStarmapStage && ptrTarget && ptrTarget.closest
-                    ? ptrTarget.closest('.card')
+                const curCard = !curMetric && !ptrTarget?.closest?.('.mem-starmap-canvas-wrap')
+                    ? ptrTarget?.closest?.('.card') ?? null
                     : null;
                 if (lastLitCard && lastLitCard !== curCard && lastLitCard !== pressedCardGlowEl) {
                     lastLitCard.__lgLastLitO = '0';

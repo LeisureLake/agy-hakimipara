@@ -8,26 +8,35 @@ import { observeSmartChimeIncoming } from '../group-enhancements.js';
 import { isPrivateSessionKey } from '../platform-key.js';
 import { normalizeIdiomAnalyzerConfig } from '../idiom-analyzer.js';
 import { extractForwardIds } from '../forward.js';
-export function recordIncoming(runtime, input) {
-    const { sanitizeDisplayName, appendSocialV2Message, getSocialV2State, resolveSessionWakeOverrideV2, saveSocialV2State, scheduleWakeV2, appendActivity, feedSlangWindow, ownerContext, STATE_DIR, log, isGroupMutedNow, } = runtime;
-    const { kind, event, quotedForwardIds, mediaList, plainContent, key, textContent, quoteTargetIsSelf, isOwner, receivedAt, quotedMessageId, explicitAtSelfForBot, flushDeferredExtHistory, ticket, incomingChannel, selfUserId, trpgCritEvent, socialV2, } = input;
-    const sender = kind === 'group'
-        ? sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id)
-        : sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊';
-    const allForwardIds = [...new Set([...extractForwardIds(event.message ?? []), ...quotedForwardIds])];
-    // Only actual incoming text segments qualify; quoted, forwarded, media and
-    // synthetic/system messages remain usable as chat history, not habit proof.
-    const habitEvidence = event.user_id != null &&
+function isHabitEvidence(event, plainContent, noAttachments) {
+    // Synthetic, media and forwarded messages can remain in chat history without counting as habit evidence.
+    return (event.user_id != null &&
         event.self_id != null &&
         String(event.user_id) !== String(event.self_id) &&
         hasOnlyTextSegments(event.message) &&
-        !mediaList.length &&
-        !allForwardIds.length &&
+        noAttachments &&
         event.message
             .map((seg) => seg.data.text)
             .join('')
-            .trim() === String(plainContent || '').trim();
+            .trim() === String(plainContent || '').trim());
+}
+function markGroupOrigin(row, role, bot, reply) {
+    if (row && role !== undefined) {
+        Object.assign(row, { controlRole: role, controlBot: String(bot), controlReply: String(reply ?? '') });
+    }
+}
+export function recordIncoming(runtime, input) {
+    const { sanitizeDisplayName, appendSocialV2Message, getSocialV2State, resolveSessionWakeOverrideV2, saveSocialV2State, scheduleWakeV2, appendActivity, feedSlangWindow, ownerContext, STATE_DIR, log, isGroupMutedNow, } = runtime;
+    const { kind, event, quotedForwardIds, mediaList, plainContent, key, textContent, quoteTargetIsSelf, isOwner, receivedAt, quotedMessageId, explicitAtSelfForBot, flushDeferredExtHistory, ticket, incomingChannel, selfUserId, trpgCritEvent, socialV2, } = input;
+    const isGroup = kind === 'group';
+    const { card, nickname } = event.sender ?? {};
+    const displayName = sanitizeDisplayName(isGroup ? card || nickname : nickname || card);
+    const sender = displayName || (isGroup ? String(event.user_id) : '私聊');
+    const allForwardIds = [...new Set([...extractForwardIds(event.message ?? []), ...quotedForwardIds])];
+    const noAttachments = !mediaList.length && !allForwardIds.length;
+    const habitEvidence = isHabitEvidence(event, plainContent, noAttachments);
     const incoming = appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds, receivedAt, habitEvidence, quotedMessageId, explicitAtSelfForBot ? { atSelf: true } : null);
+    markGroupOrigin(incoming, ticket.controlRole, event.self_id, quotedMessageId);
     flushDeferredExtHistory();
     // QQ 的 @ 段与正文不一定有空格。仅给实时、明确点名后的纯文字保留断句提示；
     // 展示、权限、发给模型的原文及落盘快照均不改变。
@@ -37,8 +46,7 @@ export function recordIncoming(runtime, input) {
         incomingChannel === 'qq' &&
         selfUserId &&
         String(event.self_id) === String(selfUserId) &&
-        !mediaList.length &&
-        !allForwardIds.length &&
+        noAttachments &&
         Array.isArray(event.message)) {
         const offset = event.message[0]?.type === 'reply' ? 1 : 0;
         const at = event.message[offset];
@@ -90,16 +98,17 @@ export function recordIncoming(runtime, input) {
         return null;
     }
     if (socialV2.paused) {
+        const preview = textContent.slice(0, 80);
         globalThis.__hakimiDecisionTrace?.record?.({
             key,
             category: 'wake',
             outcome: 'blocked',
             stage: 'global_paused',
             reason: 'AI 已全局暂停，消息仅入库不唤醒',
-            detail: textContent.slice(0, 80),
+            detail: preview,
             actionHint: { label: '打开运行总览', view: 'overview' },
         });
-        appendActivity(`${key} [reserved2] AI 已暂停，消息仅入库不唤醒：${textContent.slice(0, 80)}`);
+        appendActivity(`${key} [reserved2] AI 已暂停，消息仅入库不唤醒：${preview}`);
         return null;
     }
     return { ...input, sender, allForwardIds, incoming };

@@ -51,7 +51,7 @@ export async function postSocialV2ToolLogClear({ ctx, req, sendJson }) {
         return true;
     }
     try {
-        fs.writeFileSync(ctx.TOOL_LOG_FILE, '', 'utf8');
+        await fs.promises.writeFile(ctx.TOOL_LOG_FILE, '', 'utf8');
     }
     catch {
         sendJson({ ok: false, error: '工具调用日志清空失败，请检查文件权限' }, 500);
@@ -74,6 +74,18 @@ export async function postSocialV2FeedbackClear({ ctx, req, sendJson }) {
     ctx.log('控制台：清空 AI 反馈');
     sendJson({ ok: true });
     return true;
+}
+function feedbackRateExceeded(times, now) {
+    let minute = 0;
+    let hour = 0;
+    for (const time of times) {
+        const age = now - time;
+        if (age < 60_000 && ++minute >= 5)
+            return true;
+        if (age < 3_600_000 && ++hour >= 20)
+            return true;
+    }
+    return false;
 }
 export async function postSocialV2Feedback({ ctx, req, readBody, sendJson }) {
     const body = await readBody();
@@ -100,9 +112,7 @@ export async function postSocialV2Feedback({ ctx, req, readBody, sendJson }) {
     // 反馈限频：防止持有会话 token 的调用方刷磁盘/日志。
     const fNow = Date.now();
     const fTimes = ctx.feedbackTimes.get(key) || [];
-    const fRecentMinute = fTimes.filter((t) => fNow - t < 60000).length;
-    const fRecentHour = fTimes.filter((t) => fNow - t < 3600000).length;
-    if (fRecentMinute >= 5 || fRecentHour >= 20) {
+    if (feedbackRateExceeded(fTimes, fNow)) {
         sendJson({ ok: false, error: '反馈过于频繁，请稍后再试' }, 429);
         return true;
     }
@@ -154,6 +164,20 @@ export async function postSocialV2RecordSent({ sendJson }) {
     sendJson({ ok: false, error: '该接口仅桥接内部使用，不接受外部调用' }, 403);
     return true;
 }
+function localDetail(found, full = '') {
+    const text = full || String(found.text || found.plain || '').slice(0, 200);
+    const fullChars = full ? Math.max(Number(found.fullChars) || 0, full.length) : 0;
+    return {
+        sender: String(found.sender || ''),
+        text: text.slice(0, 8000),
+        userId: found.userId ? String(found.userId) : null,
+        messageId: found.messageId ? String(found.messageId) : null,
+        seq: found.seq,
+        textTruncated: full ? fullChars > 8000 : text.length >= 200,
+        ...(full ? { fullChars } : {}),
+        ...(full && found.articleMarkdown ? { isArticle: true } : {}),
+    };
+}
 export async function getSocialV2MessageDetail({ ctx, req, url, sendJson }) {
     const key = String(url.searchParams.get('key') ?? '').trim();
     const messageId = String(url.searchParams.get('messageId') ?? '').trim();
@@ -181,65 +205,27 @@ export async function getSocialV2MessageDetail({ ctx, req, url, sendJson }) {
     const { kind, id, platform } = target;
     try {
         const st = ctx.getSocialV2State(key);
-        const found = [...(st.unread || []), ...(st.recentMessages || [])].find((m) => m && (String(m.seq) === messageId || (m.messageId && String(m.messageId) === messageId)));
-        const forwardFields = found
-            ? {
-                forwardIds: Array.isArray(found.forwardIds) ? found.forwardIds : [],
-                hasForward: !!found.hasForward,
-            }
-            : {};
-        const localFull = found
-            ? typeof found.articleMarkdown === 'string' && found.articleMarkdown
-                ? found.articleMarkdown
-                : typeof found.fullText === 'string'
-                    ? found.fullText
-                    : ''
-            : '';
-        let info = null;
-        if (found && localFull) {
-            const fullChars = Math.max(Number(found.fullChars) || 0, localFull.length);
-            info = {
-                sender: String(found.sender || ''),
-                text: localFull.slice(0, 8000),
-                fullChars,
-                textTruncated: fullChars > 8000,
-                userId: found.userId ? String(found.userId) : null,
-                messageId: found.messageId ? String(found.messageId) : null,
-                seq: found.seq,
-                ...(found.articleMarkdown ? { isArticle: true } : {}),
-            };
-        }
-        else if (found && found.messageId && String(found.messageId) !== messageId) {
-            // 如果入参命中本地 seq 且本地存有真实 messageId，优先按 seq 展示，避免与真实 id 冲突。
-            const shortText = String(found.text || found.plain || '').slice(0, 200);
-            info = {
-                sender: String(found.sender || ''),
-                text: shortText,
-                textTruncated: shortText.length >= 200,
-                userId: found.userId ? String(found.userId) : null,
-                messageId: String(found.messageId),
-                seq: found.seq,
-            };
+        const matches = (m) => m && (String(m.seq) === messageId || (m.messageId && String(m.messageId) === messageId));
+        const found = st.unread?.find(matches) ?? st.recentMessages?.find(matches);
+        const article = typeof found?.articleMarkdown === 'string' ? found.articleMarkdown : '';
+        const full = article || (typeof found?.fullText === 'string' ? found.fullText : '');
+        // A sequence number is local to this session and must not be sent as a remote id.
+        const localSeq = found?.messageId && String(found.messageId) !== messageId;
+        let info;
+        if (found && (full || localSeq)) {
+            info = localDetail(found, full);
         }
         else {
             info = await ctx.resolveReplyInfo(kind, id, messageId, null, platform);
-            if (!info && found) {
-                const shortText = String(found.text || found.plain || '').slice(0, 200);
-                info = {
-                    sender: String(found.sender || ''),
-                    text: shortText,
-                    userId: found.userId ? String(found.userId) : null,
-                    messageId: found.messageId ? String(found.messageId) : null,
-                    seq: found.seq,
-                };
-            }
-            if (info && info.textTruncated === undefined) {
+            if (!info && found)
+                info = localDetail(found);
+            if (info && info.textTruncated === undefined)
                 info.textTruncated = String(info.text ?? '').length >= 200;
-            }
         }
-        // 无论 info 来自本地还是 OneBot，只要本地有 found 就补充转发字段，避免提示词与实现不一致。
-        if (info && found)
-            Object.assign(info, forwardFields);
+        if (info && found) {
+            info.forwardIds = Array.isArray(found.forwardIds) ? found.forwardIds : [];
+            info.hasForward = !!found.hasForward;
+        }
         sendJson({ ok: true, key, messageId, info });
     }
     catch (errorValue) {

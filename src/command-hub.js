@@ -269,9 +269,11 @@ function searchCommands(query, modules, { kind = 'group', isOwner = false, exten
         for (const cmd of mod.commands) {
             if (kind === 'group' && cmd.ownerOnly === true)
                 continue;
-            if (!groupBuckets.has(g))
-                groupBuckets.set(g, []);
-            groupBuckets.get(g).push({ mod, cmd });
+            const bucket = groupBuckets.get(g);
+            if (bucket)
+                bucket.push({ mod, cmd });
+            else
+                groupBuckets.set(g, [{ mod, cmd }]);
         }
     }
     // 5) 精确匹配板块名（如 `/help 娱乐互动`）

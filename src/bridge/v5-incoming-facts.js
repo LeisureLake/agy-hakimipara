@@ -3,7 +3,7 @@ import path from 'node:path';
 import { buildFactCheckDirective, detectFactCheckTrigger, isDebunkVerdict } from '../fact-check.js';
 async function collectEvidence(runtime, input) {
     const { MAX_MEDIA_COUNT, factCheckAutoCooldown, resolveReplyInfo, withTimeout } = runtime;
-    const { textContent, mediaList, allForwardIds, quotedMetaList, st, replySegIds, effectiveBuiltinText, key, isAtOnlyForFc, fcCfg, explicitAtSelfForRepeat, kind, id, event, incomingChannel, } = input;
+    const { textContent, mediaList, allForwardIds, quotedMetaList, replySegIds, effectiveBuiltinText, key, isAtOnlyForFc, fcCfg, explicitAtSelfForRepeat, kind, id, event, incomingChannel, } = input;
     const extractStableMediaKeys = (items) => Array.isArray(items)
         ? [
             ...new Set(items
@@ -21,19 +21,7 @@ async function collectEvidence(runtime, input) {
     let effFcMediaList = Array.isArray(mediaList) ? [...mediaList] : [];
     let effFcForwardIds = [...allForwardIds];
     let resolvedQuoteMeta = quotedMetaList[0] || null;
-    const findLocalMsgByMessageId = (msgId) => {
-        if (!msgId)
-            return null;
-        for (const pool of [st.recentMessages, st.unread]) {
-            if (!Array.isArray(pool))
-                continue;
-            const hit = pool.findLast((m) => m && !m.recalled && String(m.messageId ?? '') === String(msgId));
-            if (hit)
-                return hit;
-        }
-        return null;
-    };
-    const localQuotedMsg = replySegIds.length > 0 ? findLocalMsgByMessageId(replySegIds[0]) : null;
+    const localQuotedMsg = replySegIds.length > 0 ? input.findLocalMsgByMessageIdEarly(replySegIds[0]) : null;
     if (replySegIds.length > 0 && localQuotedMsg) {
         if (!effFcMediaList.length && Array.isArray(localQuotedMsg.media) && localQuotedMsg.media.length) {
             effFcMediaList = [...localQuotedMsg.media].slice(0, MAX_MEDIA_COUNT);
@@ -43,7 +31,7 @@ async function collectEvidence(runtime, input) {
         }
     }
     // 先探测是否命中求真；若用户引用了更早历史消息且 280ms 入站预算内超时未取到引用详情，在主动求真分支放宽至 1800ms 二次补取
-    let fcTrigger = detectFactCheckTrigger({
+    const detect = () => detectFactCheckTrigger({
         plainContent: effectiveBuiltinText,
         textContent: effFcTextContent,
         hasForward: effFcForwardIds.length > 0,
@@ -56,6 +44,7 @@ async function collectEvidence(runtime, input) {
         now: Date.now(),
         lastAutoAt: factCheckAutoCooldown.get(key) || 0,
     });
+    let fcTrigger = detect();
     if (fcTrigger.triggered &&
         fcTrigger.mode === 'manual' &&
         replySegIds.length > 0 &&
@@ -84,19 +73,7 @@ async function collectEvidence(runtime, input) {
                     const qParts = [resolvedQuoteMeta.sender, resolvedQuoteMeta.text].filter(Boolean);
                     effFcTextContent = effFcTextContent.replace('[引用消息]', `[引用 ${qParts.join('：')}]`);
                 }
-                fcTrigger = detectFactCheckTrigger({
-                    plainContent: effectiveBuiltinText,
-                    textContent: effFcTextContent,
-                    hasForward: effFcForwardIds.length > 0,
-                    hasMedia: effFcMediaList.length > 0,
-                    mediaKeys: extractStableMediaKeys(effFcMediaList),
-                    sessionKey: key,
-                    config: isAtOnlyForFc ? { ...fcCfg, autoSniff: false } : fcCfg,
-                    atOnly: isAtOnlyForFc,
-                    explicitAtBot: explicitAtSelfForRepeat,
-                    now: Date.now(),
-                    lastAutoAt: factCheckAutoCooldown.get(key) || 0,
-                });
+                fcTrigger = detect();
             }
         }
         catch (cause) {

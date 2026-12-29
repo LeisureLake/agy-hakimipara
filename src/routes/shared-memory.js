@@ -19,6 +19,7 @@ function resolveSharedPorts(ctx) {
         readConfigObject,
         atomicWriteJson,
         sharedMemory,
+        writes: sharedMemory?.routeWrites ?? sharedMemory,
         normalizeSharedMemoryConfig,
         normalizeGenericChannelConfig,
         genericAdapter,
@@ -38,7 +39,11 @@ function resolveSharedPorts(ctx) {
         log,
     };
 }
-async function handleSharedAdmin({ req, sendJson, memoryPath, url, qzoneOnly, sharedMemory, normalizeSharedMemoryConfig, cfg, readBody, ROOT, readConfigObject, atomicWriteJson, log, }) {
+function sendMemoryError(sendJson, err) {
+    const error = err?.message ?? String(err);
+    sendJson({ ok: false, error }, 400, { safeError: true });
+}
+async function handleSharedAdmin({ req, sendJson, memoryPath, url, qzoneOnly, sharedMemory, writes, normalizeSharedMemoryConfig, cfg, readBody, ROOT, readConfigObject, atomicWriteJson, log, }) {
     if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
         sendJson({ ok: false, error: '该共享记忆管理接口仅控制台管理员可用' }, 403);
         return true;
@@ -68,7 +73,7 @@ async function handleSharedAdmin({ req, sendJson, memoryPath, url, qzoneOnly, sh
     if (req.method === 'POST' && memoryPath === '/api/shared-memory/admin/upsert') {
         try {
             const body = (await readBody());
-            const r = sharedMemory.upsert({
+            const r = await writes.upsert({
                 content: body?.content,
                 visibility: body?.visibility || 'owner',
                 category: qzoneOnly ? 'qzone' : body?.category || 'note',
@@ -84,30 +89,24 @@ async function handleSharedAdmin({ req, sendJson, memoryPath, url, qzoneOnly, sh
             sendJson(r);
         }
         catch (err) {
-            sendJson({
-                ok: false,
-                error: err?.message ?? String(err),
-            }, 400, { safeError: true });
+            sendMemoryError(sendJson, err);
         }
         return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/shared-memory/admin/update') {
         try {
             const body = (await readBody());
-            const r = sharedMemory.updateById(body?.id, body || {}, { canWriteOwner: true });
+            const r = await writes.updateById(body?.id, body || {}, { canWriteOwner: true });
             sendJson(r);
         }
         catch (err) {
-            sendJson({
-                ok: false,
-                error: err?.message ?? String(err),
-            }, 400, { safeError: true });
+            sendMemoryError(sendJson, err);
         }
         return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/shared-memory/admin/delete') {
         const body = (await readBody());
-        const r = sharedMemory.removeById(body?.id, { canWriteOwner: true });
+        const r = await writes.removeById(body?.id, { canWriteOwner: true });
         sendJson(r, r.ok ? 200 : 404, { safeError: true });
         return true;
     }
@@ -122,7 +121,7 @@ async function handleSharedAdmin({ req, sendJson, memoryPath, url, qzoneOnly, sh
             sendJson({ ok: false, error: '清空范围与空间见闻不符' }, 400, { safeError: true });
             return true;
         }
-        const r = sharedMemory.clear({ visibility: vis, category: cat, canWriteOwner: true });
+        const r = await writes.clear({ visibility: vis, category: cat, canWriteOwner: true });
         if (!r.ok) {
             sendJson(r, 400, { safeError: true });
             return true;
@@ -134,7 +133,7 @@ async function handleSharedAdmin({ req, sendJson, memoryPath, url, qzoneOnly, sh
     sendJson({ ok: false, error: '未知的共享记忆管理接口' }, 404);
     return true;
 }
-async function handleSharedDesktop({ req, sendJson, verifyDesktopOwnerCall, memoryPath, url, qzoneOnly, sharedMemory, readBody, log, appendActivity, }) {
+async function handleSharedDesktop({ req, sendJson, verifyDesktopOwnerCall, memoryPath, url, qzoneOnly, sharedMemory, writes, readBody, log, appendActivity, }) {
     if (req.headers['x-agent-token']) {
         sendJson({ ok: false, error: '未授权：普通会话令牌不可访问桌面共享记忆' }, 403);
         return true;
@@ -159,7 +158,7 @@ async function handleSharedDesktop({ req, sendJson, verifyDesktopOwnerCall, memo
     if (req.method === 'POST' && memoryPath === '/api/shared-memory/desktop/add') {
         try {
             const body = (await readBody());
-            const r = sharedMemory.upsert({
+            const r = await writes.upsert({
                 content: body?.content,
                 visibility: body?.visibility || 'owner',
                 category: qzoneOnly ? 'qzone' : body?.category || 'note',
@@ -176,16 +175,13 @@ async function handleSharedDesktop({ req, sendJson, verifyDesktopOwnerCall, memo
             sendJson(r);
         }
         catch (err) {
-            sendJson({
-                ok: false,
-                error: err?.message ?? String(err),
-            }, 400, { safeError: true });
+            sendMemoryError(sendJson, err);
         }
         return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/shared-memory/desktop/delete') {
         const body = (await readBody());
-        const r = sharedMemory.removeById(body?.id, { canWriteOwner: true });
+        const r = await writes.removeById(body?.id, { canWriteOwner: true });
         sendJson(r, r.ok ? 200 : 404, { safeError: true });
         return true;
     }
@@ -231,7 +227,7 @@ function createSessionCheck({ req, biliRuntime, tokenEq, getAllowedBiliMids, isO
     return verifySharedMemSession;
 }
 async function handleSessionMemory(input) {
-    const { req, url, sendJson, ownerContext, sharedMemory, readBody, log, appendActivity } = input;
+    const { req, url, sendJson, ownerContext, sharedMemory, writes, readBody, log, appendActivity } = input;
     const verifySharedMemSession = createSessionCheck(input);
     if (req.method === 'GET' && url.pathname === '/api/socialV2/shared-memory') {
         const auth = verifySharedMemSession(url.searchParams.get('key'));
@@ -277,7 +273,7 @@ async function handleSessionMemory(input) {
                 sendJson({ ok: false, error: '普通聊天会话不能写入空间见闻' }, 403);
                 return true;
             }
-            const r = sharedMemory.upsert({
+            const r = await writes.upsert({
                 content: body?.content,
                 visibility: auth.isOwner ? body?.visibility || 'owner' : 'public',
                 category: body?.category || (auth.isOwner ? 'note' : 'group_fun'),
@@ -294,10 +290,7 @@ async function handleSessionMemory(input) {
             sendJson(r);
         }
         catch (err) {
-            sendJson({
-                ok: false,
-                error: err?.message ?? String(err),
-            }, 400, { safeError: true });
+            sendMemoryError(sendJson, err);
         }
         return true;
     }

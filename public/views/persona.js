@@ -495,10 +495,10 @@ async function refreshRoles({ force = false } = {}) {
                 input.value = String(roleInjectMax);
         }
         const names = Array.isArray(r.roles) ? r.roles : [];
-        if (r.overrides && typeof r.overrides === 'object' && typeof sessionRoleOverridesCache !== 'undefined') {
-            sessionRoleOverridesCache = r.overrides;
-        }
-        const activeOverrides = r.overrides && typeof r.overrides === 'object' ? r.overrides : {};
+        const overrides = r.overrides && typeof r.overrides === 'object' ? r.overrides : null;
+        if (overrides && typeof sessionRoleOverridesCache !== 'undefined')
+            sessionRoleOverridesCache = overrides;
+        const activeOverrides = overrides ?? {};
         roleCache =
             Array.isArray(r.summaries) && r.summaries.length === names.length
                 ? r.summaries
@@ -536,10 +536,13 @@ async function refreshRoles({ force = false } = {}) {
             pillEl.textContent = r.current ? `当前：${r.current}` : '当前：未启用角色';
             pillEl.className = r.current ? 'pill g' : 'pill';
         }
-        if (!force && nextSig === lastRolesRenderSig && box && box.children.length > 0) {
+        const updateHint = () => {
             const hint = document.getElementById('roleListHint');
             if (hint)
                 hint.textContent = roleCache.length ? `共 ${roleCache.length} 个 · 当前启用：${r.current || '无'}` : '';
+        };
+        if (!force && nextSig === lastRolesRenderSig && box && box.children.length > 0) {
+            updateHint();
             return;
         }
         lastRolesRenderSig = nextSig;
@@ -558,9 +561,7 @@ async function refreshRoles({ force = false } = {}) {
             window.__rolesInitialStaggered = true;
             window.staggerRevealCards(box.querySelectorAll('.persona-item'), { baseDelay: 40, stepMs: 42 });
         }
-        const hint = document.getElementById('roleListHint');
-        if (hint)
-            hint.textContent = roleCache.length ? `共 ${roleCache.length} 个 · 当前启用：${r.current || '无'}` : '';
+        updateHint();
         renderRoleEditor();
         // 仅在首次进入页面时默认预载当前启用角色到编辑器；手动点击清空/新建后不被 4 秒轮询覆盖
         if (!window.__initialRolePreloaded &&

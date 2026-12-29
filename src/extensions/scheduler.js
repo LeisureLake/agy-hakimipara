@@ -1,3 +1,4 @@
+import { allowsBackground } from '../v5/lite-runtime-mode.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { sanitizeTickDeliveries, scheduledTextAllowlist } from './scheduled-text-policy.js';
 const HOUR = 3600_000;
@@ -132,7 +133,8 @@ export function createExtensionScheduler({ extensionManager, getCfg, getSocialV2
 }
 export function startBridgeExtensionScheduler(opts) {
     const scheduler = createExtensionScheduler(opts);
-    scheduler.start();
+    if (allowsBackground())
+        scheduler.start();
     return scheduler;
 }
 function recordTickDelivery(recordExtensionHistoryV2, owner, id, safe) {

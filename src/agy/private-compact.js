@@ -222,7 +222,7 @@ export function buildExtendedPrivateHandover({ recentMessages = [], unreadSeqs =
         if (seenKeys.has(dedupeKey))
             continue;
         seenKeys.add(dedupeKey);
-        readHistory.push(m);
+        readHistory.push({ isSelf: m.isSelf, sender: m.sender, body });
     }
     const parts = [];
     let usedChars = 0;
@@ -234,7 +234,7 @@ export function buildExtendedPrivateHandover({ recentMessages = [], unreadSeqs =
     const selfSamples = readHistory
         .filter((m) => m.isSelf)
         .slice(cfg.carryoverSelfSamples ? -cfg.carryoverSelfSamples : readHistory.length)
-        .map((m) => `- ${truncateText(String(m.plain ?? m.text ?? '').trim(), cfg.carryoverSelfSampleChars)}`)
+        .map((m) => `- ${truncateText(m.body, cfg.carryoverSelfSampleChars)}`)
         .filter(Boolean);
     if (selfSamples.length > 0 && usedChars < cfg.carryoverTotalChars) {
         const sampleBlock = `【近期自述口吻样本】\n${selfSamples.join('\n')}`;
@@ -248,7 +248,7 @@ export function buildExtendedPrivateHandover({ recentMessages = [], unreadSeqs =
     for (let i = tailMsgs.length - 1; i >= 0; i -= 1) {
         const m = tailMsgs[i];
         const who = m.isSelf ? '我' : String(m.sender || '对方').trim() || '对方';
-        const line = `${who}：${truncateText(String(m.plain ?? m.text ?? '').trim(), cfg.carryoverPerMsgChars)}`;
+        const line = `${who}：${truncateText(m.body, cfg.carryoverPerMsgChars)}`;
         if (usedChars + line.length + 2 > cfg.carryoverTotalChars)
             break;
         keptLines.push(line);

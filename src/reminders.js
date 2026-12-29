@@ -196,10 +196,6 @@ function createReminderStorage({ filePath, log = () => { }, } = {}) {
         if (!filePath)
             return;
         try {
-            if (!fs.existsSync(filePath)) {
-                items = [];
-                return;
-            }
             const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
             if (!raw.trim()) {
                 items = [];
@@ -214,12 +210,14 @@ function createReminderStorage({ filePath, log = () => { }, } = {}) {
             items = list.map(sanitizeReminderItem).filter((item) => item !== null);
         }
         catch (err) {
-            writable = false;
             items = [];
+            if (err.code === 'ENOENT')
+                return;
+            writable = false;
             log(`⚠️ 定时提醒文件读取失败（已降级为只读不覆盖）：${err instanceof Error ? err.message : String(err)}`);
         }
     }
-    function saveItems(nextItems) {
+    function saveItems(nextItems, deferBusy = false) {
         if (!filePath)
             return { ok: true };
         if (!writable)
@@ -236,6 +234,8 @@ function createReminderStorage({ filePath, log = () => { }, } = {}) {
                 catch (renameErr) {
                     const code = String(isRecord(renameErr) ? renameErr.code || '' : '');
                     if (attempt < 2 && (code === 'EPERM' || code === 'EBUSY')) {
+                        if (deferBusy)
+                            return { ok: false, busy: true, error: '定时提醒文件被占用' };
                         const end = Date.now() + 25 * (attempt + 1);
                         while (Date.now() < end) { }
                         continue;
@@ -325,7 +325,7 @@ function createReminderEditor(store) {
             .map((x) => ({ ...x }))
             .sort((a, b) => a.time.localeCompare(b.time) || a.createdAt - b.createdAt);
     }
-    function add({ key = '', scheduleType = 'daily', time = '', date = '', message = '', speakVoice = false, createdBy = 'console', nowMs = Date.now(), } = {}) {
+    function add({ key = '', scheduleType = 'daily', time = '', date = '', message = '', speakVoice = false, createdBy = 'console', nowMs = Date.now(), } = {}, deferBusy = false) {
         load();
         const canonicalKey = normalizeReminderKey(key);
         if (!canonicalKey)
@@ -385,9 +385,9 @@ function createReminderEditor(store) {
             triggerCount: 0,
         };
         const nextItems = [...store.items, entry];
-        const saveRes = saveItems(nextItems);
+        const saveRes = saveItems(nextItems, deferBusy);
         if (!saveRes.ok) {
-            return { ok: false, status: 500, error: saveRes.error || '写入定时提醒失败' };
+            return { ...saveRes, status: 500 };
         }
         store.items = nextItems;
         clearPendingFlushState();
@@ -402,7 +402,7 @@ function createReminderActions(store) {
         const hit = store.items.find((x) => x.id === String(id || '').trim());
         return hit ? { ...hit } : null;
     }
-    function toggle(id, enabled) {
+    function toggle(id, enabled, deferBusy = false) {
         load();
         const targetId = String(id || '').trim();
         const idx = store.items.findIndex((x) => x.id === targetId);
@@ -411,15 +411,15 @@ function createReminderActions(store) {
         const nextEnabled = typeof enabled === 'boolean' ? enabled : !store.items[idx].enabled;
         const updated = { ...store.items[idx], enabled: nextEnabled };
         const nextItems = store.items.map((x, i) => (i === idx ? updated : x));
-        const saveRes = saveItems(nextItems);
+        const saveRes = saveItems(nextItems, deferBusy);
         if (!saveRes.ok) {
-            return { ok: false, status: 500, error: saveRes.error || '保存定时提醒状态失败' };
+            return { ...saveRes, status: 500 };
         }
         store.items = nextItems;
         clearPendingFlushState();
         return { ok: true, reminder: { ...updated } };
     }
-    function remove(id, { key = '' } = {}) {
+    function remove(id, { key = '' } = {}, deferBusy = false) {
         load();
         const targetId = String(id || '').trim();
         const idx = store.items.findIndex((x) => x.id === targetId);
@@ -433,9 +433,9 @@ function createReminderActions(store) {
         }
         const removed = { ...store.items[idx] };
         const nextItems = store.items.filter((_, i) => i !== idx);
-        const saveRes = saveItems(nextItems);
+        const saveRes = saveItems(nextItems, deferBusy);
         if (!saveRes.ok) {
-            return { ok: false, status: 500, error: saveRes.error || '删除定时提醒持久化失败' };
+            return { ...saveRes, status: 500 };
         }
         store.items = nextItems;
         clearPendingFlushState();

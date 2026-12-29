@@ -148,19 +148,17 @@ function insertProfile(db, edit) {
 }
 function updateProfile(db, edit, cur) {
     const { nickname, cleanName, nicknameLocked, summary, cleanSum, tags, tagsJson, aliases, aliasesJson, jokes, jokesJson, archivedJokes, archivedJokesJson, cleanRel, cleanDmNick, cleanDmRel, privCur, cleanDmSum, affinity, affinityLocked, affinityNote, nowMs, gid, uid, } = edit;
-    const hasNickField = nickname !== undefined;
-    const nextNick = hasNickField ? cleanName : cur.nickname || '';
-    const nextNickLock = typeof nicknameLocked === 'boolean'
-        ? nicknameLocked
-            ? 1
-            : 0
-        : hasNickField
-            ? cleanName
-                ? cleanName !== (cur.nickname || '')
-                    ? 1
-                    : Number(cur.nickname_locked || 0)
-                : 0
-            : Number(cur.nickname_locked || 0);
+    const currentNick = cur.nickname || '';
+    const nextNick = nickname !== undefined ? cleanName : currentNick;
+    let nextNickLock = Number(cur.nickname_locked || 0);
+    if (typeof nicknameLocked === 'boolean')
+        nextNickLock = Number(nicknameLocked);
+    else if (nickname !== undefined) {
+        if (!cleanName)
+            nextNickLock = 0;
+        else if (cleanName !== currentNick)
+            nextNickLock = 1;
+    }
     const nextSum = summary !== undefined ? cleanSum : cur.summary;
     const nextSumSrc = resolveEditedSource(summary !== undefined, nextSum, cur.summary, cur.summary_source, AUTO_RULE_SUM_RE);
     const nextTags = tags !== null ? tagsJson : cur.tags_json;
@@ -171,14 +169,12 @@ function updateProfile(db, edit, cur) {
     const nextRelSrc = resolveEditedSource(cleanRel !== null, nextRel, cur.relation, cur.relation_source);
     const nextDmNick = cleanDmNick !== null ? cleanDmNick : cur.dm_nickname || '';
     const nextDmRel = cleanDmRel !== null ? cleanDmRel : cur.dm_relation || '';
-    const baseDmRel = cleanDmRel !== null && privCur ? privCur.dm_relation : cur.dm_relation;
-    const baseDmRelSrc = cleanDmRel !== null && privCur ? privCur.dm_relation_source : cur.dm_relation_source;
-    const nextDmRelSrc = resolveEditedSource(cleanDmRel !== null, nextDmRel, baseDmRel, baseDmRelSrc);
+    const relationBase = cleanDmRel !== null && privCur ? privCur : cur;
+    const nextDmRelSrc = resolveEditedSource(cleanDmRel !== null, nextDmRel, relationBase.dm_relation, relationBase.dm_relation_source);
     const nextDmSum = cleanDmSum !== null ? cleanDmSum : cur.dm_summary || '';
-    const baseDmSum = cleanDmSum !== null && privCur ? privCur.dm_summary : cur.dm_summary;
-    const baseDmSumSrc = cleanDmSum !== null && privCur ? privCur.dm_summary_source : cur.dm_summary_source;
-    const nextDmSumSrc = resolveEditedSource(cleanDmSum !== null, nextDmSum, baseDmSum, baseDmSumSrc, AUTO_RULE_SUM_RE);
-    const nextAff = affinity !== undefined ? roundAffectionScore(affinity) : roundAffectionScore(cur.affinity);
+    const summaryBase = cleanDmSum !== null && privCur ? privCur : cur;
+    const nextDmSumSrc = resolveEditedSource(cleanDmSum !== null, nextDmSum, summaryBase.dm_summary, summaryBase.dm_summary_source, AUTO_RULE_SUM_RE);
+    const nextAff = roundAffectionScore(affinity !== undefined ? affinity : cur.affinity);
     const nextLock = affinityLocked !== undefined ? (affinityLocked ? 1 : 0) : Number(cur.affinity_locked || 0);
     const nextNote = affinityNote !== undefined
         ? String(affinityNote || '')

@@ -107,42 +107,45 @@ function createContactResolver({ state }) {
                 };
             }
         }
-        for (const friendKey of cfg.allowedFriends) {
-            const keyUid = extractDouyinSecUid(friendKey);
-            if (keyUid && cleanUid && keyUid === cleanUid) {
-                return {
-                    allowed: true,
-                    whitelistKey: friendKey,
-                    targetName: target || '',
-                    secUid: keyUid,
-                    conversationId: cleanConv,
-                    convType: classifyDouyinConversationId(cleanConv),
-                };
+        const resolveFriendTarget = () => {
+            for (const friendKey of cfg.allowedFriends) {
+                const keyUid = extractDouyinSecUid(friendKey);
+                if (keyUid && cleanUid && keyUid === cleanUid) {
+                    return {
+                        allowed: true,
+                        whitelistKey: friendKey,
+                        targetName: target || '',
+                        secUid: keyUid,
+                        conversationId: cleanConv,
+                        convType: classifyDouyinConversationId(cleanConv),
+                    };
+                }
+                const b = bindings[friendKey];
+                if (!b)
+                    continue;
+                if ((cleanUid && b.secUid && cleanUid === b.secUid) ||
+                    (target && b.currentName && target === b.currentName) ||
+                    (cleanConv && b.conversationId && cleanConv === b.conversationId)) {
+                    return {
+                        allowed: true,
+                        whitelistKey: friendKey,
+                        targetName: target || b.currentName || friendKey,
+                        secUid: cleanUid || b.secUid || '',
+                        conversationId: cleanConv || b.conversationId || '',
+                        convType: classifyDouyinConversationId(cleanConv || b.conversationId) || b.convType || '',
+                    };
+                }
             }
-            const b = bindings[friendKey];
-            if (!b)
-                continue;
-            if ((cleanUid && b.secUid && cleanUid === b.secUid) ||
-                (target && b.currentName && target === b.currentName) ||
-                (cleanConv && b.conversationId && cleanConv === b.conversationId)) {
-                return {
-                    allowed: true,
-                    whitelistKey: friendKey,
-                    targetName: target || b.currentName || friendKey,
-                    secUid: cleanUid || b.secUid || '',
-                    conversationId: cleanConv || b.conversationId || '',
-                    convType: classifyDouyinConversationId(cleanConv || b.conversationId) || b.convType || '',
-                };
-            }
-        }
-        return {
-            allowed: false,
-            whitelistKey: '',
-            targetName: target,
-            secUid: cleanUid,
-            conversationId: cleanConv,
-            convType: '',
+            return {
+                allowed: false,
+                whitelistKey: '',
+                targetName: target,
+                secUid: cleanUid,
+                conversationId: cleanConv,
+                convType: '',
+            };
         };
+        return resolveFriendTarget();
     }
     return resolveWhitelistedTarget;
 }
@@ -258,16 +261,17 @@ function createUnreadPoll(session, { collectActiveAllowedSecUids, learnFriendBin
                     chatPoller.skippedGroupNoAt = (Number(chatPoller.skippedGroupNoAt) || 0) + 1;
                     continue;
                 }
-                if (item.sharedVideoId && /^\d{15,24}$/.test(String(item.sharedVideoId)) && cfg.autoWatchSharedVideo !== false) {
+                const sharedId = String(item.sharedVideoId ?? '');
+                if (/^\d{15,24}$/.test(sharedId) && cfg.autoWatchSharedVideo !== false) {
                     if (typeof cdp.openVideo === 'function' && typeof cdp.observeVideo === 'function') {
                         try {
-                            const shareUrl = `https://www.douyin.com/video/${item.sharedVideoId}`;
+                            const shareUrl = `https://www.douyin.com/video/${sharedId}`;
                             await cdp.openVideo({ url: shareUrl });
                             const obs = await cdp.observeVideo({ seconds: 2, frames: 4 });
                             if (obs?.state && !obs.state.captchaDetected && !obs.state.loginRequired) {
                                 runtime.lastState = obs.state;
                                 item.watchedSharedVideo = {
-                                    videoId: String(item.sharedVideoId),
+                                    videoId: sharedId,
                                     url: shareUrl,
                                     title: cleanShortText(obs.state.title || obs.state.pageTitle || '', 140),
                                     author: cleanShortText(obs.state.author || '', 50),

@@ -23,21 +23,8 @@ function compareSemverLike(a = '', b = '') {
     }
     return 0;
 }
-function isExecutableFile(p) {
-    if (!p)
-        return false;
-    try {
-        const st = fs.statSync(p);
-        return st.isFile() && st.size > 0;
-    }
-    catch {
-        return false;
-    }
-}
 function readDriverVersionFromMetadataFile(metaFile) {
     try {
-        if (!fs.existsSync(metaFile))
-            return '';
         const raw = fs.readFileSync(metaFile, 'utf8');
         const m = /^Version:\s*([0-9][0-9A-Za-z._-]*)/m.exec(raw);
         return m ? String(m[1]).trim() : '';
@@ -59,7 +46,7 @@ function probeWechatAutoDriverVersion(installRoot, pythonExe) {
             return directVer;
         candidates.push(path.join(installRoot, 'runtime', 'python', 'Lib', 'site-packages'), path.join(installRoot, 'python', 'Lib', 'site-packages'));
     }
-    for (const spDir of candidates) {
+    for (const spDir of new Set(candidates)) {
         try {
             if (!fs.existsSync(spDir))
                 continue;
@@ -112,19 +99,33 @@ export function inspectExternalBridgeDir(rawDir) {
     catch {
         return null;
     }
-    const hasBridgeModulesInDir = (dir) => Boolean(dir &&
-        fs.existsSync(path.join(dir, 'engine.py')) &&
-        (fs.existsSync(path.join(dir, '__main__.py')) || fs.existsSync(path.join(dir, 'app.py'))));
-    const hasBridgeAtRoot = (dir) => Boolean(hasBridgeModulesInDir(path.join(dir, 'bridge')) ||
-        (hasBridgeModulesInDir(dir) &&
-            (fs.existsSync(path.join(dir, 'bridge_log.py')) || fs.existsSync(path.join(dir, 'config.py')))));
+    // Share stat results only during this inspection. Parent normalization,
+    // flavor detection and interpreter selection can probe the same path.
+    const files = new Map();
+    const inspect = (file) => {
+        if (!files.has(file)) {
+            try {
+                files.set(file, fs.statSync(file, { throwIfNoEntry: false }));
+            }
+            catch {
+                files.set(file, undefined);
+            }
+        }
+        return files.get(file);
+    };
+    const has = (dir, name) => Boolean(inspect(path.join(dir, name)));
+    const hasBridgeModulesInDir = (dir) => has(dir, 'engine.py') && (has(dir, '__main__.py') || has(dir, 'app.py'));
+    const hasLooseBridge = (dir) => hasBridgeModulesInDir(dir) && (has(dir, 'bridge_log.py') || has(dir, 'config.py'));
+    const hasBridgeAtRoot = (dir) => hasBridgeModulesInDir(path.join(dir, 'bridge')) || hasLooseBridge(dir);
     // 若用户直接填到了 .../bridge 子目录或 .../runtime/python 子目录，自动向上归一到软件根目录
-    if (path.basename(root).toLowerCase() === 'bridge' && hasBridgeModulesInDir(root)) {
+    const folder = path.basename(root).toLowerCase();
+    if (folder === 'bridge' && hasBridgeModulesInDir(root)) {
         root = path.dirname(root);
     }
-    else if (path.basename(root).toLowerCase() === 'python' &&
-        (hasBridgeAtRoot(path.dirname(root)) || hasBridgeAtRoot(path.dirname(path.dirname(root))))) {
-        root = hasBridgeAtRoot(path.dirname(root)) ? path.dirname(root) : path.dirname(path.dirname(root));
+    else if (folder === 'python') {
+        const parent = path.dirname(root);
+        const candidates = [parent, path.dirname(parent)];
+        root = candidates.find(hasBridgeAtRoot) ?? root;
     }
     let bridgeParentDir = '';
     let bridgePkgDir = '';
@@ -136,22 +137,18 @@ export function inspectExternalBridgeDir(rawDir) {
         bridgeParentDir = path.join(root, 'transport-source');
         bridgePkgDir = path.join(root, 'transport-source', 'bridge');
     }
-    else if (hasBridgeModulesInDir(root) &&
-        (fs.existsSync(path.join(root, 'bridge_log.py')) || fs.existsSync(path.join(root, 'config.py')))) {
+    else if (hasLooseBridge(root)) {
         bridgeParentDir = root;
         bridgePkgDir = root;
     }
     if (!bridgeParentDir || !bridgePkgDir)
         return null;
-    const isWebrige = Boolean(fs.existsSync(path.join(root, 'Webrige.exe')) ||
-        fs.existsSync(path.join(root, 'webrige.py')) ||
-        fs.existsSync(path.join(root, 'bridge_entry.py')) ||
-        fs.existsSync(path.join(root, 'python', 'python.exe')) ||
-        fs.existsSync(path.join(root, 'python', 'bin', 'python3')));
-    const isWhaleGirl = Boolean(fs.existsSync(path.join(root, 'WhaleLauncher.exe')) ||
-        fs.existsSync(path.join(root, 'WhaleGirl.exe')) ||
-        fs.existsSync(path.join(root, 'runtime', 'python', 'python.exe')) ||
-        fs.existsSync(path.join(root, 'runtime', 'python', 'bin', 'python3')));
+    const isWebrige = [
+        'Webrige.exe', 'webrige.py', 'bridge_entry.py', 'python/python.exe', 'python/bin/python3',
+    ].some(name => has(root, name));
+    const isWhaleGirl = [
+        'WhaleLauncher.exe', 'WhaleGirl.exe', 'runtime/python/python.exe', 'runtime/python/bin/python3',
+    ].some(name => has(root, name));
     const pythonCandidates = [
         path.join(root, 'python', 'python.exe'),
         path.join(root, 'runtime', 'python', 'python.exe'),
@@ -164,7 +161,10 @@ export function inspectExternalBridgeDir(rawDir) {
         path.join(root, '.venv', 'bin', 'python3'),
         path.join(root, '.venv', 'bin', 'python'),
     ];
-    const pythonExe = pythonCandidates.find(isExecutableFile) || '';
+    const pythonExe = pythonCandidates.find(file => {
+        const stat = inspect(file);
+        return stat?.isFile() && stat.size > 0;
+    }) || '';
     if (!pythonExe)
         return null;
     const flavor = isWebrige && !isWhaleGirl
@@ -175,9 +175,9 @@ export function inspectExternalBridgeDir(rawDir) {
                 ? 'whale_girl'
                 : 'webrige';
     const wechatautoVersion = probeWechatAutoDriverVersion(root, pythonExe);
-    const hasBgSender = fs.existsSync(path.join(bridgePkgDir, 'bg_sender.py'));
-    const hasStickerMixin = fs.existsSync(path.join(bridgePkgDir, 'sticker_mixin.py'));
-    const hasVoiceMixin = fs.existsSync(path.join(bridgePkgDir, 'voice_mixin.py'));
+    const hasBgSender = has(bridgePkgDir, 'bg_sender.py');
+    const hasStickerMixin = has(bridgePkgDir, 'sticker_mixin.py');
+    const hasVoiceMixin = has(bridgePkgDir, 'voice_mixin.py');
     return {
         ok: true,
         flavor,

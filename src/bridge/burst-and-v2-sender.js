@@ -321,29 +321,27 @@ function createRhythm({ sleep, getCfg, getTypingScale, randInt, }) {
             };
         });
     }
+    function fixedBurstGaps(count, gaps, gapMs, sendCfg) {
+        if (Array.isArray(gaps) && gaps.length >= count) {
+            return Array.from({ length: count }, (_, i) => clampGapV2(gaps[i], sendCfg));
+        }
+        const gap = clampGapV2(Number(gapMs) || Number(sendCfg.burstIntervalMinMs) || 350, sendCfg);
+        return Array(count).fill(gap);
+    }
     function computeGapsV2(messages, gapMode, gapMs, gaps, sendCfg) {
         const delays = [];
         if (!messages || messages.length <= 1)
             return delays;
-        const mode = gapMode === 'fixed' || gapMode === 'byLength' ? gapMode : 'auto';
-        if (mode === 'fixed') {
-            if (Array.isArray(gaps) && gaps.length >= messages.length - 1) {
-                for (let i = 0; i < messages.length - 1; i++)
-                    delays.push(clampGapV2(gaps[i], sendCfg));
-            }
-            else {
-                const g = clampGapV2(Number(gapMs) || Number(sendCfg.burstIntervalMinMs) || 350, sendCfg);
-                for (let i = 0; i < messages.length - 1; i++)
-                    delays.push(g);
-            }
-        }
-        else if (mode === 'byLength') {
-            const tScale = typeof getTypingScale === 'function' ? Number(getTypingScale()) || 1 : 1;
+        if (gapMode === 'fixed')
+            return fixedBurstGaps(messages.length - 1, gaps, gapMs, sendCfg);
+        const tScale = typeof getTypingScale === 'function' ? Number(getTypingScale()) || 1 : 1;
+        const adaptive = sendCfg?.adaptiveShortGap === true;
+        if (gapMode === 'byLength') {
             const base = Number(sendCfg.gapBaseMs) || 800;
             const perChar = Number(sendCfg.gapPerCharMs) || 20;
             for (let i = 0; i < messages.length - 1; i++) {
                 const chars = Math.max(1, String(messages[i] || '').length);
-                const shortFactor = sendCfg?.adaptiveShortGap === true ? computeAdaptiveShortBubbleFactor(messages[i + 1]) : 1;
+                const shortFactor = adaptive ? computeAdaptiveShortBubbleFactor(messages[i + 1]) : 1;
                 const rawByLen = Math.round((base + chars * perChar) * tScale * shortFactor);
                 if (shortFactor < 1) {
                     const adaptiveFloor = Math.min(Math.max(180, Number(sendCfg.burstIntervalMinMs) || 300), 220);
@@ -356,16 +354,14 @@ function createRhythm({ sleep, getCfg, getTypingScale, randInt, }) {
             }
         }
         else {
-            const tScale = typeof getTypingScale === 'function' ? Number(getTypingScale()) || 1 : 1;
             const longProb = Math.min(1, Math.max(0, Number(sendCfg.longGapProbability) || 0));
-            const enableAdaptiveAuto = sendCfg?.adaptiveShortGap === true;
             for (let i = 0; i < messages.length - 1; i++) {
                 const useLong = longProb > 0 && Math.random() < longProb;
                 const min = useLong ? Number(sendCfg.longGapMinMs) || 5000 : Number(sendCfg.burstIntervalMinMs) || 350;
                 const max = useLong ? Number(sendCfg.longGapMaxMs) || 10000 : Number(sendCfg.burstIntervalMaxMs) || 900;
                 const rawSample = randInt(Math.max(100, min), Math.max(100, max));
-                const lenFactor = !useLong && enableAdaptiveAuto ? computeAdaptiveShortBubbleFactor(messages[i + 1]) : 1;
-                if (!useLong && enableAdaptiveAuto && lenFactor < 1) {
+                const lenFactor = !useLong && adaptive ? computeAdaptiveShortBubbleFactor(messages[i + 1]) : 1;
+                if (lenFactor < 1) {
                     const adaptiveFloor = Math.min(Math.max(180, min), 220);
                     const scaled = Math.max(adaptiveFloor, Math.round(rawSample * tScale * lenFactor));
                     const maxCap = Math.max(adaptiveFloor, Number(sendCfg.maxGapMs) || 10000);

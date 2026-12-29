@@ -1,3 +1,4 @@
+import { parseAllowedGroupIds } from '../platform-key.js';
 import { createTrpgStoreWithDeps } from '../trpg/store-and-sheets.js';
 import { rollDiceExpression } from './trpg-roll.js';
 import { TRPG_COPY_PRESETS } from '../trpg-dice-pools-and-copy.js';
@@ -36,23 +37,6 @@ const ALLOWED_COPY_SLOTS = new Set([
 export function normalizeTrpgConfig(raw = {}, existing = DEFAULT_TRPG_CONFIG) {
     const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const prev = existing && typeof existing === 'object' ? existing : DEFAULT_TRPG_CONFIG;
-    const parseGroups = (val) => {
-        const arr = Array.isArray(val)
-            ? val
-            : typeof val === 'string'
-                ? val.split(/[\s,，、;；]+/).filter(Boolean)
-                : [];
-        const parsed = [
-            ...new Set(arr
-                .map((x) => String(x || '')
-                .trim()
-                .replace(/^(?:(?:qq|wechat):)?group:/i, ''))
-                .filter((x) => /^\d{4,20}$/.test(x))),
-        ].slice(0, 100);
-        if (arr.length > 0 && parsed.length === 0)
-            return ['__invalid_none__'];
-        return parsed;
-    };
     const ruleRaw = String(src.ruleSet !== undefined ? src.ruleSet : prev.ruleSet || 'coc7')
         .trim()
         .toLowerCase();
@@ -72,7 +56,7 @@ export function normalizeTrpgConfig(raw = {}, existing = DEFAULT_TRPG_CONFIG) {
     }
     return {
         enabled: src.enabled !== undefined ? Boolean(src.enabled) : Boolean(prev.enabled),
-        allowGroups: src.allowGroups !== undefined ? parseGroups(src.allowGroups) : parseGroups(prev.allowGroups),
+        allowGroups: src.allowGroups !== undefined ? parseAllowedGroupIds(src.allowGroups) : parseAllowedGroupIds(prev.allowGroups),
         ruleSet,
         copyPreset,
         customCopy,

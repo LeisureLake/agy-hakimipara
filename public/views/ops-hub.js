@@ -23,6 +23,109 @@ function createOpsServices() {
     };
     return { escHtml, safeApi, notify };
 }
+function bindLiteMode({ safeApi }) {
+    if (typeof document.querySelector !== 'function')
+        return;
+    const field = document.querySelector('#liteRuntime');
+    const status = document.querySelector('#liteRuntimeState');
+    const save = document.querySelector('#liteRuntimeSave');
+    const restart = document.querySelector('#liteRuntimeRestart');
+    const reload = document.querySelector('#liteRuntimeReload');
+    if (!field || !status || !save || !restart || !reload)
+        return;
+    const endpoint = '/api/system/lite-runtime';
+    const label = (lite) => lite ? '轻量模式' : '完整模式';
+    const render = (mode) => {
+        if (!mode.ok || typeof mode.active !== 'boolean' || typeof mode.saved !== 'boolean') {
+            throw Error(mode.error || '无法读取桥接运行状态');
+        }
+        field.checked = mode.saved;
+        status.textContent = '当前为' + label(mode.active) +
+            (mode.pending ? '，已保存' + label(mode.saved) + '，重启后生效。' : '，与已保存的设置一致。');
+    };
+    const waitForBoot = async (previous) => {
+        const deadline = Date.now() + 30000;
+        while (Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 900));
+            const fresh = await safeApi(endpoint).catch(() => null);
+            if (fresh?.ok && fresh.bootId && fresh.bootId !== previous.bootId) {
+                render(fresh);
+                if (field.checked !== previous.saved || fresh.pending)
+                    throw Error('重连后模式不符，请核对配置');
+                return;
+            }
+        }
+        throw Error('未确认新进程上线，请检查桥接日志或手动启动后重新读取');
+    };
+    const run = async (action) => {
+        if (reload.disabled)
+            return;
+        reload.disabled = field.disabled = save.disabled = restart.disabled = true;
+        let loaded = false;
+        try {
+            const mode = action === 'reload' ? await safeApi(endpoint) :
+                await safeApi(endpoint, 'POST', { liteRuntime: field.checked });
+            render(mode);
+            loaded = true;
+            if (action !== 'restart')
+                return;
+            const response = await safeApi('/api/restart?recycle=1', 'POST', {});
+            if (!response.ok)
+                throw Error(response.error || '模式已保存，重启失败');
+            status.textContent = '已保存，正在等待桥接重启…';
+            await waitForBoot(mode);
+        }
+        catch (e) {
+            status.textContent = (e instanceof Error ? e.message : '操作失败') + '。请重新读取后再试。';
+        }
+        finally {
+            field.disabled = save.disabled = restart.disabled = !loaded;
+            reload.disabled = false;
+        }
+    };
+    field.onchange = () => { status.textContent = '已选择' + label(field.checked) + '，保存并重启后生效。'; };
+    save.onclick = () => void run('save');
+    restart.onclick = () => void run('restart');
+    reload.onclick = () => void run('reload');
+    void run('reload');
+}
+function bindMarketLightbox() {
+    document.addEventListener?.('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ')
+            return;
+        const image = event.target?.closest?.('img[data-mkt-expand]');
+        if (!image)
+            return;
+        event.preventDefault();
+        if (!event.repeat)
+            image.click();
+    });
+    document.addEventListener?.('click', (event) => {
+        const button = event.target?.closest?.('[data-mkt-expand]');
+        if (!button)
+            return;
+        const source = button.tagName === 'IMG' ? button : button.querySelector('img');
+        if (!source?.naturalWidth)
+            return;
+        const dialog = document.createElement('dialog');
+        dialog.className = 'market-lightbox';
+        dialog.setAttribute('aria-label', source.alt || '预览大图');
+        const image = document.createElement('img');
+        image.alt = source.alt;
+        image.referrerPolicy = 'no-referrer';
+        image.src = source.currentSrc || source.src;
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.textContent = '关闭';
+        close.onclick = () => dialog.close();
+        dialog.onclick = (e) => { if (e.target === dialog)
+            dialog.close(); };
+        dialog.onclose = () => { dialog.remove(); button.focus({ preventScroll: true }); };
+        dialog.append(image, close);
+        document.body.append(dialog);
+        dialog.showModal();
+    });
+}
 function bindMarketImages() {
     // 包内图片使用控制台的鉴权与分块传输，避免把令牌或文件路径拼入 img.src。
     const marketImageRequests = new Map();
@@ -279,12 +382,11 @@ class OpsMarketDetails {
             return null;
         const allItems = Array.isArray(marketState.list) ? marketState.list : [];
         const localExts = Array.isArray(marketState.localExtensions) ? marketState.localExtensions : [];
-        const item = isLocal
-            ? localExts.find((x) => x.id === pluginId) || allItems.find((x) => x.id === pluginId)
-            : allItems.find((x) => x.id === pluginId) || localExts.find((x) => x.id === pluginId);
+        const listed = allItems.find((x) => x.id === pluginId);
+        const item = !isLocal && listed ? listed : localExts.find((x) => x.id === pluginId) || listed;
         if (!item)
             return null;
-        const isLocalOnly = Boolean(isLocal && !allItems.some((x) => x.id === pluginId));
+        const isLocalOnly = isLocal && !listed;
         const id = escHtml(item.id);
         const icon = typeof resolveMarketPluginVisualIcon === 'function'
             ? resolveMarketPluginVisualIcon(isLocalOnly ? { ...item, source: 'local' } : item, isLocalOnly ? 'terminal' : 'puzzle')
@@ -324,7 +426,7 @@ class OpsMarketDetails {
                 actionBtns.push(`<button type="button" class="small is-subtle-danger" data-mkt-remove-local="${id}">卸载</button>`);
             }
         }
-        const ribbonCells = [
+        const buildMarketRibbons = () => ([
             `<div class="market-ribbon-cell"><span class="market-ribbon-k">排行榜</span><strong class="market-ribbon-v">${rankNum > 0 ? `#${rankNum}` : '新上架'}</strong><span class="market-ribbon-s">${dl > 0 ? `↓ ${dl} 次下载` : escHtml(item.moduleLabel || '商店扩展')}</span></div>`,
             `<div class="market-ribbon-cell"><span class="market-ribbon-k">模型开销</span><strong class="market-ribbon-v${isZeroToken ? ' is-safe' : ''}">${isZeroToken ? '0-Token' : '按需'}</strong><span class="market-ribbon-s">${isZeroToken ? '纯本地省流' : '智能协同'}</span></div>`,
             trigger.cmd
@@ -333,7 +435,8 @@ class OpsMarketDetails {
             `<div class="market-ribbon-cell"><span class="market-ribbon-k">权限安全</span><strong class="market-ribbon-v${caps.length === 0 ? ' is-safe' : ''}">${caps.length === 0 ? '零风险' : `${caps.length} 项`}</strong><span class="market-ribbon-s">${caps.length === 0 ? '无敏感权限' : '见下方隐私声明'}</span></div>`,
             `<div class="market-ribbon-cell"><span class="market-ribbon-k">开发者</span><strong class="market-ribbon-v is-compact">${escHtml(item.author || '社区作者')}</strong><span class="market-ribbon-s">${escHtml(item.license || 'MIT')} 协议</span></div>`,
             `<div class="market-ribbon-cell"><span class="market-ribbon-k">版本</span><strong class="market-ribbon-v">v${escHtml(verDisplay)}</strong><span class="market-ribbon-s">${item.update ? `可升 v${escHtml(item.version)}` : installed ? '已安装' : '最新版本'}</span></div>`,
-        ];
+        ]);
+        const ribbonCells = buildMarketRibbons();
         const galleryHtml = this.renderMarketPreview(item, { commands, trigger, tone, tags, isZeroToken });
         const capRows = caps.length
             ? caps
@@ -561,7 +664,7 @@ class OpsMarketDetails {
                 .map(({ role, sender, text, image }) => {
                 const label = (typeof sender === 'string' && sender.trim()) || (role === 'user' ? '群友' : '哈基米');
                 const picture = image
-                    ? `<img class="market-pv-chat-img" loading="lazy" ${marketImageAttribute(image, escHtml)} alt="${escHtml(label)}发送的图片" referrerpolicy="no-referrer">`
+                    ? `<img class="market-pv-chat-img" loading="lazy" role="button" tabindex="0" data-mkt-expand aria-haspopup="dialog" title="点击查看大图" ${marketImageAttribute(image, escHtml)} alt="${escHtml(label)}发送的图片" referrerpolicy="no-referrer">`
                     : '';
                 return `<div class="market-pv-bubble is-${role}"><span class="market-pv-sender">${escHtml(label)}</span><div class="market-pv-msg">${escHtml(text)}${picture}</div></div>`;
             })
@@ -572,7 +675,7 @@ class OpsMarketDetails {
       </div>`);
         }
         screenshots.forEach((src, i) => {
-            cards.push(`<div class="market-preview-shot"><img ${marketImageAttribute(src, escHtml)} alt="${escHtml(item.name)} 预览 ${i + 1}" loading="lazy" referrerpolicy="no-referrer"></div>`);
+            cards.push(`<button type="button" class="market-preview-shot" data-mkt-expand aria-haspopup="dialog" title="点击查看大图"><img ${marketImageAttribute(src, escHtml)} alt="${escHtml(item.name)} 预览 ${i + 1}" loading="lazy" referrerpolicy="no-referrer"></button>`);
         });
         const tagChips = (tags.length ? tags.slice(0, 5) : [item.moduleLabel || '扩展插件', isZeroToken ? '0-Token' : '一键即用'])
             .map((t) => `<span class="market-pv-tag">${escHtml(t)}</span>`)
@@ -613,6 +716,8 @@ class OpsMarketDetails {
     const services = createOpsServices();
     if (typeof initOpsPanels === 'function')
         initOpsPanels(services);
+    bindLiteMode(services);
+    bindMarketLightbox();
     bindMarketImages();
     window.__catOpenMarketDetailDrawer = new OpsMarketDetails(services).openDrawer;
     if (typeof initSidebarGroupCollapse === 'function')

@@ -1,3 +1,4 @@
+import { managedStudio } from './studio-fallback.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
 import { buildSlangContext } from '../slang-learner.js';
@@ -51,18 +52,6 @@ function resolvePrompt(ctx, req, url, sendJson, identityForSession) {
         : ctx.currentMode === 'reserved2'
             ? ctx.currentRoleHintV2(key)
             : ctx.currentRoleHint(key);
-    const effectiveMemory = providerActive
-        ? providerCtx
-            ? buildProviderMemoryBlock(providerCtx)
-            : ''
-        : ctx.formatMemoryV2(st);
-    const scopedStForPart = providerActive && providerCtx
-        ? {
-            ...st,
-            recentMessages: ctx.ownerContext.filterMessagesForScope(key, st.recentMessages, providerCtx.scopeId),
-        }
-        : st;
-    const effectiveParticipation = ctx.formatParticipationV2(scopedStForPart, key);
     const selfInfo = {
         nickname: ctx.selfDisplayName || null,
         userId: ctx.selfUserId || null,
@@ -82,6 +71,18 @@ function resolvePrompt(ctx, req, url, sendJson, identityForSession) {
         });
         return null;
     }
+    const effectiveMemory = providerActive
+        ? providerCtx
+            ? buildProviderMemoryBlock(providerCtx)
+            : ''
+        : ctx.formatMemoryV2(st);
+    const scopedStForPart = providerActive && providerCtx
+        ? {
+            ...st,
+            recentMessages: ctx.ownerContext.filterMessagesForScope(key, st.recentMessages, providerCtx.scopeId),
+        }
+        : st;
+    const effectiveParticipation = ctx.formatParticipationV2(scopedStForPart, key);
     if (section === 'memory') {
         sendJson({
             ok: true,
@@ -170,7 +171,8 @@ function listPromptTools(ctx) {
         sendExtractedVideo: 'qq_extract_and_send_video',
         ...(() => {
             const stCfg = ctx.refImageStore?.getStudioConfig?.({ maskSecret: false });
-            const hasExtImg = (stCfg?.provider === 'openai-compat' && Boolean(stCfg.apiKey)) ||
+            const hasExtImg = managedStudio(stCfg) ||
+                (stCfg?.provider === 'openai-compat' && Boolean(stCfg.apiKey)) ||
                 (stCfg?.provider === 'comfyui' && Boolean(stCfg.comfyuiBaseUrl));
             return hasExtImg || resolveCodexBinary() ? { codexGenerateImage: 'qq_codex_generate_image' } : {};
         })(),

@@ -1,4 +1,4 @@
-import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
+import { evaluateReplyGuard } from '../v5/reply-output-guard.js';
 import { fallbackChannel, createBiliServices } from '../v5/routes-bilibili-services.js';
 /**
  * Bilibili 扫码连接、配置管理与智能体代理 HTTP 路由模块 (src/routes/bilibili.js)

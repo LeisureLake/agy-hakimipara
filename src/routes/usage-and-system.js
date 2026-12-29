@@ -11,45 +11,50 @@ import { PROCESS_BOOT_AT, PROCESS_BOOT_ID, computeBridgeCodeFingerprint, readLiv
  * 在线热更新前静默备份用户配置、角色状态与角色卡，防止升级中断或外部覆盖导致配置丢失。
  * 保留最近 5 份快照。
  */
-function backupUserDataBeforeUpdate(dataDir, log) {
+async function backupUserDataBeforeUpdate(dataDir, log) {
     if (!dataDir)
         return;
+    const backupsRoot = path.join(dataDir, 'state', 'update-backups');
+    let pending = '';
     try {
-        const backupsRoot = path.join(dataDir, 'state', 'update-backups');
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-        const snapDir = path.join(backupsRoot, `backup-${stamp}-${process.pid}`);
-        fs.mkdirSync(snapDir, { recursive: true });
-        for (const rel of [
-            'config.json',
-            path.join('state', 'current-role.json'),
-            path.join('state', 'mode.json'),
-        ]) {
-            const src = path.join(dataDir, rel);
-            if (fs.existsSync(src)) {
-                const dst = path.join(snapDir, rel);
-                fs.mkdirSync(path.dirname(dst), { recursive: true });
-                fs.copyFileSync(src, dst);
+        await fs.promises.mkdir(backupsRoot, { recursive: true });
+        pending = await fs.promises.mkdtemp(path.join(backupsRoot, '.pending-'));
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const snapDir = path.join(backupsRoot, 'backup-' + stamp + '-' + path.basename(pending).slice(-6));
+        await fs.promises.mkdir(path.join(pending, 'state'));
+        for (const rel of ['config.json', 'state/current-role.json', 'state/mode.json']) {
+            try {
+                await fs.promises.copyFile(path.join(dataDir, rel), path.join(pending, rel));
+            }
+            catch (err) {
+                if (err.code !== 'ENOENT')
+                    throw err;
             }
         }
-        const rolesSrcDir = path.join(dataDir, 'roles');
-        if (fs.existsSync(rolesSrcDir)) {
-            const rolesDstDir = path.join(snapDir, 'roles');
-            fs.mkdirSync(rolesDstDir, { recursive: true });
-            for (const entry of fs.readdirSync(rolesSrcDir, { withFileTypes: true })) {
+        const roles = await fs.promises.readdir(path.join(dataDir, 'roles'), { withFileTypes: true }).catch((err) => {
+            if (err.code === 'ENOENT')
+                return null;
+            throw err;
+        });
+        if (roles) {
+            await fs.promises.mkdir(path.join(pending, 'roles'));
+            for (const entry of roles) {
                 if (!entry.isFile() || !entry.name.endsWith('.md'))
                     continue;
-                fs.copyFileSync(path.join(rolesSrcDir, entry.name), path.join(rolesDstDir, entry.name));
+                const rel = path.join('roles', entry.name);
+                await fs.promises.copyFile(path.join(dataDir, rel), path.join(pending, rel));
             }
         }
-        const allSnaps = fs
-            .readdirSync(backupsRoot, { withFileTypes: true })
+        await fs.promises.rename(pending, snapDir);
+        pending = '';
+        const allSnaps = (await fs.promises.readdir(backupsRoot, { withFileTypes: true }))
             .filter((d) => d.isDirectory() && d.name.startsWith('backup-'))
             .map((d) => d.name)
             .sort();
         while (allSnaps.length > 5) {
             const oldest = allSnaps.shift();
             try {
-                fs.rmSync(path.join(backupsRoot, oldest), { recursive: true, force: true });
+                await fs.promises.rm(path.join(backupsRoot, oldest), { recursive: true, force: true });
             }
             catch (cause) {
                 fallbackChannel.publish('routes.usage-and-system:cleanup:backupUserDataBeforeUpdate.rmSync', cause);
@@ -60,6 +65,10 @@ function backupUserDataBeforeUpdate(dataDir, log) {
     catch (caught) {
         const err = caught;
         log?.(`[updater] 更新前自动备份警告（已忽略，继续更新）: ${err?.message ?? err}`);
+    }
+    finally {
+        if (pending)
+            await fs.promises.rm(pending, { recursive: true, force: true }).catch(cause => fallbackChannel.publish('routes.usage-and-system:cleanup:pending-backup', cause));
     }
 }
 /**
@@ -95,9 +104,13 @@ export function createUsageAndSystemRoutes(ctx) {
         }
     };
 }
+function pathExists(file) {
+    return fs.promises.access(file).then(() => true, () => false);
+}
 async function handleVersion({ req, url, resolveOwnerState, sendJson, CODE_ROOT, getConsoleAssetVer, getLocalVersionInfo, cfg, getInstalledPluginDir, readBody, checkPluginUpdate, }) {
     if (req.method === 'GET' && url.pathname === '/api/system/version') {
         const ownerState = resolveOwnerState();
+        const consoleAssetVer = typeof getConsoleAssetVer === 'function' ? getConsoleAssetVer() : '';
         sendJson({
             ok: true,
             bootId: PROCESS_BOOT_ID,
@@ -107,7 +120,8 @@ async function handleVersion({ req, url, resolveOwnerState, sendJson, CODE_ROOT,
             codeFingerprint: computeBridgeCodeFingerprint(CODE_ROOT),
             restarting: Boolean(ownerState.restarting),
             ownerState: ownerState.snapshot(),
-            uiAssetVer: typeof getConsoleAssetVer === 'function' ? getConsoleAssetVer() : '',
+            uiAssetVer: consoleAssetVer,
+            consoleAssetVer,
             local: getLocalVersionInfo(CODE_ROOT),
             updaterConfig: normalizeUpdaterConfig(cfg?.updater),
             installedDir: getInstalledPluginDir(),
@@ -162,7 +176,8 @@ async function handleVersion({ req, url, resolveOwnerState, sendJson, CODE_ROOT,
                 sendJson({ ok: false, error: `非法的分支名称：${qBranch}` }, 400, { safeError: true });
                 return true;
             }
-            const targetRoot = fs.existsSync(getInstalledPluginDir()) ? getInstalledPluginDir() : CODE_ROOT;
+            const installedDir = getInstalledPluginDir();
+            const targetRoot = await pathExists(installedDir) ? installedDir : CODE_ROOT;
             const rawUpd = cfg?.updater && typeof cfg.updater === 'object' ? cfg.updater : {};
             const hasExplicitCfgChannel = typeof rawUpd.betaEnabled === 'boolean' || Boolean(rawUpd.channel) || Boolean(rawUpd.branch);
             let effChannel = qChannel;
@@ -305,7 +320,7 @@ async function prepareUpdate({ ctx, readBody, sendJson, cfg, ROOT, CODE_ROOT, re
     const hasExplicitCfgChannel = typeof rawUpd.betaEnabled === 'boolean' || Boolean(rawUpd.channel) || Boolean(rawUpd.branch);
     let effReqCh = reqCh;
     if (!effReqCh && !reqBr && !hasExplicitCfgChannel) {
-        const localInfo = ctx.getLocalVersionInfo?.(fs.existsSync(targetPluginDir) ? targetPluginDir : CODE_ROOT);
+        const localInfo = ctx.getLocalVersionInfo?.(await pathExists(targetPluginDir) ? targetPluginDir : CODE_ROOT);
         if (/^5\.\d+\.\d+-(?:beta|alpha|rc)(?:$|[.-])/i.test(String(localInfo?.version || ''))) {
             effReqCh = 'beta';
         }
@@ -371,7 +386,7 @@ function createPostApply({ ROOT, discoverClientLanguageServer, callClientLsRpc, 
     const schedulePostApply = () => {
         const postApplyTimer = setTimeout(() => {
             void (async () => {
-                if (fs.existsSync(ROOT)) {
+                if (await pathExists(ROOT)) {
                     try {
                         ensureRuntimeInitialized(ROOT);
                     }
@@ -435,7 +450,7 @@ function createPostApply({ ROOT, discoverClientLanguageServer, callClientLsRpc, 
                         !process.env.ANTIGRAVITY_SIDECAR_WEB_PORT &&
                         process.env.QQ_CAT_SUPERVISED !== '1') {
                         try {
-                            const nextBridge = path.join(fs.existsSync(targetPluginDir) ? targetPluginDir : CODE_ROOT, 'src', 'bridge.js');
+                            const nextBridge = path.join(await pathExists(targetPluginDir) ? targetPluginDir : CODE_ROOT, 'src', 'bridge.js');
                             const nodeRuntime = resolveNodeRuntimeExecutable();
                             spawnReplacementBridgeDetached({
                                 nextBridgePath: nextBridge,
@@ -468,7 +483,7 @@ function createPostApply({ ROOT, discoverClientLanguageServer, callClientLsRpc, 
 }
 function createPipeline({ ROOT, log, performOnlineUpdate, CODE_ROOT, appendActivity }, { targetPluginDir, target, updCfg, shouldRecycle }, setProgress) {
     const executeUpdatePipeline = async () => {
-        backupUserDataBeforeUpdate(ROOT, log);
+        await backupUserDataBeforeUpdate(ROOT, log);
         const res = await performOnlineUpdate({
             codeRoot: CODE_ROOT,
             targetPluginDir,

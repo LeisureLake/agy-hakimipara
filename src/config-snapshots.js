@@ -1,6 +1,6 @@
 import { MIGRATION_BUNDLE_FORMAT, planImport } from './v5/migration-plan.js';
 import { fallbackChannel } from './runtime-error-telemetry.js';
-import { commitMigration, migrationTransaction, maxOfflineBundleBytes, exportRoles, recoverMigration, readMigration, } from './v5/migration-files.js';
+import { commitMigration, migrationTransaction, maxOfflineBundleBytes, exportRoles, recoverMigration, readMigration, replaceLocal, } from './v5/migration-files.js';
 /**
  * 配置自动快照回滚与脱敏换机迁移包管理器 (src/config-snapshots.js)
  *
@@ -28,28 +28,56 @@ function hashText(text) {
         .digest('hex')
         .slice(0, 16);
 }
-function atomicWriteTextLocal(filePath, content) {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const tmp = filePath + '.' + crypto.randomUUID() + '.tmp';
-    try {
-        fs.writeFileSync(tmp, content, { flag: 'wx', mode: 0o600, flush: true });
-        fs.renameSync(tmp, filePath);
-    }
-    finally {
-        fs.rmSync(tmp, { force: true });
-    }
+function readConfig(file) {
+    return decodeConfig(fs.readFileSync(file));
 }
-function safeReadJson(filePath) {
+function decodeConfig(bytes) {
     try {
-        if (!fs.existsSync(filePath))
-            return null;
-        const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+        const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
         const parsed = JSON.parse(raw);
-        return isPlainObject(parsed) ? { raw, parsed } : null;
+        if (isPlainObject(parsed))
+            return { raw, parsed, bytes };
+    }
+    catch (error) {
+        if (!(error instanceof SyntaxError || error instanceof TypeError))
+            throw error;
+    }
+    return { raw: null, parsed: null, bytes };
+}
+// An absent configuration is valid on a fresh installation; locked or damaged data must stop export.
+function exportableConfig(configPath) {
+    try {
+        const { parsed } = readConfig(configPath);
+        if (parsed)
+            return parsed;
+    }
+    catch (error) {
+        if (error.code === 'ENOENT')
+            return {};
+    }
+    throw Error('现有配置不可读取，导出已停止');
+}
+function safeReadJson(file) {
+    try {
+        const data = readConfig(file);
+        return data.parsed ? { raw: data.raw, parsed: data.parsed } : null;
     }
     catch {
         return null;
     }
+}
+// Damaged JSON is not a restorable snapshot. Keep exact bytes in a separate
+// file, outside the normal pruning set, before any explicit replacement.
+function quarantineConfig(dir, bytes) {
+    if (!dir)
+        throw Error('未指定损坏配置备份目录');
+    const name = 'damaged-' + crypto.randomUUID() + '.bin';
+    const file = path.join(dir, name);
+    fs.mkdirSync(dir, { recursive: true });
+    replaceLocal(file, bytes);
+    if (!fs.readFileSync(file).equals(bytes))
+        throw Error('损坏配置备份校验失败，已停止写入');
+    return name;
 }
 function extractConfigSummary(cfgObj) {
     const c = isPlainObject(cfgObj) ? cfgObj : {};
@@ -69,7 +97,14 @@ function extractConfigSummary(cfgObj) {
         role: String(c.role || '').trim(),
     };
 }
-function sanitizeConfigTree(node, { includeSecrets = false, prefix = '', strippedFields = [] } = {}) {
+// A portable bundle never carries local executable paths. The secret flag
+// only affects credentials, including those nested inside provider lists.
+function omitPortableField(key, value, includeSecrets) {
+    if (typeof value !== 'string' || !value.trim())
+        return false;
+    return MACHINE_PATH_KEY_RE.test(key) || (!includeSecrets && SECRET_KEY_RE.test(key));
+}
+export function sanitizeConfigTree(node, { includeSecrets = false, prefix = '', strippedFields = [] } = {}) {
     if (Array.isArray(node)) {
         return node.map((item, idx) => sanitizeConfigTree(item, {
             includeSecrets,
@@ -82,12 +117,7 @@ function sanitizeConfigTree(node, { includeSecrets = false, prefix = '', strippe
     const out = {};
     for (const [k, v] of Object.entries(node)) {
         const fieldPath = prefix ? `${prefix}.${k}` : k;
-        if (MACHINE_PATH_KEY_RE.test(k) && typeof v === 'string' && v.trim()) {
-            out[k] = '';
-            strippedFields.push(fieldPath);
-            continue;
-        }
-        if (!includeSecrets && SECRET_KEY_RE.test(k) && typeof v === 'string' && v.trim()) {
+        if (omitPortableField(k, v, includeSecrets)) {
             out[k] = '';
             strippedFields.push(fieldPath);
             continue;
@@ -174,13 +204,59 @@ function mergeEmptyProtectedFields(incoming, current, result) {
     }
     return out;
 }
-function createSnapshotStore({ dataDir = '', stateDir = '', maxSnapshots = 5, getAppVersion = () => '', log = () => { }, } = {}) {
+function snapshotNames(names) {
+    return names
+        .filter((n) => /^snap-\d+-[a-z0-9]+\.json$/i.test(n))
+        .sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+}
+function snapshotInfo(snap, st) {
+    if (!snap?.id || !isPlainObject(snap.config))
+        return;
+    return {
+        id: String(snap.id),
+        createdAt: Number(snap.createdAt) || st.mtimeMs,
+        reason: String(snap.reason || 'auto'),
+        bytes: st.size,
+        summary: snap.summary || extractConfigSummary(snap.config),
+    };
+}
+async function snapshotsForConsole(snapDir) {
+    if (!snapDir)
+        return [];
+    const files = await fs.promises.readdir(snapDir).catch(error => {
+        if (error.code === 'ENOENT')
+            return [];
+        throw error;
+    });
+    // Read only one snapshot at a time, using the same open handle for size and content.
+    const out = [];
+    for (const name of snapshotNames(files)) {
+        try {
+            const file = await fs.promises.open(path.join(snapDir, name), 'r');
+            try {
+                const row = snapshotInfo(decodeConfig(await file.readFile()).parsed, await file.stat());
+                if (row)
+                    out.push(row);
+            }
+            finally {
+                await file.close();
+            }
+        }
+        catch (cause) {
+            fallbackChannel.publish('config-snapshots:lookup:console', cause);
+        }
+    }
+    return out;
+}
+function createSnapshotStore({ dataDir = '', configPath: specifiedConfig, stateDir = '', maxSnapshots = 5, getAppVersion = () => '', log = () => { }, } = {}, request) {
     const absDataDir = dataDir ? path.resolve(dataDir) : '';
     const absStateDir = stateDir ? path.resolve(stateDir) : absDataDir ? path.join(absDataDir, 'state') : '';
     const snapDir = absStateDir ? path.join(absStateDir, 'config-snapshots') : '';
     const cap = Math.min(20, Math.max(1, Math.round(Number(maxSnapshots) || 5)));
-    const defaultConfigPath = absDataDir ? path.join(absDataDir, 'config.json') : '';
-    recoverMigration(absDataDir);
+    const defaultConfigPath = specifiedConfig
+        ? path.resolve(specifiedConfig)
+        : absDataDir ? path.join(absDataDir, 'config.json') : '';
+    recoverMigration(absDataDir || (defaultConfigPath && path.dirname(defaultConfigPath)), specifiedConfig || undefined, request);
     function ensureSnapDir() {
         if (!snapDir)
             return false;
@@ -193,16 +269,22 @@ function createSnapshotStore({ dataDir = '', stateDir = '', maxSnapshots = 5, ge
         }
     }
     function readSnapshotFilesSorted() {
-        if (!snapDir || !fs.existsSync(snapDir))
+        if (!snapDir)
             return [];
-        return fs
-            .readdirSync(snapDir)
-            .filter((n) => /^snap-\d+-[a-z0-9]+\.json$/i.test(n))
-            .sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+        try {
+            return fs
+                .readdirSync(snapDir)
+                .filter((n) => /^snap-\d+-[a-z0-9]+\.json$/i.test(n))
+                .sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+        }
+        catch (error) {
+            if (error.code === 'ENOENT')
+                return [];
+            throw error;
+        }
     }
-    function pruneOldSnapshots() {
-        const files = readSnapshotFilesSorted();
-        for (const oldName of files.slice(cap)) {
+    function pruneOldSnapshots(existing) {
+        for (const oldName of existing.slice(cap - 1)) {
             try {
                 fs.unlinkSync(path.join(snapDir, oldName));
             }
@@ -213,7 +295,7 @@ function createSnapshotStore({ dataDir = '', stateDir = '', maxSnapshots = 5, ge
     }
     function captureBeforeWrite(configPath = defaultConfigPath, reason = 'auto') {
         try {
-            if (!ensureSnapDir() || !configPath || !fs.existsSync(configPath))
+            if (!configPath || !ensureSnapDir())
                 return null;
             const cur = safeReadJson(configPath);
             if (!cur)
@@ -245,8 +327,9 @@ function createSnapshotStore({ dataDir = '', stateDir = '', maxSnapshots = 5, ge
                 config: cur.parsed,
             };
             const serialized = `${JSON.stringify(record, null, 2)}\n`;
-            atomicWriteTextLocal(path.join(snapDir, fileName), serialized);
-            pruneOldSnapshots();
+            replaceLocal(path.join(snapDir, fileName), serialized);
+            // The monotonic sequence puts this snapshot before every existing file.
+            pruneOldSnapshots(existingFiles);
             return {
                 id,
                 createdAt: now,
@@ -266,23 +349,14 @@ function createSnapshotStore({ dataDir = '', stateDir = '', maxSnapshots = 5, ge
         }
     }
     function listSnapshots() {
-        if (!snapDir || !fs.existsSync(snapDir))
-            return [];
         const out = [];
         for (const fileName of readSnapshotFilesSorted()) {
             const fp = path.join(snapDir, fileName);
             try {
                 const st = fs.statSync(fp);
-                const snap = safeReadJson(fp)?.parsed;
-                if (!snap || !snap.id || !isPlainObject(snap.config))
-                    continue;
-                out.push({
-                    id: String(snap.id),
-                    createdAt: Number(snap.createdAt) || st.mtimeMs,
-                    reason: String(snap.reason || 'auto'),
-                    bytes: st.size,
-                    summary: snap.summary || extractConfigSummary(snap.config),
-                });
+                const row = snapshotInfo(safeReadJson(fp)?.parsed, st);
+                if (row)
+                    out.push(row);
             }
             catch (cause) {
                 fallbackChannel.publish('config-snapshots:lookup:listSnapshots.statSync', cause);
@@ -290,56 +364,74 @@ function createSnapshotStore({ dataDir = '', stateDir = '', maxSnapshots = 5, ge
         }
         return out;
     }
+    listSnapshots.forConsole = () => snapshotsForConsole(snapDir);
     return { defaultConfigPath, snapDir, captureBeforeWrite, absDataDir, getAppVersion, listSnapshots };
 }
+function legacyRoleWarnings(roles) {
+    // 4.9.10 filters names on import and applies a byte limit on re-export.
+    const incompatible = Object.entries(roles).filter(([name, text]) => !/^[a-zA-Z0-9_\u4e00-\u9fa5 .\-()（）]{1,80}\.md$/.test(name) ||
+        name.includes('..') ||
+        Buffer.byteLength(text) > 512 * 1024);
+    return incompatible.map(([name]) => name);
+}
 function createSnapshotRestore({ defaultConfigPath, snapDir, captureBeforeWrite, absDataDir, getAppVersion, }) {
-    function protectCurrent(configPath, reason) {
-        if (!fs.existsSync(configPath))
-            return '';
+    function protectCurrent(configPath, reason, allowDamaged) {
+        const stat = fs.lstatSync(configPath, { throwIfNoEntry: false });
+        if (!stat)
+            return { backupId: '', current: {} };
+        if (!stat.isFile())
+            throw Error('配置路径不是普通文件');
+        const current = readConfig(configPath);
+        if (!current.parsed) {
+            if (!allowDamaged)
+                throw Object.assign(Error('现有配置损坏，导入已停止。请先恢复有效快照，或显式选择隔离损坏配置后导入'), {
+                    code: 'DAMAGED_CONFIG',
+                });
+            return { backupId: '', current: {}, damagedConfigBackup: quarantineConfig(snapDir, current.bytes) };
+        }
         const backup = captureBeforeWrite(configPath, reason);
-        if (!backup?.id)
+        if (!backup?.id || backup.hash !== hashText(current.raw))
             throw Error('当前配置快照保存失败，已停止写入，请检查配置文件和快照目录');
-        return backup.id;
+        return { backupId: backup.id, current: current.parsed };
     }
-    function restoreSnapshot(id, configPath = defaultConfigPath) {
+    function restoreSnapshot(id, configPath = defaultConfigPath, request) {
         if (!configPath)
             throw Error('未指定配置路径');
         const root = absDataDir || path.dirname(path.resolve(configPath));
-        return migrationTransaction(root, configPath, publish => restoreLocked(id, configPath, publish));
+        return migrationTransaction(root, configPath, publish => restoreLocked(id, configPath, publish), request);
     }
     function restoreLocked(id, configPath, publish) {
         const cleanId = String(id || '').trim();
         if (!/^\d+-[a-z0-9]+$/i.test(cleanId)) {
             throw new Error('快照 ID 格式无效');
         }
-        if (!snapDir || !fs.existsSync(snapDir)) {
+        if (!snapDir)
             throw new Error('快照目录不存在');
-        }
         const targetFile = path.join(snapDir, `snap-${cleanId}.json`);
         const snap = safeReadJson(targetFile)?.parsed;
         if (!snap || !isPlainObject(snap.config)) {
+            if (!fs.existsSync(snapDir))
+                throw new Error('快照目录不存在');
             throw new Error('未找到指定配置快照或快照已损坏');
         }
         // 回滚前先保留当前状态保护快照
-        protectCurrent(configPath, 'before_restore');
+        const { damagedConfigBackup } = protectCurrent(configPath, 'before_restore', true);
         publish([{ target: 'config', text: JSON.stringify(snap.config, null, 2) + '\n' }]);
         return {
             ok: true,
             id: cleanId,
+            ...(damagedConfigBackup ? { damagedConfigBackup } : {}),
             config: cloneJson(snap.config),
             summary: extractConfigSummary(snap.config),
         };
     }
-    function exportMigrationBundle({ configPath = defaultConfigPath, includeSecrets = false, includeRoles = true, includeSlang = true, } = {}) {
+    function exportMigrationBundle({ configPath = defaultConfigPath, includeSecrets = false, includeRoles = true, includeSlang = true, } = {}, request) {
         const read = () => readBundle(configPath, includeSecrets, includeRoles, includeSlang);
         const root = absDataDir || (configPath && path.dirname(path.resolve(configPath)));
-        return readMigration(root, configPath, read);
+        return readMigration(root, configPath, read, request);
     }
     function readBundle(configPath, includeSecrets, includeRoles, includeSlang) {
-        const cur = safeReadJson(configPath);
-        if (!cur && fs.existsSync(configPath))
-            throw Error('现有配置不可读取，导出已停止');
-        const rawCfg = cur?.parsed || {};
+        const rawCfg = exportableConfig(configPath);
         const strippedFields = [];
         const sanitizedConfig = sanitizeConfigTree(cloneJson(rawCfg), {
             includeSecrets: Boolean(includeSecrets),
@@ -356,20 +448,21 @@ function createSnapshotRestore({ defaultConfigPath, snapDir, captureBeforeWrite,
         if (includeRoles && absDataDir) {
             const roles = exportRoles(absDataDir);
             bundle.roles = roles;
-            // 4.9.10 filters names on import and applies a byte limit on re-export.
-            const incompatible = Object.entries(roles).filter(([name, text]) => !/^[a-zA-Z0-9_\u4e00-\u9fa5 .\-()（）]{1,80}\.md$/.test(name) ||
-                name.includes('..') ||
-                Buffer.byteLength(text) > 512 * 1024);
-            if (incompatible.length)
-                bundle.legacyRoleWarnings = incompatible.map(([name]) => name);
+            const warnings = legacyRoleWarnings(roles);
+            if (warnings.length)
+                bundle.legacyRoleWarnings = warnings;
         }
         if (includeSlang && absDataDir) {
             const file = path.join(absDataDir, 'slang.json');
-            if (fs.existsSync(file)) {
+            try {
                 const value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
                 if (!isPlainObject(value) && !Array.isArray(value))
                     throw Error('黑话文件格式无效');
                 bundle.slang = value;
+            }
+            catch (error) {
+                if (error.code !== 'ENOENT')
+                    throw error;
             }
         }
         if (Buffer.byteLength(JSON.stringify(bundle)) > maxOfflineBundleBytes)
@@ -381,13 +474,20 @@ function createSnapshotRestore({ defaultConfigPath, snapDir, captureBeforeWrite,
 /**
  * 创建配置自动快照与换机迁移包管理器。
  */
-export function createConfigSnapshotManager(options = {}) {
-    const store = createSnapshotStore(options);
+export function createConfigSnapshotManager(options = {}, request) {
+    const store = createSnapshotStore(options, request);
     const snapshotRestore = createSnapshotRestore(store);
     const { defaultConfigPath, absDataDir, captureBeforeWrite, snapDir, listSnapshots } = store;
     const { restoreSnapshot, exportMigrationBundle, protectCurrent } = snapshotRestore;
-    function importMigrationBundle(bundle, { configPath = defaultConfigPath, applyConfig = true, applyRoles = true, applySlang = true, mergeSecretsFromCurrent = true, } = {}) {
-        const { pending, roleCount, hasSlang, config } = planImport(bundle, absDataDir, { applyConfig, applyRoles, applySlang });
+    // Cache only the preflight of a single HTTP import until its first successful
+    // BEGIN. Read and merge the current configuration exclusively under the lock.
+    const waitingPlans = new WeakMap();
+    function importMigrationBundle(bundle, { configPath = defaultConfigPath, applyConfig = true, applyRoles = true, applySlang = true, mergeSecretsFromCurrent = true, recoverDamagedConfig = false, } = {}, request) {
+        const plan = (request && waitingPlans.get(request))
+            ?? planImport(bundle, absDataDir, { applyConfig, applyRoles, applySlang });
+        if (request)
+            waitingPlans.set(request, plan);
+        const { pending, roleCount, hasSlang, config } = plan;
         const root = absDataDir || (configPath && path.dirname(path.resolve(configPath)));
         if (!root)
             throw Error('未指定迁移目录');
@@ -400,25 +500,27 @@ export function createConfigSnapshotManager(options = {}) {
             retainedFields: 0,
         };
         commitMigration(root, configPath, () => {
+            if (request)
+                waitingPlans.delete(request);
             if (!applyConfig)
                 return pending;
             if (!configPath)
                 throw Error('未指定配置路径');
-            const cur = safeReadJson(configPath);
-            if (!cur && fs.existsSync(configPath))
-                throw Error('现有配置不可读取，导入已停止');
+            const backup = protectCurrent(configPath, 'before_import', recoverDamagedConfig === true);
+            result.backupId = backup.backupId;
+            if (backup.damagedConfigBackup)
+                result.damagedConfigBackup = backup.damagedConfigBackup;
             const nextCfg = mergeSecretsFromCurrent
-                ? mergeEmptyProtectedFields(cloneJson(config), cur?.parsed || {}, result)
+                ? mergeEmptyProtectedFields(cloneJson(config), backup.current, result)
                 : cloneJson(config);
-            result.backupId = protectCurrent(configPath, 'before_import');
             pending.push({ target: 'config', text: JSON.stringify(nextCfg, null, 2) + '\n' });
             result.summary = extractConfigSummary(nextCfg);
             result.appliedConfig = true;
             return pending;
-        });
+        }, request);
         return result;
     }
-    return {
+    const manager = {
         snapDir,
         captureBeforeWrite,
         listSnapshots,
@@ -426,4 +528,6 @@ export function createConfigSnapshotManager(options = {}) {
         exportMigrationBundle,
         importMigrationBundle,
     };
+    // Route adapters need the actual target, but public JSON must not expose local paths.
+    return Object.defineProperty(manager, 'configPath', { value: defaultConfigPath });
 }

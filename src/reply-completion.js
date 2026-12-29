@@ -7,6 +7,15 @@ export function recordReplySuccess(state, replyAt, actionAt = replyAt, { partial
     if (!partial && state.wakeConfig)
         state.wakeConfig.noActionCount = 0;
 }
+function replyStatus(clock, kind) {
+    if (kind === 'aborted')
+        return 'cancelled';
+    if (kind === 'error' || (clock.sendFailed && !clock.ackAt))
+        return 'failed';
+    if (clock.ackAt)
+        return 'acknowledged';
+    return clock.silent ? 'silent' : 'missingReceipt';
+}
 export function finishReplyTurn({ receipt, sendToolHit, turnStart, st, streamSt, fastReplyFirstSentAt, clock, key, ended, loadMonitor, runtimeMetrics, frame, wakeTiming, fastEnvelopeHandled, }) {
     const turnReplied = Boolean(receipt?.ackAt || sendToolHit || (turnStart > 0 && st.lastAiReplyAt >= turnStart));
     const turnLatencyMs = turnStart > 0 ? Math.max(0, Date.now() - turnStart) : 0;
@@ -28,28 +37,21 @@ export function finishReplyTurn({ receipt, sendToolHit, turnStart, st, streamSt,
         clock.sendFailed ||= receipt?.failed;
         clock.timedOut = receipt?.timedOut || /timeout|timed out|超时/i.test(message);
         clock.rateLimited = receipt?.rateLimited || /\b429\b|限流|rate limit/i.test(message);
-        const status = reason.kind === 'aborted'
-            ? 'cancelled'
-            : reason.kind === 'error' || (clock.sendFailed && !clock.ackAt)
-                ? 'failed'
-                : clock.ackAt
-                    ? 'acknowledged'
-                    : clock.silent
-                        ? 'silent'
-                        : 'missingReceipt';
+        const status = replyStatus(clock, reason.kind);
         if (status === 'acknowledged')
             loadMonitor.record(key, clock);
         runtimeMetrics.recordPerformance?.(clock, status);
     }
     const rawLsTimings = frame.event?.data?.timings || null;
+    const retryWaitMs = wakeTiming?.retryWaitMs || 0;
     runtimeMetrics.recordTurnOutcome({
         replied: turnReplied,
         latencyMs: turnLatencyMs,
         delivery: wakeTiming && firstBubbleMs
             ? {
                 intakeMs: wakeTiming.scheduledAt - wakeTiming.receivedAt,
-                debounceMs: wakeTiming.wakeAt - wakeTiming.scheduledAt - (wakeTiming.retryWaitMs || 0),
-                retryWaitMs: wakeTiming.retryWaitMs || 0,
+                debounceMs: wakeTiming.wakeAt - wakeTiming.scheduledAt - retryWaitMs,
+                retryWaitMs,
                 retryCount: wakeTiming.retryCount || 0,
                 chat: wakeTiming.chat,
                 content: wakeTiming.content,

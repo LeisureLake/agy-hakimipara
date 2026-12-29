@@ -241,68 +241,71 @@ export function normalizeExtensionDef(rawMod, fileName, manifest = null) {
     else if (Object.keys(defaultConfig).length > 0) {
         settings = inferSettingsFromDefaultConfig(defaultConfig);
     }
-    const actions = normalizeActionDefs(def.actions);
-    const setupGuide = isPluginCallback(def.setupGuide) ? def.setupGuide : null;
-    const modNorm = normalizeExtensionModule(def.module ?? manifest?.module);
-    const capsuleId = String(def.capsuleId || manifest?.capsuleId || '')
-        .trim()
-        .slice(0, 64);
-    const capsuleLabel = String(def.capsuleLabel || manifest?.capsuleLabel || '')
-        .trim()
-        .slice(0, 40);
-    const capabilities = normalizeCapabilities(Array.isArray(manifest?.capabilities) ? manifest.capabilities : def.capabilities);
-    const rawTags = Array.isArray(manifest?.tags) ? manifest.tags : Array.isArray(def.tags) ? def.tags : [];
-    const tags = [
-        ...new Set(rawTags
-            .map((t) => String(t || '')
+    const createExtensionDescriptor = () => {
+        const actions = normalizeActionDefs(def.actions);
+        const setupGuide = isPluginCallback(def.setupGuide) ? def.setupGuide : null;
+        const modNorm = normalizeExtensionModule(def.module ?? manifest?.module);
+        const capsuleId = String(def.capsuleId || manifest?.capsuleId || '')
             .trim()
-            .slice(0, 24))
-            .filter(Boolean)),
-    ].slice(0, 10);
-    const menuGroup = normalizeMenuGroup(def.menuGroup ?? manifest?.menuGroup);
-    const menuAliases = normalizeMenuAliases(Array.isArray(def.menuAliases) ? def.menuAliases : manifest?.menuAliases);
-    const menuCommands = normalizeMenuCommands(Array.isArray(def.menuCommands) ? def.menuCommands : manifest?.menuCommands);
-    const needsMenuCatalog = def.needsMenuCatalog === true || manifest?.needsMenuCatalog === true;
-    return {
-        id,
-        name: String(def.name || manifest?.name || id)
+            .slice(0, 64);
+        const capsuleLabel = String(def.capsuleLabel || manifest?.capsuleLabel || '')
             .trim()
-            .slice(0, 60),
-        version: String(def.version || manifest?.version || '1.0.0')
-            .trim()
-            .slice(0, 24),
-        description: String(def.description || manifest?.description || '')
-            .trim()
-            .slice(0, 200),
-        author: String(manifest?.author || def.author || '')
-            .trim()
-            .slice(0, 60),
-        license: String(manifest?.license || def.license || '')
-            .trim()
-            .slice(0, 32),
-        homepage: String(manifest?.homepage || def.homepage || '')
-            .trim()
-            .slice(0, 200),
-        api: Number(manifest?.api ?? def.api ?? 1) || 1,
-        module: modNorm.module,
-        moduleLabel: modNorm.moduleLabel,
-        capsuleId,
-        capsuleLabel,
-        tags,
-        capabilities,
-        menuGroup,
-        menuAliases,
-        menuCommands,
-        needsMenuCatalog,
-        commands,
-        hooks,
-        settings,
-        defaultConfig,
-        actions,
-        setupGuide,
-        hasSetupGuide: Boolean(setupGuide),
-        onConfigChange,
+            .slice(0, 40);
+        const capabilities = normalizeCapabilities(Array.isArray(manifest?.capabilities) ? manifest.capabilities : def.capabilities);
+        const rawTags = Array.isArray(manifest?.tags) ? manifest.tags : Array.isArray(def.tags) ? def.tags : [];
+        const tags = [
+            ...new Set(rawTags
+                .map((t) => String(t || '')
+                .trim()
+                .slice(0, 24))
+                .filter(Boolean)),
+        ].slice(0, 10);
+        const menuGroup = normalizeMenuGroup(def.menuGroup ?? manifest?.menuGroup);
+        const menuAliases = normalizeMenuAliases(Array.isArray(def.menuAliases) ? def.menuAliases : manifest?.menuAliases);
+        const menuCommands = normalizeMenuCommands(Array.isArray(def.menuCommands) ? def.menuCommands : manifest?.menuCommands);
+        const needsMenuCatalog = def.needsMenuCatalog === true || manifest?.needsMenuCatalog === true;
+        return {
+            id,
+            name: String(def.name || manifest?.name || id)
+                .trim()
+                .slice(0, 60),
+            version: String(def.version || manifest?.version || '1.0.0')
+                .trim()
+                .slice(0, 24),
+            description: String(def.description || manifest?.description || '')
+                .trim()
+                .slice(0, 200),
+            author: String(manifest?.author || def.author || '')
+                .trim()
+                .slice(0, 60),
+            license: String(manifest?.license || def.license || '')
+                .trim()
+                .slice(0, 32),
+            homepage: String(manifest?.homepage || def.homepage || '')
+                .trim()
+                .slice(0, 200),
+            api: Number(manifest?.api ?? def.api ?? 1) || 1,
+            module: modNorm.module,
+            moduleLabel: modNorm.moduleLabel,
+            capsuleId,
+            capsuleLabel,
+            tags,
+            capabilities,
+            menuGroup,
+            menuAliases,
+            menuCommands,
+            needsMenuCatalog,
+            commands,
+            hooks,
+            settings,
+            defaultConfig,
+            actions,
+            setupGuide,
+            hasSetupGuide: Boolean(setupGuide),
+            onConfigChange,
+        };
     };
+    return createExtensionDescriptor();
 }
 export function coerceSettingValue(setting, rawVal, prevVal) {
     if (setting.type === 'boolean') {

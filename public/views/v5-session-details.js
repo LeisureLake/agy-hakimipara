@@ -131,9 +131,10 @@ async function loadSessionDrawerData(key) {
         promptMsg.className = 'meta';
     }
     setDrawerFormControlsDisabled(true);
+    const encodedKey = encodeURIComponent(key);
     const [stRes, prRes, logRes, roleRes, cfgRes] = await Promise.allSettled([
-        api(`/api/socialV2/state?key=${encodeURIComponent(key)}`),
-        api(`/api/socialV2/initial-prompt?key=${encodeURIComponent(key)}`),
+        api(`/api/socialV2/state?key=${encodedKey}`),
+        api(`/api/socialV2/initial-prompt?key=${encodedKey}`),
         api('/api/socialV2/tool-log?limit=200'),
         api('/api/roles'),
         api('/api/socialV2/config'),

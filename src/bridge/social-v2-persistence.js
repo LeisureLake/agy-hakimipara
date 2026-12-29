@@ -22,6 +22,8 @@ function createRestore({ defaultWakeConfigV2, pickWakeTriggersV2, normalizeSpeak
         }
         seenTokens.add(agentToken);
         const restoreMessages = (items) => (Array.isArray(items) ? items : []).map((message) => (message?.isSelf === true ? { ...message, isOwner: false, ownerLabel: '' } : message));
+        const lastUnreadSeq = Number(val.lastUnreadSeq) || 0;
+        const mutedUntil = Number(val.mutedUntil);
         const st = {
             wakeConfig: {
                 ...defaultWc,
@@ -51,15 +53,15 @@ function createRestore({ defaultWakeConfigV2, pickWakeTriggersV2, normalizeSpeak
             preSleepWaitSatisfiedAt: Number(val.preSleepWaitSatisfiedAt) || 0,
             preSleepWaitObservedAt: Number(val.preSleepWaitObservedAt) || 0,
             preSleepWaitAccumMs: Number(val.preSleepWaitAccumMs) || 0,
-            lastUnreadSeq: Number(val.lastUnreadSeq) || 0,
+            lastUnreadSeq,
             lastReadThroughSeq: val.lastReadThroughSeq !== undefined && Number.isSafeInteger(val.lastReadThroughSeq) && val.lastReadThroughSeq >= 0
-                ? Math.min(val.lastReadThroughSeq, Number(val.lastUnreadSeq) || 0)
+                ? Math.min(val.lastReadThroughSeq, lastUnreadSeq)
                 : 0,
             providerScopeId: typeof val.providerScopeId === 'string' ? val.providerScopeId : '',
             modelSeenSeqs: new Set(),
             activeTopics: Array.isArray(val.activeTopics) ? val.activeTopics : [],
             pendingThoughts: Array.isArray(val.pendingThoughts) ? val.pendingThoughts : [],
-            mutedUntil: Number(val.mutedUntil) > Date.now() ? Number(val.mutedUntil) : 0,
+            mutedUntil: mutedUntil > Date.now() ? mutedUntil : 0,
             postMuteWaitExplicitAt: Boolean(val.postMuteWaitExplicitAt),
             memberImpressions: (() => {
                 const rawImp = val.memberImpressions && typeof val.memberImpressions === 'object' ? val.memberImpressions : {};

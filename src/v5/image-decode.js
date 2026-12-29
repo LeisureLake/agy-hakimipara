@@ -178,64 +178,67 @@ export function shrinkPngInPureNode(buf, { maxLongEdge = 640, maxBytes = 64 * 10
     for (let y = 0; y < reconRows; y += 1) {
         const srcOff = y * (stride + 1);
         const filter = inflated.readUInt8(srcOff);
-        for (let x = 0; x < stride; x += 1) {
-            const rawByte = inflated.readUInt8(srcOff + 1 + x);
-            const left = x >= bpp ? currRow.readUInt8(x - bpp) : 0;
-            const up = y > 0 ? prevRow.readUInt8(x) : 0;
-            const upLeft = y > 0 && x >= bpp ? prevRow.readUInt8(x - bpp) : 0;
-            let val = rawByte;
-            if (filter === 1)
-                val = (rawByte + left) & 0xff;
-            else if (filter === 2)
-                val = (rawByte + up) & 0xff;
-            else if (filter === 3)
-                val = (rawByte + ((left + up) >> 1)) & 0xff;
-            else if (filter === 4)
-                val = (rawByte + paethPredictor(left, up, upLeft)) & 0xff;
-            else if (filter !== 0)
-                return null;
-            currRow[x] = val;
+        if (filter === 0) {
+            inflated.copy(currRow, 0, srcOff + 1, srcOff + 1 + stride);
+        }
+        else {
+            for (let x = 0; x < stride; x += 1) {
+                const rawByte = inflated.readUInt8(srcOff + 1 + x);
+                const left = x >= bpp ? currRow.readUInt8(x - bpp) : 0;
+                const up = prevRow.readUInt8(x);
+                const upLeft = x >= bpp ? prevRow.readUInt8(x - bpp) : 0;
+                let val = rawByte;
+                if (filter === 1)
+                    val = (rawByte + left) & 0xff;
+                else if (filter === 2)
+                    val = (rawByte + up) & 0xff;
+                else if (filter === 3)
+                    val = (rawByte + ((left + up) >> 1)) & 0xff;
+                else if (filter === 4)
+                    val = (rawByte + paethPredictor(left, up, upLeft)) & 0xff;
+                else
+                    return null;
+                currRow[x] = val;
+            }
         }
         if (y >= cy) {
             const outRow = y - cy;
-            for (let rx = 0; rx < cw; rx += 1) {
-                const px = cx + rx;
-                const di = (outRow * cw + rx) * 4;
-                if (colorType === 6) {
-                    const si = px * 4;
-                    rgba[di] = currRow.readUInt8(si);
-                    rgba[di + 1] = currRow.readUInt8(si + 1);
-                    rgba[di + 2] = currRow.readUInt8(si + 2);
-                    rgba[di + 3] = currRow.readUInt8(si + 3);
-                }
-                else if (colorType === 2) {
-                    const si = px * 3;
-                    rgba[di] = currRow.readUInt8(si);
-                    rgba[di + 1] = currRow.readUInt8(si + 1);
-                    rgba[di + 2] = currRow.readUInt8(si + 2);
-                    rgba[di + 3] = 255;
-                }
-                else if (colorType === 4) {
-                    const g = currRow.readUInt8(px * 2);
-                    rgba[di] = g;
-                    rgba[di + 1] = g;
-                    rgba[di + 2] = g;
-                    rgba[di + 3] = currRow.readUInt8(px * 2 + 1);
-                }
-                else if (colorType === 0) {
-                    const g = currRow.readUInt8(px);
-                    rgba[di] = g;
-                    rgba[di + 1] = g;
-                    rgba[di + 2] = g;
-                    rgba[di + 3] = 255;
-                }
-                else {
-                    const idx = currRow.readUInt8(px);
-                    const pi = idx * 3;
-                    rgba[di] = plte?.[pi] ?? 0;
-                    rgba[di + 1] = plte?.[pi + 1] ?? 0;
-                    rgba[di + 2] = plte?.[pi + 2] ?? 0;
-                    rgba[di + 3] = trns && idx < trns.length ? trns.readUInt8(idx) : 255;
+            if (colorType === 6) {
+                currRow.copy(rgba, outRow * cw * 4, cx * 4, (cx + cw) * 4);
+            }
+            else {
+                for (let rx = 0; rx < cw; rx += 1) {
+                    const px = cx + rx;
+                    const di = (outRow * cw + rx) * 4;
+                    if (colorType === 2) {
+                        const si = px * 3;
+                        rgba[di] = currRow.readUInt8(si);
+                        rgba[di + 1] = currRow.readUInt8(si + 1);
+                        rgba[di + 2] = currRow.readUInt8(si + 2);
+                        rgba[di + 3] = 255;
+                    }
+                    else if (colorType === 4) {
+                        const g = currRow.readUInt8(px * 2);
+                        rgba[di] = g;
+                        rgba[di + 1] = g;
+                        rgba[di + 2] = g;
+                        rgba[di + 3] = currRow.readUInt8(px * 2 + 1);
+                    }
+                    else if (colorType === 0) {
+                        const g = currRow.readUInt8(px);
+                        rgba[di] = g;
+                        rgba[di + 1] = g;
+                        rgba[di + 2] = g;
+                        rgba[di + 3] = 255;
+                    }
+                    else {
+                        const idx = currRow.readUInt8(px);
+                        const pi = idx * 3;
+                        rgba[di] = plte?.[pi] ?? 0;
+                        rgba[di + 1] = plte?.[pi + 1] ?? 0;
+                        rgba[di + 2] = plte?.[pi + 2] ?? 0;
+                        rgba[di + 3] = trns && idx < trns.length ? trns.readUInt8(idx) : 255;
+                    }
                 }
             }
         }
@@ -382,7 +385,7 @@ export function decodeGifFirstFrameToPng(buf, { maxLongEdge = MEDIA_DEFAULTS.max
             pos = skipGifSubBlocks(buf, pos);
             continue;
         }
-        if (block === 0x2c) {
+        const readFirstFrame = () => {
             if (pos + 9 > buf.length)
                 return null;
             const left = buf.readUInt16LE(pos);
@@ -471,6 +474,9 @@ export function decodeGifFirstFrameToPng(buf, { maxLongEdge = MEDIA_DEFAULTS.max
                 edge = Math.max(160, Math.round(edge * 0.68));
             }
             return null;
+        };
+        if (block === 0x2c) {
+            return readFirstFrame();
         }
         break;
     }

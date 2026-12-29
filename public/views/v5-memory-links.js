@@ -411,25 +411,10 @@ memNode('memLgSaveBtn')?.addEventListener('click', async () => {
 });
 memNode('memLgList')?.addEventListener('click', async (ev) => {
     const msgEl = memNode('memLgStatusMsg');
-    const toggleBtn = ev.target.closest('[data-lg-toggle]');
-    if (toggleBtn) {
-        const id = toggleBtn.getAttribute('data-lg-toggle');
-        try {
-            const r = await api('/api/memory-v2/linked-groups', 'POST', { action: 'toggle', id });
-            if (!r?.ok)
-                throw new Error(r?.error || '切换失败');
-            memLinkedGroupsCache = r;
-            renderMemLinkedGroupsPanel(r);
-            if (msgEl)
-                msgEl.textContent = '已更新联动规则启用状态';
-        }
-        catch (err) {
-            if (msgEl)
-                msgEl.textContent = '切换失败：' + (err?.message ?? err);
-        }
+    const control = ev.target.closest('[data-lg-toggle],[data-lg-edit],[data-lg-del]');
+    if (!control)
         return;
-    }
-    const editBtn = ev.target.closest('[data-lg-edit]');
+    const editBtn = control.hasAttribute('data-lg-edit') ? control : null;
     if (editBtn) {
         const id = editBtn.getAttribute('data-lg-edit');
         const found = (memLinkedGroupsCache.linkedGroups || []).find((x) => x.id === id);
@@ -468,24 +453,23 @@ memNode('memLgList')?.addEventListener('click', async (ev) => {
         }
         return;
     }
-    const delBtn = ev.target.closest('[data-lg-del]');
-    if (delBtn) {
-        const id = delBtn.getAttribute('data-lg-del');
-        try {
-            const r = await api('/api/memory-v2/linked-groups', 'POST', { action: 'delete', id });
-            if (!r?.ok)
-                throw new Error(r?.error || '删除失败');
-            memLinkedGroupsCache = r;
-            renderMemLinkedGroupsPanel(r);
-            if (String(memNode('memLgEditId')?.value || '') === id)
-                resetMemLinkedGroupsForm();
-            if (msgEl)
-                msgEl.textContent = '已删除该联动群规则';
-        }
-        catch (err) {
-            if (msgEl)
-                msgEl.textContent = '删除失败：' + (err?.message ?? err);
-        }
+    const toggle = control.hasAttribute('data-lg-toggle');
+    const id = control.getAttribute(toggle ? 'data-lg-toggle' : 'data-lg-del');
+    const failure = toggle ? '切换失败' : '删除失败';
+    try {
+        const r = await api('/api/memory-v2/linked-groups', 'POST', { action: toggle ? 'toggle' : 'delete', id });
+        if (!r?.ok)
+            throw new Error(r?.error || failure);
+        memLinkedGroupsCache = r;
+        renderMemLinkedGroupsPanel(r);
+        if (!toggle && String(memNode('memLgEditId')?.value || '') === id)
+            resetMemLinkedGroupsForm();
+        if (msgEl)
+            msgEl.textContent = toggle ? '已更新联动规则启用状态' : '已删除该联动群规则';
+    }
+    catch (err) {
+        if (msgEl)
+            msgEl.textContent = failure + '：' + (err?.message ?? err);
     }
 });
 memNode('memLgCandidatesBar')?.addEventListener('click', (ev) => {

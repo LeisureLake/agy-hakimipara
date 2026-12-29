@@ -2,10 +2,13 @@ import { recordReplySuccess } from '../reply-completion.js';
 import { sessionSendConfig } from '../send-limits.js';
 import { validateRouteSessionTarget } from '../platform-key.js';
 import { executeOneBotPoke, resolveGroupPokeTargetUid } from '../onebot-client.js';
+function pokeTargetInput(body) {
+    return String(body.targetUserId ?? body.userId ?? body.qq ?? body.uid ?? body.to ?? '').trim();
+}
 export async function postSocialV2SendPoke({ readBody, sendJson, ctx, req, }) {
     const body = await readBody();
     const key = String(body.key ?? '').trim();
-    const rawTargetInput = String(body.targetUserId ?? body.userId ?? body.qq ?? body.uid ?? body.to ?? '').trim();
+    const rawTargetInput = pokeTargetInput(body);
     if (!key) {
         sendJson({ ok: false, error: 'key 不能为空' }, 400);
         return true;
@@ -69,7 +72,8 @@ export async function postSocialV2SendPoke({ readBody, sendJson, ctx, req, }) {
         });
         if (!resolved.userId && isWhaleWechat4x) {
             const cleanWxTarget = rawTargetInput.replace(/^@+/, '').trim();
-            const lastPeer = [...(st.unread || []), ...(st.recentMessages || [])].findLast((m) => m && !m.isSelf);
+            const isPeer = (m) => m && !m.isSelf;
+            const lastPeer = st.recentMessages?.findLast(isPeer) || st.unread?.findLast(isPeer);
             resolvedTargetUid = String(lastPeer?.userId || id);
             resolvedDisplayName =
                 (!/^(?:auto|back|回拍|拍回去)$/i.test(cleanWxTarget) && cleanWxTarget) ||
@@ -88,7 +92,7 @@ export async function postSocialV2SendPoke({ readBody, sendJson, ctx, req, }) {
         const cleanPrivTarget = rawTargetInput.replace(/^@+/, '').trim();
         if (cleanPrivTarget && !/^[1-9]\d*$/.test(cleanPrivTarget) && !isWhaleWechat4x) {
             const peerMatched = /^(?:你|对方|auto|back|回拍|拍回去|主人|老大|管理员)$/i.test(cleanPrivTarget) ||
-                [...(st.recentMessages || [])].some((m) => m && !m.isSelf && String(m.sender || '').trim() === cleanPrivTarget);
+                (st.recentMessages || []).some((m) => m && !m.isSelf && String(m.sender || '').trim() === cleanPrivTarget);
             if (!peerMatched) {
                 sendJson({ ok: false, error: 'targetUserId 必须是正整数 QQ 号' }, 400);
                 return true;

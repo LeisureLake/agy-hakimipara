@@ -1,5 +1,5 @@
 import { channelMessage } from '../channel-message.js';
-import { notifySessionUnreadAdvancement } from '../routes/http-abort-and-error-helpers.js';
+import { notifySessionUnreadAdvancement } from '../v5/session-activity.js';
 import { formatOwnerLabel } from './config-and-token-guard.js';
 import { truncateText } from '../md-to-plain.js';
 import { resolveOnMessagePluginSlash, resolveScopedExtensionCommand } from '../command-hub.js';
@@ -70,6 +70,7 @@ function createPipeline(message) {
     };
     const buildIncomingMentions = ({ includeSelf = false } = {}) => {
         const list = [];
+        let historyNames;
         if (!Array.isArray(event?.message))
             return list;
         const effSelf = String(event?.self_id ?? getSelfUserId?.() ?? '').trim();
@@ -81,7 +82,7 @@ function createPipeline(message) {
             const qq = String(seg.data?.qq ?? '').trim();
             if (!qq || qq.toLowerCase() === 'all')
                 continue;
-            const isSelf = Boolean(effSelf && qq === effSelf);
+            const isSelf = qq === effSelf;
             if (!includeSelf && isSelf)
                 continue;
             let nm = sanitizeDisplayName(resolvedAtNames?.get(qq) || seg.data?.name || String(seg.data?.text || '').replace(/^@/, '') || '');
@@ -94,14 +95,21 @@ function createPipeline(message) {
                 nm = sanitizeDisplayName(selfNick || '');
             }
             if (!nm && stLocal) {
-                for (const pool of [stLocal.recentMessages, stLocal.unread]) {
-                    const hit = Array.isArray(pool)
-                        ? pool.findLast((m) => m && String(m.userId ?? '') === qq && m.sender)
-                        : null;
-                    if (hit) {
-                        nm = sanitizeDisplayName(String(hit.sender));
-                        break;
+                historyNames ??= new Map();
+                if (historyNames.has(qq)) {
+                    nm = historyNames.get(qq);
+                }
+                else {
+                    for (const pool of [stLocal.recentMessages, stLocal.unread]) {
+                        const hit = Array.isArray(pool)
+                            ? pool.findLast((m) => m && String(m.userId ?? '') === qq && m.sender)
+                            : null;
+                        if (hit) {
+                            nm = sanitizeDisplayName(String(hit.sender));
+                            break;
+                        }
                     }
+                    historyNames.set(qq, nm);
                 }
             }
             list.push(includeSelf ? { userId: qq, name: nm, isSelf } : { userId: qq, name: nm });

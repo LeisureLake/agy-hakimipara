@@ -338,8 +338,8 @@ function createScheduler({ social, randInt, cfg, log, ownerContext, state, }, { 
                             if (Math.random() < skipProb) {
                                 log(`社交模式：活跃期 ${key} 跳过 ${newMsgs.length} 条普通消息（选择性沉默，skip=${skipProb.toFixed(2)}）`);
                                 const silent = social.silentContext.get(key) ?? [];
-                                silent.push(...newMsgs);
-                                social.silentContext.set(key, silent.slice(-30));
+                                const tail = newMsgs.slice(-30);
+                                social.silentContext.set(key, silent.concat(tail).slice(-30));
                                 for (const m of newMsgs)
                                     appendSummary(key, m.sender, m.text, m.plain ?? m.text, m.isOwner, m.media ?? [], m.messageId ?? '');
                                 continue;

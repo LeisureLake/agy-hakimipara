@@ -2,10 +2,12 @@ import fs from 'node:fs';
 import { resolveCodexBinary } from '../codex-imagegen.js';
 import { buildTurnTtsPromptAndAutoVoicePlan } from '../group-enhancements.js';
 import { buildSuspectedMemeTurnHint, hasConfirmedLocalSlangMatch } from '../meme-suspect.js';
-import { resolveTurnComposerOwnerContext, sniffWakePromptIntents } from '../v2-hybrid-speedup.js';
+import { resolveTurnComposerOwnerContext } from '../v5/turn-rollover.js';
+import { sniffWakePromptIntents } from '../v5/wake-intents.js';
 import { buildStickerContext, buildStickerStrategyHint, evaluateStickerTurnGate } from '../sticker-lib.js';
 import { evaluateKaomojiTurnGate, buildKaomojiPromptLine } from '../kaomoji-lib.js';
 import { buildQqFacePromptHint, isQqFaceEnabled, normalizeQqFaceConfig } from '../qq-faces.js';
+import { managedStudio } from '../v5/studio-fallback.js';
 import { buildRefImagePromptHint } from '../ref-image-lib.js';
 import { isPrivateSessionKey } from '../platform-key.js';
 function captureMediaSources(deps, checkOwnerChat, studioSupport) {
@@ -111,6 +113,12 @@ function buildStickerLines({ getVisibleStickerEntries, stickerVectorIndex, cfg }
                 : `${buildQqFacePromptHint(qqFaceCfg.maxPerBubble)}\n\n`;
     return { stickerLine, kaomojiLine, qqFaceLine };
 }
+function managedProviders(config, support) {
+    if (managedStudio(config))
+        return { isAgyNativeStudio: false, available: true };
+    const current = support(config);
+    return { ...current, available: current.hasOpenAiStudio || current.hasComfyUiStudio };
+}
 function buildImagePlan({ refImageStore, checkOwnerChat, studioSupport, v2ToolEnabled }, { key, onDemandActive, reason }, { intentSniff, studioCfg }) {
     const imagegenAllowedForSession = refImageStore?.imagegenGuard?.isSessionWhitelisted
         ? refImageStore.imagegenGuard.isSessionWhitelisted({
@@ -120,10 +128,10 @@ function buildImagePlan({ refImageStore, checkOwnerChat, studioSupport, v2ToolEn
         : true;
     const effectiveNeedsImageGen = Boolean(intentSniff.needsImageGen && imagegenAllowedForSession && (!onDemandActive || reason !== 'bootstrap'));
     const effectiveDeliveryOnly = Boolean(!intentSniff.needsImageGen && intentSniff.needsImageDelivery && imagegenAllowedForSession && (!onDemandActive || reason !== 'bootstrap'));
-    const { isAgyNativeStudio, hasOpenAiStudio, hasComfyUiStudio } = studioSupport(studioCfg);
+    const { isAgyNativeStudio, available } = managedProviders(studioCfg, studioSupport);
     const hasCodexOrApi = effectiveNeedsImageGen &&
         v2ToolEnabled('codexGenerateImage') &&
-        (hasOpenAiStudio || hasComfyUiStudio || (!(isAgyNativeStudio && v2ToolEnabled('sendGeneratedImage')) && Boolean(resolveCodexBinary())));
+        (available || (!(isAgyNativeStudio && v2ToolEnabled('sendGeneratedImage')) && Boolean(resolveCodexBinary())));
     const proactiveImageHint = studioCfg.proactiveStrategy === 'contextual' ? '；当聊到穿搭、自拍或适合配图的场景时，可主动调画图或自拍工具分享一张图（保持克制，不刷屏）' : '';
     const imageGenLine = effectiveDeliveryOnly
         ? v2ToolEnabled('sendGeneratedImage')

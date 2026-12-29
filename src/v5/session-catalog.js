@@ -1,5 +1,4 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
-import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_AGY_MODEL, pickBestAvailableAgyModel } from '../agy-client.js';
 import { isExternalChatBackendMode, maskExternalApiConfig, normalizeExternalApiConfig, } from '../external-chat-backend.js';
@@ -240,8 +239,34 @@ export async function getEngineModel(request) {
     }
     return getDshModel(request);
 }
+async function readModelCatalog({ api, modelCatalogErrorLogged, log }, force, externalMode) {
+    let models = [];
+    let catalogSource = externalMode ? `${externalMode}-curated` : 'fallback';
+    let catalogProbed = false;
+    try {
+        const fetched = await api.fetchAvailableModels({ force });
+        if (Array.isArray(fetched?.models))
+            models = fetched.models;
+        if (typeof fetched?.source === 'string' && fetched.source)
+            catalogSource = fetched.source;
+        catalogProbed = fetched?.probed === true || catalogSource === 'agy-cli';
+    }
+    catch (failure) {
+        const error = failure;
+        const reason = String(error?.message ?? error);
+        if (!modelCatalogErrorLogged.has(reason)) {
+            modelCatalogErrorLogged.add(reason);
+            log(`读取${externalMode ? '外部 API' : ' AGY CLI'} 模型列表失败：${reason}`);
+        }
+    }
+    return { models, catalogSource, catalogProbed };
+}
+function sameModel(config, model, effort) {
+    return String(config.agy?.model || config.dsh?.model || model) === model &&
+        String(config.agy?.effort || config.dsh?.reasoningEffort || effort) === effort;
+}
 async function getAgyModel(request, forceRefresh) {
-    const { api, cfg, modelCatalogErrorLogged, log, collectConnectedChatTargets, sendJson, ROOT, readConfigObject, atomicWriteJson, ctx, } = request;
+    const { api, cfg, log, collectConnectedChatTargets, sendJson, ROOT, readConfigObject, atomicWriteJson, ctx, } = request;
     const activeBackendMode = String(api.backendMode || cfg.agy?.backendMode || 'auto');
     const extMasked = api.getExternalApiConfig?.({ maskSecret: true }) || maskExternalApiConfig(cfg.agy?.externalApi);
     const liveSnap = api.getLiveStatus?.() || {};
@@ -250,23 +275,7 @@ async function getAgyModel(request, forceRefresh) {
         const provider = activeBackendMode;
         const model = activeBackendMode === 'gemini-api' ? extFull.geminiModel : extFull.openaiModel;
         const reasoningEffort = REASONING_EFFORT_NONE;
-        let models = [];
-        let catalogSource = `${activeBackendMode}-curated`;
-        try {
-            const fetched = await api.fetchAvailableModels({ force: forceRefresh });
-            if (Array.isArray(fetched?.models))
-                models = fetched.models;
-            if (typeof fetched?.source === 'string' && fetched.source)
-                catalogSource = fetched.source;
-        }
-        catch (failure) {
-            const error = failure;
-            const reason = String(error?.message ?? error);
-            if (!modelCatalogErrorLogged.has(reason)) {
-                modelCatalogErrorLogged.add(reason);
-                log(`读取外部 API 模型列表失败：${reason}`);
-            }
-        }
+        const { models, catalogSource } = await readModelCatalog(request, forceRefresh, activeBackendMode);
         const sessionTargets = await collectConnectedChatTargets(model, reasoningEffort);
         sendJson({
             backend: cfg.backend,
@@ -293,30 +302,17 @@ async function getAgyModel(request, forceRefresh) {
     const provider = 'antigravity';
     let model = String(cfg.agy?.model || AGY_DEFAULT_MODEL);
     let reasoningEffort = String(cfg.agy?.effort || AGY_DEFAULT_EFFORT);
-    let models = [];
-    let catalogSource = 'fallback';
-    let catalogProbed = false;
-    try {
-        const fetched = await api.fetchAvailableModels({ force: forceRefresh });
-        if (Array.isArray(fetched?.models))
-            models = fetched.models;
-        if (typeof fetched?.source === 'string' && fetched.source)
-            catalogSource = fetched.source;
-        catalogProbed = fetched?.probed === true || catalogSource === 'agy-cli';
-    }
-    catch (failure) {
-        const error = failure;
-        const reason = String(error?.message ?? error);
-        if (!modelCatalogErrorLogged.has(reason)) {
-            modelCatalogErrorLogged.add(reason);
-            log(`读取 AGY CLI 模型列表失败：${reason}`);
-        }
-    }
-    models = models.filter((m) => !/^gpt(?:-|_|$)|\bgpt-oss\b/i.test(String(m?.id || m || '').trim()));
+    const initialEffort = reasoningEffort;
+    const { models: available, catalogSource, catalogProbed } = await readModelCatalog(request, forceRefresh);
+    const models = available.filter((m) => !/^gpt(?:-|_|$)|\bgpt-oss\b/i.test(String(m?.id || m || '').trim()));
     const isRetiredLegacyModel = /^gemini-3\.8-flash/i.test(model) ||
         /^gemini-4-argon-(?:low|medium|high)$/i.test(model) ||
         /^gpt(?:-|_|$)|\bgpt-oss\b/i.test(model);
-    if (models.length > 0 && (catalogProbed || isRetiredLegacyModel)) {
+    if (!sameModel(cfg, model, initialEffort)) {
+        model = String(cfg.agy?.model || AGY_DEFAULT_MODEL);
+        reasoningEffort = String(cfg.agy?.effort || AGY_DEFAULT_EFFORT);
+    }
+    else if (models.length > 0 && (catalogProbed || isRetiredLegacyModel)) {
         const adaptedModel = pickBestAvailableAgyModel(model, models);
         if (adaptedModel && adaptedModel !== model) {
             const oldModel = model;
@@ -329,8 +325,8 @@ async function getAgyModel(request, forceRefresh) {
             api.setDefaultModel?.({ model, effort: reasoningEffort });
             try {
                 const configFile = path.join(ROOT, 'config.json');
-                if (fs.existsSync(configFile)) {
-                    const file = readConfigObject(configFile);
+                const file = readConfigObject(configFile);
+                if (sameModel(file, oldModel, initialEffort)) {
                     file.agy = { ...(file.agy ?? {}), model, effort: reasoningEffort };
                     file.dsh = { ...(file.dsh ?? {}), model, reasoningEffort };
                     atomicWriteJson(configFile, file);

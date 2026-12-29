@@ -29,13 +29,13 @@ if (typeof document !== 'undefined') {
             const silEl = document.getElementById('ovStabSilence');
             const plugEl = document.getElementById('ovStabPlugins');
             const upEl = document.getElementById('ovStabUptime');
-            const hintEl = document.getElementById('ovStabHint');
             const mh = diag.memoryHealth;
             const latest = mh?.latest;
             const warns = Array.isArray(mh?.warnings) ? mh.warnings : [];
+            const hasWarnings = warns.length > 0;
             if (badge) {
-                badge.textContent = warns.length > 0 ? `预警 (${warns.length})` : '健康';
-                badge.style.color = warns.length > 0 ? 'var(--warn, #d97706)' : 'var(--ok, #16a34a)';
+                badge.textContent = hasWarnings ? `预警 (${warns.length})` : '健康';
+                badge.style.color = hasWarnings ? 'var(--warn, #d97706)' : 'var(--ok, #16a34a)';
             }
             if (memEl && latest)
                 memEl.textContent = `${latest.rssMiB} / ${latest.heapUsedMiB} MiB`;
@@ -77,7 +77,8 @@ if (typeof document !== 'undefined') {
             }
             if (upEl)
                 upEl.textContent = fmtUptime(diag.uptimeSec);
-            if (hintEl && warns.length > 0) {
+            const hintEl = hasWarnings ? document.getElementById('ovStabHint') : null;
+            if (hintEl) {
                 hintEl.textContent = `⚠️ 检测到运行预警：${warns.join('，')}。可点击「复制脱敏诊断 JSON」用于排查。`;
             }
         }

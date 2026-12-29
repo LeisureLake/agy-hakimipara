@@ -39,30 +39,33 @@ function applySqliteMemoryOverviewData(r, { skipDetailRender = false, loadActive
     const v20Cnt = memNode('memTabV20Cnt');
     const wCnt = memNode('memTabWikiCnt');
     const dCnt = memNode('memTabDlqCnt');
-    if (uCnt)
-        uCnt.textContent = String(totalVisibleProfiles);
-    if (aCnt)
-        aCnt.textContent = String(totalVisibleProfiles);
-    if (fCnt)
-        fCnt.textContent = String(c.l1 || 0);
-    if (cCnt) {
-        cCnt.textContent = String(c.conflicts || 0);
-        cCnt.classList.toggle('is-warn', (c.conflicts || 0) > 0);
-    }
-    if (eCnt)
-        eCnt.textContent = String(c.l0 || 0);
-    if (sCnt)
-        sCnt.textContent = String((totalVisibleProfiles || 0) + (c.l1 || 0));
-    if (v20Cnt) {
-        const totalV20 = c.v20Total ?? (Number(c.selfFacts) || 0) + (Number(c.openPromises) || 0) + (Number(c.specialDays) || 0);
-        v20Cnt.textContent = String(totalV20);
-    }
-    if (wCnt && c.wikiPages !== undefined)
-        wCnt.textContent = String(c.wikiPages || 0);
-    if (dCnt && c.dlqPending !== undefined) {
-        dCnt.textContent = String(c.dlqPending || 0);
-        dCnt.classList.toggle('is-warn', (c.dlqPending || 0) > 0);
-    }
+    const updateUsageCounters = () => {
+        if (uCnt)
+            uCnt.textContent = String(totalVisibleProfiles);
+        if (aCnt)
+            aCnt.textContent = String(totalVisibleProfiles);
+        if (fCnt)
+            fCnt.textContent = String(c.l1 || 0);
+        if (cCnt) {
+            cCnt.textContent = String(c.conflicts || 0);
+            cCnt.classList.toggle('is-warn', (c.conflicts || 0) > 0);
+        }
+        if (eCnt)
+            eCnt.textContent = String(c.l0 || 0);
+        if (sCnt)
+            sCnt.textContent = String((totalVisibleProfiles || 0) + (c.l1 || 0));
+        if (v20Cnt) {
+            const totalV20 = c.v20Total ?? (Number(c.selfFacts) || 0) + (Number(c.openPromises) || 0) + (Number(c.specialDays) || 0);
+            v20Cnt.textContent = String(totalV20);
+        }
+        if (wCnt && c.wikiPages !== undefined)
+            wCnt.textContent = String(c.wikiPages || 0);
+        if (dCnt && c.dlqPending !== undefined) {
+            dCnt.textContent = String(c.dlqPending || 0);
+            dCnt.classList.toggle('is-warn', (c.dlqPending || 0) > 0);
+        }
+    };
+    updateUsageCounters();
     const perf = memNode('memRecallPerf');
     const stats = r.recallPerformance;
     if (perf && stats) {
@@ -448,11 +451,17 @@ function resolveStarFocus(nowMs) {
     const pulseProgress = pulseElapsed >= 0 && pulseElapsed <= 640 ? pulseElapsed / 640 : -1;
     return { liveFocusId, focusId, focusNeighbors, focusMix, qLow, matchedIds, pulseOrigin, pulseProgress };
 }
+function starEdgeAlpha(searchDim, focusDimFactor, normalA, dimA) {
+    return searchDim ? dimA : normalA - (normalA - dimA) * focusDimFactor;
+}
 function drawStarEdges({ ctx, isDark }, focus) {
     const map = memStarmapState;
     const { liveFocusId, focusId, qLow, matchedIds, focusMix, pulseOrigin, pulseProgress } = focus;
     // 2. 羁绊与共鸣星轨连线 + 点击发射的星光光子流光脉冲
     const edgeLabelCandidates = [];
+    const sharedAlpha = isDark ? 0.38 : 0.34;
+    const relationAlpha = isDark ? 0.62 : 0.52;
+    const focusColor = isDark ? 'rgba(110, 231, 183, 0.84)' : 'rgba(5, 150, 105, 0.80)';
     for (const e of map.edges) {
         if (!isStarmapEdgeVisible(e))
             continue;
@@ -464,9 +473,8 @@ function drawStarEdges({ ctx, isDark }, focus) {
         const isSoftFocusEdge = Boolean(focusId && (e.source === focusId || e.target === focusId));
         const searchDim = Boolean(qLow && (!matchedIds.has(s.id) || !matchedIds.has(t.id)));
         const focusDimFactor = !isSoftFocusEdge && focusId ? focusMix : 0;
-        const lerpAlpha = (normalA, dimA) => searchDim ? dimA : normalA - (normalA - dimA) * focusDimFactor;
         ctx.save();
-        let pulseRgb = isDark ? '125, 211, 252' : '37, 99, 235';
+        let pulseRgb;
         if (e.kind === 'shared_topic') {
             pulseRgb = isDark ? '192, 132, 252' : '124, 58, 237';
             ctx.setLineDash([5, 4]);
@@ -474,7 +482,7 @@ function drawStarEdges({ ctx, isDark }, focus) {
                 ? isDark
                     ? 'rgba(216, 180, 254, 0.96)'
                     : 'rgba(124, 58, 237, 0.90)'
-                : `rgba(${isDark ? '167, 139, 250' : '124, 58, 237'}, ${lerpAlpha(isDark ? 0.38 : 0.34, 0.08).toFixed(3)})`;
+                : `rgba(${isDark ? '167, 139, 250' : '124, 58, 237'}, ${starEdgeAlpha(searchDim, focusDimFactor, sharedAlpha, 0.08).toFixed(3)})`;
             ctx.lineWidth = isFocusEdge ? 1.95 : 1.05;
         }
         else if (e.kind === 'relation') {
@@ -483,22 +491,20 @@ function drawStarEdges({ ctx, isDark }, focus) {
                 ? isDark
                     ? 'rgba(249, 168, 212, 0.98)'
                     : 'rgba(219, 39, 119, 0.92)'
-                : `rgba(${isDark ? '244, 114, 182' : '219, 39, 119'}, ${lerpAlpha(isDark ? 0.62 : 0.52, 0.1).toFixed(3)})`;
+                : `rgba(${pulseRgb}, ${starEdgeAlpha(searchDim, focusDimFactor, relationAlpha, 0.1).toFixed(3)})`;
             ctx.lineWidth = isFocusEdge ? 2.3 : 1.45;
         }
         else if (e.kind === 'diary') {
             pulseRgb = isDark ? '232, 121, 249' : '192, 38, 211';
             ctx.setLineDash([2, 3]);
-            ctx.strokeStyle = `rgba(${isDark ? '232, 121, 249' : '192, 38, 211'}, ${(isFocusEdge ? 0.86 : lerpAlpha(0.32, 0.07)).toFixed(3)})`;
+            ctx.strokeStyle = `rgba(${pulseRgb}, ${(isFocusEdge ? 0.86 : starEdgeAlpha(searchDim, focusDimFactor, 0.32, 0.07)).toFixed(3)})`;
             ctx.lineWidth = 1.05;
         }
         else {
             pulseRgb = isDark ? '56, 189, 248' : '37, 99, 235';
             ctx.strokeStyle = isFocusEdge
-                ? isDark
-                    ? 'rgba(110, 231, 183, 0.84)'
-                    : 'rgba(5, 150, 105, 0.80)'
-                : `rgba(${isDark ? '148, 163, 184' : '100, 116, 139'}, ${lerpAlpha(0.25, 0.06).toFixed(3)})`;
+                ? focusColor
+                : `rgba(${isDark ? '148, 163, 184' : '100, 116, 139'}, ${starEdgeAlpha(searchDim, focusDimFactor, 0.25, 0.06).toFixed(3)})`;
             ctx.lineWidth = isFocusEdge ? 1.55 : 0.9;
         }
         const isDimmed = searchDim || focusDimFactor > 0.5;
@@ -509,8 +515,7 @@ function drawStarEdges({ ctx, isDark }, focus) {
         ctx.restore();
         // 点击节点后沿所有相连星轨发射的光子流光波
         if (pulseProgress >= 0 && (e.source === pulseOrigin || e.target === pulseOrigin)) {
-            const fromNd = e.source === pulseOrigin ? s : t;
-            const toNd = e.source === pulseOrigin ? t : s;
+            const [fromNd, toNd] = e.source === pulseOrigin ? [s, t] : [t, s];
             const easeP = 1 - Math.pow(1 - pulseProgress, 2.4);
             const tailP = Math.max(0, easeP - 0.24);
             const hx = fromNd.x + (toNd.x - fromNd.x) * easeP;

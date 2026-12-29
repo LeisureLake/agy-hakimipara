@@ -485,6 +485,87 @@ function readFrame(buf, pos, segEnd, marker) {
         compById,
     };
 }
+function readQuantizationTables(buf, pos, segEnd, quantTables) {
+    let qPos = pos;
+    while (qPos < segEnd) {
+        const pqTq = buf[qPos++];
+        const precision = pqTq >>> 4;
+        const tableId = pqTq & 0x0f;
+        if (tableId > 3)
+            return false;
+        const qt = new Int32Array(64);
+        if (precision === 0) {
+            if (qPos + 64 > segEnd)
+                return false;
+            for (let i = 0; i < 64; i += 1)
+                qt[DCT_ZIGZAG[i]] = buf[qPos++];
+        }
+        else if (precision === 1) {
+            if (qPos + 128 > segEnd)
+                return false;
+            for (let i = 0; i < 64; i += 1) {
+                qt[DCT_ZIGZAG[i]] = buf.readUInt16BE(qPos);
+                qPos += 2;
+            }
+        }
+        else {
+            return false;
+        }
+        quantTables[tableId] = qt;
+    }
+    return true;
+}
+function readHuffmanTables(buf, pos, segEnd, dcTables, acTables) {
+    let hPos = pos;
+    while (hPos < segEnd) {
+        const tcTh = buf[hPos++];
+        const tableClass = tcTh >>> 4; // 0=DC, 1=AC
+        const tableId = tcTh & 0x0f;
+        if (tableId > 3 || hPos + 16 > segEnd)
+            return false;
+        const lengths = buf.subarray(hPos, hPos + 16);
+        hPos += 16;
+        let totalSyms = 0;
+        for (let i = 0; i < 16; i += 1)
+            totalSyms += lengths[i];
+        if (hPos + totalSyms > segEnd)
+            return false;
+        const vals = buf.subarray(hPos, hPos + totalSyms);
+        hPos += totalSyms;
+        const table = buildHuffmanTable(lengths, vals);
+        if (tableClass === 0)
+            dcTables[tableId] = table;
+        else
+            acTables[tableId] = table;
+    }
+    return true;
+}
+function readScanHeader(buf, pos, segEnd, frame) {
+    const scanCompCount = buf[pos];
+    if (scanCompCount < 1 || scanCompCount > frame.components.length)
+        return null;
+    if (pos + 1 + scanCompCount * 2 + 3 > segEnd)
+        return null;
+    const scanComponents = [];
+    for (let i = 0; i < scanCompCount; i += 1) {
+        const cid = buf[pos + 1 + i * 2];
+        const tdTa = buf[pos + 2 + i * 2];
+        const comp = frame.compById.get(cid);
+        if (!comp)
+            return null;
+        comp.dcTableId = tdTa >>> 4;
+        comp.acTableId = tdTa & 0x0f;
+        scanComponents.push(comp);
+    }
+    const spectralStart = buf[pos + 1 + scanCompCount * 2];
+    const spectralEnd = buf[pos + 2 + scanCompCount * 2];
+    const ahAl = buf[pos + 3 + scanCompCount * 2];
+    if (spectralStart > 63 || spectralEnd > 63)
+        return null;
+    const successivePrev = ahAl >>> 4;
+    const successive = ahAl & 0x0f;
+    return { scanComponents, spectralStart, spectralEnd, successivePrev, successive };
+}
 function readJpegSegments(buf) {
     const quantTables = new Array(4).fill(null);
     const dcTables = new Array(4).fill(null);
@@ -495,8 +576,9 @@ function readJpegSegments(buf) {
     let pos = 2;
     try {
         while (pos + 1 < buf.length) {
-            while (pos < buf.length && buf[pos] !== 0xff)
-                pos += 1;
+            pos = buf.indexOf(0xff, pos);
+            if (pos < 0)
+                break;
             while (pos < buf.length && buf[pos] === 0xff)
                 pos += 1;
             if (pos >= buf.length)
@@ -524,59 +606,12 @@ function readJpegSegments(buf) {
                 }
             }
             else if (marker === 0xdb) {
-                // DQT
-                let qPos = pos;
-                while (qPos < segEnd) {
-                    const pqTq = buf[qPos++];
-                    const precision = pqTq >>> 4;
-                    const tableId = pqTq & 0x0f;
-                    if (tableId > 3)
-                        return null;
-                    const qt = new Int32Array(64);
-                    if (precision === 0) {
-                        if (qPos + 64 > segEnd)
-                            return null;
-                        for (let i = 0; i < 64; i += 1)
-                            qt[DCT_ZIGZAG[i]] = buf[qPos++];
-                    }
-                    else if (precision === 1) {
-                        if (qPos + 128 > segEnd)
-                            return null;
-                        for (let i = 0; i < 64; i += 1) {
-                            qt[DCT_ZIGZAG[i]] = buf.readUInt16BE(qPos);
-                            qPos += 2;
-                        }
-                    }
-                    else {
-                        return null;
-                    }
-                    quantTables[tableId] = qt;
-                }
+                if (!readQuantizationTables(buf, pos, segEnd, quantTables))
+                    return null;
             }
             else if (marker === 0xc4) {
-                // DHT
-                let hPos = pos;
-                while (hPos < segEnd) {
-                    const tcTh = buf[hPos++];
-                    const tableClass = tcTh >>> 4; // 0=DC, 1=AC
-                    const tableId = tcTh & 0x0f;
-                    if (tableId > 3 || hPos + 16 > segEnd)
-                        return null;
-                    const lengths = buf.subarray(hPos, hPos + 16);
-                    hPos += 16;
-                    let totalSyms = 0;
-                    for (let i = 0; i < 16; i += 1)
-                        totalSyms += lengths[i];
-                    if (hPos + totalSyms > segEnd)
-                        return null;
-                    const vals = buf.subarray(hPos, hPos + totalSyms);
-                    hPos += totalSyms;
-                    const table = buildHuffmanTable(lengths, vals);
-                    if (tableClass === 0)
-                        dcTables[tableId] = table;
-                    else
-                        acTables[tableId] = table;
-                }
+                if (!readHuffmanTables(buf, pos, segEnd, dcTables, acTables))
+                    return null;
             }
             else if (marker === 0xdd) {
                 // DRI
@@ -592,30 +627,10 @@ function readJpegSegments(buf) {
                 // SOS
                 if (!frame)
                     return null;
-                const scanCompCount = buf[pos];
-                if (scanCompCount < 1 || scanCompCount > frame.components.length)
+                const scan = readScanHeader(buf, pos, segEnd, frame);
+                if (!scan)
                     return null;
-                if (pos + 1 + scanCompCount * 2 + 3 > segEnd)
-                    return null;
-                const scanComponents = [];
-                for (let i = 0; i < scanCompCount; i += 1) {
-                    const cid = buf[pos + 1 + i * 2];
-                    const tdTa = buf[pos + 2 + i * 2];
-                    const comp = frame.compById.get(cid);
-                    if (!comp)
-                        return null;
-                    comp.dcTableId = tdTa >>> 4;
-                    comp.acTableId = tdTa & 0x0f;
-                    scanComponents.push(comp);
-                }
-                const spectralStart = buf[pos + 1 + scanCompCount * 2];
-                const spectralEnd = buf[pos + 2 + scanCompCount * 2];
-                const ahAl = buf[pos + 3 + scanCompCount * 2];
-                if (spectralStart > 63 || spectralEnd > 63)
-                    return null;
-                const successivePrev = ahAl >>> 4;
-                const successive = ahAl & 0x0f;
-                pos = decodeScan(buf, segEnd, frame, scanComponents, spectralStart, spectralEnd, successivePrev, successive, restartInterval, dcTables, acTables);
+                pos = decodeScan(buf, segEnd, frame, scan.scanComponents, scan.spectralStart, scan.spectralEnd, scan.successivePrev, scan.successive, restartInterval, dcTables, acTables);
                 continue;
             }
             else if (marker >= 0xc3 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {

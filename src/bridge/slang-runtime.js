@@ -1,3 +1,4 @@
+import { allowsBackground } from '../v5/lite-runtime-mode.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -224,7 +225,7 @@ function createLearner(
       return restoredId;
     }
     const dir = path.join(STATE_DIR, 'slang-agent');
-    fs.mkdirSync(dir, { recursive: true });
+    await fs.promises.mkdir(dir, { recursive: true });
     const wsValue = unwrap(await api.workspace.create({ path: dir }), 'slang workspace.create');
     const workspaceTitle = cfg.slang?.workspaceTitle || 'QQ 黑话学习';
     if (wsValue.created && workspaceTitle) {
@@ -241,7 +242,7 @@ function createLearner(
     learnerSessions.add(createdId);
     api.events.follow(createdId);
     await ensureChatModel(createdId);
-    fs.mkdirSync(STATE_DIR, { recursive: true });
+    await fs.promises.mkdir(STATE_DIR, { recursive: true });
     atomicWriteJson(SLANG_SESSION_FILE, { sessionId: createdId, preset, scope: learnerScope });
     log(`黑话学习会话已创建：${createdId}`);
     return createdId;
@@ -289,12 +290,15 @@ function createExtraction(
     // In that case all remaining messages are newer; don't remove any of them.
     if (cutoff >= 0) slangWindows.set(key, win.slice(cutoff + 1));
   }
+  function learnerReady() {
+    return allowsBackground() && getDshReady();
+  }
   async function runSlangExtraction(key) {
     const cfg = getCfg();
     const api = getApi();
     const isAgyBackend = getIsAgyBackend();
     if (cfg.slang?.enabled === false) return;
-    if (!getDshReady()) return;
+    if (!learnerReady()) return;
     const min = normalizeSlangExtractMinMessages(cfg.slang?.extractMinMessages);
     const win = slangWindows.get(key) ?? [];
     if (win.length < min) return;
@@ -328,13 +332,14 @@ function createExtraction(
       }
       const thresholds = Array.isArray(cfg.slang?.inferenceThresholds) ? cfg.slang.inferenceThresholds.map(Number).filter(Boolean) : [2, 4, 8];
       const minThreshold = cfg.slang?.autoConfirm === true ? 1 : thresholds.length ? Math.min(...thresholds) : 2;
-      const { added, updated, researchable } = applySlangExtractionBatch(getSlangEntries(), items, messages, scope);
+      const entries = getSlangEntries();
+      const { added, updated, researchable } = applySlangExtractionBatch(entries, items, messages, scope);
       const researchCandidates = researchable.filter(
         (entry) => !String(entry.meaning || '').trim() && entry.count >= minThreshold && entry.count > entry.lastInferenceCount,
       );
       const queuedIds = new Set(researchCandidates.map((e) => e.id || e.content));
       const reinferCandidates = [];
-      for (const entry of getSlangEntries() || []) {
+      for (const entry of entries || []) {
         if (!entry || !slangScopeVisible(entry.scope, scope)) continue;
         const k = entry.id || entry.content;
         if (queuedIds.has(k)) continue;
@@ -440,6 +445,7 @@ function createTeaching({ getCfg, canonicalV2Key, getSlangEntries, log, slangWin
     return { captured: true, confirmed: false, entry };
   }
   function feedSlangWindow(key, sender, plainContent, opts) {
+    if (!allowsBackground()) return;
     const cfg = getCfg();
     if (cfg.slang?.enabled === false) return;
     if (!key || !plainContent || typeof plainContent !== 'string') return;

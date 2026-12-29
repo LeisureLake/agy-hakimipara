@@ -1,6 +1,6 @@
 import { createStreamingHandler } from '../v5/mux-streaming.js';
-import { createMuxSessionState } from '../v5/mux-session-state.js';
-import { parseV2FastEnvelope } from '../v2-hybrid-speedup.js';
+import { createMuxSessionState } from './v5-mux-session-state.js';
+import { parseV2FastEnvelope } from '../v5/fast-envelope.js';
 import { createMuxStreamPumpAndAutoVoice } from './mux-pending-and-notices.js';
 export function reasonIsValid(turn) {
     return !!turn.reason && typeof turn.reason === 'object' && 'kind' in turn.reason && typeof turn.reason.kind === 'string';

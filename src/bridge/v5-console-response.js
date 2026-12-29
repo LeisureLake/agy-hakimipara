@@ -5,6 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 export function boundPortOf(server) {
   const addr = server?.address();
   return addr && typeof addr !== 'string' ? addr.port : undefined;
@@ -100,13 +101,46 @@ export function readStaticAssetWithGzipCache(absPath, { nowMs = Date.now(), stat
   }
   const raw = fs.readFileSync(absPath);
   const gz = raw.length >= 1024 ? zlib.gzipSync(raw, { level: 6 }) : null;
-  const entry = { sig, raw, gz, checkedAt: nowMs };
+  return rememberAsset(absPath, { sig, raw, gz, checkedAt: nowMs });
+}
+function rememberAsset(absPath, entry) {
   if (STATIC_ASSET_GZIP_CACHE.size >= MAX_STATIC_GZIP_ENTRIES) {
     const oldest = STATIC_ASSET_GZIP_CACHE.keys().next().value;
     if (oldest) STATIC_ASSET_GZIP_CACHE.delete(oldest);
   }
   STATIC_ASSET_GZIP_CACHE.set(absPath, entry);
   return entry;
+}
+const compressAsset = promisify(zlib.gzip);
+const pendingAssets = new Map();
+// Keep the synchronous public API for local callers. HTTP requests coalesce
+// cold reads and compression, and failed requests never poison the cache.
+async function readHttpAsset(absPath) {
+  const now = Date.now();
+  const cached = STATIC_ASSET_GZIP_CACHE.get(absPath);
+  if (cached && now - cached.checkedAt < STATIC_ASSET_STAT_TTL_MS) return cached;
+  const pending = pendingAssets.get(absPath);
+  if (pending) return pending;
+  const load = async () => {
+    const st = await fs.promises.stat(absPath);
+    const sig = st.mtimeMs + ':' + st.size;
+    if (cached?.sig === sig) {
+      cached.checkedAt = now;
+      return cached;
+    }
+    const raw = await fs.promises.readFile(absPath);
+    const gz = raw.length >= 1024 ? await compressAsset(raw, { level: 6 }) : null;
+    const entry = { sig, raw, gz, checkedAt: now };
+    if (STATIC_ASSET_GZIP_CACHE.get(absPath) === cached) rememberAsset(absPath, entry);
+    return entry;
+  };
+  const job = load();
+  pendingAssets.set(absPath, job);
+  try {
+    return await job;
+  } finally {
+    pendingAssets.delete(absPath);
+  }
 }
 function createConsoleBodyReader(req, res, url, markConnectionClose) {
   return (opts = undefined) =>
@@ -291,6 +325,9 @@ function openResponse(input, ports) {
   const readBody = createConsoleBodyReader(req, res, url, markConnectionClose);
   return { ...ports, req, res, url, isSidecarReq, SECURITY_HEADERS, sendJson, readBody, isLoopback };
 }
+function matchesLoopbackHost(host, port) {
+  return host === `127.0.0.1:${port}` || host === `localhost:${port}` || host === `[::1]:${port}`;
+}
 export function openRequest(input, server, ports) {
   const result = openResponse(input, ports);
   if (!result) return;
@@ -298,10 +335,10 @@ export function openRequest(input, server, ports) {
   const hostHeader = String(req.headers.host ?? '').trim();
   const boundBridgePort = boundPortOf(server) ?? port;
   const boundPort = isSidecarReq ? (req.socket?.localPort ?? boundBridgePort) : boundBridgePort;
-  const allowedHosts = [`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`];
+  const normalizedHost = hostHeader.toLowerCase();
   const isWhaleReq = Boolean(whaleWechatAdapter && isWhaleProtocolPath(url.pathname));
   const hostAllowed =
-    allowedHosts.includes(hostHeader.toLowerCase()) ||
+    matchesLoopbackHost(normalizedHost, boundPort) ||
     (isSidecarReq && /^agy-hakimipara--cat_studio(?:-\d+)?$/i.test(hostHeader)) ||
     (isWhaleReq && getCfg()?.wechat?.whaleWebhook?.allowDockerHost !== false && isAllowedDockerBridgeHostHeader(hostHeader, boundPort));
   if (!hostAllowed) {
@@ -361,7 +398,7 @@ export function openRequest(input, server, ports) {
   }
   return { ...result, isWallpaperWebSiteReq, isTrustedPluginOrigin, boundPort, boundBridgePort, isWhaleReq };
 }
-export function serveStatic({ req, url, isSidecarReq, res, SECURITY_HEADERS, CODE_ROOT }) {
+export async function serveStatic({ req, url, isSidecarReq, res, SECURITY_HEADERS, CODE_ROOT }) {
   if (req.method === 'GET' && url.pathname === '/preload.js' && isSidecarReq) {
     const preloadShim = `(function(){var p=new URLSearchParams(window.location.search);var tok=p.get('token')||'';var cid=p.get('conversationId')||'';if(!window.sidecar){window.sidecar={conversationId:cid,fetch:function(u,o){var init=Object.assign({},o||{});var h=new Headers(init.headers||{});if(tok&&!h.has('X-Sidecar-Token'))h.set('X-Sidecar-Token',tok);if(init.body&&typeof init.body==='string'&&!h.has('Content-Type'))h.set('Content-Type','application/json');init.headers=h;return window.fetch(u,init);}};}})();`;
     res.writeHead(200, {
@@ -378,7 +415,7 @@ export function serveStatic({ req, url, isSidecarReq, res, SECURITY_HEADERS, COD
   }
   if (req.method === 'GET' && url.pathname === '/author-avatar.jpg') {
     try {
-      const buf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'author-avatar.jpg'));
+      const buf = await fs.promises.readFile(path.join(CODE_ROOT, 'assets', 'author-avatar.jpg'));
       res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-cache' });
       res.end(buf);
     } catch {
@@ -390,7 +427,7 @@ export function serveStatic({ req, url, isSidecarReq, res, SECURITY_HEADERS, COD
   if (req.method === 'GET' && (url.pathname === '/feedback-qq-qr.jpg' || url.pathname === '/feedback-qq-qr-light.jpg')) {
     try {
       const assetFile = url.pathname === '/feedback-qq-qr-light.jpg' ? 'feedback-qq-group-qr-light.jpg' : 'feedback-qq-group-qr.jpg';
-      const buf = fs.readFileSync(path.join(CODE_ROOT, 'assets', assetFile));
+      const buf = await fs.promises.readFile(path.join(CODE_ROOT, 'assets', assetFile));
       res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-cache' });
       res.end(buf);
     } catch {
@@ -407,7 +444,7 @@ export function serveStatic({ req, url, isSidecarReq, res, SECURITY_HEADERS, COD
       return true;
     }
     try {
-      const asset = readStaticAssetWithGzipCache(path.join(CODE_ROOT, 'public', 'styles', fileName));
+      const asset = await readHttpAsset(path.join(CODE_ROOT, 'public', 'styles', fileName));
       const useGz = Boolean(asset.gz && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || '')));
       const cacheControl = url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'no-cache';
       res.writeHead(200, {
@@ -432,7 +469,7 @@ export function serveStatic({ req, url, isSidecarReq, res, SECURITY_HEADERS, COD
       return true;
     }
     try {
-      const asset = readStaticAssetWithGzipCache(path.join(CODE_ROOT, 'public', 'views', fileName));
+      const asset = await readHttpAsset(path.join(CODE_ROOT, 'public', 'views', fileName));
       const useGz = Boolean(asset.gz && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || '')));
       const cacheControl = url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'no-cache';
       res.writeHead(200, {

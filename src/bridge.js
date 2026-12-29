@@ -15,7 +15,8 @@ import { createSqliteMemoryEngine, sanitizeDisplayName } from './memory-sqlite.j
 import { resolveCachedGroupCard } from './memory/linked-groups.js';
 import { proxyAwareFetch, } from './system-proxy.js';
 import { parsePlatformKey, } from './platform-key.js';
-import { evaluateScopedMcpAccess, isDefaultInternalSummaryOutput, } from './v2-hybrid-speedup.js';
+import { evaluateScopedMcpAccess } from './v5/turn-access-policy.js';
+import { isDefaultInternalSummaryOutput } from './v5/reply-output-guard.js';
 import { SENSITIVE_RE, } from './sensitive.js';
 import { sanitizeUntrustedText, } from './qq-model-view.js';
 import { getImageDimensions, mimeFromBuffer } from './bridge/media-pipeline.js';
@@ -35,7 +36,7 @@ import { createBotLoopGuard, } from './group-intelligence.js';
 import { createAuditAndToolLogManager } from './bridge/audit-and-tool-log.js';
 import { createWakePromptAndScheduler, assembleWakePromptAndScheduler } from './bridge/wake-prompt-and-scheduler.js';
 import { createMuxAndNoticeRuntime, assembleMuxAndNoticeRuntime } from './bridge/mux-and-notice-runtime.js';
-import { createSessionRegistry } from './bridge/session-registry.js';
+import { createBridgeSessionRegistry } from './bridge/session-registry.js';
 import { createBridgeRuntimeOwnerState, startBridgeSidecarOwnerWatchdog, } from './bridge-lifecycle.js';
 import { createBridgeStability, createWhaleWeChatBridgeInstance, assembleWhaleWeChatBridgeInstance, launchBridgeConsoleServer, bridgeShutdownHooks, createGracefulShutdownController } from './bridge/lifecycle-and-whale-wiring.js';
 import { live, wireStores, wireBackend, wireIdentity } from './bridge/v5-bridge-bootstrap.js';
@@ -152,8 +153,8 @@ function wireFiles() {
   };
 }
 function wireMemory(ctx) {
-  const { STATE_DIR, resolveSessionRole, log, } = ctx.files;
-  const { slangWindows, slangExtractionCooldowns, slangSubmitTimes, feedbackTimes, turnNoticeTimes, wakeConfigMissCount, sessionPromises, promptQueues, pendingCarryoverReasons, genericWakeCounter, genericChannelLocks, pendingNcmEventByKey, messageMediaStore, seenForwardIds, activeTurnReadOnlyLeases, forwardMediaRefs, pendingWakeLeaseTimers, activeWaits, sessionTransportMap, pendingFactCheckByKey, pendingIdiomByKey, social, pendingWakeKeys, hostLookupUsedKeys, wakeConfigUpdatedKeys, markReadCalledKeys, reverse, collectors, pendingSendToolCalls, v2TurnStartAt, toolCallNames, modelAppliedSessions, sendToolSucceededSessions, turnLeaseNoted, seenMessageIds, cfg, memContactsCache, } = ctx.stores;
+  const { STATE_DIR, resolveSessionRole, log } = ctx.files;
+  const { cfg, memContactsCache } = ctx.stores;
   const { resolveOwnerWechatUid, getResolvedIdentityLinks, resolveWechatUid, } = ctx.identity;
   const { api, } = ctx.backend;
   const factCheckAutoCooldown = new Map();
@@ -176,67 +177,9 @@ function wireMemory(ctx) {
     }
   }
   const botPermissions = createBotPermissionsManager({ stateDir: STATE_DIR, atomicWriteJson });
-  const sessionRegistry = createSessionRegistry({
-    byKeyMaps: [
-      slangWindows,
-      slangExtractionCooldowns,
-      slangSubmitTimes,
-      feedbackTimes,
-      turnNoticeTimes,
-      wakeConfigMissCount,
-      sessionPromises,
-      promptQueues,
-      pendingCarryoverReasons,
-      genericWakeCounter,
-      genericChannelLocks,
-      pendingNcmEventByKey,
-      messageMediaStore,
-      seenForwardIds,
-      activeTurnReadOnlyLeases,
-      forwardMediaRefs,
-      { store: pendingWakeLeaseTimers, isTimerMap: true },
-      { store: activeWaits, isWaitMap: true },
-      { store: sessionTransportMap, isTransport: true },
-      factCheckAutoCooldown,
-      pendingFactCheckPrevCooldown,
-      pendingFactCheckByKey,
-      pendingIdiomByKey,
-      social.states,
-      social.recentMessages,
-      social.pendingSummaries,
-      social.silentContext,
-    ],
-    byKeySets: [pendingWakeKeys, hostLookupUsedKeys, wakeConfigUpdatedKeys, markReadCalledKeys],
-    bySessionIdMaps: [
-      reverse,
-      collectors,
-      pendingSendToolCalls,
-      v2TurnStartAt,
-      toolCallNames,
-      modelAppliedSessions,
-      social.silentTurns,
-    ],
-    bySessionIdSets: [sendToolSucceededSessions, turnLeaseNoted, social.exitingSessions],
-    boundedStores: [
-      { name: 'sessionTransportMap', store: sessionTransportMap, maxEntries: 2000 },
-      { name: 'feedbackTimes', store: feedbackTimes, maxEntries: 2000 },
-      { name: 'turnNoticeTimes', store: turnNoticeTimes, maxEntries: 2000 },
-      { name: 'factCheckAutoCooldown', store: factCheckAutoCooldown, maxEntries: 2000 },
-      { name: 'pendingFactCheckPrevCooldown', store: pendingFactCheckPrevCooldown, maxEntries: 1000 },
-      { name: 'pendingFactCheckByKey', store: pendingFactCheckByKey, maxEntries: 1000 },
-      { name: 'pendingIdiomByKey', store: pendingIdiomByKey, maxEntries: 1000 },
-      { name: 'slangExtractionCooldowns', store: slangExtractionCooldowns, maxEntries: 2000 },
-      { name: 'slangSubmitTimes', store: slangSubmitTimes, maxEntries: 2000 },
-      { name: 'wakeConfigMissCount', store: wakeConfigMissCount, maxEntries: 2000 },
-      { name: 'modelAppliedSessions', store: modelAppliedSessions, maxEntries: 2000 },
-      { name: 'seenMessageIds', store: seenMessageIds, maxEntries: 8000 },
-      { name: 'activeTurnReadOnlyLeases', store: activeTurnReadOnlyLeases, maxEntries: 2000 },
-      { name: 'forwardMediaRefs', store: forwardMediaRefs, maxEntries: 2000 },
-    ],
+  const sessionRegistry = createBridgeSessionRegistry(ctx.stores, {
+    factCheckAutoCooldown, pendingFactCheckPrevCooldown,
   });
-  setInterval(() => {
-    sessionRegistry.sweepBoundedStores();
-  }, 300_000).unref?.();
   const silenceJudge = createSilenceJudge(cfg.socialV2?.silenceJudge);
   loadMonitor.enable(cfg.agy?.performance?.metrics !== false);
   const runtimeMetrics = createRuntimeMetrics();
@@ -265,17 +208,23 @@ function wireMemory(ctx) {
     stateDir: STATE_DIR, affectionConfig: cfg.socialV2?.affection, getOwnerQq: () => cfg.ownerQQ,
     getOwnerWechatId: () => resolveOwnerWechatUid(),
     getGrowthMood: () => {
-      const snap = ctx.companion.companionState?.getSnapshot?.();
+      const snap = ctx.companion?.companionState?.getSnapshot?.();
       return snap?.config?.moodEnabled ? snap.mood : null;
     },
     getIdentityLinks: () => getResolvedIdentityLinks({ includeUnresolved: false }), resolveWechatUid: (raw) => resolveWechatUid(raw),
     lookupFriendRemark: lookupCachedFriendRemark, lookupGroupCard: lookupCachedGroupCard,
-    getMoodState: () => (typeof ctx.companion.companionState !== 'undefined' ? ctx.companion.companionState?.getState?.() : null),
-    getRoleText: (sc) => ctx.social.roleHintForMode(sc), getRoleName: (sc) => resolveSessionRole(sc) || '', log,
+    getMoodState: () => ctx.companion?.companionState?.getState?.() ?? null,
+    getSelfAccount: (sc) => String(sc.startsWith('wechat:') ? ctx.stores.wechatHealth.selfId ?? '' : ctx.stores.selfUserId ?? ''),
+    getRoleText: (sc) => ctx.social?.currentRoleHint(sc) ?? '', getRoleName: (sc) => resolveSessionRole(sc) || '', log,
   });
   const botLoopGuard = createBotLoopGuard();
   const stability = createBridgeStability({ sqliteMemory, log });
-  ctx.files.closeMemoryRuntime = stability.close;
+  const sweepTimer = setInterval(() => sessionRegistry.sweepBoundedStores(), 300_000);
+  sweepTimer.unref?.();
+  ctx.files.closeMemoryRuntime = () => {
+    clearInterval(sweepTimer);
+    stability.close();
+  };
   api.setSqliteMemory?.(sqliteMemory);
   return {
     runtimeMetrics, sqliteMemory, botPermissions, promptAudit, botLoopGuard, rollbackFactCheckAutoCooldown,
@@ -374,7 +323,7 @@ function wireWake(ctx) {
     },
     log,
   };
-  const { appendSocialV2Message, appendSocialV2Poke, evaluateWakeTriggerV2, buildV2TargetTokenHeader, compressPrivateSessionSummaryV2, buildWakePromptV2, buildWakeReminderPromptV2, sendWakePromptV2, cancelReplyCheckV2, scheduleReplyCheckV2, isConversationBusyV2, isDirectedWakeReason, isTimerWakeReason, extendPendingMessageMergeV2, scheduleWakeV2, replayPendingWakeReasonsV2, setupSleepTimerV2, cancelProactiveCheckV2, proactiveTargetEnabled, syncProactiveTimersV2, scheduleProactiveCheckV2, runFriendProactiveCheckNowV2, clearSocialV2Timers, clearAllSocialV2Timers, } = assembleWakePromptAndScheduler({
+  const { appendSocialV2Message, appendSocialV2Poke, evaluateWakeTriggerV2, buildV2TargetTokenHeader, compressPrivateSessionSummaryV2, prepareWakePromptV2, buildWakePromptV2, buildWakeReminderPromptV2, sendWakePromptV2, cancelReplyCheckV2, scheduleReplyCheckV2, isConversationBusyV2, isDirectedWakeReason, isTimerWakeReason, extendPendingMessageMergeV2, scheduleWakeV2, replayPendingWakeReasonsV2, setupSleepTimerV2, cancelProactiveCheckV2, proactiveTargetEnabled, syncProactiveTimersV2, scheduleProactiveCheckV2, runFriendProactiveCheckNowV2, clearSocialV2Timers, clearAllSocialV2Timers, } = assembleWakePromptAndScheduler({
     wakeServices,
     wakeTurnState,
     wakeIdentity,
@@ -384,7 +333,7 @@ function wireWake(ctx) {
   });
   return {
     compressPrivateSessionSummaryV2, sendWakePromptV2, clearSocialV2Timers, setupSleepTimerV2, syncProactiveTimersV2,
-    clearAllSocialV2Timers, proactiveTargetEnabled, buildWakePromptV2, cancelProactiveCheckV2, cancelReplyCheckV2,
+    clearAllSocialV2Timers, proactiveTargetEnabled, prepareWakePromptV2, buildWakePromptV2, cancelProactiveCheckV2, cancelReplyCheckV2,
     scheduleReplyCheckV2, scheduleProactiveCheckV2, isConversationBusyV2, appendSocialV2Message, scheduleWakeV2,
     buildV2TargetTokenHeader, stickerVectorIndex, appendFeedbackEntry, readFeedbackEntries, readToolLog,
     runFriendProactiveCheckNowV2, evaluateWakeTriggerV2, isDirectedWakeReason, extendPendingMessageMergeV2,
@@ -399,14 +348,14 @@ function wireWhaleAdapter(ctx, applyContactsSnapshot, ensureChatModel) {
   const { getVisibleStickerEntries, getStickerImageData, readStickerImageBuffer, rememberSelfSentMessageId } = ctx.media;
   const { api, isAgyBackend, extensionManager, toModelMedia } = ctx.backend;
   const { sqliteMemory, silenceJudge } = ctx.memory;
-  const { companionState, agyDailySchedule, semanticAux } = ctx.companion;
+  const { companionState, agyDailySchedule, semanticAux, groupStyleManager } = ctx.companion;
   const { redactKnownTokensOnly } = ctx.outbound;
   const { resolveSessionWakeOverrideV2, desktopPetRuntime, waitLearnerTurn, confirmedSlangListV2 } = ctx.social;
   const { saveSocialV2State } = ctx.notices;
   const whaleState = {
     STATE_DIR, getCfg: () => cfg, getCurrentMode: () => ctx.stores.currentMode, getDshReady: () => ctx.stores.dshReady, getIsAgyBackend: () => isAgyBackend,
     getApi: () => api, getSocialV2: () => socialV2, getSocialV2State, saveSocialV2State, sqliteMemory, sharedMemory, companionState,
-    agyDailySchedule, silenceJudge, reminderStore, trpgStore, repeatChain, resolveSessionWakeOverride: resolveSessionWakeOverrideV2,
+    agyDailySchedule, groupStyleManager, silenceJudge, reminderStore, trpgStore, repeatChain, resolveSessionWakeOverride: resolveSessionWakeOverrideV2,
     extensionManager,
   };
   const whaleIdentity = {

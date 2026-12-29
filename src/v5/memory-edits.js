@@ -1,5 +1,5 @@
 import { applyAffectionMood } from '../affection-mood.js';
-import { normalizeProfileGroupId } from '../memory/text-and-member-heuristics.js';
+import { normalizeProfileGroupId, memberRoleScope, memoryRoleName } from '../memory/text-and-member-heuristics.js';
 export async function postMemoryV2Fact({ readBody, sqliteMemory, embedSingleFactQuietly, sendJson, }) {
     const body = await readBody();
     const res = sqliteMemory.addFact({
@@ -122,7 +122,7 @@ export async function postMemoryV2AffectionEval({ readBody, sendJson, sqliteMemo
     }
     try {
         const evalOut = await semanticAux.evaluateAffectionWithLlm({
-            roleName: typeof getRoleName === 'function' ? getRoleName(scope) : '哈基米',
+            roleName: getRoleName?.(scope) || memoryRoleName(ctx, scope),
             nickname: det?.profile?.nickname || userId,
             userId,
             currentScore: det?.profile?.affinity ?? 0,
@@ -173,11 +173,7 @@ export async function postMemoryV2MemberConsolidate({ readBody, cfg, semanticAux
         llmConsolidate: useSemantic
             ? (args) => semanticAux.consolidateMemberProfileWithLlm({
                 ...args,
-                roleName: (typeof ctx.resolveSessionRole === 'function'
-                    ? ctx.resolveSessionRole(args?.groupId || targetGroupId)
-                    : '') ||
-                    (typeof ctx.getSelfDisplayName === 'function' ? ctx.getSelfDisplayName() : '') ||
-                    '',
+                roleName: memoryRoleName(ctx, memberRoleScope(args, targetGroupId, targetUserId)),
             })
             : null,
     });

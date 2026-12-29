@@ -6,7 +6,7 @@ import { fallbackChannel } from '../runtime-error-telemetry.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createSoulMarketManager } from '../soul-market.js';
-import { extractRoleMetadata, saveRoleSnapshot } from '../role-card.js';
+import { extractRoleMetadata, saveRoleSnapshotAsync } from '../role-card.js';
 import { VOICE_CRAFT_PARADIGMS, assembleCoCreatedCardMarkdown, buildCoCreatePrompts, buildSoulCardsSubmissionZip, computeRoleContentSha256, decodeOptionalAvatarDataUrl, inspectRoleCardForSharing, } from '../role-cocreate-and-share.js';
 const AVATAR_JSON_CHUNK_RAW_BYTES = 240 * 1024;
 function sendBinaryOrJsonAvatar({ req, res, url, sendJson, id, buffer, mimeType, }) {
@@ -73,6 +73,9 @@ function sendBinaryOrJsonAvatar({ req, res, url, sendJson, id, buffer, mimeType,
         dataUrl: `data:${mimeType};base64,${buffer.toString('base64')}`,
     });
 }
+async function roleExists(file) {
+    return fs.promises.access(file).then(() => true, () => false);
+}
 function createMarketSupport(ctx) {
     let manager = null;
     function resolveStateDir() {
@@ -118,12 +121,12 @@ function createMarketSupport(ctx) {
         }
         return false;
     }
-    function resolveAvatarForRoleOrContent(rawRoleName, rawContent) {
+    async function resolveAvatarForRoleOrContent(rawRoleName, rawContent) {
         const trimmedName = String(rawRoleName || '').trim();
         if (trimmedName) {
             try {
                 const cleanName = ctx.validateRoleName(trimmedName);
-                if (fs.existsSync(ctx.roleFilePath(cleanName))) {
+                if (await roleExists(ctx.roleFilePath(cleanName))) {
                     const loaded = getManager().readRoleAvatar(cleanName);
                     if (loaded)
                         return loaded;
@@ -137,13 +140,15 @@ function createMarketSupport(ctx) {
         if (meta.avatar) {
             const avPath = path.resolve(resolveStateDir(), 'role-avatars', meta.avatar);
             const baseDir = path.resolve(resolveStateDir(), 'role-avatars');
-            if (avPath.startsWith(baseDir + path.sep) && fs.existsSync(avPath)) {
+            if (avPath.startsWith(baseDir + path.sep)) {
                 try {
-                    const buffer = fs.readFileSync(avPath);
+                    const buffer = await fs.promises.readFile(avPath);
                     return { fileName: meta.avatar, filePath: avPath, buffer };
                 }
                 catch (cause) {
-                    fallbackChannel.publish('routes.soul-market-routes:lookup:resolveAvatarForRoleOrContent.readFileSync', cause);
+                    if (cause?.code === 'ENOENT')
+                        return null;
+                    fallbackChannel.publish('routes.soul-market-routes:lookup:resolveAvatarForRoleOrContent.readFile', cause);
                 }
             }
         }
@@ -358,7 +363,7 @@ async function postAvatar(input) {
         if (out.selfRefSync?.synced) {
             ctx.clearSelfRefShownSessions?.();
         }
-        const updatedRaw = fs.existsSync(ctx.roleFilePath(out.role)) ? ctx.readRoleContent(out.role) : '';
+        const updatedRaw = await roleExists(ctx.roleFilePath(out.role)) ? ctx.readRoleContent(out.role) : '';
         ctx.log?.(`控制台：更新角色「${out.role}」专属头像 (${out.avatarFile})${out.selfRefSync?.synced ? ' 并同步至 ⭐本人参考图' : ''}`);
         sendJson({
             ...out,
@@ -376,7 +381,7 @@ async function syncSelfRef(input) {
     const body = await readBody();
     try {
         const roleName = ctx.validateRoleName(body?.name || body?.role);
-        if (!fs.existsSync(ctx.roleFilePath(roleName))) {
+        if (!await roleExists(ctx.roleFilePath(roleName))) {
             sendJson({ ok: false, error: `人格「${roleName}」不存在` }, 404);
             return true;
         }
@@ -394,6 +399,29 @@ async function syncSelfRef(input) {
         const err = caught;
         sendJson({ ok: false, code: err?.code || 'ERR_SYNC_SELF_REF', error: err?.message || String(err) }, err?.statusCode || 400);
     }
+    return true;
+}
+function currentCard(ctx, name) {
+    try {
+        return ctx.readRoleContent(name, { fresh: true });
+    }
+    catch (cause) {
+        if (cause.code === 'ENOENT')
+            return null;
+        throw cause;
+    }
+}
+function hasCardConflict(content, expected, body) {
+    return Boolean(expected) && body?.forceOverwrite !== true && computeRoleContentSha256(content) !== expected;
+}
+function reportCardConflict(sendJson, content, preflight = false) {
+    sendJson({
+        ok: false, conflict: true, code: 'ERR_ROLE_SHA256_MISMATCH',
+        currentSha256: content === null ? '' : computeRoleContentSha256(content),
+        error: preflight
+            ? '该角色卡已在外部（CLI 或其他窗口）被修改，请先刷新载入最新版或选择备份并强制覆盖'
+            : '该角色卡已在外部被修改，请先刷新或选择备份并强制覆盖',
+    }, 409);
     return true;
 }
 async function coCreateCard(input) {
@@ -420,25 +448,16 @@ async function coCreateCard(input) {
         let appliedGlobal = false;
         let appliedSession = '';
         if (saveNow) {
-            const targetExists = fs.existsSync(ctx.roleFilePath(finalRoleName));
-            if (targetExists) {
-                const curText = ctx.readRoleContent(finalRoleName);
-                if (expectedSha256 &&
-                    computeRoleContentSha256(curText) !== expectedSha256 &&
-                    body?.forceOverwrite !== true) {
-                    sendJson({
-                        ok: false,
-                        conflict: true,
-                        code: 'ERR_ROLE_SHA256_MISMATCH',
-                        currentSha256: computeRoleContentSha256(curText),
-                        error: '该角色卡已在外部被修改，请先刷新或选择备份并强制覆盖',
-                    }, 409);
-                    return true;
+            const previous = currentCard(ctx, finalRoleName);
+            if (previous !== null) {
+                if (hasCardConflict(previous, expectedSha256, body)) {
+                    return reportCardConflict(sendJson, previous);
                 }
-                if (curText !== validatedMarkdown) {
-                    snapshotSaved = saveRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, finalRoleName, curText, {
-                        reason: 'before_cocreate',
-                    });
+                if (previous !== validatedMarkdown) {
+                    snapshotSaved = await saveRoleSnapshotAsync(ctx.ROLE_SNAPSHOTS_DIR, finalRoleName, previous, 'before_cocreate');
+                    const latest = currentCard(ctx, finalRoleName);
+                    if (latest !== previous)
+                        return reportCardConflict(sendJson, latest);
                 }
             }
             ctx.writeRoleContent(finalRoleName, validatedMarkdown);
@@ -506,13 +525,13 @@ async function inspectShare(input) {
         let rawContent = typeof body?.content === 'string' ? body.content : '';
         if (!rawContent) {
             const validName = ctx.validateRoleName(roleName);
-            if (!fs.existsSync(ctx.roleFilePath(validName))) {
+            if (!await roleExists(ctx.roleFilePath(validName))) {
                 sendJson({ ok: false, error: `人格「${validName}」不存在` }, 404);
                 return true;
             }
             rawContent = ctx.readRoleContent(validName);
         }
-        const av = resolveAvatarForRoleOrContent(roleName, rawContent);
+        const av = await resolveAvatarForRoleOrContent(roleName, rawContent);
         const selfUid = ctx.selfUserId || ctx.getSelfUserId?.() || ctx.bot?.selfInfo?.user_id || '';
         const audit = inspectRoleCardForSharing({
             roleName,
@@ -541,13 +560,13 @@ async function exportPack(input) {
         let rawContent = typeof body?.content === 'string' ? body.content : '';
         if (!rawContent) {
             const validName = ctx.validateRoleName(roleName);
-            if (!fs.existsSync(ctx.roleFilePath(validName))) {
+            if (!await roleExists(ctx.roleFilePath(validName))) {
                 sendJson({ ok: false, error: `人格「${validName}」不存在` }, 404);
                 return true;
             }
             rawContent = ctx.readRoleContent(validName);
         }
-        const av = resolveAvatarForRoleOrContent(roleName, rawContent);
+        const av = await resolveAvatarForRoleOrContent(roleName, rawContent);
         const selfUid = ctx.selfUserId || ctx.getSelfUserId?.() || ctx.bot?.selfInfo?.user_id || '';
         const pack = buildSoulCardsSubmissionZip({
             roleName,
@@ -669,66 +688,7 @@ async function updateBondDiary(input) {
     }
     return true;
 }
-async function prepareCard({ ctx, getManager, sendJson }, body) {
-    const rawPrompt = String(body?.prompt ?? '').trim();
-    const rawImage = String(body?.imageDataUrl || body?.dataBase64 || '').trim();
-    if (!rawPrompt && !rawImage) {
-        sendJson({ ok: false, error: '请输入一句话角色设定/改卡要求，或上传一张角色参考图' }, 400);
-        return null;
-    }
-    const paradigm = body?.paradigm && Object.hasOwn(VOICE_CRAFT_PARADIGMS, body?.paradigm)
-        ? body.paradigm
-        : 'gemineko_thin_mask';
-    const requestedName = String(body?.roleName || body?.name || '').trim();
-    const saveNow = body?.saveNow === true;
-    let existingContent = typeof body?.existingContent === 'string' ? body.existingContent : '';
-    let diskExists = false;
-    let diskContent = '';
-    if (requestedName) {
-        const cleanReqName = ctx.validateRoleName(requestedName);
-        diskExists = fs.existsSync(ctx.roleFilePath(cleanReqName));
-        if (diskExists) {
-            diskContent = ctx.readRoleContent(cleanReqName);
-            if (!existingContent && body?.mode === 'revise') {
-                existingContent = diskContent;
-            }
-        }
-    }
-    const mode = body?.mode === 'revise' || (body?.mode !== 'create' && Boolean(existingContent.trim()))
-        ? 'revise'
-        : 'create';
-    // 若直接保存覆盖已有角色，提前校验 SHA-256 乐观锁，避免浪费一次模型调用后才发现冲突
-    const expectedSha256 = String(body?.expectedSha256 || '')
-        .trim()
-        .toLowerCase();
-    if (saveNow && diskExists && expectedSha256) {
-        const currentSha256 = computeRoleContentSha256(diskContent);
-        if (expectedSha256 !== currentSha256 && body?.forceOverwrite !== true) {
-            sendJson({
-                ok: false,
-                conflict: true,
-                code: 'ERR_ROLE_SHA256_MISMATCH',
-                currentSha256,
-                error: '该角色卡已在外部（CLI 或其他窗口）被修改，请先刷新载入最新版或选择备份并强制覆盖',
-            }, 409);
-            return null;
-        }
-    }
-    const decodedImg = rawImage
-        ? decodeOptionalAvatarDataUrl(rawImage, String(body?.fileName || 'cocreate-avatar.png'))
-        : null;
-    let storedAvatar = null;
-    if (decodedImg && body?.storeAvatar !== false) {
-        storedAvatar = getManager().storeAvatarBytes(decodedImg.buffer, String(body?.fileName || `cocreate${decodedImg.ext}`));
-    }
-    const prompts = buildCoCreatePrompts({
-        mode,
-        prompt: rawPrompt,
-        roleName: requestedName,
-        paradigm,
-        existingContent,
-        hasImage: Boolean(decodedImg),
-    });
+async function requestCardDraft(ctx, body, prompts, decodedImg) {
     let rawModelText = '';
     let engine = 'local-template';
     if (body?.offlineTemplateOnly !== true) {
@@ -760,6 +720,61 @@ async function prepareCard({ ctx, getManager, sendJson }, body) {
             }
         }
     }
+    return { rawModelText, engine };
+}
+async function prepareCard({ ctx, getManager, sendJson }, body) {
+    const rawPrompt = String(body?.prompt ?? '').trim();
+    const rawImage = String(body?.imageDataUrl || body?.dataBase64 || '').trim();
+    if (!rawPrompt && !rawImage) {
+        sendJson({ ok: false, error: '请输入一句话角色设定/改卡要求，或上传一张角色参考图' }, 400);
+        return null;
+    }
+    const paradigm = body?.paradigm && Object.hasOwn(VOICE_CRAFT_PARADIGMS, body?.paradigm)
+        ? body.paradigm
+        : 'gemineko_thin_mask';
+    const requestedName = String(body?.roleName || body?.name || '').trim();
+    const saveNow = body?.saveNow === true;
+    let existingContent = typeof body?.existingContent === 'string' ? body.existingContent : '';
+    let diskExists = false;
+    let diskContent = '';
+    if (requestedName) {
+        const cleanReqName = ctx.validateRoleName(requestedName);
+        diskExists = await roleExists(ctx.roleFilePath(cleanReqName));
+        if (diskExists) {
+            diskContent = ctx.readRoleContent(cleanReqName, { fresh: true });
+            if (!existingContent && body?.mode === 'revise') {
+                existingContent = diskContent;
+            }
+        }
+    }
+    const mode = body?.mode === 'revise' || (body?.mode !== 'create' && Boolean(existingContent.trim()))
+        ? 'revise'
+        : 'create';
+    // 若直接保存覆盖已有角色，提前校验 SHA-256 乐观锁，避免浪费一次模型调用后才发现冲突
+    const expectedSha256 = String(body?.expectedSha256 || '')
+        .trim()
+        .toLowerCase();
+    if (saveNow && diskExists && hasCardConflict(diskContent, expectedSha256, body)) {
+        reportCardConflict(sendJson, diskContent, true);
+        return null;
+    }
+    const decodedImg = rawImage
+        ? decodeOptionalAvatarDataUrl(rawImage, String(body?.fileName || 'cocreate-avatar.png'))
+        : null;
+    let storedAvatar = null;
+    if (decodedImg && body?.storeAvatar !== false) {
+        storedAvatar = getManager().storeAvatarBytes(decodedImg.buffer, String(body?.fileName || `cocreate${decodedImg.ext}`));
+    }
+    const fallbackOpts = {
+        mode,
+        prompt: rawPrompt,
+        roleName: requestedName,
+        paradigm,
+        existingContent,
+        hasImage: Boolean(decodedImg),
+    };
+    const prompts = buildCoCreatePrompts(fallbackOpts);
+    const { rawModelText, engine } = await requestCardDraft(ctx, body, prompts, decodedImg);
     const assembled = assembleCoCreatedCardMarkdown(rawModelText, {
         roleName: requestedName,
         existingContent,
@@ -767,17 +782,8 @@ async function prepareCard({ ctx, getManager, sendJson }, body) {
         avatarCredit: String(body?.avatarCredit || '').trim(),
         author: String(body?.author || '').trim(),
         license: String(body?.license || '').trim(),
-        fallbackOpts: {
-            mode,
-            prompt: rawPrompt,
-            roleName: requestedName,
-            paradigm,
-            existingContent,
-            hasImage: Boolean(decodedImg),
-        },
+        fallbackOpts,
     });
-    if (assembled.usedFallback)
-        engine = 'local-template';
     return {
         requestedName,
         assembled,
@@ -786,7 +792,7 @@ async function prepareCard({ ctx, getManager, sendJson }, body) {
         decodedImg,
         storedAvatar,
         mode,
-        engine,
+        engine: assembled.usedFallback ? 'local-template' : engine,
         paradigm,
     };
 }

@@ -71,6 +71,34 @@ const CMD_CANONICAL_MAP = Object.freeze({
     词条: 'find',
 });
 const ASCII_SKILL_PREFIX_RE = /^(?:str|con|siz|dex|app|int|pow|wis|cha|edu|luck|lck|hp|mp|san|ac|dc|pp|db|build|mov|cm)(?=$|[^a-zA-Z])/i;
+const SKILL_COMMANDS = new Set(['ra', 'rc', 'rav', 'rcv', 'rah', 'rch', 'rab', 'rap', 'rcb', 'rcp', 'en', 'st', 'd20', 'buff']);
+const WORD_COMMANDS = new Set([
+    'log', 'bot', 'botlist', 'set', 'setcopy', 'pc', 'sn', 'ds', 'find', 'help', 'team', 'longrest', 'shortrest', 'namednd',
+]);
+const SPELL_SUFFIX = /^(?:[1-9](?:$|\s|[=:+-\u73af])|[^\x00-\x7f])/;
+const SIGNED_SUFFIX = /^(?:[+-]|\d|[^\x00-\x7f])/;
+const ROLL_SUFFIX = /^(?:\d|\s|[^\x00-\x7f])/;
+const SUFFIX_RULES = {
+    rd: /^(?:\d|#|f\b|[^\x00-\x7f])/i,
+    r: /^(?:\d+#|\d*d(?:\d+|f)|d(?:\d|f\b|$|\s|[^\x00-\x7f])|[bp]\d*(?:$|\s|[^\x00-\x7f])|[{&]|[^\x00-\x7f])/i,
+    rh: /^(?:\d|\s|[^\x00-\x7f]|d\d+)/i,
+    rb: ROLL_SUFFIX, rp: ROLL_SUFFIX,
+    ww: /^\d+a\d+/i, dx: /^\d+c\d+/i,
+    rsr: /^\d+(?:\s|$|[^\x00-\x7f])/,
+    ss: SPELL_SUFFIX, cast: SPELL_SUFFIX,
+    draw: /^(?:\d+#|[^\x00-\x7f])/,
+    sc: /^(?:\d|d\d+|[^\x00-\x7f])/i,
+    ri: SIGNED_SUFFIX, setcoc: SIGNED_SUFFIX, nn: SIGNED_SUFFIX,
+};
+function acceptsSuffix(command, suffix) {
+    if (!suffix || /^\s/.test(suffix) || /^[^\x00-\x7f]/.test(command))
+        return true;
+    if (WORD_COMMANDS.has(command))
+        return /^[^\x00-\x7f]/.test(suffix);
+    if (SKILL_COMMANDS.has(command))
+        return /^(?:[^\x00-\x7f]|\d|[+-:&]|#)/.test(suffix) || ASCII_SKILL_PREFIX_RE.test(suffix);
+    return (SUFFIX_RULES[command] ?? /^(?:[^\x00-\x7f]|\d)/).test(suffix);
+}
 /**
  * 词法切分跑团指令与参数，支持无空格连写并严防误伤普通英文单词（如 .com / .readme / .login / .finding / .ssl / .www）。
  */
@@ -81,128 +109,9 @@ export function parseTrpgCommandPrefix(body) {
             continue;
         const after = body.slice(c.length);
         const canonical = CMD_CANONICAL_MAP[c] || c;
-        if (after === '' || /^\s/.test(after)) {
-            return { cmd: canonical, rest: c === 'rd' ? `d${after}`.trim() : after.trim() };
-        }
-        // 中文指令别名允许直接连写任意参数（如 `.查询火球术`、`.施法3`、`.短休1d8`）
-        if (/^[^\x00-\x7f]/.test(c)) {
-            return { cmd: canonical, rest: after.trim() };
-        }
-        if (c === 'rd') {
-            if (/^(?:\d|#|f\b|[^\x00-\x7f])/i.test(after)) {
-                return { cmd: 'r', rest: `d${after}`.trim() };
-            }
+        if (!acceptsSuffix(c, after))
             continue;
-        }
-        if (c === 'r') {
-            if (/^(?:\d+#|\d*d(?:\d+|f)|d(?:\d|f\b|$|\s|[^\x00-\x7f])|[bp]\d*(?:$|\s|[^\x00-\x7f])|[{&]|[^\x00-\x7f])/i.test(after)) {
-                return { cmd: 'r', rest: after.trim() };
-            }
-            continue;
-        }
-        if (c === 'rh' || c === 'rb' || c === 'rp') {
-            if (/^(?:\d|\s|[^\x00-\x7f])/.test(after) || (c === 'rh' && /^\d*d\d+/i.test(after))) {
-                return { cmd: c, rest: after.trim() };
-            }
-            continue;
-        }
-        if ([
-            'ra',
-            'rc',
-            'rav',
-            'rcv',
-            'rah',
-            'rch',
-            'rab',
-            'rap',
-            'rcb',
-            'rcp',
-            'en',
-            'st',
-            'd20',
-            'buff',
-        ].includes(c)) {
-            if (/^(?:[^\x00-\x7f]|\d|[+-:&]|#)/.test(after) || ASCII_SKILL_PREFIX_RE.test(after)) {
-                return { cmd: canonical, rest: after.trim() };
-            }
-            continue;
-        }
-        if (c === 'ww') {
-            if (/^\d+a\d+/i.test(after))
-                return { cmd: 'ww', rest: after.trim() };
-            continue;
-        }
-        if (c === 'dx') {
-            if (/^\d+c\d+/i.test(after))
-                return { cmd: 'dx', rest: after.trim() };
-            continue;
-        }
-        if (c === 'rsr') {
-            if (/^\d+(?:\s|$|[^\x00-\x7f])/.test(after))
-                return { cmd: 'rsr', rest: after.trim() };
-            continue;
-        }
-        if (c === 'ss' || c === 'cast') {
-            if (/^(?:[1-9](?:$|\s|[=:+-\u73af])|[^\x00-\x7f])/.test(after)) {
-                return { cmd: canonical, rest: after.trim() };
-            }
-            continue;
-        }
-        if (c === 'draw') {
-            if (/^(?:\d+#|[^\x00-\x7f])/.test(after)) {
-                return { cmd: 'draw', rest: after.trim() };
-            }
-            continue;
-        }
-        if ([
-            'log',
-            'bot',
-            'botlist',
-            'set',
-            'setcopy',
-            'pc',
-            'sn',
-            'ds',
-            'find',
-            'help',
-            'team',
-            'longrest',
-            'shortrest',
-            'namednd',
-        ].includes(c)) {
-            // 严禁在后接 ASCII 字母时误触 .login / .botnet / .settings / .finding / .helper / .teamwork
-            if (/^[^\x00-\x7f]/.test(after)) {
-                return { cmd: canonical, rest: after.trim() };
-            }
-            continue;
-        }
-        if (c === 'name') {
-            if (/^(?:\d|[^\x00-\x7f])/.test(after)) {
-                return { cmd: 'name', rest: after.trim() };
-            }
-            continue;
-        }
-        if (c === 'sc') {
-            if (/^(?:\d|d\d+|[^\x00-\x7f])/i.test(after)) {
-                return { cmd: 'sc', rest: after.trim() };
-            }
-            continue;
-        }
-        if (c === 'coc7' || c === 'coc' || c === 'dnd') {
-            if (/^(?:\d|[^\x00-\x7f])/.test(after)) {
-                return { cmd: canonical, rest: after.trim() };
-            }
-            continue;
-        }
-        if (c === 'ri' || c === 'setcoc' || c === 'nn') {
-            if (/^(?:[+-]|\d|[^\x00-\x7f])/.test(after)) {
-                return { cmd: c, rest: after.trim() };
-            }
-            continue;
-        }
-        if (/^(?:[^\x00-\x7f]|\d)/.test(after)) {
-            return { cmd: canonical, rest: after.trim() };
-        }
+        return { cmd: canonical, rest: (c === 'rd' ? 'd' + after : after).trim() };
     }
     return null;
 }

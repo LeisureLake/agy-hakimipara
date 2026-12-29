@@ -312,12 +312,10 @@ export function resolvePinnedAgyBinary(dataDir = '') {
         return '';
     const manifestPath = path.join(path.resolve(dir), 'state', 'pinned-agy.json');
     try {
-        if (!fs.existsSync(manifestPath))
-            return '';
         const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
         const binPath = String(raw?.binaryPath || '').trim();
         const expectedSha = String(raw?.sha256 || '').trim().toLowerCase();
-        if (!binPath || !fs.existsSync(binPath) || !fs.statSync(binPath).isFile())
+        if (!binPath || !fs.statSync(binPath, { throwIfNoEntry: false })?.isFile())
             return '';
         if (expectedSha) {
             const actualSha = createHash('sha256').update(fs.readFileSync(binPath)).digest('hex').toLowerCase();
@@ -357,7 +355,7 @@ export function validateSafeAgyBinaryPath(rawPath, { checkExists = false } = {})
     }
     if (checkExists && /[\\/]/.test(trimmed)) {
         try {
-            if (!fs.existsSync(trimmed) || !fs.statSync(trimmed).isFile()) {
+            if (!fs.statSync(trimmed, { throwIfNoEntry: false })?.isFile()) {
                 return { ok: false, error: '指定的 agy 可执行文件不存在或不是普通文件' };
             }
         }
@@ -399,7 +397,7 @@ export function resolveAgyBinary(configuredPath = '', { dataDir = '' } = {}) {
     }
     for (const candidate of candidates) {
         try {
-            if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+            if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
                 return candidate;
             }
         }
@@ -638,6 +636,49 @@ function formatSnapshotMessageForPreview(m) {
     }
     return `${sender}：${clippedText}`;
 }
+function selectWakePreview(raw, snap) {
+    let rawReason = '';
+    const reasonLineMatch = /【(?:唤醒(?:\s*·\s*[^】]+)?|回复检查|主动机会)】[^\n]*\n原因：([^\n（]+)/.exec(raw);
+    if (raw.includes('【引导唤醒】'))
+        rawReason = 'bootstrap';
+    else if (raw.includes('【回复检查】'))
+        rawReason = 'replyCheck';
+    else if (raw.includes('【主动机会】') || raw.includes('【主动关怀时段'))
+        rawReason = 'proactiveCheck';
+    else if (raw.includes('【唤醒 · 基米求真任务】'))
+        rawReason = 'fact_check';
+    else if (raw.includes('【唤醒 · 网易云'))
+        rawReason = 'ncm';
+    else if (raw.includes('【早安闹钟') || raw.includes('【约定提醒'))
+        rawReason = 'ownerEventAlarm';
+    else if (reasonLineMatch)
+        rawReason = reasonLineMatch[1].trim();
+    const tag = mapWakeReasonToPreviewTag(rawReason);
+    const seqMatch = /@seq(\d+)/i.exec(rawReason);
+    const trigSeq = seqMatch ? Number(seqMatch[1]) : 0;
+    const unreadIncoming = Array.isArray(snap?.messages)
+        ? snap.messages.filter((m) => m && !m.isSelf && !m.self)
+        : [];
+    const recentIncoming = Array.isArray(snap?.recent)
+        ? snap.recent.filter((m) => m && !m.isSelf && !m.self)
+        : [];
+    let picked = [];
+    if (unreadIncoming.length > 0) {
+        if (trigSeq > 0) {
+            const hitIdx = unreadIncoming.findIndex((m) => Number(m.seq) === trigSeq);
+            if (hitIdx >= 0) {
+                const start = Math.max(0, Math.min(hitIdx, unreadIncoming.length - 3));
+                picked = unreadIncoming.slice(start, Math.max(hitIdx + 1, start + 3)).slice(-3);
+            }
+        }
+        if (picked.length === 0)
+            picked = unreadIncoming.slice(-3);
+    }
+    else if (recentIncoming.length > 0 && !['proactive', 'timeout', 'replyCheck', 'alarm', 'ncm'].includes(tag)) {
+        picked = recentIncoming.slice(-1);
+    }
+    return { tag, picked, unreadIncoming };
+}
 /**
  * 提取供「实时围观」顶部触发卡片直接展示的精简触发消息摘要，
  * 剥离【当前时间】、【当前角色】、【角色卡】、【你的身份】、【会话令牌】等固定重复前缀。
@@ -684,46 +725,7 @@ export function summarizePromptForLivePreview(promptText, explicitPreview = '') 
                 fallbackChannel.publish('agy.prompt-budget-and-preview:lookup:summarizePromptForLivePreview.parse', cause);
             }
         }
-        let rawReason = '';
-        const reasonLineMatch = /【(?:唤醒(?:\s*·\s*[^】]+)?|回复检查|主动机会)】[^\n]*\n原因：([^\n（]+)/.exec(raw);
-        if (raw.includes('【引导唤醒】'))
-            rawReason = 'bootstrap';
-        else if (raw.includes('【回复检查】'))
-            rawReason = 'replyCheck';
-        else if (raw.includes('【主动机会】') || raw.includes('【主动关怀时段'))
-            rawReason = 'proactiveCheck';
-        else if (raw.includes('【唤醒 · 基米求真任务】'))
-            rawReason = 'fact_check';
-        else if (raw.includes('【唤醒 · 网易云'))
-            rawReason = 'ncm';
-        else if (raw.includes('【早安闹钟') || raw.includes('【约定提醒'))
-            rawReason = 'ownerEventAlarm';
-        else if (reasonLineMatch)
-            rawReason = reasonLineMatch[1].trim();
-        const tag = mapWakeReasonToPreviewTag(rawReason);
-        const seqMatch = /@seq(\d+)/i.exec(rawReason);
-        const trigSeq = seqMatch ? Number(seqMatch[1]) : 0;
-        const unreadIncoming = Array.isArray(snap?.messages)
-            ? snap.messages.filter((m) => m && !m.isSelf && !m.self)
-            : [];
-        const recentIncoming = Array.isArray(snap?.recent)
-            ? snap.recent.filter((m) => m && !m.isSelf && !m.self)
-            : [];
-        let picked = [];
-        if (unreadIncoming.length > 0) {
-            if (trigSeq > 0) {
-                const hitIdx = unreadIncoming.findIndex((m) => Number(m.seq) === trigSeq);
-                if (hitIdx >= 0) {
-                    const start = Math.max(0, Math.min(hitIdx, unreadIncoming.length - 3));
-                    picked = unreadIncoming.slice(start, Math.max(hitIdx + 1, start + 3)).slice(-3);
-                }
-            }
-            if (picked.length === 0)
-                picked = unreadIncoming.slice(-3);
-        }
-        else if (recentIncoming.length > 0 && !['proactive', 'timeout', 'replyCheck', 'alarm', 'ncm'].includes(tag)) {
-            picked = recentIncoming.slice(-1);
-        }
+        const { tag, picked, unreadIncoming } = selectWakePreview(raw, snap);
         const lines = picked.map(formatSnapshotMessageForPreview).filter(Boolean);
         if (lines.length > 0) {
             const extraCount = unreadIncoming.length > picked.length ? `（另有 ${unreadIncoming.length - picked.length} 条未读）` : '';

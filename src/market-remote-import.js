@@ -380,6 +380,10 @@ export async function resolveRemoteExtensionInput(rawSpec, { fetcher = proxyAwar
     if (spec.kind === 'github-pr') {
         return resolvePullRequest(spec, { fetcher, githubToken, overrideName, overrideId });
     }
+    const overrides = {
+        ...(overrideId ? { overrideId } : {}),
+        ...(overrideName ? { overrideName } : {}),
+    };
     if (spec.kind === 'github-repo') {
         let branch = spec.branch;
         if (!branch) {
@@ -395,8 +399,7 @@ export async function resolveRemoteExtensionInput(rawSpec, { fetcher = proxyAwar
             return {
                 zipBase64: buffer.toString('base64'),
                 fileName: `${spec.repoName}.zip`,
-                ...(overrideId ? { overrideId } : {}),
-                ...(overrideName ? { overrideName } : {}),
+                ...overrides,
                 remoteSource: { kind: 'github-repo', repo: spec.repo, branch },
             };
         }
@@ -420,8 +423,7 @@ export async function resolveRemoteExtensionInput(rawSpec, { fetcher = proxyAwar
         return {
             files,
             fileName: leafName,
-            ...(overrideId ? { overrideId } : {}),
-            ...(overrideName ? { overrideName } : {}),
+            ...overrides,
             remoteSource: { kind: 'github-repo', repo: spec.repo, branch, subpath: cleanSub },
         };
     }
@@ -456,8 +458,7 @@ export async function resolveRemoteExtensionInput(rawSpec, { fetcher = proxyAwar
         return {
             files,
             fileName: `gist-${spec.gistId.slice(0, 10)}`,
-            ...(overrideId ? { overrideId } : {}),
-            ...(overrideName ? { overrideName } : {}),
+            ...overrides,
             remoteSource: { kind: 'github-gist', gistId: spec.gistId },
         };
     }
@@ -473,8 +474,7 @@ export async function resolveRemoteExtensionInput(rawSpec, { fetcher = proxyAwar
         return {
             zipBase64: buffer.toString('base64'),
             fileName: /\.zip$/i.test(spec.fileName) ? spec.fileName : `${spec.fileName}.zip`,
-            ...(overrideId ? { overrideId } : {}),
-            ...(overrideName ? { overrideName } : {}),
+            ...overrides,
             remoteSource: { kind: 'direct-zip', url: spec.url },
         };
     }
@@ -482,8 +482,7 @@ export async function resolveRemoteExtensionInput(rawSpec, { fetcher = proxyAwar
     return {
         files: [{ path: mjsName, contentBase64: buffer.toString('base64') }],
         fileName: mjsName,
-        ...(overrideId ? { overrideId } : {}),
-        ...(overrideName ? { overrideName } : {}),
+        ...overrides,
         remoteSource: { kind: 'direct-script', url: spec.url },
     };
 }

@@ -180,7 +180,6 @@ let setupDropletLens;
         var radiusPx = Math.max(6, Math.min(Math.min(w, h) * 0.5, Number(cfg.radiusPx) || 16));
         var filterW = Number(cfg.filterW) || w;
         var filterH = Number(cfg.filterH) || h;
-        var items = cfg.items && cfg.items.length ? cfg.items : [];
         if (!rec) {
             var lens = document.createElement('span');
             lens.className = 'lg-droplet-lens';
@@ -219,6 +218,7 @@ let setupDropletLens;
         }
         // 仅在单次手势/弹簧滑行首帧测量一次轨道几何，动画帧内 0 次 offsetLeft/offsetWidth 读取（彻底消灭 Forced Synchronous Reflow）
         if (!rec.wasActive) {
+            const items = cfg.items ?? [];
             var tw = Number(track.offsetWidth) || w;
             var th = Number(track.offsetHeight) || h;
             var firstTxt = items[0] ? String(items[0].textContent || '').slice(0, 12) : '';

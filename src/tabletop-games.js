@@ -1,3 +1,4 @@
+import { parseAllowedGroupIds } from './platform-key.js';
 /**
  * 短局群聊桌游状态机引擎：海龟汤、谁是卧底 & 数字炸弹 (src/tabletop-games.js)
  *
@@ -41,23 +42,6 @@ export function normalizeTabletopConfig(raw = {}, existing = DEFAULT_TABLETOP_CO
     const srcGames = src.enabledGames && typeof src.enabledGames === 'object' && !Array.isArray(src.enabledGames)
         ? src.enabledGames
         : null;
-    const parseGroups = (val) => {
-        const arr = Array.isArray(val)
-            ? val
-            : typeof val === 'string'
-                ? val.split(/[\s,，、;；]+/).filter(Boolean)
-                : [];
-        const parsed = [
-            ...new Set(arr
-                .map((x) => String(x || '')
-                .trim()
-                .replace(/^(?:(?:qq|wechat):)?group:/i, ''))
-                .filter((x) => /^\d{4,20}$/.test(x))),
-        ].slice(0, 100);
-        if (arr.length > 0 && parsed.length === 0)
-            return ['__invalid_none__'];
-        return parsed;
-    };
     const rawMin = src.idleTimeoutMinutes !== undefined
         ? Number(src.idleTimeoutMinutes)
         : Number(prev.idleTimeoutMinutes ?? 15);
@@ -71,7 +55,7 @@ export function normalizeTabletopConfig(raw = {}, existing = DEFAULT_TABLETOP_CO
     };
     return {
         enabled: src.enabled !== undefined ? Boolean(src.enabled) : Boolean(prev.enabled),
-        allowGroups: src.allowGroups !== undefined ? parseGroups(src.allowGroups) : parseGroups(prev.allowGroups),
+        allowGroups: src.allowGroups !== undefined ? parseAllowedGroupIds(src.allowGroups) : parseAllowedGroupIds(prev.allowGroups),
         idleTimeoutMinutes,
         aiHost: src.aiHost !== undefined ? Boolean(src.aiHost) : prev.aiHost !== false,
         enabledGames: {
@@ -128,6 +112,23 @@ function gameDisplayName(gameType) {
 import { createTabletopPacks, createTabletopDraws, createTabletopTimeout } from './v5/tabletop-storage.js';
 import { createTabletopElimination } from './v5/tabletop-undercover.js';
 import { processTableTurn } from './v5/tabletop-turns.js';
+function restoreVotes(entries) {
+    const votes = new Map();
+    if (!Array.isArray(entries))
+        return votes;
+    for (const entry of entries) {
+        if (!Array.isArray(entry) || entry.length < 2)
+            continue;
+        const [voter, seat] = entry;
+        if (typeof voter !== 'string' && typeof voter !== 'number')
+            continue;
+        if (typeof seat !== 'string' && typeof seat !== 'number')
+            continue;
+        if (String(voter) && Number.isFinite(Number(seat)))
+            votes.set(String(voter), Number(seat));
+    }
+    return votes;
+}
 function restoreTables(activeSnapshotFile, tables, armExpiryTimer, persistActiveTables) {
     if (!activeSnapshotFile || !fs.existsSync(activeSnapshotFile))
         return;
@@ -154,16 +155,17 @@ function restoreTables(activeSnapshotFile, tables, armExpiryTimer, persistActive
             }
             if (seatedMap.size === 0)
                 continue;
-            const voteEntries = Array.isArray(raw.votes) ? raw.votes : [];
             const restored = {
                 ...raw,
                 seatedPlayers: seatedMap,
-                votes: new Map(voteEntries.map(([k, v]) => [String(k), Number(v) || 0])),
+                votes: restoreVotes(raw.votes),
                 idleTimer: null,
             };
             tables.set(restored.sessionKey, restored);
-            armExpiryTimer(restored, expiresAt - now);
         }
+        // Only schedule the authoritative record if the snapshot contains duplicate keys.
+        for (const table of tables.values())
+            armExpiryTimer(table, Number(table.expiresAt) - now);
     }
     catch {
         return;

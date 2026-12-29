@@ -1,20 +1,27 @@
 import { extractStMacros, formatSpellSlotsSummary } from '../trpg-dice-pools-and-copy.js';
 import { cleanCardName, normalizeAttrName, parseStAssignments } from '../trpg/store-and-sheets.js';
 function processSheetQuery({ rest, store, sessionKey, effUid, effWho }) {
-    if (!rest || rest.toLowerCase() === 'show') {
+    const command = rest?.toLowerCase();
+    const exporting = /^(?:export|exp|导出)$/i.test(rest);
+    if (!rest || command === 'show' || exporting) {
         const sheet = store?.getSheet?.(sessionKey, effUid);
-        const hasAttrs = sheet && Object.keys(sheet.attrs || {}).length > 0;
-        const hasMacros = sheet && Object.keys(sheet.macros || {}).length > 0;
-        if (!hasAttrs && !hasMacros) {
+        const attrs = Object.entries(sheet?.attrs ?? {});
+        const macros = Object.entries(sheet?.macros ?? {});
+        if (!sheet || (!attrs.length && !macros.length)) {
+            const hint = exporting ? '无法导出备份串。' : '发送示例：.st 侦查70 力量55 hp12 san60 &手枪=1d10';
+            return { handled: true, publicReply: `📇 ${effWho} 还没有录入人物卡，${hint}`, critEvent: null };
+        }
+        const macroPairs = macros.map(([k, v]) => `&${k}=${v}`);
+        if (exporting) {
+            const tokens = [...attrs.map(([k, v]) => `${k}${v}`), ...macroPairs];
             return {
                 handled: true,
-                publicReply: `📇 ${effWho} 还没有录入人物卡，发送示例：.st 侦查70 力量55 hp12 san60 &手枪=1d10`,
+                publicReply: `📤 ${sheet.name || effWho} 的海豹兼容导卡备份串（可直接复制跨群/跨骰录入）：\n.st ${tokens.join(' ')}`,
                 critEvent: null,
             };
         }
         const boundBadge = sheet.boundPcName ? ` [跨群卡:${sheet.boundPcName}]` : '';
-        const pairs = Object.entries(sheet.attrs || {}).map(([k, v]) => `${k}:${v}`);
-        const macroPairs = Object.entries(sheet.macros || {}).map(([k, v]) => `&${k}=${v}`);
+        const pairs = attrs.map(([k, v]) => `${k}:${v}`);
         const slotSummary = formatSpellSlotsSummary(sheet.spellSlots);
         const extraLines = [];
         if (macroPairs.length)
@@ -27,28 +34,7 @@ function processSheetQuery({ rest, store, sessionKey, effUid, effWho }) {
             critEvent: null,
         };
     }
-    if (/^(?:export|exp|导出)$/i.test(rest)) {
-        const sheet = store?.getSheet?.(sessionKey, effUid);
-        const hasAttrs = sheet && Object.keys(sheet.attrs || {}).length > 0;
-        const hasMacros = sheet && Object.keys(sheet.macros || {}).length > 0;
-        if (!hasAttrs && !hasMacros) {
-            return {
-                handled: true,
-                publicReply: `📇 ${effWho} 还没有录入人物卡，无法导出备份串。`,
-                critEvent: null,
-            };
-        }
-        const tokens = [
-            ...Object.entries(sheet.attrs || {}).map(([k, v]) => `${k}${v}`),
-            ...Object.entries(sheet.macros || {}).map(([k, v]) => `&${k}=${v}`),
-        ];
-        return {
-            handled: true,
-            publicReply: `📤 ${sheet.name || effWho} 的海豹兼容导卡备份串（可直接复制跨群/跨骰录入）：\n.st ${tokens.join(' ')}`,
-            critEvent: null,
-        };
-    }
-    if (rest.toLowerCase() === 'clr' || rest.toLowerCase() === 'clear') {
+    if (command === 'clr' || command === 'clear') {
         store?.deleteSheet?.(sessionKey, effUid);
         return { handled: true, publicReply: `🗑️ 已清空 ${effWho} 在当前会话的人物卡。`, critEvent: null };
     }

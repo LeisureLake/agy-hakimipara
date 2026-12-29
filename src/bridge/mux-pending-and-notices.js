@@ -1,3 +1,4 @@
+import { wakeSettlementDecision } from '../v5/wake-policy.js';
 import { releaseWake, registerWake } from '../v5/wake-ownership.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { finishReplyTurn } from '../reply-completion.js';
@@ -102,20 +103,28 @@ function handleTurnPostWakeSettlement(ports, turn) {
   }
   if (pendingWakeKeys.has(key)) {
     releaseWake(pendingWakeKeys, key, disarmPendingWakeLease);
-    if (isPrivateSessionKey(key)) {
+    const decision = wakeSettlementDecision({
+      privateChat: isPrivateSessionKey(key),
+      fastSilentPreBlocked,
+      hadExplicitWakeConfig,
+      hadExplicitMarkRead,
+      sendToolSucceeded,
+      preSleepWaitEnabled: cfg.socialV2?.wake?.preSleepWaitEnabled === true,
+    });
+    if (decision === 'private') {
       const ownerActuallyReplied = sendToolSucceeded && (Number(socialV2.conversations.get(key)?.lastAiReplyAt) || 0) >= prevTurnStartAt;
       onOwnerProactiveTurnEndedV2(key, ownerActuallyReplied);
       wakeConfigUpdatedKeys.delete(key);
       markReadCalledKeys.delete(key);
       wakeConfigMissCount.delete(key);
       replayPendingWakeReasonsV2(key);
-    } else if (fastSilentPreBlocked || hadExplicitWakeConfig || hadExplicitMarkRead) {
+    } else if (decision === 'explicit') {
       ensureWakeableV2(getSocialV2State(key), { key });
       wakeConfigUpdatedKeys.delete(key);
       markReadCalledKeys.delete(key);
       wakeConfigMissCount.delete(key);
       replayPendingWakeReasonsV2(key);
-    } else if (sendToolSucceeded && cfg.socialV2?.wake?.preSleepWaitEnabled !== true) {
+    } else if (decision === 'acknowledge') {
       const stAuto = getSocialV2State(key);
       acknowledgeMessagesV2(stAuto, readThroughSeqV2(stAuto));
       ensureWakeableV2(stAuto, { key });
@@ -205,8 +214,9 @@ function createTurnCompletion({ ownerContext, getCfg, getApi, saveSocialV2State,
     }
     const turnStart = v2TurnStartAt.get(frame.sessionId) ?? 0;
     const sendToolHit = sendToolSucceededSessions.has(frame.sessionId);
-    if (turnStart > 0 || sendToolHit || fastSilentPreBlocked) {
-      const actionTaken = sendToolHit || fastSilentPreBlocked || Boolean(activeRoamTurn) || (turnStart > 0 && st.lastActionAt >= turnStart);
+    const acted = sendToolHit || fastSilentPreBlocked;
+    if (turnStart > 0 || acted) {
+      const actionTaken = acted || Boolean(activeRoamTurn) || st.lastActionAt >= turnStart;
       if (actionTaken) {
         st.wakeConfig.noActionCount = 0;
       } else {
@@ -214,7 +224,8 @@ function createTurnCompletion({ ownerContext, getCfg, getApi, saveSocialV2State,
         const limit = Number(cfg.socialV2?.wake?.noActionLimit) || 3;
         if (st.wakeConfig.noActionCount >= limit) {
           log(`[reserved2] ${key} 连续 ${st.wakeConfig.noActionCount} 次唤醒无行动，重置唤醒配置`);
-          const prevMaxWakePerHour = Number(st.wakeConfig?.maxWakePerHour) > 0 ? Math.min(200, Math.round(Number(st.wakeConfig.maxWakePerHour))) : 0;
+          const previousLimit = Number(st.wakeConfig?.maxWakePerHour);
+          const prevMaxWakePerHour = previousLimit > 0 ? Math.min(200, Math.round(previousLimit)) : 0;
           st.wakeConfig = defaultWakeConfigV2(key);
           if (!st.wakeConfig.maxWakePerHour && prevMaxWakePerHour > 0) st.wakeConfig.maxWakePerHour = prevMaxWakePerHour;
           st.bootstrapSent = true;
@@ -244,37 +255,58 @@ function createTurnCompletion({ ownerContext, getCfg, getApi, saveSocialV2State,
   }
   return { finalizeTurnMetricsAndRollover };
 }
+// Preserve the flat public constructor for 4.9.10 callers.
 export function createMuxPendingAndNoticeHelpers(deps) {
   const ports = { ...deps, ...resolveMuxPorts(deps) };
-  const clearPendingRoamCover = createRoamCleanup(ports);
-  const answers = createPendingAnswers(ports);
-  const recall = createRecall(ports);
-  const registration = createRegistration(ports, answers.cancelPendingEntry);
-  const lookup = createSlangLookup(ports);
-  const turnServices = { ...ports, clearPendingRoamCover, runAsyncHostLookupForSession: lookup.runAsyncHostLookupForSession };
+  return assemblePendingHandlers({
+    roam: ports,
+    answers: ports,
+    recall: ports,
+    registration: ports,
+    lookup: ports,
+    requests: ports,
+    learner: ports,
+    settlement: ports,
+    tools: ports,
+    completion: ports,
+    fast: ports,
+    lifecycle: ports,
+    fallback: ports,
+    reply: ports,
+    recovery: ports,
+  });
+}
+export function assemblePendingHandlers(services) {
+  const clearPendingRoamCover = createRoamCleanup(services.roam);
+  const answers = createPendingAnswers(services.answers);
+  const recall = createRecall(services.recall);
+  const registration = createRegistration(services.registration, answers.cancelPendingEntry);
+  const lookup = createSlangLookup(services.lookup);
+  const { runAsyncHostLookupForSession } = lookup;
   const requests = createRequestHandler({
-    getApi: ports.getApi,
-    learnerSessions: ports.learnerSessions,
-    log: ports.log,
-    reverse: ports.reverse,
-    isCurrentSession: ports.isCurrentSession,
-    shouldAuditKey: ports.shouldAuditKey,
-    sendToQQ: ports.sendToQQ,
+    ...services.requests,
     registerPending: registration.registerPending,
     cancelPendingEntry: answers.cancelPendingEntry,
   });
+  const legacy = {
+    lifecycle: { ...services.lifecycle, clearPendingRoamCover },
+    fallback: services.fallback,
+    reply: services.reply,
+    recovery: { ...services.recovery, runAsyncHostLookupForSession },
+  };
+  const fast = { ...services.fast, clearPendingRoamCover, runAsyncHostLookupForSession };
   return {
     clearPendingRoamCover,
     ...answers,
     ...recall,
     ...registration,
     ...lookup,
-    ...createLearner(ports),
-    handleTurnPostWakeSettlement: handleTurnPostWakeSettlement.bind(null, ports),
-    handleLegacyOrFallbackTurnEnd: handleLegacyOrFallbackTurnEnd.bind(null, turnServices),
+    ...createLearner(services.learner),
+    handleTurnPostWakeSettlement: handleTurnPostWakeSettlement.bind(null, services.settlement),
+    handleLegacyOrFallbackTurnEnd: handleLegacyOrFallbackTurnEnd.bind(null, legacy),
     ...requests,
-    ...createToolHandler(ports),
-    handleFastSilentOrLookupEnvelope: handleFastSilentOrLookupEnvelope.bind(null, turnServices),
-    ...createTurnCompletion(ports),
+    ...createToolHandler(services.tools),
+    handleFastSilentOrLookupEnvelope: handleFastSilentOrLookupEnvelope.bind(null, fast),
+    ...createTurnCompletion(services.completion),
   };
 }

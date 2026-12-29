@@ -1,7 +1,8 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { maxRoleFileBytes, listRoleSnapshots, readRoleSnapshot, extractRoleMetadata, mergeSnapshotKeepingCurrentAvatar, roleCharStats, roleSectionReport, saveRoleSnapshot, } from '../role-card.js';
+import { maxRoleFileBytes, listRoleSnapshotsAsync, readRoleSnapshotAsync, extractRoleMetadata, mergeSnapshotKeepingCurrentAvatar, roleCharStats, roleSectionReport, saveRoleSnapshotAsync, } from '../role-card.js';
 import { computeRoleContentSha256 } from '../role-cocreate-and-share.js';
 export async function postRole({ readBody, ctx, sendJson, log, }) {
     const body = await readBody();
@@ -12,11 +13,11 @@ export async function postRole({ readBody, ctx, sendJson, log, }) {
             sendJson({ ok: false, error: '角色名无效' }, 400);
             return true;
         }
-        if (!fs.existsSync(ctx.roleFilePath(name))) {
+        if (await readRoleRevision(ctx, name) === null) {
             sendJson({ ok: false, error: `角色「${name}」不存在（roles/${name}.md）` }, 400);
             return true;
         }
-        ctx.writeRoleState(name, rs.mode);
+        ctx.writeRoleState(name, ctx.readRoleState().mode);
         log(`控制台：角色已设置为 ${name}`);
         sendJson({ ok: true, role: name });
     }
@@ -37,8 +38,8 @@ export async function postRoleMode({ readBody, ctx, log, sendJson, }) {
     return true;
 }
 export async function getRoles({ ctx, sendJson, }) {
+    const summaries = await (ctx.roleSummaries.forConsole?.() ?? ctx.roleSummaries());
     const rs = ctx.readRoleState();
-    const summaries = ctx.roleSummaries();
     sendJson({
         roles: summaries.map((role) => role.name),
         summaries,
@@ -84,14 +85,14 @@ export async function getRolesContent({ ctx, url, sendJson, }) {
         sendJson({ ok: false, error: error.message }, 400);
         return true;
     }
-    if (!fs.existsSync(ctx.roleFilePath(name))) {
+    const content = await readRoleRevision(ctx, name);
+    if (content === null) {
         sendJson({ ok: false, error: `人格「${name}」不存在` }, 404);
         return true;
     }
-    const content = ctx.readRoleContent(name);
     const meta = extractRoleMetadata(content, name);
     const stateDir = ctx.STATE_DIR || (ctx.ROLE_SNAPSHOTS_DIR ? path.dirname(ctx.ROLE_SNAPSHOTS_DIR) : '');
-    const hasAvatar = Boolean(meta.avatar && stateDir && fs.existsSync(path.join(stateDir, 'role-avatars', meta.avatar)));
+    const hasAvatar = Boolean(meta.avatar && stateDir && await fs.promises.access(path.join(stateDir, 'role-avatars', meta.avatar)).then(() => true, () => false));
     sendJson({
         ok: true,
         name,
@@ -138,11 +139,10 @@ export async function postRolesCreate({ req, sendJson, readBody, ctx, log, }) {
         sendJson({ ok: false, error: error.message }, 400);
         return true;
     }
-    if (fs.existsSync(ctx.roleFilePath(name))) {
+    if (!await createRoleFile(ctx, name, content)) {
         sendJson({ ok: false, error: `人格「${name}」已存在` }, 400);
         return true;
     }
-    ctx.writeRoleContent(name, content);
     log(`控制台：创建人格「${name}」（${content.length} 字符）`);
     sendJson({
         ok: true,
@@ -151,6 +151,79 @@ export async function postRolesCreate({ req, sendJson, readBody, ctx, log, }) {
         warnings: ctx.roleWarnings(content),
     });
     return true;
+}
+// Publish a fully written file without clobbering another concurrent creator.
+async function createRoleFile(ctx, name, content) {
+    const target = ctx.roleFilePath(name);
+    const stage = path.join(path.dirname(target), '.role-' + randomUUID() + '.tmp');
+    await fs.promises.mkdir(path.dirname(target), { recursive: true });
+    const file = await fs.promises.open(stage, 'wx', 0o600);
+    try {
+        try {
+            const normalized = content.endsWith('\n') || Buffer.byteLength(content) >= maxRoleFileBytes ? content : content + '\n';
+            await file.writeFile(normalized);
+        }
+        finally {
+            await file.close();
+        }
+        try {
+            await fs.promises.link(stage, target);
+        }
+        catch (error) {
+            if (error.code === 'EEXIST')
+                return false;
+            throw error;
+        }
+        ctx.invalidateRolePresetCache?.(name);
+        return true;
+    }
+    finally {
+        await fs.promises.unlink(stage).catch(error => fallbackChannel.publish('roles:create:cleanup', error));
+    }
+}
+function rejectConflict(sendJson, currentSha256) {
+    sendJson({
+        ok: false, conflict: true, code: 'ERR_ROLE_SHA256_MISMATCH', currentSha256,
+        error: '该角色卡已在外部（CLI 或其他窗口）被修改，请先重新载入最新版，或选择备份磁盘版并强制保存',
+    }, 409);
+}
+export async function readRoleRevision(ctx, name) {
+    try {
+        return await ctx.readRoleContent(name, { fresh: true, async: true });
+    }
+    catch (cause) {
+        if (cause.code === 'ENOENT')
+            return null;
+        throw cause;
+    }
+}
+export async function backupRole(ctx, sendJson, name, content, reason) {
+    try {
+        await saveRoleSnapshotAsync(ctx.ROLE_SNAPSHOTS_DIR, name, content, reason);
+        return true;
+    }
+    catch (cause) {
+        fallbackChannel.publish('routes.console-admin-transports-and-roles:write:handleConsoleAdminTransportsAndRoles.saveRoleSnapshot', cause);
+        sendJson({ ok: false, error: '无法保存人设历史快照，原文件已保留' }, 500);
+        return false;
+    }
+}
+// Check exact bytes after every awaited backup, immediately before the synchronous
+// commit. A force request may only replace the revision that it actually backed up.
+export function roleUnchanged(ctx, sendJson, name, previous) {
+    let latest;
+    try {
+        latest = ctx.readRoleContent(name, { fresh: true });
+    }
+    catch (cause) {
+        if (cause.code !== 'ENOENT')
+            throw cause;
+        latest = null;
+    }
+    if (latest === previous)
+        return true;
+    rejectConflict(sendJson, latest === null ? '' : computeRoleContentSha256(latest));
+    return false;
 }
 export async function postRolesUpdate({ req, sendJson, readBody, ctx, url, log, }) {
     if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
@@ -171,39 +244,30 @@ export async function postRolesUpdate({ req, sendJson, readBody, ctx, url, log, 
         sendJson({ ok: false, error: error.message }, 400);
         return true;
     }
-    const existsOnDisk = fs.existsSync(ctx.roleFilePath(name));
+    const prevContent = await readRoleRevision(ctx, name);
+    const existsOnDisk = prevContent !== null;
     if (!existsOnDisk && url.pathname === '/api/roles/update') {
         sendJson({ ok: false, error: `人格「${name}」不存在` }, 404);
         return true;
     }
     if (existsOnDisk) {
-        const prevContent = ctx.readRoleContent(name);
         const currentSha256 = computeRoleContentSha256(prevContent);
         const expectedSha256 = String(body.expectedSha256 || '')
             .trim()
             .toLowerCase();
-        if (expectedSha256 && expectedSha256 !== currentSha256 && body.forceOverwrite !== true) {
-            sendJson({
-                ok: false,
-                conflict: true,
-                code: 'ERR_ROLE_SHA256_MISMATCH',
-                currentSha256,
-                error: '该角色卡已在外部（CLI 或其他窗口）被修改，请先重新载入最新版，或选择备份磁盘版并强制保存',
-            }, 409);
+        const conflict = expectedSha256 && expectedSha256 !== currentSha256;
+        if (conflict && body.forceOverwrite !== true) {
+            rejectConflict(sendJson, currentSha256);
             return true;
         }
-        try {
-            if (prevContent !== content) {
-                const snapReason = expectedSha256 && expectedSha256 !== currentSha256
-                    ? 'before_force_overwrite'
-                    : String(body.reason || 'before_update');
-                saveRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, name, prevContent, { reason: snapReason });
-            }
-        }
-        catch (cause) {
-            fallbackChannel.publish('routes.console-admin-transports-and-roles:write:handleConsoleAdminTransportsAndRoles.saveRoleSnapshot', cause);
+        if (prevContent !== content) {
+            const reason = conflict ? 'before_force_overwrite' : String(body.reason || 'before_update');
+            if (!await backupRole(ctx, sendJson, name, prevContent, reason))
+                return true;
         }
     }
+    if (!roleUnchanged(ctx, sendJson, name, prevContent))
+        return true;
     ctx.writeRoleContent(name, content);
     const nextSha256 = computeRoleContentSha256(content);
     log(`控制台：${existsOnDisk ? '更新' : '导入创建'}人格「${name}」（${content.length} 字符）`);
@@ -243,6 +307,8 @@ export async function postRolesRename({ readBody, ctx, sendJson, log, }) {
         return true;
     }
     fs.renameSync(ctx.roleFilePath(from), ctx.roleFilePath(to));
+    ctx.invalidateRolePresetCache?.(from);
+    ctx.invalidateRolePresetCache?.(to);
     const rs = ctx.readRoleState();
     const switched = rs.role === from;
     const nextOverrides = { ...(rs.overrides || {}) };
@@ -270,19 +336,17 @@ export async function postRolesDelete({ readBody, ctx, sendJson, log, }) {
         sendJson({ ok: false, error: error.message }, 400);
         return true;
     }
-    if (!fs.existsSync(ctx.roleFilePath(name))) {
+    const previous = await readRoleRevision(ctx, name);
+    if (previous === null) {
         sendJson({ ok: false, error: `人格「${name}」不存在` }, 404);
         return true;
     }
-    try {
-        saveRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, name, ctx.readRoleContent(name), {
-            reason: 'before_delete',
-        });
-    }
-    catch (cause) {
-        fallbackChannel.publish('routes.console-admin-transports-and-roles:write:handleConsoleAdminTransportsAndRoles.saveRoleSnapshot', cause);
-    }
+    if (!await backupRole(ctx, sendJson, name, previous, 'before_delete'))
+        return true;
+    if (!roleUnchanged(ctx, sendJson, name, previous))
+        return true;
     fs.rmSync(ctx.roleFilePath(name));
+    ctx.invalidateRolePresetCache?.(name);
     const rs = ctx.readRoleState();
     const cleared = rs.role === name;
     const nextOverrides = { ...(rs.overrides || {}) };
@@ -309,7 +373,7 @@ export async function getRolesSnapshots({ ctx, url, sendJson, }) {
         sendJson({ ok: false, error: error.message }, 400);
         return true;
     }
-    sendJson({ ok: true, name, snapshots: listRoleSnapshots(ctx.ROLE_SNAPSHOTS_DIR, name) });
+    sendJson({ ok: true, name, snapshots: await listRoleSnapshotsAsync(ctx.ROLE_SNAPSHOTS_DIR, name) });
     return true;
 }
 export async function getRolesSnapshotContent({ req, sendJson, ctx, url, }) {
@@ -327,7 +391,7 @@ export async function getRolesSnapshotContent({ req, sendJson, ctx, url, }) {
         return true;
     }
     const snapshotId = String(url.searchParams.get('snapshotId') || url.searchParams.get('id') || '').trim();
-    const snap = readRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, name, snapshotId);
+    const snap = await readRoleSnapshotAsync(ctx.ROLE_SNAPSHOTS_DIR, name, snapshotId);
     if (!snap) {
         sendJson({ ok: false, error: '找不到指定的人设历史快照' }, 404);
         return true;
@@ -352,23 +416,18 @@ export async function postRolesRollback({ readBody, ctx, sendJson, log, }) {
         return true;
     }
     const snapshotId = String(body.snapshotId ?? '').trim();
-    const snap = readRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, name, snapshotId);
+    const curr = await readRoleRevision(ctx, name);
+    const snap = await readRoleSnapshotAsync(ctx.ROLE_SNAPSHOTS_DIR, name, snapshotId);
     if (!snap) {
         sendJson({ ok: false, error: '找不到指定的人设历史快照' }, 404);
         return true;
     }
-    let curr = '';
-    if (fs.existsSync(ctx.roleFilePath(name))) {
-        try {
-            curr = ctx.readRoleContent(name);
-            if (curr !== snap.content) {
-                saveRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, name, curr, { reason: 'before_rollback' });
-            }
-        }
-        catch (cause) {
-            fallbackChannel.publish('routes.console-admin-transports-and-roles:write:handleConsoleAdminTransportsAndRoles.saveRoleSnapshot', cause);
-        }
+    if (curr !== null && curr !== snap.content) {
+        if (!await backupRole(ctx, sendJson, name, curr, 'before_rollback'))
+            return true;
     }
+    if (!roleUnchanged(ctx, sendJson, name, curr))
+        return true;
     const restoredDoc = curr && body?.keepAvatar !== false ? mergeSnapshotKeepingCurrentAvatar(snap.content, curr) : snap.content;
     ctx.writeRoleContent(name, restoredDoc);
     log(`控制台：人设「${name}」已回滚至快照 ${snapshotId}`);
@@ -379,7 +438,7 @@ export async function postRolesRollback({ readBody, ctx, sendJson, log, }) {
         sha256: computeRoleContentSha256(restoredDoc),
         chars: restoredDoc.length,
         warnings: ctx.roleWarnings(restoredDoc),
-        snapshots: listRoleSnapshots(ctx.ROLE_SNAPSHOTS_DIR, name),
+        snapshots: await listRoleSnapshotsAsync(ctx.ROLE_SNAPSHOTS_DIR, name),
     });
     return true;
 }

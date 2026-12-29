@@ -31,7 +31,7 @@ export function resolveLogicalSessionKey(sid, { reverse = null, learnerSessions 
   }
   if (s.startsWith('bili-')) return s;
   if (s === DESKTOP_PET_SESSION_KEY || s.startsWith('desktop:')) return s;
-  if (s.startsWith('generic:')) return s;
+  if (/^(?:generic|ext):/.test(s)) return s;
   if (learnerSessions?.has?.(s) || (slangLearnerSessionId && s === slangLearnerSessionId)) {
     return 'slang:learner';
   }
@@ -56,7 +56,7 @@ export function createAgySessionResolvers({
     });
   const resolveSessionToken = (sid) => {
     const k = resolveKey(sid);
-    if (!k || k === 'slang:learner' || k === 'whale-wx:vision') return '';
+    if (!k || /^(?:ext:|slang:learner$|whale-wx:vision$)/.test(k)) return '';
     const v2st =
       findSocialV2StateReadOnly(k) || (typeof getSocialV2State === 'function' && /^(?:(?:qq|wechat):)?(?:group|private):/.test(k) ? getSocialV2State(k) : null);
     if (v2st?.agentToken) return String(v2st.agentToken);
@@ -68,7 +68,7 @@ export function createAgySessionResolvers({
   };
   const resolveMcpProfile = (sid) => {
     const k = resolveKey(sid);
-    if (!k || k === 'slang:learner' || k === 'whale-wx:vision') return '';
+    if (!k || /^(?:ext:|slang:learner$|whale-wx:vision$)/.test(k)) return '';
     if (isGroupSessionKey(k)) {
       return getCfg()?.socialV2?.fastPath?.scopedReadOnlyMcp === true ? 'group_readonly' : 'group_scoped';
     }

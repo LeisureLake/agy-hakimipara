@@ -644,7 +644,7 @@ function validateSubagentSendMessage(args, currentConvId = '') {
     }
     for (const key of FORBIDDEN_SEND_MESSAGE_KEYS) {
         const val = args[key];
-        if (val === undefined || val === null)
+        if (val == null)
             continue;
         if (typeof val === 'string' && val.trim() === '')
             continue;
@@ -653,7 +653,7 @@ function validateSubagentSendMessage(args, currentConvId = '') {
         return invalidMessage(`QQ 聊天安全边界：send_message 禁止携带越权或外部通道参数 "${key}"。`);
     }
     const rawType = args.type ?? args.Type;
-    if (rawType !== undefined && rawType !== null) {
+    if (rawType != null) {
         if (typeof rawType !== 'string') {
             return invalidMessage('QQ 聊天安全边界：send_message type 参数类型无效。');
         }
@@ -666,7 +666,7 @@ function validateSubagentSendMessage(args, currentConvId = '') {
     const boundSelfKey = canonicalizeCatSessionKey(process.env.QQ_BRIDGE_SELF_KEY || '');
     for (const key of SEND_MESSAGE_TARGET_KEYS) {
         const val = args[key];
-        if (val === undefined || val === null)
+        if (val == null)
             continue;
         if (typeof val !== 'string') {
             return invalidMessage(`QQ 聊天安全边界：send_message 目标参数 "${key}" 类型无效。`);
@@ -689,56 +689,59 @@ function validateSubagentSendMessage(args, currentConvId = '') {
             }
         }
     }
-    const fileRefs = args.file_references ?? args.fileReferences;
-    if (fileRefs !== undefined && fileRefs !== null) {
-        if (!Array.isArray(fileRefs) || fileRefs.length > 8) {
-            return invalidMessage('QQ 聊天安全边界：send_message file_references 参数格式或数量无效。');
-        }
-        for (const item of fileRefs) {
-            if (typeof item !== 'string') {
-                return invalidMessage('QQ 聊天安全边界：send_message file_references 条目必须为字符串。');
+    const validateAttachmentReferences = () => {
+        const fileRefs = args.file_references ?? args.fileReferences;
+        if (fileRefs !== undefined && fileRefs !== null) {
+            if (!Array.isArray(fileRefs) || fileRefs.length > 8) {
+                return invalidMessage('QQ 聊天安全边界：send_message file_references 参数格式或数量无效。');
             }
-            const ref = item.trim();
-            if (!ref || ref.length > 512 || ref.includes('\0') || ref.includes('..')) {
-                return invalidMessage('QQ 聊天安全边界：send_message file_references 包含非法引用。');
-            }
-            const looksLikePath = /[\\/]/.test(ref) || /^[A-Za-z]:/.test(ref) || /^file:/i.test(ref);
-            if (looksLikePath) {
-                let candidatePath = ref;
-                if (/^file:\/\//i.test(ref)) {
-                    try {
-                        candidatePath = fileURLToPath(ref);
+            for (const item of fileRefs) {
+                if (typeof item !== 'string') {
+                    return invalidMessage('QQ 聊天安全边界：send_message file_references 条目必须为字符串。');
+                }
+                const ref = item.trim();
+                if (!ref || ref.length > 512 || ref.includes('\0') || ref.includes('..')) {
+                    return invalidMessage('QQ 聊天安全边界：send_message file_references 包含非法引用。');
+                }
+                const looksLikePath = /[\\/]/.test(ref) || /^[A-Za-z]:/.test(ref) || /^file:/i.test(ref);
+                if (looksLikePath) {
+                    let candidatePath = ref;
+                    if (/^file:\/\//i.test(ref)) {
+                        try {
+                            candidatePath = fileURLToPath(ref);
+                        }
+                        catch {
+                            return invalidMessage('QQ 聊天安全边界：send_message file_references URL 无效。');
+                        }
                     }
-                    catch {
-                        return invalidMessage('QQ 聊天安全边界：send_message file_references URL 无效。');
+                    if (!isAllowedGenerateImageRef(candidatePath, currentConvId) &&
+                        !isAllowedNativeMediaCachePath(candidatePath) &&
+                        !isAllowedStudioRefImagePath(candidatePath)) {
+                        return invalidMessage('QQ 聊天安全边界：send_message file_references 路径不在当前会话允许目录内。');
                     }
                 }
-                if (!isAllowedGenerateImageRef(candidatePath, currentConvId) &&
-                    !isAllowedNativeMediaCachePath(candidatePath) &&
-                    !isAllowedStudioRefImagePath(candidatePath)) {
-                    return invalidMessage('QQ 聊天安全边界：send_message file_references 路径不在当前会话允许目录内。');
+                else if (!/^[A-Za-z0-9_.-]{1,160}$/.test(ref)) {
+                    return invalidMessage('QQ 聊天安全边界：send_message 虚拟文件引用名非法。');
                 }
             }
-            else if (!/^[A-Za-z0-9_.-]{1,160}$/.test(ref)) {
-                return invalidMessage('QQ 聊天安全边界：send_message 虚拟文件引用名非法。');
+        }
+        let hasBody = false;
+        for (const key of SEND_MESSAGE_BODY_KEYS) {
+            const val = args[key];
+            if (val == null)
+                continue;
+            if (typeof val !== 'string' || val.length > 32768) {
+                return invalidMessage(`QQ 聊天安全边界：send_message "${key}" 内容格式或长度无效。`);
             }
+            if (val.trim())
+                hasBody = true;
         }
-    }
-    let hasBody = false;
-    for (const key of SEND_MESSAGE_BODY_KEYS) {
-        const val = args[key];
-        if (val === undefined || val === null)
-            continue;
-        if (typeof val !== 'string' || val.length > 32768) {
-            return invalidMessage(`QQ 聊天安全边界：send_message "${key}" 内容格式或长度无效。`);
+        if (!hasBody) {
+            return invalidMessage('QQ 聊天安全边界：send_message 缺少有效的子代理通信文本内容。');
         }
-        if (val.trim())
-            hasBody = true;
-    }
-    if (!hasBody) {
-        return invalidMessage('QQ 聊天安全边界：send_message 缺少有效的子代理通信文本内容。');
-    }
-    return { ok: true };
+        return { ok: true };
+    };
+    return validateAttachmentReferences();
 }
 export function decide(payload) {
     const currentConvId = parseSafeConversationId(payload?.conversationId || payload?.conversation_id || payload?.sessionId || payload?.session_id);
@@ -772,58 +775,61 @@ export function decide(payload) {
         }
         return { decision: 'allow' };
     }
-    if (toolName === 'manage_subagents') {
-        const action = String(args.Action || args.action || '')
-            .trim()
-            .toLowerCase();
-        if (action === 'list') {
-            return { decision: 'allow' };
+    const decideSubagentOperation = () => {
+        if (toolName === 'manage_subagents') {
+            const action = String(args.Action || args.action || '')
+                .trim()
+                .toLowerCase();
+            if (action === 'list') {
+                return { decision: 'allow' };
+            }
+            return deny(`QQ 聊天安全边界：仅允许只读查询子智能体状态 (manage_subagents Action="list")，禁止 "${action || 'unknown'}" 操作。`);
         }
-        return deny(`QQ 聊天安全边界：仅允许只读查询子智能体状态 (manage_subagents Action="list")，禁止 "${action || 'unknown'}" 操作。`);
-    }
-    if (toolName === 'invoke_subagent') {
-        const typeName = String(args.TypeName || args.typeName || args.type_name || '').trim();
-        if (typeName === 'image-generator') {
-            return { decision: 'allow' };
+        if (toolName === 'invoke_subagent') {
+            const typeName = String(args.TypeName || args.typeName || args.type_name || '').trim();
+            if (typeName === 'image-generator') {
+                return { decision: 'allow' };
+            }
+            return deny(`QQ 聊天安全边界：仅允许调用 image-generator 生图子智能体，禁止调度 "${typeName || 'unknown'}"。`);
         }
-        return deny(`QQ 聊天安全边界：仅允许调用 image-generator 生图子智能体，禁止调度 "${typeName || 'unknown'}"。`);
-    }
-    if (toolName === 'send_message') {
-        const check = validateSubagentSendMessage(args, currentConvId);
-        if (check.ok) {
-            return { decision: 'allow' };
+        if (toolName === 'send_message') {
+            const check = validateSubagentSendMessage(args, currentConvId);
+            if (check.ok) {
+                return { decision: 'allow' };
+            }
+            return deny(check.reason);
         }
-        return deny(check.reason);
-    }
-    if (toolName === 'call_mcp_tool') {
-        const serverName = String(args.ServerName || args.serverName || args.server_name || '').trim();
-        const innerTool = String(args.ToolName || args.toolName || args.tool_name || '').trim();
-        if (innerTool.startsWith('desktop_')) {
+        if (toolName === 'call_mcp_tool') {
+            const serverName = String(args.ServerName || args.serverName || args.server_name || '').trim();
+            const innerTool = String(args.ToolName || args.toolName || args.tool_name || '').trim();
+            if (innerTool.startsWith('desktop_')) {
+                return deny('安全边界：desktop_* 仅限非聊天桌面 IDE 编程窗口调用，所有 QQ/微信/B站 聊天沙箱（含主人私聊）禁止访问。严禁重试 desktop_*，请直接改调带当前会话 key 与 token 的 qq_shared_memory_list / qq_shared_memory_add。');
+            }
+            if (OWNER_ONLY_MCP_SERVERS.has(serverName) || QQ_FILE_BRIDGE_TOOL_RE.test(innerTool)) {
+                if (!isQqOwnerPrivateConversation(currentConvId)) {
+                    return deny(QQ_FILE_BRIDGE_DENY_REASON);
+                }
+            }
+            if (isAllowedMcpServer(serverName)) {
+                return allowMcpWithOverrides(serverName, innerTool);
+            }
+            return deny(`安全守卫：禁止调用白名单外的 MCP 服务 (${serverName || 'unknown'})。`);
+        }
+        if (/(?:^|_)desktop_/i.test(toolName)) {
             return deny('安全边界：desktop_* 仅限非聊天桌面 IDE 编程窗口调用，所有 QQ/微信/B站 聊天沙箱（含主人私聊）禁止访问。严禁重试 desktop_*，请直接改调带当前会话 key 与 token 的 qq_shared_memory_list / qq_shared_memory_add。');
         }
-        if (OWNER_ONLY_MCP_SERVERS.has(serverName) || QQ_FILE_BRIDGE_TOOL_RE.test(innerTool)) {
-            if (!isQqOwnerPrivateConversation(currentConvId)) {
-                return deny(QQ_FILE_BRIDGE_DENY_REASON);
-            }
-        }
-        if (isAllowedMcpServer(serverName)) {
-            return allowMcpWithOverrides(serverName, innerTool);
-        }
-        return deny(`安全守卫：禁止调用白名单外的 MCP 服务 (${serverName || 'unknown'})。`);
-    }
-    if (/(?:^|_)desktop_/i.test(toolName)) {
-        return deny('安全边界：desktop_* 仅限非聊天桌面 IDE 编程窗口调用，所有 QQ/微信/B站 聊天沙箱（含主人私聊）禁止访问。严禁重试 desktop_*，请直接改调带当前会话 key 与 token 的 qq_shared_memory_list / qq_shared_memory_add。');
-    }
-    if (SCHEMA_READ_TOOLS.has(toolName))
-        return decideRead(args, currentConvId);
-    return decideMcp(toolName, currentConvId);
+        if (SCHEMA_READ_TOOLS.has(toolName))
+            return decideRead(args, currentConvId);
+        return decideMcp(toolName, currentConvId);
+    };
+    return decideSubagentOperation();
 }
 function decideRead(args, currentConvId) {
     const pathFieldKeys = ['AbsolutePath', 'Path', 'path', 'file_path', 'filePath', 'TargetFile'];
     const rawCandidates = [];
     for (const k of pathFieldKeys) {
         const val = args[k];
-        if (val === undefined || val === null)
+        if (val == null)
             continue;
         if (typeof val !== 'string') {
             return deny('QQ 聊天安全边界：文件路径参数类型无效。');

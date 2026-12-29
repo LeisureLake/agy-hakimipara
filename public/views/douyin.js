@@ -427,13 +427,10 @@ function updateDouyinRemoteButtonStates(rt, st, { stale = false } = {}) {
             pill.textContent = '页面已连接（等待视频）';
             pill.dataset.tone = 'blue';
         }
-        else if (!paused) {
-            pill.textContent = `播放中${muted ? ' · 静音' : ''} · ${formatDouyinSec(st.currentTime)} / ${formatDouyinSec(st.duration)}`;
-            pill.dataset.tone = 'emerald';
-        }
         else {
-            pill.textContent = `已暂停${muted ? ' · 静音' : ''} · ${formatDouyinSec(st.currentTime)} / ${formatDouyinSec(st.duration)}`;
-            pill.dataset.tone = 'amber';
+            const stateLabel = paused ? '已暂停' : '播放中';
+            pill.textContent = `${stateLabel}${muted ? ' · 静音' : ''} · ${formatDouyinSec(st.currentTime)} / ${formatDouyinSec(st.duration)}`;
+            pill.dataset.tone = paused ? 'amber' : 'emerald';
         }
     }
     const progWrap = douyinField('dyProgressWrap');

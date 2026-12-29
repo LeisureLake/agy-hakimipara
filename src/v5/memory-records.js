@@ -16,12 +16,14 @@ import { createRoleBondDiaryMethods } from '../memory/role-bond-diary.js';
 import { buildClusterWhereSql, createDeleteEpochTracker, formatProfileScope, isPrivateProfileGroupId, isWechatGroupId, } from '../memory/sqlite-identity-and-epochs.js';
 import { WordGraph } from '../word-graph.js';
 import { normalizeProfileGroupId, sanitizeDisplayName } from '../memory/text-and-member-heuristics.js';
-export function createConversationHistory({ getRoleText, db, state }, { resolveOwnerQq, resolveOwnerWechatId, findIdentityLink }) {
+export function createConversationHistory({ getRoleText, getRoleName, getSelfAccount, db, state }, { resolveOwnerQq, resolveOwnerWechatId, findIdentityLink }) {
     const wordGraphCache = new Map();
     const { recordSelfFactsFromReply, listSelfFacts, deleteSelfFact, addPromise, completePromise, cancelPromise, markPromiseNotified, listPromises, listDuePromises, addSpecialDay, removeSpecialDay, listSpecialDays, listUpcomingSpecialDays, getWordGraph, rebuildWordGraphForScope, pickDormantFact, expandQqCompatibleScopes, searchHistory, getHistoryContext, listHistoryPage, } = createSelfPromisesAndHistoryMethods({
         db,
         isClosed: () => state.closed,
         getRoleText,
+        getRoleName,
+        getSelfAccount,
         wordGraphCache,
         isPrivateMemoryScope: (...a) => isPrivateMemoryScope(...a),
         buildOwnerInteropPlan: (...a) => buildOwnerInteropPlan(...a),
@@ -173,7 +175,7 @@ export function createProfilesAndSearch({ getMoodState, db, state }, { resolveOw
         explainRecall,
     };
 }
-export function createMemoryWriters({ log, db, state }, { resolveOwnerQq, resolveOwnerWechatId, getIdentityCluster, isMergedUser, syncUserAffectionRows, }, { writeAudit, stmtInsertEvent, stmtUpsertActivity, stmtSelectScopeFacts, stmtInsertFact, stmtBumpFact, stmtDeleteFact, upsertRawEventSegFts, upsertMemoryFactSegFts, }, { isOwnerMemoryFact, resolveFirstOwnerAt }, { recordSelfFactsFromReply, addPromise, completePromise, listPromises, addSpecialDay, expandQqCompatibleScopes, isPrivateMemoryScope, }, { noteRoleBondTurn, applyRoleBondTagsForSession, growth }, { insertAffectionLog, vectorRecall }) {
+export function createMemoryWriters({ log, db, state }, { resolveOwnerQq, resolveOwnerWechatId, getIdentityCluster, isMergedUser, syncUserAffectionRows, }, { writeAudit, origins, stmtInsertEvent, stmtUpsertActivity, stmtSelectScopeFacts, stmtInsertFact, stmtBumpFact, stmtDeleteFact, upsertRawEventSegFts, upsertMemoryFactSegFts, }, { isOwnerMemoryFact, resolveFirstOwnerAt }, { recordSelfFactsFromReply, addPromise, completePromise, listPromises, addSpecialDay, expandQqCompatibleScopes, isPrivateMemoryScope, }, { noteRoleBondTurn, applyRoleBondTagsForSession, growth }, { insertAffectionLog, vectorRecall }) {
     const { privateTopic, reviewPrivateHabit, privateInteractionHint, setTopicApproval, recordTopicSent, approvedPrivateTopic, } = createPrivateTopics({ db, isClosed: () => state.closed, writeAudit, growth });
     const { archiveFact, restoreFact, undoSupersedeFact, deleteFact } = createFactArchive({
         db,
@@ -183,6 +185,7 @@ export function createMemoryWriters({ log, db, state }, { resolveOwnerQq, resolv
         vectorRecall,
     });
     const { maybeRecordConflict, addFact, updateFact } = createFactWriter({
+        origins,
         db,
         isClosed: () => state.closed,
         markSuperseded: () => {
@@ -200,6 +203,7 @@ export function createMemoryWriters({ log, db, state }, { resolveOwnerQq, resolv
         expandQqCompatibleScopes,
     });
     const { recordEvent } = createEventWriter({
+        insertEvent: (scope, at, write) => origins.insert('event', origins.token(scope), at, write),
         log,
         db,
         isClosed: () => state.closed,

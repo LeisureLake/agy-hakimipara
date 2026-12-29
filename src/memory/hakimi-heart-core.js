@@ -1,8 +1,9 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
-const host = globalThis;
-function message(err) {
-    return err instanceof Error ? err.message : String(err);
+// The public hook identifies the feature by name. Model instructions must not rename the speaker.
+function formatHeartHint(prompt = '', modelFacing) {
+    return modelFacing ? prompt.replace(/^【哈基米之心 · /, '【情绪状态 · ') : prompt;
 }
+const host = globalThis;
 function isRecord(value) {
     return !!value && typeof value === 'object' && !Array.isArray(value);
 }
@@ -75,22 +76,100 @@ function formatStatusText(v) {
         .filter(Boolean)
         .join('\n');
 }
-function atomicWriteJsonFile(targetPath, data) {
-    fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
-    const tmp = `${targetPath}.tmp.${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmp, targetPath);
-}
 function readJsonObjSafe(filePath) {
-    if (!filePath || !fs.existsSync(filePath))
-        return null;
+    if (!filePath)
+        return { kind: 'missing' };
+    let text;
     try {
-        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-        return isRecord(parsed) ? parsed : null;
+        text = fs.readFileSync(filePath, 'utf8');
+    }
+    catch (err) {
+        return { kind: err.code === 'ENOENT' ? 'missing' : 'unreadable' };
+    }
+    try {
+        const value = JSON.parse(text);
+        if (isRecord(value))
+            return { kind: 'ok', value, text };
     }
     catch {
-        return null;
+        return { kind: 'invalid' };
     }
+    return { kind: 'invalid' };
+}
+function validSessions(value) {
+    return isRecord(value) && Object.values(value).every(row => isRecord(row) && Array.isArray(row.wishes) && Array.isArray(row.events) &&
+        Array.isArray(row.diary) && Array.isArray(row.blocked) && isRecord(row.mood));
+}
+function legacySessions(paths, log) {
+    const result = {};
+    let sources = 0;
+    for (const file of new Set(paths)) {
+        const legacy = readJsonObjSafe(file);
+        if (legacy.kind === 'missing')
+            continue;
+        if (legacy.kind !== 'ok' || !validSessions(legacy.value)) {
+            log('[hakimi-heart] 旧版档案无法读取或结构异常，保留原件');
+            continue;
+        }
+        if (!Object.keys(legacy.value).length)
+            continue;
+        if (++sources > 1) {
+            log('[hakimi-heart] 多个旧版来源，按显式路径、mods、extensions 顺序仅采用首个有效档案');
+            break;
+        }
+        for (const [id, state] of Object.entries(legacy.value)) {
+            if (state.hybrid === true)
+                state.hybrid = false;
+            Object.defineProperty(result, id, { value: state, enumerable: true, writable: true, configurable: true });
+        }
+    }
+    return result;
+}
+function cleanupHeart(tmp) {
+    return fs.promises.unlink(tmp).catch((cause) => {
+        if (cause.code !== 'ENOENT')
+            fallbackChannel.publish('heart:cleanup');
+    });
+}
+function atomicWriteJsonFile(targetPath, text, expected, staged) {
+    const tmp = staged ?? targetPath + '.tmp.' + crypto.randomUUID();
+    if (!staged) {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    }
+    let consumed = false;
+    try {
+        if (!staged) {
+            const check = readJsonObjSafe(tmp);
+            if (check.kind !== 'ok' || check.text !== text)
+                throw Error('存档暂存校验失败');
+        }
+        if (expected === null) {
+            // An exclusive link cannot overwrite an archive created by a competing first launch.
+            fs.linkSync(tmp, targetPath);
+        }
+        else {
+            const current = readJsonObjSafe(targetPath);
+            if (current.kind !== 'ok' || current.text !== expected)
+                throw Error('存档已变化');
+            fs.renameSync(tmp, targetPath);
+            consumed = true;
+        }
+        return text;
+    }
+    finally {
+        if (!consumed)
+            void cleanupHeart(tmp);
+    }
+}
+function legacyPaths(baseDir, explicit) {
+    const paths = explicit ? [path.resolve(explicit)] : [];
+    if (baseDir)
+        for (const folder of ['mods', 'extensions']) {
+            for (const root of [baseDir, path.dirname(baseDir)])
+                paths.push(path.join(root, folder, 'hakimi-heart', '.hakimi-cache', 'heart-v1.json'));
+        }
+    return paths;
 }
 function createHeartStorage({ stateDir = '', legacyModDataFile = '', log: logger } = {}) {
     const log = (text) => {
@@ -100,57 +179,33 @@ function createHeartStorage({ stateDir = '', legacyModDataFile = '', log: logger
     const baseDir = stateDir ? path.resolve(String(stateDir)) : '';
     const dataFile = baseDir ? path.join(baseDir, 'hakimi-heart.json') : '';
     let store = null;
-    function resolveLegacyCandidates() {
-        const out = [];
-        if (legacyModDataFile)
-            out.push(path.resolve(String(legacyModDataFile)));
-        if (baseDir) {
-            out.push(path.join(baseDir, 'mods', 'hakimi-heart', '.hakimi-cache', 'heart-v1.json'));
-            out.push(path.join(path.dirname(baseDir), 'mods', 'hakimi-heart', '.hakimi-cache', 'heart-v1.json'));
-        }
-        return out;
-    }
-    function ensureLoaded() {
-        if (store)
-            return store;
-        const loaded = dataFile ? readJsonObjSafe(dataFile) : null;
-        if (loaded) {
-            store = {
-                config: normalizeBuiltinHeartConfig(isRecord(loaded.config) ? loaded.config : {}),
-                sessions: isRecord(loaded.sessions) ? loaded.sessions : {},
-            };
-            return store;
-        }
-        // 首次启动尝试从旧 MOD 数据无损迁移
-        let migratedSessions = {};
-        for (const cand of resolveLegacyCandidates()) {
-            const legacy = readJsonObjSafe(cand);
-            if (legacy && Object.keys(legacy).length > 0) {
-                migratedSessions = legacy;
-                log(`[hakimi-heart] 已从旧 MOD 数据自动无损迁移 ${Object.keys(legacy).length} 个私聊心智档案`);
-                break;
-            }
-        }
-        store = {
-            config: normalizeBuiltinHeartConfig(DEFAULT_BUILTIN_HEART_CONFIG),
-            sessions: migratedSessions,
-        };
-        if (dataFile && Object.keys(migratedSessions).length > 0) {
-            try {
-                atomicWriteJsonFile(dataFile, store);
-            }
-            catch (cause) {
-                fallbackChannel.publish('memory.hakimi-heart-core:write:ensureLoaded.atomicWriteJsonFile', cause);
-            }
-        }
-        return store;
-    }
-    // Batch chat updates; commands and config changes still commit immediately.
+    let revision = null;
+    let protectedFile = false;
     let pendingSave;
     let generation = 0;
     let writing = Promise.resolve();
+    function ensureLoaded() {
+        if (store)
+            return store;
+        const loaded = readJsonObjSafe(dataFile);
+        if (loaded.kind === 'ok' && validSessions(loaded.value.sessions) &&
+            (loaded.value.config === undefined || isRecord(loaded.value.config))) {
+            revision = loaded.text;
+            const config = loaded.value.config ?? {};
+            store = { ...loaded.value, config: { ...config, ...normalizeBuiltinHeartConfig(config) }, sessions: loaded.value.sessions };
+            return store;
+        }
+        protectedFile = loaded.kind !== 'missing';
+        if (protectedFile)
+            log('[hakimi-heart] ' + (loaded.kind === 'unreadable' ? '读取失败' : '档案结构异常') + '，已停止写入，请检查备份后重启');
+        const sessions = protectedFile ? {} : legacySessions(legacyPaths(baseDir, legacyModDataFile), log);
+        store = { config: normalizeBuiltinHeartConfig(DEFAULT_BUILTIN_HEART_CONFIG), sessions };
+        if (Object.keys(sessions).length)
+            save();
+        return store;
+    }
     function scheduleSave() {
-        if (!dataFile || !store || pendingSave)
+        if (!dataFile || !store || protectedFile || pendingSave)
             return;
         pendingSave = setTimeout(flush, 500);
     }
@@ -161,26 +216,34 @@ function createHeartStorage({ stateDir = '', legacyModDataFile = '', log: logger
         pendingSave = undefined;
         const expected = generation;
         writing = writing.then(async () => {
-            if (expected !== generation)
+            if (expected !== generation || protectedFile)
                 return;
-            const tmp = dataFile + '.pending.' + process.pid;
+            const tmp = dataFile + '.pending.' + crypto.randomUUID();
+            let owned = false;
             try {
+                const text = JSON.stringify(store);
                 await fs.promises.mkdir(baseDir, { recursive: true, mode: 0o700 });
-                await fs.promises.writeFile(tmp, JSON.stringify(store), { encoding: 'utf8', mode: 0o600 });
-                // Do not let a queued snapshot overwrite an explicit save or erasure.
-                if (expected === generation)
-                    fs.renameSync(tmp, dataFile);
-                else
-                    await fs.promises.unlink(tmp);
+                const handle = await fs.promises.open(tmp, 'wx', 0o600);
+                owned = true;
+                try {
+                    await handle.writeFile(text);
+                }
+                finally {
+                    await handle.close();
+                }
+                if (await fs.promises.readFile(tmp, 'utf8') !== text)
+                    throw Error('存档暂存校验失败');
+                if (expected !== generation)
+                    return;
+                owned = false;
+                revision = atomicWriteJsonFile(dataFile, text, revision, tmp);
             }
-            catch (err) {
-                await fs.promises.unlink(tmp).catch((cleanupError) => {
-                    if (cleanupError?.code !== 'ENOENT')
-                        fallbackChannel.publish('memory.hakimi-heart-core:cleanup:flush.unlink');
-                });
-                log('[hakimi-heart] 异步保存失败: ' + message(err));
-                if (expected === generation)
-                    save();
+            catch {
+                log('[hakimi-heart] 异步保存失败，保留原档，等待下次保存');
+            }
+            finally {
+                if (owned)
+                    await cleanupHeart(tmp);
             }
         });
         return writing;
@@ -189,13 +252,13 @@ function createHeartStorage({ stateDir = '', legacyModDataFile = '', log: logger
         generation++;
         clearTimeout(pendingSave);
         pendingSave = undefined;
-        if (!dataFile || !store)
+        if (!dataFile || !store || protectedFile)
             return;
         try {
-            atomicWriteJsonFile(dataFile, store);
+            revision = atomicWriteJsonFile(dataFile, JSON.stringify(store, null, 2), revision);
         }
-        catch (err) {
-            log(`[hakimi-heart] 保存状态失败: ${message(err)}`);
+        catch {
+            log('[hakimi-heart] 保存失败或原档已变化，未执行覆盖，请检查后重试');
         }
     }
     return { dataFile, ensureLoaded, flush, scheduleSave, save };
@@ -274,7 +337,7 @@ function createConversationHooks({ ensureLoaded, attachProjection, scheduleSave,
         scheduleSave();
         return true;
     }
-    function onBeforeWake({ sessionKey = '', isOwnerSession = false, reason = '', unreadCount = 0, recentUserText = '', heartSnapshot = null, nowMs = Date.now(), } = {}) {
+    function onBeforeWake({ modelFacing = false, sessionKey = '', isOwnerSession = false, reason = '', unreadCount = 0, recentUserText = '', heartSnapshot = null, nowMs = Date.now(), } = {}) {
         if (!isOwnerSession || !isPrivateSessionKeyLocal(sessionKey))
             return { active: false };
         const db = ensureLoaded();
@@ -335,7 +398,7 @@ function createConversationHooks({ ensureLoaded, attachProjection, scheduleSave,
             config: db.config,
         }, nowMs);
         scheduleSave();
-        return { active: true, extraPrompt: res?.extraPrompt || '' };
+        return { active: true, extraPrompt: formatHeartHint(res?.extraPrompt, modelFacing) };
     }
     function onAfterReply({ sessionKey = '', messages = [], nowMs = Date.now(), } = {}) {
         if (!isPrivateSessionKeyLocal(sessionKey))
@@ -459,7 +522,7 @@ function createHeartCommand({ ensureLoaded, save, projections, attachProjection,
 function createHeartPanel({ ensureLoaded, save, attachProjection, applySingleChange }) {
     function updateConfig(patch = {}) {
         const db = ensureLoaded();
-        db.config = normalizeBuiltinHeartConfig(patch, db.config);
+        db.config = { ...db.config, ...normalizeBuiltinHeartConfig(patch, db.config) };
         save();
         return { ...db.config };
     }
@@ -535,6 +598,7 @@ export function mergeBuiltinHeartExtraPrompts({ stateDir = '', log = () => { }, 
         try {
             const builtinHeart = getOrCreateBuiltinHakimiHeart({ stateDir, log });
             const bhRes = builtinHeart.onBeforeWake({
+                modelFacing: true,
                 sessionKey: key,
                 isOwnerSession: true,
                 reason,

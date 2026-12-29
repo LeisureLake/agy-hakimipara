@@ -488,6 +488,8 @@ function coerceRawObjectItem(obj) {
         obj['释义'] ??
         obj['解释'] ??
         '').trim();
+    if (!content || !meaning)
+        return null;
     const usage = String(obj.usage ?? obj.scene ?? obj.context ?? obj['用法'] ?? obj['语境'] ?? '').trim();
     const example = String(obj.example ?? obj.sample ?? obj['示例'] ?? obj['例句'] ?? '').trim();
     const risk = String(obj.risk ?? obj['风险'] ?? '').trim();
@@ -495,8 +497,6 @@ function coerceRawObjectItem(obj) {
     const sources = Array.isArray(obj.sources)
         ? obj.sources.map((s) => String(s || '').trim()).filter(Boolean)
         : [];
-    if (!content || !meaning)
-        return null;
     return {
         content,
         meaning,
@@ -514,8 +514,9 @@ export function parseImportedSlangPayload(input) {
     if (Array.isArray(input)) {
         const items = [];
         let skipped = 0;
-        for (const raw of input.slice(0, SLANG_IMPORT_MAX_BATCH)) {
-            const item = coerceRawObjectItem(raw);
+        const count = Math.min(input.length, SLANG_IMPORT_MAX_BATCH);
+        for (let i = 0; i < count; i++) {
+            const item = coerceRawObjectItem(input[i]);
             if (item)
                 items.push(item);
             else
@@ -523,39 +524,8 @@ export function parseImportedSlangPayload(input) {
         }
         return { items, skipped, format: 'json_array' };
     }
-    if (isRecord(input)) {
-        const listField = input.entries ?? input.items ?? input.slang ?? input.list ?? input.data;
-        if (Array.isArray(listField)) {
-            return parseImportedSlangPayload(listField);
-        }
-        if (typeof listField === 'string' && listField.trim()) {
-            return parseImportedSlangPayload(listField);
-        }
-        const single = coerceRawObjectItem(input);
-        if (single)
-            return { items: [single], skipped: 0, format: 'json_object' };
-        const kvItems = [];
-        let skipped = 0;
-        for (const [k, v] of Object.entries(input).slice(0, SLANG_IMPORT_MAX_BATCH)) {
-            const key = String(k || '').trim();
-            if (!key || ['ok', 'packId', 'scope', 'overwrite', 'rawText', 'autoEnableSlang'].includes(key))
-                continue;
-            if (typeof v === 'string' && v.trim()) {
-                kvItems.push({ content: key, meaning: v.trim(), usage: '', example: '', risk: '' });
-            }
-            else if (v && typeof v === 'object') {
-                const nested = coerceRawObjectItem({ content: key, ...v });
-                if (nested)
-                    kvItems.push(nested);
-                else
-                    skipped += 1;
-            }
-            else {
-                skipped += 1;
-            }
-        }
-        return { items: kvItems, skipped, format: 'json_kv' };
-    }
+    if (isRecord(input))
+        return parseSlangObject(input);
     const rawText = String(input ?? '')
         .replace(/^\uFEFF/, '')
         .trim();
@@ -571,6 +541,42 @@ export function parseImportedSlangPayload(input) {
             fallbackChannel.publish('slang-packs:lookup:parseImportedSlangPayload.parse', cause);
         }
     }
+    return parseSlangLines(rawText);
+}
+function parseSlangObject(input) {
+    const listField = input.entries ?? input.items ?? input.slang ?? input.list ?? input.data;
+    if (Array.isArray(listField)) {
+        return parseImportedSlangPayload(listField);
+    }
+    if (typeof listField === 'string' && listField.trim()) {
+        return parseImportedSlangPayload(listField);
+    }
+    const single = coerceRawObjectItem(input);
+    if (single)
+        return { items: [single], skipped: 0, format: 'json_object' };
+    const kvItems = [];
+    let skipped = 0;
+    for (const [k, v] of Object.entries(input).slice(0, SLANG_IMPORT_MAX_BATCH)) {
+        const key = String(k || '').trim();
+        if (!key || ['ok', 'packId', 'scope', 'overwrite', 'rawText', 'autoEnableSlang'].includes(key))
+            continue;
+        if (typeof v === 'string' && v.trim()) {
+            kvItems.push({ content: key, meaning: v.trim(), usage: '', example: '', risk: '' });
+        }
+        else if (v && typeof v === 'object') {
+            const nested = coerceRawObjectItem({ content: key, ...v });
+            if (nested)
+                kvItems.push(nested);
+            else
+                skipped += 1;
+        }
+        else {
+            skipped += 1;
+        }
+    }
+    return { items: kvItems, skipped, format: 'json_kv' };
+}
+function parseSlangLines(rawText) {
     const lines = rawText.split(/\r?\n/);
     const items = [];
     let skipped = 0;

@@ -4,7 +4,7 @@ import { truncateText } from '../md-to-plain.js';
 import { stripHiddenProactiveTags } from '../owner-proactive.js';
 import { parsePlatformKey, isGroupSessionKey } from '../platform-key.js';
 import { SENSITIVE_RE } from '../sensitive.js';
-import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
+import { evaluateReplyGuard } from '../v5/reply-output-guard.js';
 import { resolveAudioProcessing } from '../send-voice-lib.js';
 import { normalizeTtsConfig, prewarmSpeechSynthesis, stripTtsPerformanceMarkup, synthesizeSpeech } from '../v5/tts-core.js';
 import { createAutoVoiceAbortError, hasRecentCrossChannelEcho } from './outbound-reply-pipeline.js';
@@ -220,18 +220,16 @@ function createSpeechSender(ports, { rememberSelfSentMessageId }, { recordVoiceS
       typeof evaluateReplyGuard === 'function'
         ? evaluateReplyGuard(val, { shouldAudit: auditVoice, hasKnownTokenFragment })
         : { allowed: !auditVoice || !hasKnownTokenFragment(val), reason: 'token_fragment' };
-    const textGuard = runVoiceGuard(safeText);
-    if (!textGuard.allowed || (auditVoice && SENSITIVE_RE.test(safeText))) {
-      throw new Error(`语音内容疑似包含敏感信息或违规标记（${textGuard.reason || 'sensitive_pattern'}），已拒绝合成发送`);
-    }
-    const rawInst = typeof instructions === 'string' ? instructions.trim().slice(0, 300) : '';
-    const safeInst = rawInst ? redactKnownTokensOnly(rawInst) : '';
-    if (safeInst) {
-      const instGuard = runVoiceGuard(safeInst);
-      if (!instGuard.allowed || (auditVoice && SENSITIVE_RE.test(safeInst))) {
-        throw new Error(`语音表演指令疑似包含敏感信息或违规标记（${instGuard.reason || 'sensitive_pattern'}），已拒绝合成发送`);
+    function assertVoiceSafe(value, label) {
+      const guard = runVoiceGuard(value);
+      if (!guard.allowed || (auditVoice && SENSITIVE_RE.test(value))) {
+        throw new Error(`${label}疑似包含敏感信息或违规标记（${guard.reason || 'sensitive_pattern'}），已拒绝合成发送`);
       }
     }
+    assertVoiceSafe(safeText, '语音内容');
+    const rawInst = typeof instructions === 'string' ? instructions.trim().slice(0, 300) : '';
+    const safeInst = rawInst ? redactKnownTokensOnly(rawInst) : '';
+    if (safeInst) assertVoiceSafe(safeInst, '语音表演指令');
     const activeRoleName = typeof resolveSessionRole === 'function' ? String(resolveSessionRole(key) || '').trim() : '';
     const normText = safeText.replace(/\s+/g, ' ').trim();
     const dedupParts = [normText];
@@ -268,6 +266,9 @@ function createSpeechSender(ports, { rememberSelfSentMessageId }, { recordVoiceS
       }
     };
     const avGuard = autoVoiceGuard || signal?._autoVoiceGuard || null;
+    const checkCancelled = () => {
+      if (signal?.aborted || avGuard?.cancelled || avGuard?.textFallbackCommitted) throw createAutoVoiceAbortError(signal);
+    };
     if (!allowRepeatText) {
       const stForEcho = getSocialV2State(key);
       if (hasRecentCrossChannelEcho(stForEcho?.recentMessages, safeText, { targetChannel: 'voice', nowMs })) {
@@ -275,7 +276,7 @@ function createSpeechSender(ports, { rememberSelfSentMessageId }, { recordVoiceS
       }
     }
     try {
-      if (signal?.aborted || avGuard?.cancelled || avGuard?.textFallbackCommitted) throw createAutoVoiceAbortError(signal);
+      checkCancelled();
       try {
         voiceBudgetCheck(key, vc);
       } catch (vLimitErr) {
@@ -284,17 +285,17 @@ function createSpeechSender(ports, { rememberSelfSentMessageId }, { recordVoiceS
       }
       if (typeof onBeforeSend === 'function') {
         await onBeforeSend();
+        checkCancelled();
       }
       const cacheDir = path.join(STATE_DIR, 'voice-cache');
       const speech = { text: safeText, config: ttsCfg, roleName: activeRoleName, instructions: safeInst };
       const synth = await synthesizeSpeech({ ...speech, cacheDir, ...(typeof fetchImpl === 'function' ? { fetchImpl } : {}), signal, log });
-      if (signal?.aborted || avGuard?.cancelled || avGuard?.textFallbackCommitted) throw createAutoVoiceAbortError(signal);
+      checkCancelled();
       const sent = await sendVoiceV2(key, synth.filePath, { guard: true, audit: false, signal, autoVoiceGuard: avGuard });
       voiceBudgetCommit(key);
       rememberSelfSentMessageId(key, sent.messageId);
-      if (liveState.sessions?.[key]) {
-        sendToolSucceededSessions.add(liveState.sessions[key]);
-      }
+      const currentSession = liveState.sessions?.[key];
+      if (currentSession) sendToolSucceededSessions.add(currentSession);
       const spokenLabel = synth.displayText || cleanTextForTtsFallback(synth.cleanText) || synth.cleanText;
       recordVoiceSentV2(key, sent, `[语音] ${spokenLabel}`);
       const readRes = advanceSeqIfNeeded();

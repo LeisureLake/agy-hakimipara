@@ -117,12 +117,13 @@ function createSessionOverrides(ctx) {
         const configFile = canWriteFile ? path.join(ctx.ROOT, 'config.json') : '';
         const file = canWriteFile ? ctx.readConfigObject(configFile) || {} : null;
         const fileV2 = file && isPlainObj(file.socialV2) ? file.socialV2 : {};
+        const runtimeWake = ctx.cfg?.socialV2?.wake;
         const currentWake = isPlainObj(fileV2.wake)
             ? fileV2.wake
-            : isPlainObj(ctx.cfg?.socialV2?.wake)
-                ? ctx.cfg.socialV2.wake
+            : isPlainObj(runtimeWake)
+                ? runtimeWake
                 : {};
-        const baseOverrides = normalizeSessionWakeOverridesMap(currentWake.sessionWakeOverrides ?? ctx.cfg?.socialV2?.wake?.sessionWakeOverrides);
+        const baseOverrides = normalizeSessionWakeOverridesMap(currentWake.sessionWakeOverrides ?? runtimeWake?.sessionWakeOverrides);
         const entry = isPlainObj(baseOverrides[canonical]) ? { ...baseOverrides[canonical] } : {};
         if (hasMaxHour) {
             const rawH = patch.maxWakePerHour;
@@ -141,7 +142,7 @@ function createSessionOverrides(ctx) {
                 delete entry.probability;
             }
             else if (entry.preset !== 'at_only' && Number.isFinite(p) && p >= 0) {
-                entry.probability = Math.min(1, Math.max(0, p));
+                entry.probability = Math.min(1, p);
             }
         }
         if (Object.keys(entry).length > 0)

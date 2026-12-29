@@ -104,9 +104,9 @@ export function createListening(deps) {
         }
         const cleanClipSec = normalizeMusicClipSec(clipSec, 0);
         const isUnlimitedTrack = cleanClipSec === 0;
-        const hasExplicitStart = startSec !== undefined && startSec !== null && startSec !== '' && Number.isFinite(Number(startSec));
-        const desiredStartSec = hasExplicitStart
-            ? Math.max(0, Number(startSec))
+        const explicitStart = startSec == null || startSec === '' ? NaN : Number(startSec);
+        const desiredStartSec = Number.isFinite(explicitStart)
+            ? Math.max(0, explicitStart)
             : isUnlimitedTrack || audioSourceKind === 'platform_trial_clip'
                 ? 0
                 : lyrics?.suggestedStartSec || 0;

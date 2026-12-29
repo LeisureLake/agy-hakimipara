@@ -416,17 +416,8 @@ export function evaluateRegistration(name, canonicalKey, { selfKey, mcpProfile, 
     const isGroupSelf = /^(?:wechat:)?group:\d+$/.test(normSelf);
     const forceGroupProfile = normProfile === 'group_scoped' || normProfile === 'group_readonly';
     let effectiveProfile = 'full';
-    if (normProfile === 'full') {
-        effectiveProfile = 'full';
-    }
-    else if (normProfile === 'client_ls_slim') {
-        effectiveProfile = 'client_ls_slim';
-    }
-    else if (normProfile === 'group_readonly') {
-        effectiveProfile = 'group_readonly';
-    }
-    else if (normProfile === 'group_scoped') {
-        effectiveProfile = 'group_scoped';
+    if (forceGroupProfile || normProfile === 'full' || normProfile === 'client_ls_slim') {
+        effectiveProfile = normProfile;
     }
     else if (isGroupSelf) {
         effectiveProfile = scopedReadOnlyMcp === true ? 'group_readonly' : 'group_scoped';
@@ -434,7 +425,10 @@ export function evaluateRegistration(name, canonicalKey, { selfKey, mcpProfile, 
     else if (!normSelf && clientLsSlimMcp !== false && normHost === 'client-ls') {
         effectiveProfile = 'client_ls_slim';
     }
-    if (String(name || '').startsWith('ncm_') && !ncmEnabled) {
+    const toolName = String(name || '');
+    const isWechat = normSelf.startsWith('wechat:');
+    const isNcm = toolName.startsWith('ncm_');
+    if (isNcm && !ncmEnabled) {
         return { allowed: false, reason: 'ncmPhysicalOff', profile: effectiveProfile };
     }
     if (name === 'qq_remote_task' && !remoteTaskActive) {
@@ -453,69 +447,72 @@ export function evaluateRegistration(name, canonicalKey, { selfKey, mcpProfile, 
         if (qqFaceEnabled !== true || allowNativeFace === false) {
             return { allowed: false, reason: 'qqFaceOff', profile: effectiveProfile };
         }
-        if (normSelf && normSelf.startsWith('wechat:')) {
+        if (isWechat) {
             return { allowed: false, reason: 'qqOnlySession', profile: effectiveProfile };
         }
         if (effectiveProfile === 'client_ls_slim' && qqFaceExposeInClientLs !== true) {
             return { allowed: false, reason: 'clientLsSlimFaceHinted', profile: effectiveProfile };
         }
     }
-    if (String(name || '').startsWith('wechat_')) {
-        if (normSelf && !normSelf.startsWith('wechat:')) {
+    if (toolName.startsWith('wechat_')) {
+        if (normSelf && !isWechat) {
             return { allowed: false, reason: 'wechatOnlySession', profile: effectiveProfile };
         }
         if (effectiveProfile === 'client_ls_slim' && !normSelf && !whaleWechatActive) {
             return { allowed: false, reason: 'clientLsSlimWechatIdle', profile: effectiveProfile };
         }
     }
-    if ((isGroupSelf || forceGroupProfile) && effectiveProfile !== 'full') {
-        if (GROUP_FORBIDDEN_TOOLS.has(name)) {
-            return { allowed: false, reason: 'groupForbidden', profile: effectiveProfile };
-        }
-    }
-    if (effectiveProfile === 'client_ls_slim') {
-        if (CLIENT_LS_SLIM_REDUNDANT_TOOLS.has(name)) {
-            return { allowed: false, reason: 'clientLsSlimRedundant', profile: effectiveProfile };
-        }
-        if (name === 'qq_wait_for_messages' && !preSleepWaitEnabled) {
-            return { allowed: false, reason: 'clientLsSlimNoPreSleep', profile: effectiveProfile };
-        }
-        if ((name === 'qq_roll_dice' || name === 'qq_trpg_sheet') && !trpgEnabled) {
-            return { allowed: false, reason: 'clientLsSlimTrpgOff', profile: effectiveProfile };
-        }
-        if (String(name || '').startsWith('douyin_') && !douyinActive) {
-            return { allowed: false, reason: 'clientLsSlimDouyinIdle', profile: effectiveProfile };
-        }
-        if (CLIENT_LS_SLIM_BILI_AUTH_TOOLS.has(name) && !biliEnabled) {
-            return { allowed: false, reason: 'clientLsSlimBiliOff', profile: effectiveProfile };
-        }
-        if (CLIENT_LS_SLIM_BILI_AUTH_TOOLS.has(name) && !biliAuthActive) {
-            return { allowed: false, reason: 'clientLsSlimBiliUnauthed', profile: effectiveProfile };
-        }
-        if (String(name || '').startsWith('ncm_') && !ncmActive) {
-            return { allowed: false, reason: 'clientLsSlimNcmIdle', profile: effectiveProfile };
-        }
-    }
-    if (effectiveProfile === 'group_readonly') {
-        if (GROUP_READONLY_WRITE_TEXT_TOOLS.has(name)) {
-            return { allowed: false, reason: 'scopedReadOnlyTextWrite', profile: effectiveProfile };
-        }
-        const rawCats = String(allowedCategories || '').trim();
-        if (rawCats && rawCats !== '*' && GROUP_ACTION_TOOL_CATEGORY.has(name)) {
-            const allowedSet = rawCats.toLowerCase() === 'none'
-                ? new Set()
-                : new Set(rawCats
-                    .split(',')
-                    .map((item) => item.trim())
-                    .filter(Boolean));
-            const toolCat = GROUP_ACTION_TOOL_CATEGORY.get(name);
-            const isCatAllowed = allowedSet.has(toolCat) || (toolCat === 'imageSend' && allowedSet.has('imageGen'));
-            if (!isCatAllowed) {
-                return { allowed: false, reason: `scopedCategory:${toolCat}`, profile: effectiveProfile };
+    const evaluateClientPolicy = () => {
+        if ((isGroupSelf || forceGroupProfile) && effectiveProfile !== 'full') {
+            if (GROUP_FORBIDDEN_TOOLS.has(name)) {
+                return { allowed: false, reason: 'groupForbidden', profile: effectiveProfile };
             }
         }
-    }
-    return { allowed: true, reason: '', profile: effectiveProfile };
+        if (effectiveProfile === 'client_ls_slim') {
+            if (CLIENT_LS_SLIM_REDUNDANT_TOOLS.has(name)) {
+                return { allowed: false, reason: 'clientLsSlimRedundant', profile: effectiveProfile };
+            }
+            if (name === 'qq_wait_for_messages' && !preSleepWaitEnabled) {
+                return { allowed: false, reason: 'clientLsSlimNoPreSleep', profile: effectiveProfile };
+            }
+            if ((name === 'qq_roll_dice' || name === 'qq_trpg_sheet') && !trpgEnabled) {
+                return { allowed: false, reason: 'clientLsSlimTrpgOff', profile: effectiveProfile };
+            }
+            if (toolName.startsWith('douyin_') && !douyinActive) {
+                return { allowed: false, reason: 'clientLsSlimDouyinIdle', profile: effectiveProfile };
+            }
+            if (CLIENT_LS_SLIM_BILI_AUTH_TOOLS.has(name) && !biliEnabled) {
+                return { allowed: false, reason: 'clientLsSlimBiliOff', profile: effectiveProfile };
+            }
+            if (CLIENT_LS_SLIM_BILI_AUTH_TOOLS.has(name) && !biliAuthActive) {
+                return { allowed: false, reason: 'clientLsSlimBiliUnauthed', profile: effectiveProfile };
+            }
+            if (isNcm && !ncmActive) {
+                return { allowed: false, reason: 'clientLsSlimNcmIdle', profile: effectiveProfile };
+            }
+        }
+        if (effectiveProfile === 'group_readonly') {
+            if (GROUP_READONLY_WRITE_TEXT_TOOLS.has(name)) {
+                return { allowed: false, reason: 'scopedReadOnlyTextWrite', profile: effectiveProfile };
+            }
+            const rawCats = String(allowedCategories || '').trim();
+            if (rawCats && rawCats !== '*' && GROUP_ACTION_TOOL_CATEGORY.has(name)) {
+                const allowedSet = rawCats.toLowerCase() === 'none'
+                    ? new Set()
+                    : new Set(rawCats
+                        .split(',')
+                        .map((item) => item.trim())
+                        .filter(Boolean));
+                const toolCat = GROUP_ACTION_TOOL_CATEGORY.get(name);
+                const isCatAllowed = allowedSet.has(toolCat) || (toolCat === 'imageSend' && allowedSet.has('imageGen'));
+                if (!isCatAllowed) {
+                    return { allowed: false, reason: `scopedCategory:${toolCat}`, profile: effectiveProfile };
+                }
+            }
+        }
+        return { allowed: true, reason: '', profile: effectiveProfile };
+    };
+    return evaluateClientPolicy();
 }
 export function normalizeWakeFields(config, foldArgumentAliases) {
     const next = { ...config };

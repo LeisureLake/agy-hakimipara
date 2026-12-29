@@ -213,7 +213,7 @@ export class SocketFrames extends EventEmitter {
             if (opcode === 0x08) {
                 // Close
                 const code = payload.length >= 2 ? payload.readUInt16BE(0) : 1005;
-                const reason = payload.length > 2 ? payload.subarray(2).toString('utf8') : '';
+                const reason = payload.length > 2 ? payload.toString('utf8', 2) : '';
                 this._closeCode = code;
                 this._closeReason = reason;
                 if (!this._closeSent && !this.socket.destroyed) {

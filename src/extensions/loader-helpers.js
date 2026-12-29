@@ -41,26 +41,92 @@ export function snapshotExtensionDirEntries(extDir) {
     }
     return snap;
 }
+// Keep the baseline synchronous for watcher setup. Polls run off the event loop,
+// using the same max-mtime/count signature and never following directory links.
+async function pollDirectoryStamp(root, stopped) {
+    const pending = [root];
+    let latest = 0;
+    let count = 0;
+    while (pending.length && !stopped()) {
+        const dir = pending.pop();
+        const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+        for (const entry of entries) {
+            if (stopped())
+                return '';
+            if (SKIP_DIR_NAMES.has(entry.name))
+                continue;
+            const file = path.join(dir, entry.name);
+            if (entry.isDirectory())
+                pending.push(file);
+            else if (entry.isFile()) {
+                const stat = await fs.promises.stat(file);
+                latest = Math.max(latest, stat.mtimeMs);
+                count++;
+            }
+        }
+    }
+    return `${Math.round(latest)}_${count}`;
+}
+async function pollExtensionEntries(dir, stopped) {
+    const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    const result = new Map();
+    for (const entry of entries) {
+        if (stopped())
+            break;
+        const name = entry.name;
+        if (!name || name.startsWith('_') || name.startsWith('.') || /\.example\./i.test(name))
+            continue;
+        const file = path.join(dir, name);
+        if (entry.isDirectory() && !SKIP_DIR_NAMES.has(name)) {
+            result.set(name, `d:${await pollDirectoryStamp(file, stopped)}`);
+        }
+        else if (entry.isFile()) {
+            const st = await fs.promises.stat(file);
+            result.set(name, `f:${Math.round(st.mtimeMs)}_${st.size}`);
+        }
+    }
+    return result;
+}
 export function createDirPollFallbackWatcher(extDir, baselineSnapshot, onEvent, intervalMs = 35) {
     let prev = baselineSnapshot instanceof Map ? baselineSnapshot : snapshotExtensionDirEntries(extDir);
     let closed = false;
-    const pollOnce = () => {
-        if (closed)
+    let busy = false;
+    const stopped = () => closed;
+    const pollOnce = async () => {
+        if (closed || busy)
             return;
-        const next = snapshotExtensionDirEntries(extDir);
-        for (const [fn, stamp] of next.entries()) {
-            if (!prev.has(fn))
-                onEvent('rename', fn);
-            else if (prev.get(fn) !== stamp)
-                onEvent('change', fn);
+        busy = true;
+        try {
+            const next = await pollExtensionEntries(extDir, stopped);
+            if (closed)
+                return;
+            for (const [fn, stamp] of next) {
+                if (closed)
+                    return;
+                const before = prev.get(fn);
+                if (before === undefined)
+                    onEvent('rename', fn);
+                else if (before !== stamp)
+                    onEvent('change', fn);
+            }
+            for (const fn of prev.keys()) {
+                if (closed)
+                    return;
+                if (!next.has(fn))
+                    onEvent('rename', fn);
+            }
+            prev = next;
         }
-        for (const fn of prev.keys()) {
-            if (!next.has(fn))
-                onEvent('rename', fn);
+        catch (cause) {
+            // A partial scan must not be interpreted as removal of every extension.
+            if (!closed)
+                fallbackChannel.publish('extensions.loader-helpers:lookup:pollOnce', cause);
         }
-        prev = next;
+        finally {
+            busy = false;
+        }
     };
-    pollOnce();
+    void pollOnce();
     const timer = setInterval(pollOnce, Math.max(20, Number(intervalMs) || 35));
     timer.unref?.();
     return {
@@ -275,6 +341,18 @@ function collectOutputs(hookName, getSelected) {
 export async function dispatchExtensionHook({ requestReplyDelivery, hookTimeoutMs, hasActiveHook, maybeSyncQuotaSense, hasMatchingMenuConsumer, getMenuCatalog, useSandbox, sandboxHost, getMatchingConfigs, registry, disabledIds, getConfig, groupReaders = null, log, }, hookName, ctx, selected, heartSnapshot) {
     const { formatHookReturn, collectTickOutputs, collectMessageReplyAndHistory, collectExtraPrompt, observe } = collectOutputs(hookName, () => selected);
     const ticking = hookName === 'onTick';
+    function collectOutput(pluginId, output) {
+        if (!isPlainObject(output))
+            return;
+        requestReplyDelivery?.(pluginId, output.requestReplyDelivery);
+        if (ticking) {
+            collectTickOutputs(pluginId, output);
+            return;
+        }
+        observe(output);
+        collectMessageReplyAndHistory(pluginId, output);
+        collectExtraPrompt(pluginId, output.extraPrompt);
+    }
     if (ticking) {
         selected = eligibleTicks(registry, selected ?? []);
         if (!selected.size)
@@ -320,17 +398,8 @@ export async function dispatchExtensionHook({ requestReplyDelivery, hookTimeoutM
             });
             recordSandboxHookResult(res, dispatched, hookName, ticking, slowThresholdMs, log);
             for (const item of res?.results || []) {
-                const out = item?.output;
-                if (isPlainObject(out)) {
-                    requestReplyDelivery?.(item.pluginId, out.requestReplyDelivery);
-                    if (hookName === 'onTick') {
-                        collectTickOutputs(item.pluginId, out);
-                        continue;
-                    }
-                    observe(out);
-                    collectMessageReplyAndHistory(item.pluginId, out);
-                    collectExtraPrompt(item.pluginId, out.extraPrompt);
-                }
+                if (item)
+                    collectOutput(item.pluginId, item.output);
             }
         }
         catch (err) {
@@ -360,17 +429,7 @@ export async function dispatchExtensionHook({ requestReplyDelivery, hookTimeoutM
             }), perPluginBudgetMs);
             recordHookExecution(rec, hookName, performance.now() - t0, { failed: false, slowThresholdMs });
             rec.hitCount = (rec.hitCount || 0) + 1;
-            if (isPlainObject(res)) {
-                requestReplyDelivery?.(rec.id, res.requestReplyDelivery);
-                if (hookName === 'onTick') {
-                    collectTickOutputs(rec.id, res);
-                    recordTick(rec, true);
-                    continue;
-                }
-                observe(res);
-                collectMessageReplyAndHistory(rec.id, res);
-                collectExtraPrompt(rec.id, res.extraPrompt);
-            }
+            collectOutput(rec.id, res);
             if (ticking)
                 recordTick(rec, true);
         }
@@ -421,11 +480,12 @@ function recordSandboxHookResult(res, dispatched, hookName, ticking, slowThresho
     }
     // A host failure is not evidence against every plugin in the batch.
     if (ticking) {
+        const successful = new Set(res?.hits);
         const failed = new Set((res?.errors || []).map((e) => e.pluginId));
         for (const [id, rec] of dispatched) {
             if (failed.has(id))
                 recordTick(rec, false);
-            else if (res?.hits?.includes(id))
+            else if (successful.has(id))
                 recordTick(rec, true);
         }
     }

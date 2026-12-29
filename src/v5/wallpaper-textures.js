@@ -84,7 +84,7 @@ function readPngChunks(buf) {
         return null;
     return { width, height, stride, colorType, trns, bitDepth, raw, bpp, plte };
 }
-function unfilterRow(raw, rowStart, stride, bpp, prevRow, curRow) {
+export function unfilterPngRow(raw, rowStart, stride, bpp, prevRow, curRow) {
     const filter = raw[rowStart];
     const srcStart = rowStart + 1;
     if (filter === 0) {
@@ -133,21 +133,14 @@ export function decodePngToRgba(buf) {
     const out = Buffer.allocUnsafe(width * height * 4);
     let prevRow = new Uint8Array(stride);
     let curRow = new Uint8Array(stride);
-    const trnsGray = colorType === 0 && trns && trns.length >= 2
-        ? bitDepth === 16
-            ? trns.readUInt16BE(0)
-            : trns.readUInt16BE(0) & 0xff
-        : -1;
+    const sampleMask = bitDepth === 16 ? 0xffff : 0xff;
+    const trnsGray = colorType === 0 && trns && trns.length >= 2 ? trns.readUInt16BE(0) & sampleMask : -1;
     const trnsRgb = colorType === 2 && trns && trns.length >= 6
-        ? [
-            bitDepth === 16 ? trns.readUInt16BE(0) : trns.readUInt16BE(0) & 0xff,
-            bitDepth === 16 ? trns.readUInt16BE(2) : trns.readUInt16BE(2) & 0xff,
-            bitDepth === 16 ? trns.readUInt16BE(4) : trns.readUInt16BE(4) & 0xff,
-        ]
+        ? [trns.readUInt16BE(0) & sampleMask, trns.readUInt16BE(2) & sampleMask, trns.readUInt16BE(4) & sampleMask]
         : null;
     for (let y = 0; y < height; y += 1) {
         const rowStart = y * (stride + 1);
-        if (!unfilterRow(raw, rowStart, stride, bpp, prevRow, curRow))
+        if (!unfilterPngRow(raw, rowStart, stride, bpp, prevRow, curRow))
             return null;
         const dstRowOff = y * width * 4;
         if (colorType === 6 && bitDepth === 8) {
@@ -218,13 +211,13 @@ export function decodePngToRgba(buf) {
                     out[d + 3] = curRow[s + 6];
                 }
                 else if (colorType === 2) {
-                    const r16 = (curRow[s] << 8) | curRow[s + 1];
-                    const g16 = (curRow[s + 2] << 8) | curRow[s + 3];
-                    const b16 = (curRow[s + 4] << 8) | curRow[s + 5];
                     out[d] = curRow[s];
                     out[d + 1] = curRow[s + 2];
                     out[d + 2] = curRow[s + 4];
-                    out[d + 3] = trnsRgb && r16 === trnsRgb[0] && g16 === trnsRgb[1] && b16 === trnsRgb[2] ? 0 : 255;
+                    out[d + 3] = trnsRgb &&
+                        ((curRow[s] << 8) | curRow[s + 1]) === trnsRgb[0] &&
+                        ((curRow[s + 2] << 8) | curRow[s + 3]) === trnsRgb[1] &&
+                        ((curRow[s + 4] << 8) | curRow[s + 5]) === trnsRgb[2] ? 0 : 255;
                 }
                 else if (colorType === 4) {
                     out[d] = curRow[s];
@@ -233,11 +226,10 @@ export function decodePngToRgba(buf) {
                     out[d + 3] = curRow[s + 2];
                 }
                 else {
-                    const g16 = (curRow[s] << 8) | curRow[s + 1];
                     out[d] = curRow[s];
                     out[d + 1] = curRow[s];
                     out[d + 2] = curRow[s];
-                    out[d + 3] = trnsGray >= 0 && g16 === trnsGray ? 0 : 255;
+                    out[d + 3] = trnsGray >= 0 && ((curRow[s] << 8) | curRow[s + 1]) === trnsGray ? 0 : 255;
                 }
             }
         }

@@ -197,6 +197,7 @@ function createHistory(services) {
         let entry;
         const historyName = isSelf ? primaryWechatSelfName(cfg.wechat?.selfName) || '我' : senderName;
         const rawFull = String(text ?? '');
+        const userId = String(senderNumId || '');
         const st = typeof getSocialV2State === 'function' ? getSocialV2State(sessionKey) : null;
         if (st) {
             if (!isSelf) {
@@ -209,6 +210,7 @@ function createHistory(services) {
             if (!Array.isArray(st.recentMessages))
                 st.recentMessages = [];
             const cleanMid = String(messageId || '').trim();
+            const shortText = truncateText(rawFull, 240);
             entry = {
                 seq: st.lastUnreadSeq || 1,
                 ...(cleanMid ? { messageId: cleanMid } : {}),
@@ -221,9 +223,9 @@ function createHistory(services) {
                 ...(isGroup && !isSelf && !isRawWxidLike(senderName, idStore.getByNumericId(senderNumId)?.key)
                     ? { senderNamePublic: true }
                     : {}),
-                userId: String(senderNumId || ''),
-                text: truncateText(rawFull, 240),
-                plain: truncateText(rawFull, 240),
+                userId,
+                text: shortText,
+                plain: shortText,
                 isOwner: Boolean(isOwner && !isSelf),
                 isSelf: Boolean(isSelf),
                 time: now,
@@ -244,7 +246,7 @@ function createHistory(services) {
                 sqliteMemory.recordEvent({
                     scope: sessionKey,
                     groupId: isGroup ? String(groupNumId) : '',
-                    userId: String(senderNumId || ''),
+                    userId,
                     nickname: historyName,
                     text: rawFull,
                     isSelf: Boolean(isSelf),

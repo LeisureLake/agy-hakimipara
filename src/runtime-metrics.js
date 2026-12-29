@@ -269,11 +269,13 @@ function createMetricRecorder(store) {
             if (streamSplitMode === 'sentence')
                 store.sentenceSplitStreamTurns += 1;
         }
-        if (backend === 'client-ls' || (stageTimings && typeof stageTimings === 'object')) {
+        const hasTimings = stageTimings && typeof stageTimings === 'object';
+        if (backend === 'client-ls' || hasTimings) {
             if (backend === 'client-ls' || stageTimings?.rpcDispatchMs !== undefined) {
                 store.clientLsTurns += 1;
             }
-            if (stageTimings && typeof stageTimings === 'object') {
+            if (hasTimings) {
+                const total = stageTimings.totalTurnMs || latencyMs;
                 pushSample(rpcDispatchSamples, stageTimings.rpcDispatchMs);
                 pushSample(firstDeltaSamples, stageTimings.firstDeltaMs);
                 pushSample(firstTextSamples, stageTimings.firstTextMs);
@@ -294,14 +296,13 @@ function createMetricRecorder(store) {
                 if (replied && stageTimings.firstBubbleMs !== undefined && stageTimings.firstBubbleMs > 0) {
                     const first = stageTimings.firstBubbleMs;
                     pushSample(firstBubbleSamples, first);
-                    const total = stageTimings.totalTurnMs || latencyMs;
                     if (total >= first && total <= 600_000) {
                         leadSamples.push(total - first);
                         if (leadSamples.length > cap)
                             leadSamples.shift();
                     }
                 }
-                pushSample(clientLsTotalSamples, stageTimings.totalTurnMs || latencyMs);
+                pushSample(clientLsTotalSamples, total);
                 const fw = Number(stageTimings.fsWatchWakes);
                 if (Number.isFinite(fw) && fw > 0)
                     store.fsWatchWakeTotal += Math.round(fw);

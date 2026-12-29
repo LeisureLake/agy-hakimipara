@@ -11,6 +11,7 @@ function isRecord(value) {
  */
 import { fallbackChannel } from './runtime-error-telemetry.js';
 import crypto from 'node:crypto';
+import { createAsyncAtomicJsonWriter, writeSync as writeCheckpoint } from './v5/atomic-json-writer.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { computeMoodTypingScale, evolveEmotionalScar, evolveSocialEnergy, extractTransientUserState, get4amBeijingDayKey, getActiveTransientUserState, } from './autonomy-v20.js';
@@ -307,6 +308,7 @@ export function resolveCircadianPhase(nowMs = Date.now(), { sleepWindow = null, 
         Number.isFinite(Number(sleepWindow.sleepStartMin)) &&
         Number.isFinite(Number(sleepWindow.sleepEndMin)) &&
         Number(sleepWindow.sleepStartMin) !== Number(sleepWindow.sleepEndMin);
+    const clockSource = hasCustomWindow ? 'custom_schedule' : 'default_clock';
     const sleepStartMin = hasCustomWindow ? normDayMin(sleepWindow.sleepStartMin, 30) : 30; // 默认 00:30
     const sleepEndMin = hasCustomWindow ? normDayMin(sleepWindow.sleepEndMin, 450) : 450; // 默认 07:30
     const curMin = clock.totalMinutes;
@@ -320,7 +322,7 @@ export function resolveCircadianPhase(nowMs = Date.now(), { sleepWindow = null, 
             arousalOffset: -22,
             shortHint: '睡梦中被叫醒，揉眼软糯简短',
             promptHint: '处于休息熟睡时段被叫醒，迷迷糊糊揉着眼睛、语气软糯简短',
-            source: hasCustomWindow ? 'custom_schedule' : 'default_clock',
+            source: clockSource,
         };
     }
     const minsAfterWake = circularForwardMinutes(sleepEndMin, curMin);
@@ -339,7 +341,7 @@ export function resolveCircadianPhase(nowMs = Date.now(), { sleepWindow = null, 
             promptHint: isEarly
                 ? '刚到起床点脑子还有点懵，字句软糯慢半拍、带点赖床感'
                 : '起床后正慢慢醒神，语气慵懒松弛',
-            source: hasCustomWindow ? 'custom_schedule' : 'default_clock',
+            source: clockSource,
         };
     }
     const minsBeforeSleep = circularForwardMinutes(curMin, sleepStartMin);
@@ -358,7 +360,7 @@ export function resolveCircadianPhase(nowMs = Date.now(), { sleepWindow = null, 
             promptHint: isHeavy
                 ? '临近入睡困得眼皮打架想钻被窝，打着哈欠回复短促软糯、不展开长文'
                 : '夜深开始泛起困意，精力回落、说话轻软慢悠悠',
-            source: hasCustomWindow ? 'custom_schedule' : 'default_clock',
+            source: clockSource,
         };
     }
     // 当主人作息将入睡点设在凌晨较晚（如 04:00）时，00:30 至睡前过渡窗之间保持温和的「熬夜微困」渐进感
@@ -391,7 +393,7 @@ export function resolveCircadianPhase(nowMs = Date.now(), { sleepWindow = null, 
         arousalOffset: 0,
         shortHint: '',
         promptHint: '',
-        source: hasCustomWindow ? 'custom_schedule' : 'default_clock',
+        source: clockSource,
     };
 }
 function deterministicPick(pool, seedKey) {
@@ -399,7 +401,12 @@ function deterministicPick(pool, seedKey) {
     const idx = hash.readUInt32BE(0) % pool.length;
     return pool[idx];
 }
-function createCompanionStore({ stateDir = '', getConfig = () => DEFAULT_COMPANION_CONFIG, getRoleName = () => '哈基米', now = () => Date.now(), log = () => { }, } = {}) {
+function validateCheckpoint(raw) {
+    if (!isRecord(raw) || Array.isArray(raw))
+        throw new Error('无效的陪伴状态存档');
+    return raw;
+}
+function createCompanionStore({ bufferAutomaticWrites = false, stateDir = '', getConfig = () => DEFAULT_COMPANION_CONFIG, getRoleName = () => '哈基米', now = () => Date.now(), log = () => { }, } = {}) {
     const storePath = stateDir ? path.join(stateDir, 'companion-state.json') : '';
     const initialCfg = normalizeCompanionConfig(getConfig());
     let state = {
@@ -417,14 +424,26 @@ function createCompanionStore({ stateDir = '', getConfig = () => DEFAULT_COMPANI
         slots: [],
         realActivity: null, // { activity, source, ts }
     };
-    function saveState() {
-        if (!storePath)
+    let readOnly = false;
+    let extraFields = {};
+    const writer = bufferAutomaticWrites && storePath
+        ? createAsyncAtomicJsonWriter(storePath, { debounceMs: 40, log })
+        : null;
+    function saveState(immediate = false) {
+        if (!storePath || readOnly)
             return;
+        const checkpoint = { ...extraFields, ...state };
+        if (writer) {
+            // A later passive chat must not change a revision already submitted for publication.
+            checkpoint.transientUserStates = { ...state.transientUserStates };
+            if (immediate)
+                writer.flushSync(checkpoint);
+            else
+                writer.schedule(checkpoint);
+            return;
+        }
         try {
-            fs.mkdirSync(path.dirname(storePath), { recursive: true });
-            const tmp = `${storePath}.${process.pid}.tmp`;
-            fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
-            fs.renameSync(tmp, storePath);
+            writeCheckpoint(storePath, checkpoint, false);
         }
         catch (cause) {
             fallbackChannel.publish('companion-state:write:saveState.mkdirSync', cause);
@@ -434,40 +453,41 @@ function createCompanionStore({ stateDir = '', getConfig = () => DEFAULT_COMPANI
         if (!storePath)
             return;
         try {
-            if (!fs.existsSync(storePath))
-                return;
-            const parsed = JSON.parse(fs.readFileSync(storePath, 'utf8'));
-            if (parsed && typeof parsed === 'object') {
-                state = {
-                    valence: clampNum(parsed.valence, -100, 100, initialCfg.baselineValence),
-                    arousal: clampNum(parsed.arousal, 0, 100, initialCfg.baselineArousal),
-                    moodUpdatedAt: Number.isFinite(Number(parsed.moodUpdatedAt)) ? Number(parsed.moodUpdatedAt) : now(),
-                    social: clampNum(parsed.social, 0.05, 1.0, 0.88),
-                    socialUpdatedAt: Number.isFinite(Number(parsed.socialUpdatedAt))
-                        ? Number(parsed.socialUpdatedAt)
-                        : now(),
-                    scar: clampNum(parsed.scar, 0, 1.0, 0),
-                    scarUpdatedAt: Number.isFinite(Number(parsed.scarUpdatedAt)) ? Number(parsed.scarUpdatedAt) : now(),
-                    transientUserStates: parsed.transientUserStates &&
-                        typeof parsed.transientUserStates === 'object' &&
-                        !Array.isArray(parsed.transientUserStates)
-                        ? parsed.transientUserStates
-                        : {},
-                    lastReason: cleanText(parsed.lastReason || '刚醒来待机', 100),
-                    scheduleDate: String(parsed.scheduleDate || ''),
-                    scheduleSeed: Math.max(0, Math.round(Number(parsed.scheduleSeed) || 0)),
-                    slots: Array.isArray(parsed.slots) ? parsed.slots : [],
-                    realActivity: parsed.realActivity && typeof parsed.realActivity === 'object'
-                        ? {
-                            activity: cleanText(parsed.realActivity.activity, 80),
-                            source: cleanText(parsed.realActivity.source || 'media', 24),
-                            ts: Number(parsed.realActivity.ts) || 0,
-                        }
-                        : null,
-                };
-            }
+            const parsed = validateCheckpoint(JSON.parse(fs.readFileSync(storePath, 'utf8')));
+            extraFields = Object.fromEntries(Object.entries(parsed).filter(([key]) => !Object.hasOwn(state, key)));
+            state = {
+                valence: clampNum(parsed.valence, -100, 100, initialCfg.baselineValence),
+                arousal: clampNum(parsed.arousal, 0, 100, initialCfg.baselineArousal),
+                moodUpdatedAt: Number.isFinite(Number(parsed.moodUpdatedAt)) ? Number(parsed.moodUpdatedAt) : now(),
+                social: clampNum(parsed.social, 0.05, 1.0, 0.88),
+                socialUpdatedAt: Number.isFinite(Number(parsed.socialUpdatedAt))
+                    ? Number(parsed.socialUpdatedAt)
+                    : now(),
+                scar: clampNum(parsed.scar, 0, 1.0, 0),
+                scarUpdatedAt: Number.isFinite(Number(parsed.scarUpdatedAt)) ? Number(parsed.scarUpdatedAt) : now(),
+                transientUserStates: parsed.transientUserStates &&
+                    typeof parsed.transientUserStates === 'object' &&
+                    !Array.isArray(parsed.transientUserStates)
+                    ? parsed.transientUserStates
+                    : {},
+                lastReason: cleanText(parsed.lastReason || '刚醒来待机', 100),
+                scheduleDate: String(parsed.scheduleDate || ''),
+                scheduleSeed: Math.max(0, Math.round(Number(parsed.scheduleSeed) || 0)),
+                slots: Array.isArray(parsed.slots) ? parsed.slots : [],
+                realActivity: parsed.realActivity && typeof parsed.realActivity === 'object'
+                    ? {
+                        activity: cleanText(parsed.realActivity.activity, 80),
+                        source: cleanText(parsed.realActivity.source || 'media', 24),
+                        ts: Number(parsed.realActivity.ts) || 0,
+                    }
+                    : null,
+            };
         }
         catch (cause) {
+            if (cause?.code === 'ENOENT')
+                return;
+            readOnly = true;
+            log('[companion] 状态读取失败，保留原文件并暂停写入');
             fallbackChannel.publish('companion-state:lookup:loadState.parse', cause);
         }
     }
@@ -475,14 +495,19 @@ function createCompanionStore({ stateDir = '', getConfig = () => DEFAULT_COMPANI
     return {
         now,
         getConfig,
-        get state() {
-            return state;
-        },
-        set state(value) {
-            state = value;
-        },
+        state,
         getRoleName,
         saveState,
+        async flushPending() {
+            if (writer)
+                await writer.flushAsync();
+            return !readOnly && !writer?.isPending();
+        },
+        flushPendingSync() {
+            if (readOnly)
+                return false;
+            return !writer?.isPending() || writer.flushSync();
+        },
         log,
     };
 }
@@ -567,7 +592,7 @@ function createMoodSchedule(store) {
                 activity: deterministicPick(pool, `${clock.dateStr}::${roleName}::${idx}::${store.state.scheduleSeed}`),
             };
         });
-        saveState();
+        saveState(forceRegenerate);
         return store.state.slots;
     }
     return { ensureTodaySchedule, applyMoodDecay };
@@ -779,7 +804,7 @@ function createCompanionActivities(store, { applyMoodDecay, ensureTodaySchedule 
         }
         store.state.moodUpdatedAt = nowMs;
         store.state.lastReason = cleanText(reason || '管理员手动调整', 100);
-        saveState();
+        saveState(true);
         return getSnapshot(nowMs);
     }
     function recordRealActivity({ activity = '', source = 'media', nowMs = now() } = {}) {
@@ -809,21 +834,14 @@ export function createCompanionStateManager(options = {}) {
     const companionSnapshot = createCompanionSnapshot(store, moodSchedule);
     const interactionRecorder = createInteractionRecorder(store, moodSchedule, companionSnapshot);
     const companionActivities = createCompanionActivities(store, moodSchedule, companionSnapshot);
-    const { now } = store;
-    const { getState, buildPromptLine, getSnapshot } = companionSnapshot;
-    const { nudgeMood, recordChatInteraction } = interactionRecorder;
-    const { setMood, recordRealActivity, getTransientUserState, getTypingScale, regenerateSchedule } = companionActivities;
     return {
-        nudgeMood,
-        setMood,
-        recordRealActivity,
-        recordChatInteraction,
-        getTransientUserState,
-        getTypingScale,
-        getState,
-        regenerateSchedule,
-        resolveCircadianPhase: (ts = now(), ctx = null) => resolveCircadianPhase(ts, ctx || {}),
-        buildPromptLine,
-        getSnapshot,
+        flushPending: store.flushPending,
+        flushPendingSync: store.flushPendingSync,
+        ...interactionRecorder,
+        ...companionActivities,
+        getState: companionSnapshot.getState,
+        buildPromptLine: companionSnapshot.buildPromptLine,
+        getSnapshot: companionSnapshot.getSnapshot,
+        resolveCircadianPhase: (ts = store.now(), ctx = null) => resolveCircadianPhase(ts, ctx || {}),
     };
 }

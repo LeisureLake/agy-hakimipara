@@ -4,7 +4,6 @@ import { canBackfillVision, classifyWakeVision } from '../async-vision-backfill.
 import { passesMemoryQueryGate } from '../bm25-search.js';
 import { isGroupSessionKey, isPrivateSessionKey, parsePlatformKey } from '../platform-key.js';
 import {} from './qq-context.js';
-import {} from '../bridge/v5-qq-transport.js';
 function createInputPlan(base) {
     const { cfg, semanticAux, deps, isActiveExternalBackend } = base;
     // 预热和正式唤醒都走同一个 recallAsync，让 3.4.6 的缓存命中、超时降级和迟到向量复用生效。

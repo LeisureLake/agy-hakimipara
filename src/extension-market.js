@@ -1,3 +1,4 @@
+import { assertExtensionUnchanged, extensionStat, extensionTargets, mutateExtensionRoot } from './v5/extension-common.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,7 +21,7 @@ import { errorDetail, RETRY_MS, renameWithWinRetry, } from './v5/market-common.j
 export { EXTENSION_API_VERSION, ID_RE, MARKET_SCHEMA_VERSION, compareVersions, createZipBuffer, readZipBuffer, safeZipPath, };
 export { SOURCE_FILE, DEFAULT_GITHUB_REGISTRY_URL, DEFAULT_GITEE_REGISTRY_URL, VALID_SOURCE_MODES, } from './v5/market-common.js';
 import { createMarketCatalog } from './v5/market-catalog.js';
-import { createPackageDownloader, createPackageInstaller, createLocalInstaller, } from './v5/market-packages.js';
+import { installedSource, createPackageDownloader, createPackageInstaller, createLocalInstaller, } from './v5/market-packages.js';
 function createOperationQueue(ctx) {
     const { log } = ctx;
     let busyChain = null;
@@ -143,21 +144,23 @@ function createRegistryInstall(ctx, catalog) {
             received: zipBuf.length,
             total: zipBuf.length,
         };
-        extensionManager.pauseWatch?.(entry.id);
-        try {
-            await placePackageAtomic(entry, files, {
-                id: entry.id,
-                version: entry.version,
-                sha256: entry.sha256,
-                module: entry.module,
-                capabilities: entry.capabilities,
-                registryUrl: loaded.resolvedUrl,
-                installedAt: new Date().toISOString(),
-            });
-        }
-        finally {
-            extensionManager.resumeWatch?.();
-        }
+        await mutateExtensionRoot(ctx.extDir(), async () => {
+            extensionManager.pauseWatch?.(entry.id);
+            try {
+                await placePackageAtomic(entry, files, {
+                    id: entry.id,
+                    version: entry.version,
+                    sha256: entry.sha256,
+                    module: entry.module,
+                    capabilities: entry.capabilities,
+                    registryUrl: loaded.resolvedUrl,
+                    installedAt: new Date().toISOString(),
+                });
+            }
+            finally {
+                extensionManager.resumeWatch?.();
+            }
+        });
         log(`[market] 已安装市场插件「${entry.name}」v${entry.version}（归属模块：${entry.moduleLabel}）`);
         return {
             ok: true,
@@ -268,7 +271,7 @@ async function prepareLocalInput(input, publisher, { fetcher, pluginVersion }) {
     }
     return { normalized: normalizeLocalExtensionInput({ ...effectiveInput, pluginVersion }), remoteSource };
 }
-function createLocalInstall(ctx, { hasAnyExtensionTarget, readSource }, runExclusive, publisher, { placeLocalPackageAtomic }) {
+function createLocalInstall(ctx, runExclusive, publisher, { placeLocalPackageAtomic }) {
     const { extensionManager, log } = ctx;
     const localStagedApprovals = new Map();
     const installLocal = (input = {}, { confirmCapabilities = false, approvalId = '', overwrite = false } = {}) => runExclusive(async () => {
@@ -305,9 +308,9 @@ function createLocalInstall(ctx, { hasAnyExtensionTarget, readSource }, runExclu
         if (missingDeps.length > 0) {
             return { ok: false, status: 400, error: `需先安装依赖扩展：${missingDeps.join('、')}` };
         }
-        const existsAlready = hasAnyExtensionTarget(normalized.id);
-        const existingMarketSrc = readSource(normalized.id);
+        const existsAlready = (await extensionTargets(ctx.extDir(), normalized.id)).length > 0;
         if (existsAlready && !overwrite) {
+            const existingMarketSrc = await installedSource(ctx.extDir(), normalized.id);
             const nextApprovalId = approvalId && staged ? approvalId : crypto.randomUUID();
             if (localStagedApprovals.size >= 16 && !localStagedApprovals.has(nextApprovalId)) {
                 localStagedApprovals.delete(localStagedApprovals.keys().next().value ?? '');
@@ -364,13 +367,15 @@ function createLocalInstall(ctx, { hasAnyExtensionTarget, readSource }, runExclu
         else if (approvalId) {
             localStagedApprovals.delete(approvalId);
         }
-        extensionManager.pauseWatch?.(normalized.id);
-        try {
-            await placeLocalPackageAtomic(normalized);
-        }
-        finally {
-            extensionManager.resumeWatch?.();
-        }
+        await mutateExtensionRoot(ctx.extDir(), async () => {
+            extensionManager.pauseWatch?.(normalized.id);
+            try {
+                await placeLocalPackageAtomic(normalized, overwrite);
+            }
+            finally {
+                extensionManager.resumeWatch?.();
+            }
+        });
         log(`[market] 已从本地安装扩展「${normalized.manifest.name}」(${normalized.id}@v${normalized.manifest.version}，归属模块：${normalized.moduleLabel})`);
         return {
             ok: true,
@@ -386,51 +391,79 @@ function createLocalInstall(ctx, { hasAnyExtensionTarget, readSource }, runExclu
     });
     return installLocal;
 }
-function createRemoval({ extensionManager, log, dirOf, extDir }, { readSource }, runExclusive, { listExistingExtensionTargets }) {
-    const remove = (id, { purge = false, allowLocal = false } = {}) => runExclusive(async () => {
+async function restoreArchive(moves, cause, reload) {
+    const failures = [];
+    for (const { from, to } of moves.reverse()) {
+        try {
+            await renameWithWinRetry(to, from, async () => {
+                if (await extensionStat(from))
+                    throw new Error('原路径已被占用');
+            });
+        }
+        catch (error) {
+            failures.push(`${path.basename(to)}: ${errorDetail(error)}`);
+        }
+    }
+    if (reload && !failures.length) {
+        try {
+            await reload();
+        }
+        catch (error) {
+            failures.push(`重新加载失败：${errorDetail(error)}`);
+        }
+    }
+    if (failures.length)
+        throw new Error(`${errorDetail(cause)}；卸载回滚异常，请检查 .trash：${failures.join('；')}`);
+    throw cause;
+}
+async function archiveTargets(manager, id, targets, root) {
+    const trash = path.join(root, '.trash');
+    await fs.promises.mkdir(trash, { recursive: true });
+    if (!(await extensionStat(trash))?.isDirectory())
+        throw new Error('回收站目录异常（含符号链接），已拒绝卸载');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const base = `${id}-${stamp}-${crypto.randomBytes(4).toString('hex')}`;
+    const moves = [];
+    const reload = () => manager.reload({ changedEntry: id, warm: false });
+    let reloading = false;
+    manager.pauseWatch?.(id);
+    try {
+        for (const { file, stat } of targets) {
+            if (stat.isSymbolicLink())
+                throw new Error('插件目录或文件异常（含符号链接），已拒绝卸载');
+            const to = path.join(trash, base + (stat.isFile() ? path.extname(file) : ''));
+            await renameWithWinRetry(file, to, () => assertExtensionUnchanged(file, stat));
+            moves.push({ from: file, to });
+        }
+        reloading = true;
+        await reload();
+        return 'extensions/.trash/' + path.basename(moves[0].to);
+    }
+    catch (cause) {
+        return await restoreArchive(moves, cause, reloading ? reload : undefined);
+    }
+    finally {
+        manager.resumeWatch?.();
+    }
+}
+function createRemoval({ extensionManager, log, extDir }, runExclusive) {
+    const remove = (id, { purge = false, allowLocal = false } = {}) => runExclusive(() => mutateExtensionRoot(extDir(), async () => {
         if (typeof id !== 'string' || !ID_RE.test(id)) {
             return { ok: false, status: 400, error: '无效的插件 ID' };
         }
-        const src = readSource(id);
+        const root = extDir();
+        const found = await extensionTargets(root, id);
+        const src = await installedSource(root, id);
         if (!src && !allowLocal) {
             return { ok: false, status: 400, error: `「${id}」不是通过插件商店安装的扩展，不可在此卸载` };
         }
-        const targets = src ? [dirOf(id)] : listExistingExtensionTargets(id);
-        if (!targets.length || !fs.existsSync(targets[0])) {
+        const targets = src ? found.filter(row => row.file === path.join(root, id)) : found;
+        if (!targets.length) {
             return { ok: false, status: 404, error: `未找到待卸载的扩展「${id}」` };
         }
-        const trashRoot = path.join(extDir(), '.trash');
-        fs.mkdirSync(trashRoot, { recursive: true });
-        if (fs.lstatSync(trashRoot).isSymbolicLink()) {
-            throw new Error('回收站目录异常（含符号链接），已拒绝卸载');
-        }
-        for (const t of targets) {
-            const st = fs.lstatSync(t);
-            if (st.isSymbolicLink() || (src && !st.isDirectory())) {
-                throw new Error('插件目录或文件异常（含符号链接），已拒绝卸载');
-            }
-        }
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        const archiveBase = `${id}-${stamp}-${crypto.randomBytes(4).toString('hex')}`;
-        const archiveRelList = [];
-        extensionManager.pauseWatch?.(id);
-        try {
-            for (const t of targets) {
-                const extSuffix = fs.lstatSync(t).isFile() ? path.extname(t) : '';
-                const archiveName = `${archiveBase}${extSuffix}`;
-                const archiveAbs = path.join(trashRoot, archiveName);
-                renameWithWinRetry(t, archiveAbs);
-                archiveRelList.push(`extensions/.trash/${archiveName}`);
-            }
-            if (purge) {
-                extensionManager.purgeState?.(id);
-            }
-        }
-        finally {
-            extensionManager.resumeWatch?.();
-        }
-        await extensionManager.reload({ changedEntry: id, warm: false });
-        const archiveRel = archiveRelList[0] || `extensions/.trash/${archiveBase}`;
+        const archiveRel = await archiveTargets(extensionManager, id, targets, root);
+        if (purge)
+            extensionManager.purgeState?.(id);
         log(`[market] 已卸载${src ? '市场' : '本地'}插件「${id}」，源码已归档至 ${archiveRel}${purge ? '（已清理设置）' : ''}`);
         return {
             ok: true,
@@ -439,7 +472,7 @@ function createRemoval({ extensionManager, log, dirOf, extDir }, { readSource },
             purged: Boolean(purge),
             message: `已卸载「${id}」，源码已归档至 ${archiveRel}${purge ? '（相关配置已清除）' : '（配置与启用状态已保留）'}`,
         };
-    });
+    }));
     return remove;
 }
 /**
@@ -473,8 +506,8 @@ export function createExtensionMarket({ extensionManager, localCatalogDir = '', 
         fetcher,
         log,
     });
-    const installLocal = createLocalInstall(ctx, catalog, runExclusive, publisher, local);
-    const remove = createRemoval(ctx, catalog, runExclusive, local);
+    const installLocal = createLocalInstall(ctx, runExclusive, publisher, local);
+    const remove = createRemoval(ctx, runExclusive);
     return {
         getProgress: () => ctx.progress,
         getMarketConfig,

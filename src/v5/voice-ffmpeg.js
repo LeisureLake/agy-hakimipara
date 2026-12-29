@@ -164,7 +164,7 @@ function findWindowsBinary(homeDir, env, includeDriveScan) {
     ].filter((item) => !!item);
     for (const item of directWinBins) {
         try {
-            if (fs.statSync(item.p).isFile())
+            if (fs.statSync(item.p, { throwIfNoEntry: false })?.isFile())
                 return { path: item.p, via: item.via };
         }
         catch (cause) {
@@ -181,7 +181,7 @@ function findWindowsBinary(homeDir, env, includeDriveScan) {
                     const pkgDir = path.join(wingetPkgs, pkgName);
                     const directBin = path.join(pkgDir, 'bin', 'ffmpeg.exe');
                     try {
-                        if (fs.statSync(directBin).isFile())
+                        if (fs.statSync(directBin, { throwIfNoEntry: false })?.isFile())
                             return { path: directBin, via: 'winget' };
                     }
                     catch (cause) {
@@ -190,7 +190,7 @@ function findWindowsBinary(homeDir, env, includeDriveScan) {
                     for (const sub of fs.readdirSync(pkgDir)) {
                         const nestedBin = path.join(pkgDir, sub, 'bin', 'ffmpeg.exe');
                         try {
-                            if (fs.statSync(nestedBin).isFile())
+                            if (fs.statSync(nestedBin, { throwIfNoEntry: false })?.isFile())
                                 return { path: nestedBin, via: 'winget' };
                         }
                         catch (cause) {

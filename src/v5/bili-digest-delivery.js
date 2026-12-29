@@ -145,14 +145,10 @@ async function prepareDigestVideo(input) {
         videoSkippedReason = `视频时长 ${formatDurationClock(durationSec)} (${durationSec}s) 超过省流搬运上限 ${maxVideoSec}s，已仅打包链接与省流总结`;
     }
     else if (wantVideo) {
-        const cachedFileExists = Boolean(cachedEntry?.filePath && fs.existsSync(cachedEntry.filePath));
+        const cachedFileExists = Boolean(cachedEntry?.filePath && await fs.promises.access(cachedEntry.filePath).then(() => true, () => false));
         const cachedDurationAllowed = !(maxVideoSec > 0 && (durationSec <= 0 || durationSec > maxVideoSec));
         const cachedIsNative = cachedFileExists && cachedEntry.transcoded !== true && cachedDurationAllowed;
-        if (cachedIsNative) {
-            videoFilePath = String(cachedEntry.filePath);
-            videoReusedFromCache = true;
-        }
-        else {
+        const prepareLiveVideo = async () => {
             try {
                 const liveFfmpegPath = syncLiveFfmpegPathFromDisk(ctx.cfg, ctx.ROOT);
                 const extraRoot = String(ctx.cfg?.wechat?.whaleWebhook?.managedLauncher?.installDir || '').trim();
@@ -184,7 +180,7 @@ async function prepareDigestVideo(input) {
                     videoFilePath = '';
                     videoSkippedReason = `无法确认视频真实时长（需不超过 ${maxVideoSec}s 上限），已仅打包链接与省流总结`;
                 }
-                else if (extracted?.filePath && fs.existsSync(extracted.filePath)) {
+                else if (extracted?.filePath && await fs.promises.access(extracted.filePath).then(() => true, () => false)) {
                     videoFilePath = String(extracted.filePath);
                 }
             }
@@ -209,6 +205,13 @@ async function prepareDigestVideo(input) {
                     videoSkippedReason = String(err?.message ?? err).slice(0, 160);
                 }
             }
+        };
+        if (cachedIsNative) {
+            videoFilePath = String(cachedEntry.filePath);
+            videoReusedFromCache = true;
+        }
+        else {
+            await prepareLiveVideo();
         }
     }
     if (wantVideo && videoFilePath && maxVideoSec > 0) {

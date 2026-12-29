@@ -16,6 +16,17 @@ function createStep(session, stopAutonomousWatch) {
     const { runtime, getConfig, clock, cdp, decideFn, state, getRoleName, log, recordObservation, onShareToMemory } = session;
     let activeStepEpoch = null;
     let decisionPending = false;
+    function watchObservation(state, decision) {
+        return {
+            url: state?.canonicalUrl || state?.url || '',
+            title: state?.title || state?.pageTitle || '',
+            author: state?.author || '',
+            danmaku: state?.danmaku || [],
+            topic: decision.topic,
+            signal: decision.signal,
+            comment: decision.comment,
+        };
+    }
     async function runOneWatchStep(nowMs = Date.now()) {
         if (!runtime.running)
             return;
@@ -94,15 +105,7 @@ function createStep(session, stopAutonomousWatch) {
                 return;
             runtime.lastDecision = decision;
             runtime.stepsDone += 1;
-            const recorded = recordObservation({
-                url: obs?.state?.canonicalUrl || obs?.state?.url || '',
-                title: obs?.state?.title || obs?.state?.pageTitle || '',
-                author: obs?.state?.author || '',
-                danmaku: obs?.state?.danmaku || [],
-                topic: decision.topic,
-                signal: decision.signal,
-                comment: decision.comment,
-            });
+            const recorded = recordObservation(watchObservation(obs?.state, decision));
             if (decision.worthSharing &&
                 cfg.syncToSharedMemory &&
                 typeof onShareToMemory === 'function' &&

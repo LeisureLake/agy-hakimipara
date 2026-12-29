@@ -140,20 +140,20 @@ function isPidAlive(pid) {
         return err?.code === 'EPERM';
     }
 }
-function readSidecarManifest(ctx) {
+async function readSidecarManifest(ctx) {
     const hp = hagemiPaths();
     const dirs = [...new Set([ctx?.STATE_DIR, hp.dataDir, ...(hp.bridgeStateDirs || [])].filter(Boolean))];
     for (const dir of dirs) {
         const f = path.join(dir, 'pet-sidecar.json');
-        if (!fs.existsSync(f))
-            continue;
         try {
-            const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
+            const parsed = JSON.parse(await fs.promises.readFile(f, 'utf8'));
             if (Number(parsed?.port) > 0 && isPidAlive(parsed?.pid)) {
                 return parsed;
             }
         }
         catch (cause) {
+            if (cause?.code === 'ENOENT')
+                continue;
             fallbackChannel.publish('routes.desktop-pet:lookup:readSidecarManifest.parse', cause);
         }
     }
@@ -218,8 +218,27 @@ function callSidecarAdmin(manifest, { method = 'GET', pathName = '/admin/status'
         req.end();
     });
 }
+let pendingEntry;
+async function preparePetEntry() {
+    try {
+        const entrySrc = await fs.promises.readFile(PET_SIDECAR_ENTRY, 'utf8');
+        if (entrySrc.includes('legacyDesktopRuntimeDir') &&
+            /\bruntimeDir:\s*desktopRuntimeDir,\s*legacyRuntimeDir\s*,/.test(entrySrc)) {
+            const healed = entrySrc.replace(/(\bruntimeDir:\s*desktopRuntimeDir,\s*)legacyRuntimeDir(\s*,)/g, '$1legacyRuntimeDir: legacyDesktopRuntimeDir$2');
+            const tmpEntry = `${PET_SIDECAR_ENTRY}.heal-${process.pid}.tmp`;
+            await fs.promises.writeFile(tmpEntry, healed, 'utf8');
+            await fs.promises.rename(tmpEntry, PET_SIDECAR_ENTRY);
+        }
+    }
+    catch (cause) {
+        if (cause?.code === 'ENOENT')
+            return false;
+        fallbackChannel.publish('routes.desktop-pet:write:ensureFloatingPetSidecar.writeFile', cause);
+    }
+    return true;
+}
 async function ensureFloatingPetSidecar(ctx, { autoSpawn = false } = {}) {
-    const existing = readSidecarManifest(ctx);
+    const existing = await readSidecarManifest(ctx);
     if (existing) {
         const live = await callSidecarAdmin(existing, {
             method: 'GET',
@@ -247,22 +266,11 @@ async function ensureFloatingPetSidecar(ctx, { autoSpawn = false } = {}) {
             await new Promise((res) => setTimeout(res, 260));
         }
     }
-    if (!autoSpawn || !fs.existsSync(PET_SIDECAR_ENTRY)) {
+    if (!autoSpawn)
         return { manifest: null, status: null };
-    }
-    try {
-        const entrySrc = fs.readFileSync(PET_SIDECAR_ENTRY, 'utf8');
-        if (entrySrc.includes('legacyDesktopRuntimeDir') &&
-            /\bruntimeDir:\s*desktopRuntimeDir,\s*legacyRuntimeDir\s*,/.test(entrySrc)) {
-            const healed = entrySrc.replace(/(\bruntimeDir:\s*desktopRuntimeDir,\s*)legacyRuntimeDir(\s*,)/g, '$1legacyRuntimeDir: legacyDesktopRuntimeDir$2');
-            const tmpEntry = `${PET_SIDECAR_ENTRY}.heal-${process.pid}.tmp`;
-            fs.writeFileSync(tmpEntry, healed, 'utf8');
-            fs.renameSync(tmpEntry, PET_SIDECAR_ENTRY);
-        }
-    }
-    catch (cause) {
-        fallbackChannel.publish('routes.desktop-pet:write:ensureFloatingPetSidecar.writeFileSync', cause);
-    }
+    pendingEntry ??= preparePetEntry().finally(() => { pendingEntry = undefined; });
+    if (!await pendingEntry)
+        return { manifest: null, status: null };
     if (!managedPetSidecarChild || managedPetSidecarChild.exitCode !== null) {
         const dataRoot = ctx?.STATE_DIR ? path.dirname(ctx.STATE_DIR) : '';
         const child = spawn(process.execPath, [PET_SIDECAR_ENTRY], {
@@ -284,7 +292,7 @@ async function ensureFloatingPetSidecar(ctx, { autoSpawn = false } = {}) {
     }
     for (let i = 0; i < 25; i += 1) {
         await new Promise((r) => setTimeout(r, 140));
-        const found = readSidecarManifest(ctx);
+        const found = await readSidecarManifest(ctx);
         if (found) {
             const live = await callSidecarAdmin(found, {
                 method: 'GET',
@@ -299,7 +307,7 @@ async function ensureFloatingPetSidecar(ctx, { autoSpawn = false } = {}) {
 }
 async function syncSidecarMasterSwitch(ctx, enabled, { resumeDesktop = false } = {}) {
     const want = Boolean(enabled);
-    const existing = readSidecarManifest(ctx);
+    const existing = await readSidecarManifest(ctx);
     if (!want) {
         if (existing) {
             await callSidecarAdmin(existing, {
@@ -472,7 +480,7 @@ async function installPetArt({ readBody, ctx, petRuntime, sendJson, strictArt })
 }
 async function removePetArt({ ctx, strictArt, petRuntime, sendJson }) {
     try {
-        const existingManifest = readSidecarManifest(ctx);
+        const existingManifest = await readSidecarManifest(ctx);
         if (existingManifest) {
             await callSidecarAdmin(existingManifest, {
                 method: 'POST',

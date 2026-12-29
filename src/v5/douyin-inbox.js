@@ -2,11 +2,12 @@ import crypto from 'node:crypto';
 import { extractDouyinSecUid, IM_DOM_HELPERS_JS, sleep, CdpSessionClient, } from '../douyin/cdp-helpers-and-capture.js';
 import { dispatchTrustedCdpClick } from './douyin-input.js';
 async function readTarget(s, t, safeSelfName, log) {
+    const selfLiteral = JSON.stringify(safeSelfName);
     let stepRes = await s
         .evalJs(`(async () => {
         ${IM_DOM_HELPERS_JS}
         const targetSpec = ${JSON.stringify(t)};
-        const selfNick = ${JSON.stringify(safeSelfName)};
+        const selfNick = ${selfLiteral};
         const rows = scanConversationRows({ includeContactExtras: false, minSize: 10, selfNick });
         let hit = targetSpec.conversationId ? rows.find((r) => r.conversationId === targetSpec.conversationId) : null;
         if (!hit && targetSpec.secUid) hit = rows.find((r) => r.secUid === targetSpec.secUid);
@@ -49,7 +50,7 @@ async function readTarget(s, t, safeSelfName, log) {
             ${IM_DOM_HELPERS_JS}
             const sidebarRight = ${Number(stepRes.sidebarRight) || 0};
             const expectedTitle = ${JSON.stringify(stepRes.expectedTitle || t.rawName || '')};
-            const selfNick = ${JSON.stringify(safeSelfName)};
+            const selfNick = ${selfLiteral};
             let headerInfo = readActiveChatHeader(sidebarRight);
             const deadline = Date.now() + 720;
             while (Date.now() < deadline && headerInfo.text && expectedTitle && !isChatHeaderMatching(headerInfo, expectedTitle)) {

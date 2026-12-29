@@ -82,6 +82,7 @@
   "sendDelayMs": 300,
   "questionTimeoutMs": 300000,
   "consolePort": 3120,
+  "liteRuntime": false,
   "consoleToken": "",
   "pricing": null,
   "security": {

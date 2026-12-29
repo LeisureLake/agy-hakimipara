@@ -13,30 +13,31 @@ export function createTabletopRoutes(ctx) {
         }
         return true;
     };
+    function saveTabletopConfig(next) {
+        const configFile = path.join(ctx.ROOT, 'config.json');
+        const file = ctx.readConfigObject(configFile);
+        file.socialV2 = file.socialV2 && typeof file.socialV2 === 'object' ? file.socialV2 : {};
+        file.socialV2.tabletop = next;
+        ctx.atomicWriteJson(configFile, file);
+        ctx.cfg.socialV2 = ctx.cfg.socialV2 && typeof ctx.cfg.socialV2 === 'object' ? ctx.cfg.socialV2 : {};
+        ctx.cfg.socialV2.tabletop = next;
+        ctx.log?.(`控制台：已保存短局桌游配置 (enabled=${next.enabled}, idleMin=${next.idleTimeoutMinutes}, aiHost=${next.aiHost}, games=${JSON.stringify(next.enabledGames)}, prefixless=${next.allowPrefixlessTrigger})`);
+    }
     return async function handleTabletopRoutes(req, _res, url, { readBody, sendJson }) {
         if (!url.pathname.startsWith('/api/tabletop/')) {
             return false;
         }
-        if (req.method === 'GET' && url.pathname === '/api/tabletop/config') {
+        if (url.pathname === '/api/tabletop/config' && (req.method === 'GET' || req.method === 'POST')) {
             if (!requireAdmin(req, sendJson))
                 return true;
-            sendJson({ ok: true, config: getTabletopCfg() });
-            return true;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/tabletop/config') {
-            if (!requireAdmin(req, sendJson))
+            if (req.method === 'GET') {
+                sendJson({ ok: true, config: getTabletopCfg() });
                 return true;
+            }
             const body = await readBody();
             const incoming = body && typeof body.config === 'object' && body.config ? body.config : body;
             const next = normalizeTabletopConfig(incoming, getTabletopCfg());
-            const configFile = path.join(ctx.ROOT, 'config.json');
-            const file = ctx.readConfigObject(configFile);
-            file.socialV2 = file.socialV2 && typeof file.socialV2 === 'object' ? file.socialV2 : {};
-            file.socialV2.tabletop = next;
-            ctx.atomicWriteJson(configFile, file);
-            ctx.cfg.socialV2 = ctx.cfg.socialV2 && typeof ctx.cfg.socialV2 === 'object' ? ctx.cfg.socialV2 : {};
-            ctx.cfg.socialV2.tabletop = next;
-            ctx.log?.(`控制台：已保存短局桌游配置 (enabled=${next.enabled}, idleMin=${next.idleTimeoutMinutes}, aiHost=${next.aiHost}, games=${JSON.stringify(next.enabledGames)}, prefixless=${next.allowPrefixlessTrigger})`);
+            saveTabletopConfig(next);
             sendJson({ ok: true, config: next });
             return true;
         }
@@ -84,7 +85,7 @@ export function createTabletopRoutes(ctx) {
             sendJson({ ok: true, packs });
             return true;
         }
-        if (req.method === 'POST' && url.pathname === '/api/tabletop/packs/upload') {
+        if (req.method === 'POST' && (url.pathname === '/api/tabletop/packs/upload' || url.pathname === '/api/tabletop/packs/delete')) {
             if (!requireAdmin(req, sendJson))
                 return true;
             if (!ctx.trpgStore?.tabletop) {
@@ -92,31 +93,24 @@ export function createTabletopRoutes(ctx) {
                 return true;
             }
             const body = await readBody();
-            const fileName = String(body?.fileName || '').trim();
-            const content = body?.content;
-            if (!fileName || content === undefined || content === null || content === '') {
-                sendJson({ ok: false, error: '请提供题包文件名 fileName（.json / .yaml / .yml）与题包内容 content' }, 400);
+            if (url.pathname === '/api/tabletop/packs/upload') {
+                const fileName = String(body?.fileName || '').trim();
+                const content = body?.content;
+                if (!fileName || content === undefined || content === null || content === '') {
+                    sendJson({ ok: false, error: '请提供题包文件名 fileName（.json / .yaml / .yml）与题包内容 content' }, 400);
+                    return true;
+                }
+                try {
+                    const pack = ctx.trpgStore.tabletop.savePackFile({ fileName, content });
+                    const snap = ctx.trpgStore.tabletop.getStatusSnapshot();
+                    ctx.log?.(`控制台：已导入桌游题包 ${pack.fileName} (海龟汤=${pack.soupCount}, 谁是卧底=${pack.pairCount})`);
+                    sendJson({ ok: true, pack, ...snap });
+                }
+                catch (err) {
+                    sendJson({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400);
+                }
                 return true;
             }
-            try {
-                const pack = ctx.trpgStore.tabletop.savePackFile({ fileName, content });
-                const snap = ctx.trpgStore.tabletop.getStatusSnapshot();
-                ctx.log?.(`控制台：已导入桌游题包 ${pack.fileName} (海龟汤=${pack.soupCount}, 谁是卧底=${pack.pairCount})`);
-                sendJson({ ok: true, pack, ...snap });
-            }
-            catch (err) {
-                sendJson({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400);
-            }
-            return true;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/tabletop/packs/delete') {
-            if (!requireAdmin(req, sendJson))
-                return true;
-            if (!ctx.trpgStore?.tabletop) {
-                sendJson({ ok: false, error: '桌游题库管理器尚未初始化' }, 503);
-                return true;
-            }
-            const body = await readBody();
             const id = String(body?.id || body?.fileName || '').trim();
             if (!id) {
                 sendJson({ ok: false, error: '请指定要删除的题包 id' }, 400);

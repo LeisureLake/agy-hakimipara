@@ -260,50 +260,53 @@ function collectSessionTargets(draftGroups, draftPrivate, draftDenyGroups, draft
         const plat = tok.platform === 'wechat' ? 'wechat' : 'qq';
         ensureRow(`${plat}:group:${tok.rawId}`);
     }
-    for (const uid of draftPrivate) {
-        const tok = parseWhitelistDraftToken(uid, 'private');
-        if (!tok || (tok.explicitKind && tok.explicitKind !== 'private'))
-            continue;
-        const plat = tok.platform === 'wechat' ? 'wechat' : 'qq';
-        ensureRow(`${plat}:private:${tok.rawId}`);
-    }
-    for (const gid of draftDenyGroups) {
-        const tok = parseWhitelistDraftToken(gid, 'group');
-        if (!tok || (tok.explicitKind && tok.explicitKind !== 'group'))
-            continue;
-        ensureRow(`${tok.platform === 'wechat' ? 'wechat' : 'qq'}:group:${tok.rawId}`);
-    }
-    for (const uid of draftDenyPrivate) {
-        const tok = parseWhitelistDraftToken(uid, 'private');
-        if (!tok || (tok.explicitKind && tok.explicitKind !== 'private'))
-            continue;
-        ensureRow(`${tok.platform === 'wechat' ? 'wechat' : 'qq'}:private:${tok.rawId}`);
-    }
-    for (const adm of draftAdmins) {
-        if (/^\d+$/.test(adm))
-            ensureRow(`qq:private:${adm}`);
-    }
-    if (obLoadedGroupsMeta instanceof Map) {
-        for (const [gid, g] of obLoadedGroupsMeta.entries()) {
-            const gidStr = String(gid || '').trim();
-            const plat = g?.platform === 'wechat' || gidStr.startsWith('wechat:') ? 'wechat' : 'qq';
-            const cleanId = gidStr.replace(/^(?:qq|wechat):(?:group:)?/i, '');
-            const res = ensureRow(`${plat}:group:${cleanId}`);
-            if (res)
-                res.row.groupMeta = g;
+    const appendDraftTargets = () => {
+        for (const uid of draftPrivate) {
+            const tok = parseWhitelistDraftToken(uid, 'private');
+            if (!tok || (tok.explicitKind && tok.explicitKind !== 'private'))
+                continue;
+            const plat = tok.platform === 'wechat' ? 'wechat' : 'qq';
+            ensureRow(`${plat}:private:${tok.rawId}`);
         }
-    }
-    if (typeof obLoadedFriendsMeta !== 'undefined' && obLoadedFriendsMeta instanceof Map) {
-        for (const [uid, f] of obLoadedFriendsMeta.entries()) {
-            const uidStr = String(uid || '').trim();
-            const plat = f?.platform === 'wechat' || uidStr.startsWith('wechat:') ? 'wechat' : 'qq';
-            const cleanId = uidStr.replace(/^(?:qq|wechat):(?:private:)?/i, '');
-            const res = ensureRow(`${plat}:private:${cleanId}`);
-            if (res)
-                res.row.friendMeta = f;
+        for (const gid of draftDenyGroups) {
+            const tok = parseWhitelistDraftToken(gid, 'group');
+            if (!tok || (tok.explicitKind && tok.explicitKind !== 'group'))
+                continue;
+            ensureRow(`${tok.platform === 'wechat' ? 'wechat' : 'qq'}:group:${tok.rawId}`);
         }
-    }
-    return map;
+        for (const uid of draftDenyPrivate) {
+            const tok = parseWhitelistDraftToken(uid, 'private');
+            if (!tok || (tok.explicitKind && tok.explicitKind !== 'private'))
+                continue;
+            ensureRow(`${tok.platform === 'wechat' ? 'wechat' : 'qq'}:private:${tok.rawId}`);
+        }
+        for (const adm of draftAdmins) {
+            if (/^\d+$/.test(adm))
+                ensureRow(`qq:private:${adm}`);
+        }
+        if (obLoadedGroupsMeta instanceof Map) {
+            for (const [gid, g] of obLoadedGroupsMeta.entries()) {
+                const gidStr = String(gid || '').trim();
+                const plat = g?.platform === 'wechat' || gidStr.startsWith('wechat:') ? 'wechat' : 'qq';
+                const cleanId = gidStr.replace(/^(?:qq|wechat):(?:group:)?/i, '');
+                const res = ensureRow(`${plat}:group:${cleanId}`);
+                if (res)
+                    res.row.groupMeta = g;
+            }
+        }
+        if (typeof obLoadedFriendsMeta !== 'undefined' && obLoadedFriendsMeta instanceof Map) {
+            for (const [uid, f] of obLoadedFriendsMeta.entries()) {
+                const uidStr = String(uid || '').trim();
+                const plat = f?.platform === 'wechat' || uidStr.startsWith('wechat:') ? 'wechat' : 'qq';
+                const cleanId = uidStr.replace(/^(?:qq|wechat):(?:private:)?/i, '');
+                const res = ensureRow(`${plat}:private:${cleanId}`);
+                if (res)
+                    res.row.friendMeta = f;
+            }
+        }
+        return map;
+    };
+    return appendDraftTargets();
 }
 function syncContextGuardSlidersUi() {
     const fmt = (id, labelId, formatFn) => {
@@ -535,8 +538,7 @@ function renderUnifiedSessionsTableCore() {
         box.innerHTML = finalTableHtml;
     }
 }
-function renderSessionRow(x, cg) {
-    const s = x.session;
+function sessionBadges(x) {
     const typeTag = x.isBili
         ? '<span class="pill b">B站</span>'
         : x.kind === 'private'
@@ -551,6 +553,11 @@ function renderSessionRow(x, cg) {
     const roleTag = customRole
         ? ` <span class="pill b" style="font-size:11px;padding:1px 6px" title="本会话专属人设">${esc(customRole)}</span>`
         : '';
+    return { typeTag, ownerTag, roleTag };
+}
+function renderSessionRow(x, cg) {
+    const s = x.session;
+    const { typeTag, ownerTag, roleTag } = sessionBadges(x);
     const wakeOv = x.kind === 'group' ? resolveWakeOverrideEntry(x.key) : null;
     const wakeBadgeMap = {
         at_only: '<span class="pill y" style="font-size:11px;padding:1px 6px" title="本群已锁定：仅@唤醒">仅@</span>',
@@ -568,7 +575,8 @@ function renderSessionRow(x, cg) {
     const mainTitle = x.displayName
         ? `<strong>${esc(x.displayName)}</strong>${countNote}${nickNote} ${typeTag}${ownerTag}${roleTag}${wakeOvTag}`
         : `<strong>${esc(x.rawId)}</strong>${countNote} ${typeTag}${ownerTag}${roleTag}${wakeOvTag}`;
-    const subParts = [esc(x.key)];
+    const escapedKey = esc(x.key);
+    const subParts = [escapedKey];
     if (s?.sessionId)
         subParts.push(`<code>${esc(s.sessionId)}</code>`);
     const subHtml = subParts.join(' · ');
@@ -583,7 +591,7 @@ function renderSessionRow(x, cg) {
             : '未加入白名单（点击开启）';
     const wlCell = x.isBili
         ? '<span class="pill b" title="B 站通道独立管理">B站</span>'
-        : `<label class="v2-switch" title="${wlTitle}"><input type="checkbox" role="switch" aria-checked="${x.whitelisted ? 'true' : 'false'}" data-wl-toggle-key="${esc(x.key)}"${x.whitelisted ? ' checked' : ''} aria-label="切换 ${esc(compactLabel)} 准入"><span></span></label>`;
+        : `<label class="v2-switch" title="${wlTitle}"><input type="checkbox" role="switch" aria-checked="${x.whitelisted ? 'true' : 'false'}" data-wl-toggle-key="${escapedKey}"${x.whitelisted ? ' checked' : ''} aria-label="切换 ${esc(compactLabel)} 准入"><span></span></label>`;
     let ctxCell = '';
     if (s) {
         const ctx = s.context || {};
@@ -625,9 +633,9 @@ function renderSessionRow(x, cg) {
         actionBtns.push(`<button type="button" class="small" data-set-owner="${esc(x.rawId)}" title="设为管理员 QQ 并加入私聊白名单">设为管理员</button>`);
     }
     if (s) {
-        actionBtns.push(`<button type="button" class="small" data-compact-key="${esc(x.key)}" data-compact-label="${esc(compactLabel)}" title="归档旧长上下文，保留猫猫记忆、角色卡与近期前情">瘦身</button>`);
+        actionBtns.push(`<button type="button" class="small" data-compact-key="${escapedKey}" data-compact-label="${esc(compactLabel)}" title="归档旧长上下文，保留猫猫记忆、角色卡与近期前情">瘦身</button>`);
     }
-    actionBtns.push(`<button type="button" class="small sess-detail-chevron" data-detail-key="${esc(x.key)}" aria-label="打开会话详情" title="查看并配置此会话详情"><span aria-hidden="true">›</span></button>`);
+    actionBtns.push(`<button type="button" class="small sess-detail-chevron" data-detail-key="${escapedKey}" aria-label="打开会话详情" title="查看并配置此会话详情"><span aria-hidden="true">›</span></button>`);
     const rowCls = [
         'sess-row',
         activeSessionDrawerKey === x.key ? 'is-active' : '',

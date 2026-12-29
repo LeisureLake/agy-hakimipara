@@ -100,13 +100,14 @@ export function registerVideoReader({ server, agentApi }) {
         videoKey: z.string().optional().describe('可选：保存看片笔记时可传入首次观看返回的 videoKey（通常省略即可自动按 key + messageId 匹配）'),
     }, async ({ key, messageId, token, mode, forceRewatch = false, saveNote = '', videoKey = '' }) => {
         try {
+            const videoMessageId = String(messageId);
             const noteText = String(saveNote || '').trim();
             if (noteText) {
                 const saved = await agentApi('/api/images/video-note', {
                     method: 'POST',
                     body: JSON.stringify({
                         key,
-                        messageId: String(messageId),
+                        messageId: videoMessageId,
                         ...(videoKey ? { videoKey: String(videoKey).trim() } : {}),
                         note: noteText,
                     }),
@@ -122,7 +123,7 @@ export function registerVideoReader({ server, agentApi }) {
             }
             const q = new URLSearchParams({
                 key,
-                messageId: String(messageId),
+                messageId: videoMessageId,
                 mode: mode || 'native',
                 ...(forceRewatch ? { forceRewatch: '1' } : {}),
             });
@@ -151,7 +152,7 @@ export function registerVideoReader({ server, agentApi }) {
                             : '';
                     const cacheHint = v.cached ? '，命中1天本地视频缓存免拉流' : '，本地视频缓存1天';
                     const keyArg = v.videoKey ? `, videoKey=${JSON.stringify(v.videoKey)}` : '';
-                    notes.push(`[本地视频${v.index} 已就绪 (${v.mimeType || 'video/mp4'}, ${kb}KB${clipHint}${cacheHint})] 请立即调用 read_file(Path=${JSON.stringify(v.filePath)}) 原生观看画面与声音；看完后请顺手调用 qq_get_message_video(key=${JSON.stringify(key)}, messageId=${JSON.stringify(String(messageId))}${keyArg}, saveNote="简明看片笔记：关键画面/台词/梗点/观感", token=...) 将看片笔记缓存 3 天（3天内再次聊到可直接复用笔记，不再重复观看消耗 token）。`);
+                    notes.push(`[本地视频${v.index} 已就绪 (${v.mimeType || 'video/mp4'}, ${kb}KB${clipHint}${cacheHint})] 请立即调用 read_file(Path=${JSON.stringify(v.filePath)}) 原生观看画面与声音；看完后请顺手调用 qq_get_message_video(key=${JSON.stringify(key)}, messageId=${JSON.stringify(videoMessageId)}${keyArg}, saveNote="简明看片笔记：关键画面/台词/梗点/观感", token=...) 将看片笔记缓存 3 天（3天内再次聊到可直接复用笔记，不再重复观看消耗 token）。`);
                 }
                 else if (v?.ok && v.alreadyWatched && !v.filePath) {
                     const noteLine = v.watchNote

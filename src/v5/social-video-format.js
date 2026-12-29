@@ -79,6 +79,34 @@ export async function probeVideoDurationSecViaFfprobe(filePath, ffmpegPath = '',
     }
     return 0;
 }
+export function decode(value) {
+    return value
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;|&apos;/g, "'")
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&');
+}
+export function cleanText(value) {
+    return decode(value.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, ''))
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 120);
+}
+export function absolute(raw, base) {
+    try {
+        const url = new URL(decode(raw
+            .trim()
+            .replace(/\\u002F/gi, '/')
+            .replace(/\\\//g, '/')), base);
+        if (!/^https?:$/.test(url.protocol) || /\.m3u8$/i.test(url.pathname))
+            return '';
+        return url.href;
+    }
+    catch {
+        return '';
+    }
+}
 function record(value) {
     if (value && typeof value === 'object' && !Array.isArray(value))
         return value;

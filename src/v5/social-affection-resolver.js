@@ -36,23 +36,19 @@ function createSpeakerCollector(ctx, ownerUidStr, curPlat) {
     return collectUniqueSpeakers;
 }
 function findExplicitTarget({ gid, ownerUidStr, visibleIncoming, allIncoming, collectUniqueSpeakers }, rawTarget, atUserId, replyToMessageId, quotedInfo) {
+    const byId = (userId) => {
+        const hit = allIncoming.findLast(m => String(m.userId || '').trim() === userId);
+        return { groupId: gid, userId, nickname: String(hit?.sender || '').trim() };
+    };
     // 1. 显式传入 target / affectionTarget（支持 QQ 号、管理员尊称、精确/忽略大小写/唯一子串昵称匹配）
     if (rawTarget) {
         const cleanTarget = rawTarget.replace(/^@+/, '').trim();
-        if (/^\d{5,20}$/.test(cleanTarget)) {
-            const hit = [...allIncoming].reverse().find((m) => String(m.userId || '').trim() === cleanTarget);
-            return {
-                groupId: gid,
-                userId: cleanTarget,
-                nickname: hit ? String(hit.sender || '').trim() : '',
-            };
-        }
+        if (/^\d{5,20}$/.test(cleanTarget))
+            return byId(cleanTarget);
         if (/^(?:主人|老大|管理员)$/.test(cleanTarget) && ownerUidStr) {
             const literalOther = visibleIncoming.some((m) => String(m.sender || '').trim() === cleanTarget && String(m.userId || '').trim() !== ownerUidStr);
             if (!literalOther) {
-                const ownerHit = [...allIncoming]
-                    .reverse()
-                    .find((m) => m.isOwner || String(m.userId || '').trim() === ownerUidStr);
+                const ownerHit = allIncoming.findLast((m) => m.isOwner || String(m.userId || '').trim() === ownerUidStr);
                 return {
                     groupId: gid,
                     userId: ownerUidStr,
@@ -60,25 +56,25 @@ function findExplicitTarget({ gid, ownerUidStr, visibleIncoming, allIncoming, co
                 };
             }
         }
+        const lowTarget = cleanTarget.toLowerCase();
         for (const pool of [visibleIncoming, allIncoming]) {
+            // Keep the newest case-insensitive candidate while looking for an exact match.
+            let fallback;
             for (let i = pool.length - 1; i >= 0; i -= 1) {
                 const m = pool[i];
-                const nick = String(m.sender || '').trim();
-                if (nick && nick === cleanTarget) {
-                    return { groupId: gid, userId: m.userId != null ? String(m.userId) : '', nickname: nick };
+                const nickname = String(m.sender || '').trim();
+                if (!nickname)
+                    continue;
+                if (nickname === cleanTarget)
+                    return { groupId: gid, userId: String(m.userId ?? ''), nickname };
+                if (!fallback && nickname.toLowerCase() === lowTarget) {
+                    fallback = { groupId: gid, userId: String(m.userId ?? ''), nickname };
                 }
             }
-            const lowTarget = cleanTarget.toLowerCase();
-            for (let i = pool.length - 1; i >= 0; i -= 1) {
-                const m = pool[i];
-                const nick = String(m.sender || '').trim();
-                if (nick && nick.toLowerCase() === lowTarget) {
-                    return { groupId: gid, userId: m.userId != null ? String(m.userId) : '', nickname: nick };
-                }
-            }
+            if (fallback)
+                return fallback;
         }
         if (cleanTarget.length >= 2) {
-            const lowTarget = cleanTarget.toLowerCase();
             const subMatches = collectUniqueSpeakers(visibleIncoming).filter((sp) => {
                 const lowNick = sp.nickname.toLowerCase();
                 return (lowNick && (lowNick.includes(lowTarget) || (lowNick.length >= 2 && lowTarget.includes(lowNick))));
@@ -90,16 +86,12 @@ function findExplicitTarget({ gid, ownerUidStr, visibleIncoming, allIncoming, co
         return { groupId: gid, userId: '', nickname: cleanTarget };
     }
     // 2. 显式传入 atUserId 或 replyToMessageId 引用
-    if (atUserId != null && /^\d{5,20}$/.test(String(atUserId).trim())) {
-        const cleanAt = String(atUserId).trim();
-        const hit = [...allIncoming].reverse().find((m) => String(m.userId || '').trim() === cleanAt);
-        return { groupId: gid, userId: cleanAt, nickname: hit ? String(hit.sender || '').trim() : '' };
-    }
+    const cleanAt = String(atUserId ?? '').trim();
+    if (/^\d{5,20}$/.test(cleanAt))
+        return byId(cleanAt);
     if (replyToMessageId != null && String(replyToMessageId).trim() !== '') {
         const repStr = String(replyToMessageId).trim();
-        const hit = [...allIncoming]
-            .reverse()
-            .find((m) => String(m.messageId) === repStr || String(m.seq) === repStr);
+        const hit = allIncoming.findLast((m) => String(m.messageId) === repStr || String(m.seq) === repStr);
         if (hit) {
             return {
                 groupId: gid,

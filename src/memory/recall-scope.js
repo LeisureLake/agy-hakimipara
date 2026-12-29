@@ -13,16 +13,18 @@ export function createRecallScope({ expandQqCompatibleScopes, findIdentityLink, 
         if (!hasInterop || !ownerInterop) {
             const link = cleanOwner ? findIdentityLink(cleanOwner, isWechatScope) : null;
             const peerUid = link ? (isWechatScope ? link.qq : link.wechat) : '';
-            const extraScopes = [];
+            const scopes = new Set(baseScopes);
             if (isPrivate && peerUid) {
-                if (isWechatScope)
-                    extraScopes.push(`private:${peerUid}`, `qq:private:${peerUid}`);
+                if (isWechatScope) {
+                    scopes.add(`private:${peerUid}`);
+                    scopes.add(`qq:private:${peerUid}`);
+                }
                 else
-                    extraScopes.push(`wechat:private:${peerUid}`);
+                    scopes.add(`wechat:private:${peerUid}`);
                 if (link?.isOwner)
-                    extraScopes.push('desktop:pet');
+                    scopes.add('desktop:pet');
             }
-            const uniqScopes = [...new Set([...baseScopes, ...extraScopes])];
+            const uniqScopes = [...scopes];
             const clusterMembers = cleanOwner
                 ? [
                     { uid: cleanOwner, wcFlag: isWechatScope ? 1 : 0 },

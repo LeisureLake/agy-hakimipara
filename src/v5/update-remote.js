@@ -171,10 +171,11 @@ export async function checkPluginUpdate({ codeRoot = CODE_ROOT, repo = '', branc
             ? inferUpdateChannel({ branch: explicitBranch, betaBranch: safeBetaBranch })
             : 'stable';
     const effectiveBranch = explicitBranch || (effectiveChannel === 'beta' ? safeBetaBranch : DEFAULT_BRANCH);
+    const sourceRepo = repo || local.repo;
     let remote;
     try {
         remote = await fetchRemoteLatestInfo({
-            repo: repo || local.repo,
+            repo: sourceRepo,
             branch: effectiveBranch,
             fetchImpl,
         });
@@ -182,7 +183,7 @@ export async function checkPluginUpdate({ codeRoot = CODE_ROOT, repo = '', branc
     catch (errValue) {
         const err = errValue;
         if (err?.code === 'BRANCH_NOT_FOUND' && effectiveChannel === 'beta') {
-            const slug = resolveRepoSlug(codeRoot, repo || local.repo);
+            const slug = resolveRepoSlug(codeRoot, sourceRepo);
             return {
                 ok: true,
                 channel: 'beta',

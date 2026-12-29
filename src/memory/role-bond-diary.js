@@ -453,10 +453,9 @@ function createBondPrompt({ isClosed, resolveEffectiveRoleName, resolveDiaryConv
         else if (!convKey && pk) {
             diaries = listRoleDiaries({ roleName: rn, peerKey: pk, limit: fetchLimit });
         }
+        const rawQuery = String(query || '');
         if (onlyRelevant && diaries.length > 0) {
-            const q = String(query || '')
-                .trim()
-                .toLowerCase();
+            const q = rawQuery.trim().toLowerCase();
             const qBigrams = new Set([
                 ...(q.match(/[\u4e00-\u9fff]{2}/g) || []),
                 ...(q.match(/[a-z0-9_]{2,}/g) || []),
@@ -485,7 +484,7 @@ function createBondPrompt({ isClosed, resolveEffectiveRoleName, resolveDiaryConv
                 (!onlyRelevant ||
                     !bond.sharedNickname ||
                     diaries.length > 0 ||
-                    /印象|怎么看|评价|我们|关系/.test(String(query || '')));
+                    /印象|怎么看|评价|我们|关系/.test(rawQuery));
             const impPart = showImpression ? bond.impression.slice(0, 130) : '';
             if (nickPart || impPart) {
                 out.push(`- [我(${rn})眼中的Ta] ${[nickPart, impPart].filter(Boolean).join(' · ')}`);

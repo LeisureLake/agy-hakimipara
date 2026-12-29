@@ -396,10 +396,11 @@ async function prepareTurnSession(services, turn) {
     });
     api.events.follow?.(turnSessionId);
     await ensureChatModel(turnSessionId, sessionKey);
-    const rot = getIsAgyBackend() && typeof api.checkAndRotateIfNeeded === 'function'
+    const onAgyBackend = getIsAgyBackend();
+    const rot = onAgyBackend && typeof api.checkAndRotateIfNeeded === 'function'
         ? api.checkAndRotateIfNeeded(turnSessionId)
         : { rotated: false };
-    const ctxStats = getIsAgyBackend() && typeof api.getSessionContextStats === 'function'
+    const ctxStats = onAgyBackend && typeof api.getSessionContextStats === 'function'
         ? api.getSessionContextStats(turnSessionId)
         : null;
     const isFreshConv = Boolean(ctxStats && !ctxStats.conversationId);

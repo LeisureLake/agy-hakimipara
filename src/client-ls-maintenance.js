@@ -4,15 +4,33 @@ import { fallbackChannel } from './runtime-error-telemetry.js';
  * EXECUTOR_TERMINATION_REASON_USER_CANCELED 中止当前推理回合。
  * 对 >= 2.41.0 客户端统一将静默归档推迟至回合结束（IDLE）后再执行。
  */
-export function shouldDeferArchiveUntilIdle(endpoint) {
-    const raw = String(endpoint?.lsVersion || endpoint?.version || endpoint?.ideVersion || '').trim();
-    const m = /^(\d+)\.(\d+)/.exec(raw);
-    // Desktop hosts may omit version metadata. Archiving a running turn can cancel it.
+function archiveVersion(endpoint) {
+    const version = endpoint?.lsVersion || endpoint?.version || endpoint?.ideVersion;
+    if (typeof version !== 'string')
+        return undefined;
+    const raw = version.trim();
+    const m = /^(\d+)\.(\d+)(?:\.\d+)?(?:[-+][\w.-]+)?$/.exec(raw);
     if (!m)
-        return endpoint?.source === 'explicit-host';
+        return undefined;
     const major = Number(m[1]);
     const minor = Number(m[2]);
     return major > 2 || (major === 2 && minor >= 41);
+}
+// Every live write, retry, cleanup and turn uses this policy, including hosts not yet known.
+export function shouldDeferArchiveUntilIdle(endpoint, request) {
+    // v4 supports a detached caller-owned adapter via the virtual client-ls:// scheme.
+    // Discovered endpoints always carry source, including the injected host profile.
+    if (request && request !== globalThis.fetch && endpoint?.address &&
+        !('source' in endpoint || 'version' in endpoint || 'lsVersion' in endpoint || 'ideVersion' in endpoint))
+        return false;
+    return archiveVersion(endpoint) ?? true;
+}
+// v4 exposes a version predicate on a bare descriptor ({} or {lsVersion}).
+// Such a descriptor is not a live endpoint and cannot authorize a write.
+export function archiveHintForLegacyCaller(endpoint) {
+    if (endpoint && Object.keys(endpoint).every(k => k === 'lsVersion'))
+        return archiveVersion(endpoint) ?? false;
+    return shouldDeferArchiveUntilIdle(endpoint);
 }
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -221,8 +239,6 @@ function collectIdsFromJsonValue(val, outSet, depth = 0) {
 }
 function removeIdFromRegistryFile(regFile, targetId) {
     try {
-        if (!fs.existsSync(regFile))
-            return false;
         const parsed = JSON.parse(fs.readFileSync(regFile, 'utf8'));
         if (!Array.isArray(parsed?.conversationIds) || !parsed.conversationIds.includes(targetId))
             return false;
@@ -235,6 +251,18 @@ function removeIdFromRegistryFile(regFile, targetId) {
     catch {
         return false;
     }
+}
+function conversationUpdatedAt(conv, info) {
+    const rawTs = conv?.state?.updateTime
+        || conv?.state?.lastModifiedTime
+        || conv?.updateTime
+        || conv?.updatedAt
+        || conv?.lastModifiedTime
+        || conv?.metadata?.createTime
+        || info?.state?.updateTime
+        || info?.updateTime
+        || '';
+    return Date.parse(String(rawTs));
 }
 /**
  * 按白名单登记表清理已废弃归档的猫猫客户端会话（绝不枚举用户历史，绝不触碰活跃会话或用户个人对话）：
@@ -249,16 +277,16 @@ export async function cleanupArchivedCatConversations({ stateDir = '', activeIds
         return { ...summary, ok: false, error: 'stateDir 未配置' };
     const absStateDir = path.resolve(String(stateDir));
     const regFile = path.join(absStateDir, 'client-ls-registry.json');
-    if (!fs.existsSync(regFile))
-        return summary;
     let candidateIds = [];
     try {
-        const reg = JSON.parse(fs.readFileSync(regFile, 'utf8'));
+        const reg = JSON.parse(await fs.promises.readFile(regFile, 'utf8'));
         if (Array.isArray(reg?.conversationIds)) {
             candidateIds = [...new Set(reg.conversationIds.map((x) => String(x || '').trim()).filter(Boolean))];
         }
     }
-    catch {
+    catch (cause) {
+        if (cause?.code === 'ENOENT')
+            return summary;
         return { ...summary, ok: false, error: '读取 client-ls-registry.json 失败' };
     }
     if (candidateIds.length === 0)
@@ -266,13 +294,14 @@ export async function cleanupArchivedCatConversations({ stateDir = '', activeIds
     const protectedIds = new Set((Array.isArray(activeIds) ? activeIds : []).map((x) => String(x || '').trim()).filter(Boolean));
     const sessionsFile = path.join(absStateDir, 'agy-sessions.json');
     try {
-        if (fs.existsSync(sessionsFile)) {
-            const sessData = JSON.parse(fs.readFileSync(sessionsFile, 'utf8'));
-            collectIdsFromJsonValue(sessData, protectedIds);
-        }
+        const sessData = JSON.parse(await fs.promises.readFile(sessionsFile, 'utf8'));
+        collectIdsFromJsonValue(sessData, protectedIds);
     }
     catch (cause) {
-        fallbackChannel.publish('client-ls-maintenance:lookup:cleanupArchivedCatConversations.parse', cause);
+        if (cause?.code !== 'ENOENT') {
+            fallbackChannel.publish('client-ls-maintenance:lookup:cleanupArchivedCatConversations.parse', cause);
+            return { ...summary, ok: false, error: '读取 agy-sessions.json 失败' };
+        }
     }
     if (typeof callClientLsRpc !== 'function') {
         return { ...summary, ok: false, error: '缺少 callClientLsRpc 实现' };
@@ -332,16 +361,7 @@ export async function cleanupArchivedCatConversations({ stateDir = '', activeIds
             continue;
         }
         if (minAgeMs > 0) {
-            const rawTs = conv?.state?.updateTime
-                || conv?.state?.lastModifiedTime
-                || conv?.updateTime
-                || conv?.updatedAt
-                || conv?.lastModifiedTime
-                || conv?.metadata?.createTime
-                || info?.state?.updateTime
-                || info?.updateTime
-                || '';
-            const updatedAtMs = Date.parse(String(rawTs || ''));
+            const updatedAtMs = conversationUpdatedAt(conv, info);
             if (!Number.isFinite(updatedAtMs) || (nowMs - updatedAtMs) < minAgeMs) {
                 summary.skippedTooRecent += 1;
                 continue;

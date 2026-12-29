@@ -112,14 +112,15 @@ export function normalizeOwnerProactiveSchedule(raw = {}, fallback = DEFAULT_OWN
         const defT = DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers[key];
         const bT = baseTiers[key] || defT;
         const sT = srcTiers[key] && typeof srcTiers[key] === 'object' ? srcTiers[key] : {};
+        const label = String(sT.label || bT.label || (key === 'sleep' ? '休眠' : defT.label)).slice(0, 12);
         if (key === 'sleep') {
-            tiers.sleep = { label: String(sT.label || bT.label || '休眠').slice(0, 12), minMs: 0, maxMs: 0 };
+            tiers.sleep = { label, minMs: 0, maxMs: 0 };
         }
         else {
             const minMs = clampInt(sT.minMs, bT.minMs ?? defT.minMs, 60 * 1000, 12 * 60 * 60 * 1000);
             const maxMs = Math.max(minMs, clampInt(sT.maxMs, bT.maxMs ?? defT.maxMs, minMs, 12 * 60 * 60 * 1000));
             tiers[key] = {
-                label: String(sT.label || bT.label || defT.label).slice(0, 12),
+                label,
                 minMs,
                 maxMs,
             };
@@ -135,13 +136,8 @@ export function normalizeOwnerProactiveSchedule(raw = {}, fallback = DEFAULT_OWN
         maxNagCount: clampInt(srcAlarms.maxNagCount, baseAlarms.maxNagCount ?? 3, 1, 20),
     };
     // 默认保证 6 个时段；若旧配置只有 5 个时段则自动补足为 6 时段默认结构
-    const srcSlotsValid = Array.isArray(src.slots) && src.slots.length === 6;
-    const baseSlotsValid = Array.isArray(base.slots) && base.slots.length === 6;
-    const rawSlots = srcSlotsValid
-        ? src.slots
-        : baseSlotsValid
-            ? base.slots
-            : DEFAULT_OWNER_PROACTIVE_SCHEDULE.slots;
+    const fullSchedule = (slots) => Array.isArray(slots) && slots.length === 6 ? slots : undefined;
+    const rawSlots = fullSchedule(src.slots) ?? fullSchedule(base.slots) ?? DEFAULT_OWNER_PROACTIVE_SCHEDULE.slots;
     const slots = rawSlots.slice(0, 6).map((item, idx) => {
         const defS = DEFAULT_OWNER_PROACTIVE_SCHEDULE.slots[idx] || {
             startHour: idx * 4,

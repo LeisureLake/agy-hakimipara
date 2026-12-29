@@ -224,6 +224,8 @@ studioNode('studioSaveCfgBtn')?.addEventListener('click', async function () {
     try {
         const body = {
             autoSelfRefInImages: studioNode('studioAutoSelfRef')?.checked !== false,
+            fallbackCli: studioNode('studioFallbackCli')?.checked === true,
+            fallbackApi: studioNode('studioFallbackApi')?.checked === true,
             provider: studioNode('studioProvider')?.value || 'agy-native',
             proactiveStrategy: studioNode('studioProactiveStrategy')?.value || 'on_request',
             apiBaseUrl: studioNode('studioApiBaseUrl')?.value?.trim() || '',
@@ -520,15 +522,16 @@ studioNode('refOutfitExtractBtn')?.addEventListener('click', async function () {
                 attachRefImageThumb(prevImg, r.item.id);
             }
         }
+        const engineLabel = r.engineLabel || '';
         if (r.saved) {
             refOutfitPreviewPayload = null;
             if (saveBtn)
                 saveBtn.hidden = true;
             const savedTags = Array.isArray(r.item?.tags) ? r.item.tags.join(', ') : '';
             if (infoEl)
-                infoEl.textContent = `✅ 已存进「👗 服饰」库：${r.item?.name || ''} · 触发标签：${savedTags || '无'} · 引擎：${r.engineLabel || ''}`;
+                infoEl.textContent = `✅ 已存进「👗 服饰」库：${r.item?.name || ''} · 触发标签：${savedTags || '无'} · 引擎：${engineLabel}`;
             if (msgEl) {
-                msgEl.textContent = `✅ 提取并入库完成（${r.engineLabel || ''}），生图时提到标签即可直接换装调用！`;
+                msgEl.textContent = `✅ 提取并入库完成（${engineLabel}），生图时提到标签即可直接换装调用！`;
                 msgEl.className = 'meta ok';
             }
             showConsoleToast('👗 服饰提取完成并已入库');
@@ -545,7 +548,7 @@ studioNode('refOutfitExtractBtn')?.addEventListener('click', async function () {
             if (saveBtn)
                 saveBtn.hidden = false;
             if (infoEl)
-                infoEl.textContent = `已生成纯白底服饰预览（引擎：${r.engineLabel || ''}），确认无误可点右侧按钮存进「👗 服饰」库。`;
+                infoEl.textContent = `已生成纯白底服饰预览（引擎：${engineLabel}），确认无误可点右侧按钮存进「👗 服饰」库。`;
             if (msgEl) {
                 msgEl.textContent = '✅ 预览已生成，可检查效果后点击保存入库';
                 msgEl.className = 'meta ok';

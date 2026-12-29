@@ -1,3 +1,4 @@
+import { memberRoleScope, memoryRoleName } from '../memory/text-and-member-heuristics.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 /**
  * 控制台登录壳层与一键体检/自愈路由处理器 (src/bridge/console-shell.js)
@@ -162,8 +163,10 @@ async function handleDoctorFix(req, options) {
     }
     const body = await readBody();
     const act = String(body?.action || 'auto_heal').trim();
+    const autoHeal = act === 'auto_heal';
+    const replayRequested = act === 'replay_dlq';
     const healed = [];
-    if (act === 'refresh_mcp' || act === 'auto_heal') {
+    if (act === 'refresh_mcp' || autoHeal) {
         try {
             if (cfg?.socialV2?.fastPath?.clientLsSlimMcp !== false) {
                 const syncRes = ensureClientLsSlimMcpConfigSynced();
@@ -188,22 +191,19 @@ async function handleDoctorFix(req, options) {
             }
         }
     }
-    if (act === 'replay_dlq' || act === 'auto_heal') {
+    if (replayRequested || autoHeal) {
         try {
             const pendingCnt = Number(sqliteMemory?.getDlqStats?.()?.pending) || 0;
-            if (pendingCnt > 0 || act === 'replay_dlq') {
+            if (pendingCnt > 0 || replayRequested) {
                 const sc = cfg.semanticAux || {};
-                const activeRole = (sc = '') => (typeof resolveSessionRole === 'function' ? resolveSessionRole(sc) : '') ||
-                    (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') ||
-                    '';
                 const rep = await sqliteMemory.replayAllPendingDlq({
                     llmConsolidate: sc.enabled && typeof semanticAux?.consolidateEventsWithLlm === 'function'
-                        ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRole(args?.scope) })
+                        ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: memoryRoleName(options, args.scope) })
                         : null,
                     llmMemberConsolidate: sc.enabled && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
                         ? (args) => semanticAux.consolidateMemberProfileWithLlm({
                             ...args,
-                            roleName: activeRole(args?.groupId),
+                            roleName: memoryRoleName(options, memberRoleScope(args)),
                         })
                         : null,
                 });
@@ -211,13 +211,13 @@ async function handleDoctorFix(req, options) {
             }
         }
         catch (err) {
-            if (act === 'replay_dlq') {
+            if (replayRequested) {
                 sendJson({ ok: false, error: err?.message ?? String(err) }, 500);
                 return true;
             }
         }
     }
-    if (act === 'recover_tasks' || act === 'auto_heal') {
+    if (act === 'recover_tasks' || autoHeal) {
         try {
             const rec = runtimeDb?.recoverStaleRunningTasks?.({ staleAfterMs: 1000 }) || 0;
             const drained = await drainSlowRuntimeQueue();

@@ -130,14 +130,10 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
     const timeoutMs = Number.isFinite(rawTimeout) ? Math.min(60_000, Math.max(1500, Math.round(rawTimeout))) : DEFAULT_SEMANTIC_AUX_CONFIG.timeoutMs;
     const nextOpenaiKey = src.clearOpenaiApiKey === true
         ? ''
-        : src.openaiApiKey !== undefined
-            ? String(src.openaiApiKey || '').trim() || String(prev.openaiApiKey || '').trim()
-            : String(prev.openaiApiKey || '').trim();
+        : String(src.openaiApiKey || '').trim() || String(prev.openaiApiKey || '').trim();
     const nextEmbedKey = src.clearEmbeddingApiKey === true
         ? ''
-        : src.embeddingApiKey !== undefined
-            ? String(src.embeddingApiKey || '').trim() || String(prev.embeddingApiKey || '').trim()
-            : String(prev.embeddingApiKey || '').trim();
+        : String(src.embeddingApiKey || '').trim() || String(prev.embeddingApiKey || '').trim();
     const wakeBudget = (key) => {
         const value = Number(src[key] ?? prev[key]);
         return Number.isFinite(value) && value > 0 ? Math.min(60000, Math.max(1, Math.round(value))) : DEFAULT_SEMANTIC_AUX_CONFIG[key];
@@ -250,7 +246,7 @@ function configureClient({ getConfig, antigravityChatFn = null, antigravityReady
     };
 }
 function createChatApi({ readCfg, antigravityChatFn }, callOpenAiChat) {
-    async function requestChat({ systemPrompt = '', userPrompt = '', timeoutMs, configOverride = null, taskKind = '', } = {}) {
+    async function requestChat({ images = [], systemPrompt = '', userPrompt = '', timeoutMs, configOverride = null, taskKind = '', } = {}) {
         const saved = readCfg();
         const cfg = configOverride ? normalizeSemanticAuxConfig(configOverride, saved) : saved;
         const effTimeout = Math.min(60_000, Math.max(1500, Number(timeoutMs) || cfg.timeoutMs));
@@ -262,6 +258,7 @@ function createChatApi({ readCfg, antigravityChatFn }, callOpenAiChat) {
         const modelLabel = (model) => safeModelLabel(model, keys);
         if (cfg.backend === 'openai-compatible') {
             return callOpenAiChat({
+                images,
                 systemPrompt,
                 userPrompt,
                 cfg,
@@ -271,6 +268,8 @@ function createChatApi({ readCfg, antigravityChatFn }, callOpenAiChat) {
                 modelLabel,
             });
         }
+        if (images.length)
+            throw new Error('当前辅助通道不支持图片');
         if (typeof antigravityChatFn !== 'function') {
             throw new Error('Antigravity 无状态轻量模型通道当前不可用');
         }

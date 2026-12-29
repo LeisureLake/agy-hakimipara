@@ -322,7 +322,7 @@ async function renderFallback(job, minEdgeFloor, lastError, isTightMultiBudget) 
             };
         }
     }
-    if (!opts.ffmpegPath && process.platform === 'darwin' && fs.existsSync('/usr/bin/sips')) {
+    if (!opts.ffmpegPath && process.platform === 'darwin' && await fs.promises.access('/usr/bin/sips').then(() => true, () => false)) {
         let sipsEdge = Math.min(maxLongEdge, isTightMultiBudget ? 560 : 800);
         for (let sAttempt = 0; sAttempt < 4; sAttempt += 1) {
             const sipsOut = path.join(dir, `sips-${sAttempt}.jpg`);
@@ -429,7 +429,7 @@ export async function normalizeImageForModel(buf, mimeType, opts = {}) {
         const errFile = path.join(dir, 'ffmpeg-err.log');
         const inExt = info.format === 'jpeg' ? '.jpg' : `.${info.format}`;
         const inFile = path.join(dir, `in${inExt}`);
-        fs.writeFileSync(inFile, buf);
+        await fs.promises.writeFile(inFile, buf);
         const job = { ...image, info, maxBytes, maxLongEdge, ffmpeg, dir, inFile, errFile };
         return await (plan.action === 'animate' ? renderAnimation(job) : renderStatic(job));
     }
@@ -544,7 +544,7 @@ export async function compressImageForSticker(buf, opts = {}) {
     const dir = makeTempWorkspace(opts.tmpDir);
     try {
         const inFile = path.join(dir, `in${extFromFmt}`);
-        fs.writeFileSync(inFile, buf);
+        await fs.promises.writeFile(inFile, buf);
         if (info.animated) {
             return await compressAnimatedSticker({
                 gifMaxEdge,

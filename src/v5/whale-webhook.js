@@ -1,3 +1,7 @@
+import { allowsBackground } from './lite-runtime-mode.js';
+function whaleEnabled(enabled) {
+    return allowsBackground() && enabled;
+}
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { recordOperationFailure } from '../runtime-error-telemetry.js';
 import { buildWhaleAdapterStatus, handleWhaleSendPermissionHttp, } from '../whale/send-permission-and-status.js';
@@ -8,13 +12,17 @@ import { syncWhaleContactsBatch } from '../whale/parity-helpers.js';
 function createHttpHandler(services, processInboundMessage) {
     const { visionRateTimestamps, describeImageFn, readWhaleConfig, verifyAuth, runtimeState, wechatHealth, getCfg, } = services;
     const handleVisionRequest = (body, { isLoopback = false } = {}) => handleWhaleVisionDescribeRequest(body, { isLoopback, visionRateTimestamps, describeImageFn });
+    function heartbeatText(value, limit) {
+        return String(value ?? '').trim().slice(0, limit);
+    }
     async function handleHttpRequest(req, res, urlObj, { readBody, sendJson, isLoopback = false }) {
         const pathname = String(urlObj?.pathname || '').replace(/\/+$/, '') || '/';
         if (!isWhaleProtocolPath(pathname))
             return false;
         const wCfg = readWhaleConfig();
+        const enabled = whaleEnabled(wCfg.enabled);
         if (req.method === 'GET' && pathname === '/healthz') {
-            if (!wCfg.enabled) {
+            if (!enabled) {
                 sendJson({ ok: false, up: false, service: 'agy-hakimipara', error: 'Whale 微信 4.x 兼容网关未开启' }, 503);
                 return true;
             }
@@ -28,7 +36,7 @@ function createHttpHandler(services, processInboundMessage) {
             return true;
         }
         if (req.method === 'GET' && pathname === '/webhook/wechat') {
-            if (!wCfg.enabled) {
+            if (!enabled) {
                 sendJson({ ok: true, skipped: 'adapter_disabled' }, 200);
                 return true;
             }
@@ -50,16 +58,10 @@ function createHttpHandler(services, processInboundMessage) {
             const now = Date.now();
             runtimeState.lastHeartbeatAt = now;
             runtimeState.wechatPid = Number(body?.wechat_pid ?? body?.wechatPid) || 0;
-            runtimeState.windowMode = String(body?.window ?? body?.windowMode ?? '')
-                .trim()
-                .slice(0, 64);
-            runtimeState.account = String(body?.account ?? '')
-                .trim()
-                .slice(0, 80);
+            runtimeState.windowMode = heartbeatText(body?.window ?? body?.windowMode, 64);
+            runtimeState.account = heartbeatText(body?.account, 80);
             runtimeState.accountOk = body?.account_ok !== undefined ? Boolean(body.account_ok) : true;
-            runtimeState.accountWhy = String(body?.account_why ?? '')
-                .trim()
-                .slice(0, 120);
+            runtimeState.accountWhy = heartbeatText(body?.account_why, 120);
             runtimeState.local = body?.local !== undefined ? Boolean(body.local) : null;
             runtimeState.bridgeKind =
                 runtimeState.windowMode.includes('atspi') ||
@@ -109,7 +111,7 @@ async function handleWebhookAction(services, processInboundMessage, handleVision
         return true;
     }
     if (req.method === 'POST' && pathname === '/webhook/wechat') {
-        if (!wCfg.enabled) {
+        if (!whaleEnabled(wCfg.enabled)) {
             sendJson({ ok: true, skipped: 'adapter_disabled' }, 200);
             return true;
         }
@@ -212,7 +214,7 @@ function createDedicatedServer(services, handleHttpRequest) {
     const { handleDedicatedHttpRequest } = createDedicatedWebhook({ handleHttpRequest });
     async function syncDedicatedServer() {
         const wCfg = readWhaleConfig();
-        const targetPort = wCfg.enabled ? wCfg.dedicatedPort : 0;
+        const targetPort = whaleEnabled(wCfg.enabled) ? wCfg.dedicatedPort : 0;
         const targetHost = wCfg.dockerBindAll ? ['0', '0', '0', '0'].join('.') : ['127', '0', '0', '1'].join('.');
         if (!targetPort) {
             runtimeState.dedicatedServerError = '';

@@ -372,24 +372,16 @@ export function createAdminModelCommandHandler(options) {
             }
             else {
                 const strippedRes = resolveTargetModel(snapshot.models, strippedQuery);
-                const fullRes = resolveTargetModel(snapshot.models, fullQuery);
                 if (strippedRes.model) {
                     const digitPartOfVersion = /^\d$/.test(tailToken) &&
                         new RegExp(`(?:^|[\\s_-])${tailToken}(?:\\.\\d+)?(?:$|[\\s_-])`, 'i').test(`${strippedRes.model.id} ${strippedRes.model.name}`);
-                    if (digitPartOfVersion) {
-                        resolved = strippedRes;
-                    }
-                    else {
+                    if (!digitPartOfVersion)
                         explicitEffort = parsedTailEffort;
-                        resolved = strippedRes;
-                    }
-                }
-                else if (fullRes.model) {
-                    // 例如 /model sonnet high：前缀 sonnet 命中多个变体，而完整词组唯一定位 Claude Sonnet 5.5 (High)
-                    resolved = fullRes;
+                    resolved = strippedRes;
                 }
                 else {
-                    resolved = strippedRes;
+                    const fullRes = resolveTargetModel(snapshot.models, fullQuery);
+                    resolved = fullRes.model ? fullRes : strippedRes;
                 }
             }
         }

@@ -472,6 +472,8 @@
               <option value="openai-compat">OpenAI 兼容接口 (/v1/images)</option>
               <option value="comfyui">本地 ComfyUI（127.0.0.x · 零 API 费 · 支持自定义工作流）</option>
             </select>
+            <label><input type="checkbox" id="studioFallbackCli"> AGY 与 Codex CLI 故障时互相回退</label>
+            <label><input type="checkbox" id="studioFallbackApi"> 允许最后将提示词和参考图提交至下方 OpenAI 兼容接口（可能计费）</label>
             <label class="meta u-m-0" for="studioProactiveStrategy">发图策略：</label>
             <select id="studioProactiveStrategy" style="width:min(170px,100%)">
               <option value="on_request">仅被要求时画图</option>
@@ -572,12 +574,12 @@
         <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>声线与语音 (TTS)</h2>
         <span class="pill" id="v2TtsStatusPill"><span class="lg-status-dot is-idle" aria-hidden="true"></span>未启用 · Edge-TTS</span>
       </div>
-      <p class="meta">为角色配置合成声线并在线试听，将口语短句转为 QQ 语音条发出。<span class="apple-help-tip" tabindex="0" role="note" aria-label="查看支持引擎" data-tip="默认内置免费 Edge-TTS，同时支持火山豆包、Fish Audio Drama 3、Gemini 3.8 TTS、Google Cloud、BreezeBlue 与本地 GPT-SoVITS。">?</span></p>
+      <p class="meta">为角色配置合成声线并在线试听，将口语短句转为 QQ 语音条发出。<span class="apple-help-tip" tabindex="0" role="note" aria-label="查看支持引擎" data-tip="Edge-TTS 需要宿主语音服务或 Azure Speech，同时支持火山豆包、Fish Audio Drama 3、Gemini 3.8 TTS、Google Cloud、BreezeBlue 与本地 GPT-SoVITS。">?</span></p>
       <div class="setting-list u-mt-8">
         <label class="setting-row u-pointer">
           <div class="setting-row-info">
             <span class="setting-row-title">启用 AI 语音条合成（<code>qq_speak</code>）</span>
-            <div class="setting-row-desc">开启后允许猫猫把口语短句直接念成 QQ 语音条发出（零 Python 依赖，默认 Edge-TTS 开箱即用）。</div>
+            <div class="setting-row-desc">开启后允许猫猫把口语短句直接念成 QQ 语音条发出（零 Python 依赖，可选择本机系统语音）。</div>
           </div>
           <div class="setting-row-ctrl"><input type="checkbox" id="v2TtsEnabled"></div>
         </label>
@@ -635,10 +637,10 @@
       <div class="row u-mt-8">
         <label class="u-flex-1">语音引擎</label>
         <select class="u-flex-2" id="v2TtsEngine">
-          <option value="edge">Edge-TTS（免费免 Key · 推荐默认）</option>
+          <option value="edge">Edge-TTS（需要宿主服务或 Azure Speech）</option>
           <option value="doubao">豆包语音 · 火山引擎（高拟真情感 · 需 Key）</option>
           <option value="system">系统自带语音（Windows / macOS 离线兜底）</option>
-          <option value="gemini">Gemini 3.8 Flash TTS（高拟真情感 · 需 Key）</option>
+          <option value="gemini">Gemini 3.8 Flash TTS（AI Studio / Vertex AI）</option>
           <option value="googlecloud">Google Cloud TTS（独立配额 · 普通话/粤语 · 需 Key）</option>
           <option value="breeze">BreezeBlue 云端语音（原生 xi-api-key · breeze-tts-2）</option>
           <option value="fish">Fish Audio · Drama 3（官方高表现力 · 需 Key）</option>
@@ -648,6 +650,7 @@
         </select>
       </div>
       <div id="v2TtsEdgePanel">
+        <p class="meta">请先试听。未接入语音服务时，允许回退会使用系统音色，关闭回退或绑定严格角色音色时将报告错误。</p>
         <div class="row">
           <label class="u-flex-1">Edge-TTS 音色</label>
           <select class="u-flex-2" id="v2TtsEdgeVoice">
@@ -666,7 +669,7 @@
               <label class="u-m-0-bold" for="v2TtsRate">语速调节</label>
               <strong class="u-accent" id="v2TtsRateVal">+0%</strong>
             </div>
-            <input type="range" id="v2TtsRate" class="lg-slider" min="-50" max="100" step="5" value="0">
+            <input type="range" id="v2TtsRate" class="lg-slider" min="-50" max="100" step="1" value="0">
             <div class="meta u-sub-note">慢速 -50% ← 标准 +0% → 快速 +100%</div>
           </div>
           <div class="wake-slider-item">
@@ -674,7 +677,7 @@
               <label class="u-m-0-bold" for="v2TtsPitch">音调高低</label>
               <strong class="u-accent" id="v2TtsPitchVal">+0Hz</strong>
             </div>
-            <input type="range" id="v2TtsPitch" class="lg-slider" min="-50" max="50" step="2" value="0">
+            <input type="range" id="v2TtsPitch" class="lg-slider" min="-50" max="50" step="1" value="0">
             <div class="meta u-sub-note">低沉 -50Hz ← 标准 +0Hz → 清脆 +50Hz</div>
           </div>
         </div>
@@ -706,6 +709,9 @@
         </div>
       </div>
       <div id="v2TtsGeminiPanel" hidden>
+        <label>平台 <select id="v2TtsGeminiPlatform"><option value="studio">AI Studio</option><option value="vertex">Vertex AI</option></select></label>
+        <label>Vertex 区域 <select id="v2TtsGeminiLocation"><option>global</option><option>us</option><option>eu</option></select></label>
+        <p class="meta">Vertex 使用桥接进程的 GOOGLE_APPLICATION_CREDENTIALS 服务账号文件，按 GCP 项目计费。下方 Key 与 Base URL 仅供 AI Studio 使用。</p>
         <div class="row">
           <label class="u-flex-1">Gemini API Key</label><input class="u-flex-2" type="password" id="v2TtsGeminiKey" placeholder="输入 Gemini API Key（留空保留已存）">
         </div>
@@ -1166,6 +1172,7 @@
       <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
         <div>
           <strong style="font-size:14px">全量表情可视化管理</strong>
+          <label>会话可用量 <input id="stickerScopeKey" maxlength="96" placeholder="如 qq:group:123" /></label>
           <span class="meta u-ml-8" id="stickerManageStats">加载中…</span>
         </div>
         <button type="button" class="small" id="stickerManageRefreshBtn">刷新表情库</button>

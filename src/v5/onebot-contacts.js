@@ -101,13 +101,16 @@ export async function getContactsCache({ req, sendJson, contactsCacheControls, r
     }
     return true;
 }
+function whaleIsAvailable(ctx, paused) {
+    return Boolean(ctx.whaleWechatAdapter &&
+        (!paused.wechat.contacts || !paused.wechat.groups) &&
+        (ctx.whaleWechatAdapter.isOnline?.() || ctx.whaleWechatAdapter.hasMappedContacts?.()));
+}
 export async function getOnebotContacts({ contactsCacheControls, bot, cfg, ctx, sendJson, }) {
     const { paused, epoch } = contactsCacheControls();
     const qqAvailable = Boolean(bot.isConnected || cfg.onebot?.httpUrl);
     const wxAvailable = Boolean(ctx.wechatBot?.isConnected);
-    const whaleAvailable = Boolean(ctx.whaleWechatAdapter &&
-        (!paused.wechat.contacts || !paused.wechat.groups) &&
-        (ctx.whaleWechatAdapter.isOnline?.() || ctx.whaleWechatAdapter.hasMappedContacts?.()));
+    const whaleAvailable = whaleIsAvailable(ctx, paused);
     if (!qqAvailable && !wxAvailable && !whaleAvailable) {
         sendJson({
             ok: false,
@@ -133,6 +136,13 @@ export async function getOnebotContacts({ contactsCacheControls, bot, cfg, ctx, 
     }
     const groups = collectContactGroups(ctx, gRes, wxGRes, whaleAvailable, paused);
     const seenFriendKeys = new Set();
+    const registerFriend = (platform, uid) => {
+        const key = contactCompositeKey(platform, uid);
+        if (!key || seenFriendKeys.has(key))
+            return;
+        seenFriendKeys.add(key);
+        return { platform, contactKey: key, sessionKey: makePlatformKey(platform, 'private', uid) };
+    };
     if (fRes.status === 'fulfilled' && Array.isArray(fRes.value)) {
         for (const f of filterRealFriends(fRes.value
             .map((item) => ({
@@ -146,15 +156,12 @@ export async function getOnebotContacts({ contactsCacheControls, bot, cfg, ctx, 
         }))
             .filter((item) => item.user_id))) {
             ctx.qqEntityIds?.friends?.add(f.user_id);
-            const cKey = contactCompositeKey('qq', f.user_id);
-            if (!cKey || seenFriendKeys.has(cKey))
+            const identity = registerFriend('qq', f.user_id);
+            if (!identity)
                 continue;
-            seenFriendKeys.add(cKey);
             friends.push({
                 ...f,
-                platform: 'qq',
-                contactKey: cKey,
-                sessionKey: makePlatformKey('qq', 'private', f.user_id),
+                ...identity,
             });
         }
     }
@@ -164,17 +171,14 @@ export async function getOnebotContacts({ contactsCacheControls, bot, cfg, ctx, 
             if (!uid)
                 continue;
             ctx.wechatEntityIds?.friends?.add(uid);
-            const cKey = contactCompositeKey('wechat', uid);
-            if (!cKey || seenFriendKeys.has(cKey))
+            const identity = registerFriend('wechat', uid);
+            if (!identity)
                 continue;
-            seenFriendKeys.add(cKey);
             friends.push({
                 user_id: uid,
                 nickname: `[微信] ${String(f.nickname ?? '')}`.trim(),
                 remark: String(f.remark ?? ''),
-                platform: 'wechat',
-                contactKey: cKey,
-                sessionKey: makePlatformKey('wechat', 'private', uid),
+                ...identity,
             });
         }
     }
@@ -184,10 +188,9 @@ export async function getOnebotContacts({ contactsCacheControls, bot, cfg, ctx, 
             if (!uid)
                 continue;
             ctx.wechatEntityIds?.friends?.add(uid);
-            const cKey = contactCompositeKey('wechat', uid);
-            if (!cKey || seenFriendKeys.has(cKey))
+            const identity = registerFriend('wechat', uid);
+            if (!identity)
                 continue;
-            seenFriendKeys.add(cKey);
             const rawNick = String(f.nickname ?? '').trim();
             friends.push({
                 user_id: uid,
@@ -195,45 +198,46 @@ export async function getOnebotContacts({ contactsCacheControls, bot, cfg, ctx, 
                 remark: String(f.remark ?? ''),
                 wxid: String(f.wxid ?? ''),
                 rawId: String(f.rawId ?? ''),
-                platform: 'wechat',
-                contactKey: cKey,
-                sessionKey: makePlatformKey('wechat', 'private', uid),
+                ...identity,
             });
         }
     }
-    const anyFulfilled = whaleAvailable || [gRes, fRes, wxGRes, wxFRes].some((r) => r.status === 'fulfilled' && r.value !== null);
-    const noEnabledLiveScopes = (!qqAvailable || (paused.qq.contacts && paused.qq.groups)) &&
-        (!wxAvailable || (paused.wechat.contacts && paused.wechat.groups));
-    if (!anyFulfilled && !noEnabledLiveScopes) {
+    const mergeAvailableContacts = () => {
+        const anyFulfilled = whaleAvailable || [gRes, fRes, wxGRes, wxFRes].some((r) => r.status === 'fulfilled' && r.value !== null);
+        const noEnabledLiveScopes = (!qqAvailable || (paused.qq.contacts && paused.qq.groups)) &&
+            (!wxAvailable || (paused.wechat.contacts && paused.wechat.groups));
+        if (!anyFulfilled && !noEnabledLiveScopes) {
+            sendJson({
+                ok: false,
+                connected: Boolean(bot.isConnected || ctx.wechatBot?.isConnected || ctx.whaleWechatAdapter?.isOnline?.()),
+                error: 'OneBot 协议端响应超时或鉴权未通过，请检查 Access Token 与连接状态',
+            });
+            return true;
+        }
+        if (anyFulfilled) {
+            ctx.applyContactsSnapshot({
+                friends: whaleAvailable || fRes.status === 'fulfilled' || wxFRes.status === 'fulfilled' ? friends : null,
+                groups: (whaleAvailable || gRes.status === 'fulfilled' || wxGRes.status === 'fulfilled') && groups.length > 0
+                    ? groups
+                    : null,
+                persist: true,
+            });
+            ctx.memContactsCache.at = Date.now();
+        }
         sendJson({
-            ok: false,
-            connected: Boolean(bot.isConnected || ctx.wechatBot?.isConnected || ctx.whaleWechatAdapter?.isOnline?.()),
-            error: 'OneBot 协议端响应超时或鉴权未通过，请检查 Access Token 与连接状态',
+            ok: true,
+            connected: true,
+            qqConnected: Boolean(bot.isConnected),
+            wechatConnected: Boolean(ctx.wechatBot?.isConnected || ctx.whaleWechatAdapter?.isOnline?.()),
+            whaleConnected: Boolean(ctx.whaleWechatAdapter?.isOnline?.()),
+            self: bot.selfInfo || (ctx.selfUserId ? { user_id: ctx.selfUserId, nickname: ctx.selfDisplayName } : null),
+            wechatSelf: ctx.wechatBot?.selfInfo || null,
+            groups,
+            friends,
         });
         return true;
-    }
-    if (anyFulfilled) {
-        ctx.applyContactsSnapshot({
-            friends: whaleAvailable || fRes.status === 'fulfilled' || wxFRes.status === 'fulfilled' ? friends : null,
-            groups: (whaleAvailable || gRes.status === 'fulfilled' || wxGRes.status === 'fulfilled') && groups.length > 0
-                ? groups
-                : null,
-            persist: true,
-        });
-        ctx.memContactsCache.at = Date.now();
-    }
-    sendJson({
-        ok: true,
-        connected: true,
-        qqConnected: Boolean(bot.isConnected),
-        wechatConnected: Boolean(ctx.wechatBot?.isConnected || ctx.whaleWechatAdapter?.isOnline?.()),
-        whaleConnected: Boolean(ctx.whaleWechatAdapter?.isOnline?.()),
-        self: bot.selfInfo || (ctx.selfUserId ? { user_id: ctx.selfUserId, nickname: ctx.selfDisplayName } : null),
-        wechatSelf: ctx.wechatBot?.selfInfo || null,
-        groups,
-        friends,
-    });
-    return true;
+    };
+    return mergeAvailableContacts();
 }
 export async function postOnebotProxy({ readBody, sendJson, bot, cfg, }) {
     const body = await readBody();

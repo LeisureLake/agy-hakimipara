@@ -1,11 +1,11 @@
-# 杩愯鏃堕厤缃笌鐘舵€侊紙鍚护鐗屻€丵Q鍙枫€佷細璇濊褰曪紝缁濅笉鍏ュ簱锛?
+# 运行时配置与状态，含授权信息和会话记录
 config.json
 state/
 audio/
 logs/
 *.log
 
-# 渚濊禆涓庢瀯寤虹紦瀛?
+# 依赖与构建缓存
 node_modules/
 node_modules
 .npm-cache/
@@ -14,26 +14,26 @@ dist/
 build/
 coverage/
 
-# 鏈湴闅愮鎵弿鑷畾涔夎鍒欎笌澶囦唤
+# 本地隐私规则及备份
 scripts/privacy-rules.json
 *.bak
 *.bak-*
 roles/*.md.bak*
 assets/stickers/user-custom/
 
-# 绉佷汉/鑷畾涔変汉鏍艰鑹插崱缁濅笉鍏ュ簱锛堜粎鏀捐鍐呯疆鍏紑妯℃澘锛?
+# 只允许随包发布的内置角色模板
 roles/*.md
 !roles/README.md
 !roles/AI娘篝火双子.md
 !roles/双子星猫.md
 !roles/极其星芒猫.md
-!roles/鍌插▏鍔╂墜.md
-!roles/瀹濆疂.md
-!roles/灏忕尗.md
-!roles/鏄熺┖鐚.md
-!roles/姝ｅ父缇ゅ弸.md
-!roles/璐村惂鑰佸摜.md
+!roles/傲娇助手.md
+!roles/宝宝.md
+!roles/小猫.md
+!roles/星空猫娘.md
+!roles/正常群友.md
+!roles/贴吧老哥.md
 
-# 绯荤粺鏉傞」
+# 系统文件
 .DS_Store
 Thumbs.db

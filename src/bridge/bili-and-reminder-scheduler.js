@@ -163,19 +163,23 @@ function createBiliDispatch({ getDshReady, dshReady, socialV2, log, resolvePrese
         ]
             .filter(Boolean)
             .join('\n\n');
-        const prevActive = biliRuntime.activeTurns.get(sessionId);
-        const prevCount = typeof prevActive === 'object' ? Number(prevActive?.count) || 0 : prevActive ? 1 : 0;
-        biliRuntime.activeTurns.set(sessionId, { count: prevCount + 1, updatedAt: Date.now() });
-        const releaseActiveBiliTurn = () => {
-            const cur = biliRuntime.activeTurns.get(sessionId);
-            if (!cur)
-                return;
-            const nextCount = (typeof cur === 'object' ? Number(cur.count) || 0 : 1) - 1;
-            if (nextCount <= 0)
-                biliRuntime.activeTurns.delete(sessionId);
-            else
-                biliRuntime.activeTurns.set(sessionId, { count: nextCount, updatedAt: Date.now() });
-        };
+        // Failed submissions release only their reservation. Accepted turns finish through the event handler.
+        function reserveWake(sessionId) {
+            const { activeTurns } = biliRuntime;
+            const count = () => {
+                const current = activeTurns.get(sessionId);
+                return typeof current === 'object' ? Number(current?.count) || 0 : current ? 1 : 0;
+            };
+            const update = (value) => {
+                if (value <= 0)
+                    activeTurns.delete(sessionId);
+                else
+                    activeTurns.set(sessionId, { count: value, updatedAt: Date.now() });
+            };
+            update(count() + 1);
+            return () => update(count() - 1);
+        }
+        const releaseActiveBiliTurn = reserveWake(sessionId);
         try {
             api.events.follow?.(sessionId);
             await ensureChatModel(sessionId);
@@ -189,7 +193,7 @@ function createBiliDispatch({ getDshReady, dshReady, socialV2, log, resolvePrese
                 ...(isAgyBackend && !fromAdmin && incomingDmMid && sessionId === `bili-dm:${incomingDmMid}` ? { incomingBiliDmMid: incomingDmMid } : {}),
                 ...(biliPreview ? { promptPreview: biliPreview } : {}),
             });
-            if (qRes?.result && qRes.result.ok === false) {
+            if (qRes?.result?.ok === false) {
                 releaseActiveBiliTurn();
             }
         }

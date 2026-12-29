@@ -170,16 +170,12 @@ export function tryHandleWhaleOwnerAdminCommand(text, { sessionKey, isOwnerSpeak
         const reply = `已重置当前微信会话的 AI 上下文与近期对话记忆${rotated ? '（底层会话已换新）' : ''}。`;
         return { ok: true, action: 'reply', commandType: 'admin', reply, bubbles: [reply] };
     }
-    if (/^\/silent\s*$/i.test(trimmed) && typeof writeRoleState === 'function') {
+    const modeCommand = /^\/(silent|active)\s*$/i.exec(trimmed);
+    if (modeCommand && typeof writeRoleState === 'function') {
+        const mode = modeCommand[1].toLowerCase();
         const rs = readRoleState() || {};
-        writeRoleState(rs.role ?? null, 'silent');
-        const reply = '已开启静默模式（普通群消息暂停回复）。';
-        return { ok: true, action: 'reply', commandType: 'admin', reply, bubbles: [reply] };
-    }
-    if (/^\/active\s*$/i.test(trimmed) && typeof writeRoleState === 'function') {
-        const rs = readRoleState() || {};
-        writeRoleState(rs.role ?? null, 'active');
-        const reply = '已恢复活跃对话模式。';
+        writeRoleState(rs.role ?? null, mode);
+        const reply = mode === 'silent' ? '已开启静默模式（普通群消息暂停回复）。' : '已恢复活跃对话模式。';
         return { ok: true, action: 'reply', commandType: 'admin', reply, bubbles: [reply] };
     }
     const roleMatch = /^\/role(?:\s+(.+))?$/i.exec(trimmed);

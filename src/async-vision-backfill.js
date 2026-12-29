@@ -11,7 +11,7 @@ import { fallbackChannel } from './runtime-error-telemetry.js';
  *    优先调用多模态辅助描述器提炼一句话客观画面摘要，无外部视觉模型时自动回退零 Token 图像几何/格式特征摘要，
  *    随后无缝回填到会话 `recentMessages` / `unread` 与 `sqliteMemory` L0，供下一轮对话自然引用。
  */
-const DIRECT_IMAGE_QUESTION_RE = /看(?:看|一下|下)?(?:这|那|上面)?(?:张|个|幅)?(?:图|照片|截图|表情|画面|视频)|图(?:里|上|中|片里)|这(?:张|个)?图|拍得怎么样|帮我看|识别一下|写的什么|报错|图片|照片|截图|看下这|看看这|表情|画的|上面写/i;
+const DIRECT_IMAGE_QUESTION_RE = /看(?:看|一下|下)?(?:这|那|上面)?(?:张|个|幅)?(?:图|照片|截图|表情|画面|视频)|图(?:里|上|中|片里)|这(?:张|个)?图|拍得怎么样|帮我看|看得见吗|识别一下|写的什么|报错|图片|照片|截图|看下这|看看这|表情|画的|上面写/i;
 // Classify the rendered message once for both prewarming and dispatch. Media
 // markers come from the segment parser and are not requests to inspect an image.
 export function classifyWakeVision({ isGroup = false, wakeReason = '', unreadMessages = [], } = {}) {
@@ -34,10 +34,11 @@ export function classifyWakeVision({ isGroup = false, wakeReason = '', unreadMes
     // the chosen snapshot, rather than scanning previous turns for an image.
     const pokeAfterImage = /^poke(?:[:@]|$)/i.test(reason) && /\[拍一拍\]/u.test(plain(last)) && hasImage(recent.at(-2));
     const directNamedImage = /^nameMention(?:[:@]|$)/i.test(reason) && hasImage(last);
-    const explicit = Boolean(explicitText || soleImage || pokeAfterImage || directNamedImage);
+    const imageQuestion = explicitText && recent.some(hasImage);
+    const explicit = Boolean(imageQuestion || soleImage || pokeAfterImage || directNamedImage);
     // Active mode often classifies a direct image question as anyMessage. Keep
     // that trigger's other behavior unchanged, and never prefetch unrelated bare images.
-    const activeImageQuestion = /^anyMessage(?:[:@]|$)/i.test(reason) && explicitText && recent.some(hasImage);
+    const activeImageQuestion = /^anyMessage(?:[:@]|$)/i.test(reason) && imageQuestion;
     return { explicit, defer: isGroup && !(activeImageQuestion || (direct && explicit)) };
 }
 // Keep enqueue and wake planning in sync: a disabled worker cannot replace foreground caching.

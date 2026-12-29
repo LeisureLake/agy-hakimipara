@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fallbackChannel, compareVersions, } from './update-base.js';
@@ -89,7 +90,7 @@ function isReparsePathSegmentSync(curPath, expectedRealPath = null) {
     }
     return { exists: true, blocked: false };
 }
-export function findReparsePointInPath(rootDir, targetPath) {
+export function findReparsePointInPath(rootDir, targetPath, target) {
     const absRoot = path.resolve(rootDir);
     const absTarget = path.resolve(targetPath);
     const rel = path.relative(absRoot, absTarget);
@@ -99,9 +100,8 @@ export function findReparsePointInPath(rootDir, targetPath) {
     let rootReal = absRoot;
     if (process.platform === 'win32') {
         try {
-            const rootCheck = isReparsePathSegmentSync(absRoot);
-            if (rootCheck.exists) {
-                const rootLstat = fs.lstatSync(absRoot);
+            const rootLstat = fs.lstatSync(absRoot, { throwIfNoEntry: false });
+            if (rootLstat) {
                 if (rootLstat.isSymbolicLink()) {
                     return { blocked: true, path: absRoot, reason: 'root_symlink_or_junction' };
                 }
@@ -119,6 +119,8 @@ export function findReparsePointInPath(rootDir, targetPath) {
         cur = path.join(cur, seg);
         expectedReal = path.join(expectedReal, seg);
         const check = isReparsePathSegmentSync(cur, expectedReal);
+        if (target)
+            target.exists = check.exists;
         if (!check.exists)
             break;
         if (check.blocked) {
@@ -126,6 +128,26 @@ export function findReparsePointInPath(rootDir, targetPath) {
         }
     }
     return null;
+}
+// Only for private, unpublished update trees. Live destination writes use tracked rollback.
+export async function copyToStage(src, dst, root, filter) {
+    if (findReparsePointInPath(root, dst))
+        throw new Error('Invalid staging destination');
+    await fs.promises.cp(src, dst, {
+        recursive: true,
+        force: false,
+        errorOnExist: true,
+        async filter(from, to) {
+            if (filter && !filter(from))
+                return false;
+            const stat = await fs.promises.lstat(from);
+            if (!stat.isFile() && !stat.isDirectory())
+                return false;
+            if (stat.isDirectory() && findReparsePointInPath(root, to))
+                throw new Error('Invalid staging directory');
+            return true;
+        },
+    });
 }
 /**
  * 纯 JS 递归文件/目录复制器（基于内容比对跳写 + 临时文件原子替换）。
@@ -198,107 +220,110 @@ export function recordProtectedSkip(tracker, relPosix, hit, phase = 'sync') {
         tracker.skippedProtected.push(item);
     }
 }
-export function writeFileAtomicWithBackupSync(dstPath, writeFn, rollbackRoot, relPosix, tracker, { guardRoot = '' } = {}) {
-    const rootForGuard = guardRoot || path.dirname(dstPath);
-    const reparseHit = findReparsePointInPath(rootForGuard, dstPath);
-    if (reparseHit) {
-        recordProtectedSkip(tracker, relPosix, reparseHit, 'sync');
-        return;
-    }
-    let dstLstat = null;
-    try {
-        dstLstat = fs.lstatSync(dstPath);
-    }
-    catch (cause) {
-        fallbackChannel.publish('self-updater:lookup:writeFileAtomicWithBackupSync.lstatSync', cause);
-    }
-    if (dstLstat?.isSymbolicLink()) {
-        recordProtectedSkip(tracker, relPosix, { path: dstPath, reason: 'symlink_or_junction' }, 'sync');
-        return;
-    }
-    if (dstLstat && dstLstat.isFile()) {
-        const bakPath = path.join(rollbackRoot, relPosix);
-        fs.mkdirSync(path.dirname(bakPath), { recursive: true });
-        fs.copyFileSync(dstPath, bakPath);
-        tracker.overwritten.push({ rel: relPosix, dstPath, bakPath });
-    }
-    else if (!dstLstat) {
-        tracker.createdFiles.push(dstPath);
-    }
-    fs.mkdirSync(path.dirname(dstPath), { recursive: true });
-    writeFn(dstPath);
+async function inspectFile(file) {
+    return fs.promises.lstat(file).catch((cause) => {
+        if (cause.code !== 'ENOENT')
+            throw cause;
+        return null;
+    });
 }
-export function syncTreeTrackedSync(src, dst, rollbackRoot, relBase, tracker, { filter, guardRoot = '', skipExisting = false } = {}) {
-    if (typeof filter === 'function' && !filter(src))
-        return;
-    const st = fs.lstatSync(src);
-    if (st.isSymbolicLink())
-        return;
-    const rootForGuard = guardRoot || dst;
-    const reparseHit = findReparsePointInPath(rootForGuard, dst);
-    // 逐级检查目标路径（含祖先目录）：若是 symlink / Windows junction / reparse point，绝不覆盖或穿越写入
-    if (reparseHit) {
-        recordProtectedSkip(tracker, relBase || dst, reparseHit, 'sync');
-        return;
-    }
-    let dstLstat = null;
+// Work on the destination volume. A failed rename must leave the live file
+// intact. Never fall back to truncating it, or remove a stage we didn't create.
+async function publishFile(target, root, phase, source, expected) {
+    const tmp = `${target}.${phase}-${randomUUID()}.tmp`;
+    let owned = false;
     try {
-        dstLstat = fs.lstatSync(dst);
-    }
-    catch (cause) {
-        fallbackChannel.publish('self-updater:lookup:syncTreeTrackedSync.lstatSync', cause);
-    }
-    if (dstLstat?.isSymbolicLink()) {
-        recordProtectedSkip(tracker, relBase || dst, { path: dst, reason: 'symlink_or_junction' }, 'sync');
-        return;
-    }
-    if (st.isDirectory()) {
-        if (!dstLstat) {
-            fs.mkdirSync(dst, { recursive: true });
-            tracker.createdDirs.push(dst);
+        if (findReparsePointInPath(root, target))
+            throw Error('更新路径已变化');
+        if (typeof source === 'string') {
+            await fs.promises.copyFile(source, tmp, fs.constants.COPYFILE_EXCL);
+            owned = true;
         }
-        for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-            const childSrc = path.join(src, entry.name);
-            if (typeof filter === 'function' && !filter(childSrc))
-                continue;
-            const childDst = path.join(dst, entry.name);
-            const childRel = relBase ? `${relBase}/${entry.name}` : entry.name;
-            syncTreeTrackedSync(childSrc, childDst, rollbackRoot, childRel, tracker, {
-                filter,
-                guardRoot: rootForGuard,
-                skipExisting,
+        else {
+            const fd = await fs.promises.open(tmp, 'wx');
+            owned = true;
+            try {
+                await fd.writeFile(source);
+            }
+            finally {
+                await fd.close();
+            }
+        }
+        const current = await inspectFile(target);
+        if (findReparsePointInPath(root, target) || !sameRevision(expected, current))
+            throw Error('目标在更新期间已被修改');
+        await fs.promises.rename(tmp, target);
+        owned = false;
+    }
+    finally {
+        if (owned && !findReparsePointInPath(root, tmp)) {
+            await fs.promises.rm(tmp, { force: true }).catch(cause => {
+                fallbackChannel.publish('self-updater:cleanup:publishFile', cause);
             });
         }
+    }
+}
+function sameRevision(expected, current) {
+    if (!current || !expected)
+        return expected === current;
+    return expected.ino === current.ino && expected.dev === current.dev &&
+        expected.ctimeMs === current.ctimeMs && expected.size === current.size;
+}
+export async function publishTrackedFile(dstPath, data, rollbackRoot, rel, tracker, guardRoot, original) {
+    const hit = findReparsePointInPath(guardRoot, dstPath);
+    if (hit) {
+        recordProtectedSkip(tracker, rel, hit, 'sync');
         return;
     }
-    if (st.isFile()) {
-        if (skipExisting && dstLstat && dstLstat.isFile()) {
-            recordProtectedSkip(tracker, relBase || dst, { path: dst, reason: 'preserve_existing_user_file' }, 'sync');
-            return;
-        }
-        const srcBuf = fs.readFileSync(src);
-        if (dstLstat && dstLstat.isFile() && dstLstat.size === srcBuf.length) {
-            const dstBuf = fs.readFileSync(dst);
-            if (Buffer.compare(dstBuf, srcBuf) === 0)
-                return;
-        }
-        writeFileAtomicWithBackupSync(dst, (targetPath) => {
-            const tmpPath = `${targetPath}.upd-${process.pid}-${Date.now()}.tmp`;
-            try {
-                fs.writeFileSync(tmpPath, srcBuf);
-                fs.renameSync(tmpPath, targetPath);
-            }
-            catch {
-                try {
-                    fs.rmSync(tmpPath, { force: true });
-                }
-                catch (cause) {
-                    fallbackChannel.publish('self-updater:cleanup:syncTreeTrackedSync.rmSync', cause);
-                }
-                fs.copyFileSync(src, targetPath);
-            }
-        }, rollbackRoot, relBase, tracker, { guardRoot: rootForGuard });
+    const current = original === undefined ? await inspectFile(dstPath) : original;
+    const bakPath = path.join(rollbackRoot, rel);
+    if (current) {
+        if (!current.isFile())
+            throw Error('更新目标不是普通文件');
+        await fs.promises.mkdir(path.dirname(bakPath), { recursive: true });
+        if (findReparsePointInPath(guardRoot, dstPath))
+            throw Error('备份路径已变化');
+        await fs.promises.copyFile(dstPath, bakPath, fs.constants.COPYFILE_EXCL);
     }
+    await publishFile(dstPath, guardRoot, 'upd', data, current);
+    if (current)
+        tracker.overwritten.push({ rel, dstPath, bakPath });
+    else
+        tracker.createdFiles.push(dstPath);
+}
+export async function syncTreeTracked(src, dst, rollbackRoot, rel, tracker, options) {
+    if (options.filter && !options.filter(src))
+        return;
+    const source = await fs.promises.lstat(src);
+    if (source.isSymbolicLink())
+        return;
+    const root = options.guardRoot || dst;
+    const hit = findReparsePointInPath(root, dst);
+    if (hit) {
+        recordProtectedSkip(tracker, rel, hit, 'sync');
+        return;
+    }
+    const current = await inspectFile(dst);
+    if (source.isDirectory()) {
+        if (!current) {
+            await fs.promises.mkdir(dst);
+            tracker.createdDirs.push(dst);
+        }
+        for (const name of await fs.promises.readdir(src)) {
+            await syncTreeTracked(path.join(src, name), path.join(dst, name), rollbackRoot, `${rel}/${name}`, tracker, options);
+        }
+        return;
+    }
+    if (!source.isFile())
+        return;
+    if (options.skipExisting && current?.isFile()) {
+        recordProtectedSkip(tracker, rel, { path: dst, reason: 'preserve_existing_user_file' }, 'sync');
+        return;
+    }
+    const data = await fs.promises.readFile(src);
+    if (current?.isFile() && current.size === data.length && data.equals(await fs.promises.readFile(dst)))
+        return;
+    await publishTrackedFile(dst, data, rollbackRoot, rel, tracker, root, current);
 }
 export function runCommandAsync(cmd, args, { cwd, timeoutMs = 90_000, idleTimeoutMs = 0, windowsVerbatimArguments = false, onStderr = null, } = {}) {
     return new Promise((resolve) => {
@@ -414,62 +439,44 @@ export function runCommandAsync(cmd, args, { cwd, timeoutMs = 90_000, idleTimeou
 }
 export async function rollbackTrackedFiles(tracker, dstDir, rollbackDir, _rollbackInjectTestHook) {
     const rollbackErrors = [];
-    for (const filePath of [...tracker.createdFiles].reverse()) {
-        try {
-            if (typeof _rollbackInjectTestHook === 'function') {
-                await _rollbackInjectTestHook({
-                    rel: path.relative(dstDir, filePath).replace(/\\/g, '/'),
-                    dstItem: filePath,
-                    bakItem: rollbackDir,
-                    kind: 'createdFile',
-                });
+    async function removeCreated(paths, kind) {
+        const directory = kind === 'createdDir';
+        for (const dstItem of [...paths].reverse()) {
+            const rel = path.relative(dstDir, dstItem).replace(/\\/g, '/');
+            try {
+                if (typeof _rollbackInjectTestHook === 'function') {
+                    await _rollbackInjectTestHook({ rel, dstItem, bakItem: rollbackDir, kind });
+                }
+                const hit = findReparsePointInPath(dstDir, dstItem);
+                if (hit) {
+                    recordProtectedSkip(tracker, rel, hit, 'rollback');
+                    continue;
+                }
+                const stat = await fs.promises.lstat(dstItem);
+                if (stat.isSymbolicLink() || stat.isDirectory() !== directory)
+                    continue;
+                if (!directory) {
+                    await fs.promises.rm(dstItem, { force: true, maxRetries: 2, retryDelay: 30 });
+                }
+                else {
+                    // rmdir is atomic and refuses non-empty directories. Do not enumerate unrelated files.
+                    await fs.promises.rmdir(dstItem).catch((error) => {
+                        if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST')
+                            throw error;
+                    });
+                }
             }
-            const rbHit = findReparsePointInPath(dstDir, filePath);
-            if (rbHit) {
-                recordProtectedSkip(tracker, path.relative(dstDir, filePath).replace(/\\/g, '/'), rbHit, 'rollback');
-                continue;
-            }
-            const st = fs.lstatSync(filePath);
-            if (!st.isSymbolicLink() && !st.isDirectory()) {
-                fs.rmSync(filePath, { force: true, maxRetries: 2, retryDelay: 30 });
-            }
-        }
-        catch (rbFileErrValue) {
-            const rbFileErr = rbFileErrValue;
-            if (rbFileErr?.code !== 'ENOENT') {
-                const relLabel = path.relative(dstDir, filePath).replace(/\\/g, '/') || filePath;
-                rollbackErrors.push(`清理新建文件 ${relLabel}: ${rbFileErr?.message ?? rbFileErr}`);
-            }
-        }
-    }
-    for (const dirPath of [...tracker.createdDirs].reverse()) {
-        try {
-            if (typeof _rollbackInjectTestHook === 'function') {
-                await _rollbackInjectTestHook({
-                    rel: path.relative(dstDir, dirPath).replace(/\\/g, '/'),
-                    dstItem: dirPath,
-                    bakItem: rollbackDir,
-                    kind: 'createdDir',
-                });
-            }
-            const rbHit = findReparsePointInPath(dstDir, dirPath);
-            if (rbHit) {
-                recordProtectedSkip(tracker, path.relative(dstDir, dirPath).replace(/\\/g, '/'), rbHit, 'rollback');
-                continue;
-            }
-            const st = fs.lstatSync(dirPath);
-            if (!st.isSymbolicLink() && st.isDirectory() && fs.readdirSync(dirPath).length === 0) {
-                fs.rmdirSync(dirPath);
-            }
-        }
-        catch (rbDirErrValue) {
-            const rbDirErr = rbDirErrValue;
-            if (rbDirErr?.code !== 'ENOENT') {
-                const relLabel = path.relative(dstDir, dirPath).replace(/\\/g, '/') || dirPath;
-                rollbackErrors.push(`清理新建目录 ${relLabel}: ${rbDirErr?.message ?? rbDirErr}`);
+            catch (cause) {
+                const err = cause;
+                if (err?.code !== 'ENOENT') {
+                    const label = directory ? '清理新建目录' : '清理新建文件';
+                    rollbackErrors.push(`${label} ${rel || dstItem}: ${err?.message ?? err}`);
+                }
             }
         }
     }
+    await removeCreated(tracker.createdFiles, 'createdFile');
+    await removeCreated(tracker.createdDirs, 'createdDir');
     for (const item of tracker.overwritten) {
         try {
             if (typeof _rollbackInjectTestHook === 'function') {
@@ -484,35 +491,14 @@ export async function rollbackTrackedFiles(tracker, dstDir, rollbackDir, _rollba
                 recordProtectedSkip(tracker, item.rel, rbHit, 'rollback');
                 continue;
             }
-            if (fs.existsSync(item.bakPath)) {
-                let dstSt = null;
-                try {
-                    dstSt = fs.lstatSync(item.dstPath);
-                }
-                catch (cause) {
-                    fallbackChannel.publish('self-updater:lookup:performOnlineUpdate.lstatSync', cause);
-                }
-                if (dstSt?.isSymbolicLink())
-                    continue;
-                fs.mkdirSync(path.dirname(item.dstPath), { recursive: true });
-                const tmpPath = `${item.dstPath}.rb-${process.pid}-${Date.now()}.tmp`;
-                try {
-                    fs.copyFileSync(item.bakPath, tmpPath);
-                    fs.renameSync(tmpPath, item.dstPath);
-                }
-                catch {
-                    try {
-                        fs.rmSync(tmpPath, { force: true });
-                    }
-                    catch (cause) {
-                        fallbackChannel.publish('self-updater:cleanup:performOnlineUpdate.rmSync', cause);
-                    }
-                    fs.copyFileSync(item.bakPath, item.dstPath);
-                }
-            }
-            else {
+            const backup = await inspectFile(item.bakPath);
+            if (!backup?.isFile() || findReparsePointInPath(rollbackDir, item.bakPath)) {
                 rollbackErrors.push(`缺少回滚备份文件 ${item.rel}`);
+                continue;
             }
+            await fs.promises.mkdir(path.dirname(item.dstPath), { recursive: true });
+            const current = await inspectFile(item.dstPath);
+            await publishFile(item.dstPath, dstDir, 'rb', item.bakPath, current);
         }
         catch (rbErrValue) {
             const rbErr = rbErrValue;

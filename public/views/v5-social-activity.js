@@ -151,11 +151,8 @@ function onV2ConfigEdit(ev) {
         return;
     if (el.dataset?.noAutosave === '1')
         return;
-    if (V2_SELF_SAVING_CONTROL_IDS.has(el.id)) {
-        updateV2PromptOverheadCard();
-        return;
-    }
-    if (el.closest('#cgEditPanel, .wake-slider-bar, #v2SmartChimeSection, #v2FeatureHub, #v2GroupProactivePage, #v2OwnerProactivePage, #v2MusicConfigPage, #v2PresetEditorBar')) {
+    if (V2_SELF_SAVING_CONTROL_IDS.has(el.id) ||
+        el.closest('#cgEditPanel, .wake-slider-bar, #v2SmartChimeSection, #v2FeatureHub, #v2GroupProactivePage, #v2OwnerProactivePage, #v2MusicConfigPage, #v2PresetEditorBar')) {
         updateV2PromptOverheadCard();
         return;
     }

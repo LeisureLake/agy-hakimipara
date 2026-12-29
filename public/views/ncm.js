@@ -75,66 +75,69 @@
         const showArtist = inRoom && room.artist
             ? `${room.artist}${room.album ? ` · ${room.album}` : ''}`
             : snap.localTrack?.artist || '开启一起听或在 QQ 发送网易云链接后，这里会实时展示歌曲与滚动歌词';
-        if (titleEl)
-            titleEl.textContent = showTitle;
-        if (artistEl)
-            artistEl.textContent = showArtist;
-        if (coverImg && fallback) {
-            const dataUrl = inRoom ? String(room.coverDataUrl || '') : '';
-            if (dataUrl) {
-                if (coverImg.getAttribute('data-sid') !== String(room.songId || '')) {
-                    coverImg.setAttribute('data-sid', String(room.songId || ''));
-                    coverImg.src = dataUrl;
+        const updateRoomStage = () => {
+            if (titleEl)
+                titleEl.textContent = showTitle;
+            if (artistEl)
+                artistEl.textContent = showArtist;
+            if (coverImg && fallback) {
+                const dataUrl = inRoom ? String(room.coverDataUrl || '') : '';
+                if (dataUrl) {
+                    if (coverImg.getAttribute('data-sid') !== String(room.songId || '')) {
+                        coverImg.setAttribute('data-sid', String(room.songId || ''));
+                        coverImg.src = dataUrl;
+                    }
+                    coverImg.hidden = false;
+                    fallback.hidden = true;
                 }
-                coverImg.hidden = false;
-                fallback.hidden = true;
+                else {
+                    coverImg.hidden = true;
+                    fallback.hidden = false;
+                }
             }
-            else {
-                coverImg.hidden = true;
-                fallback.hidden = false;
+            const dur = Number(room?.durationSec || 0);
+            let pos = Number(room?.positionSec || 0);
+            if (playing && room?.positionSyncedAt) {
+                pos += (Date.now() - room.positionSyncedAt) / 1000;
+                if (dur > 0)
+                    pos = Math.min(dur, pos);
             }
-        }
-        const dur = Number(room?.durationSec || 0);
-        let pos = Number(room?.positionSec || 0);
-        if (playing && room?.positionSyncedAt) {
-            pos += (Date.now() - room.positionSyncedAt) / 1000;
-            if (dur > 0)
-                pos = Math.min(dur, pos);
-        }
-        if (curEl)
-            curEl.textContent = fmtMmSs(pos);
-        if (durEl)
-            durEl.textContent = fmtMmSs(dur);
-        if (fillEl)
-            fillEl.style.width = dur > 0 ? `${Math.min(100, Math.max(0, (pos / dur) * 100)).toFixed(1)}%` : '0%';
-        if (pillsEl) {
-            const card = room?.cachedCard;
-            if (card) {
-                pillsEl.innerHTML = [
-                    '<span class="v2-op-badge is-mid">已缓存 Song ID · 0 音频消耗</span>',
-                    card.style ? `<span class="v2-op-badge">${esc(card.style)}</span>` : '',
-                    card.mood ? `<span class="v2-op-badge is-high">${esc(card.mood)}</span>` : '',
-                ].join('');
+            if (curEl)
+                curEl.textContent = fmtMmSs(pos);
+            if (durEl)
+                durEl.textContent = fmtMmSs(dur);
+            if (fillEl)
+                fillEl.style.width = dur > 0 ? `${Math.min(100, Math.max(0, (pos / dur) * 100)).toFixed(1)}%` : '0%';
+            if (pillsEl) {
+                const card = room?.cachedCard;
+                if (card) {
+                    pillsEl.innerHTML = [
+                        '<span class="v2-op-badge is-mid">已缓存 Song ID · 0 音频消耗</span>',
+                        card.style ? `<span class="v2-op-badge">${esc(card.style)}</span>` : '',
+                        card.mood ? `<span class="v2-op-badge is-high">${esc(card.mood)}</span>` : '',
+                    ].join('');
+                }
+                else if (inRoom && room.songId) {
+                    pillsEl.innerHTML = '<span class="v2-op-badge">未缓存听感卡片</span>';
+                }
+                else {
+                    pillsEl.innerHTML = '';
+                }
             }
-            else if (inRoom && room.songId) {
-                pillsEl.innerHTML = '<span class="v2-op-badge">未缓存听感卡片</span>';
+            if (lyricsEl) {
+                const win = Array.isArray(snap.lyrics?.window) ? snap.lyrics.window : [];
+                if (win.length) {
+                    lyricsEl.innerHTML = win
+                        .map((l) => `<div class="ncm-lyric-line${l.isCurrent ? ' is-current' : ''}">${esc(l.text)}</div>`)
+                        .join('');
+                }
+                else {
+                    lyricsEl.innerHTML = '<div class="ncm-lyric-line is-empty">等待同步播放进度与逐字歌词…</div>';
+                }
             }
-            else {
-                pillsEl.innerHTML = '';
-            }
-        }
-        if (lyricsEl) {
-            const win = Array.isArray(snap.lyrics?.window) ? snap.lyrics.window : [];
-            if (win.length) {
-                lyricsEl.innerHTML = win
-                    .map((l) => `<div class="ncm-lyric-line${l.isCurrent ? ' is-current' : ''}">${esc(l.text)}</div>`)
-                    .join('');
-            }
-            else {
-                lyricsEl.innerHTML = '<div class="ncm-lyric-line is-empty">等待同步播放进度与逐字歌词…</div>';
-            }
-        }
-        renderNcmAccount(snap, room, inRoom);
+            renderNcmAccount(snap, room, inRoom);
+        };
+        updateRoomStage();
     }
     function renderNcmAccount(snap, room, inRoom) {
         const accEl = byId('ncmAccountStatus');

@@ -282,10 +282,10 @@ function collectForwardMedia(data) {
 function selectForwardPage({ imageIndex, sliceIndex, imageOffset, videoOffset, id }, { images, videos }) {
     const PAGE_SIZE = 5;
     const MAX_VIDEOS = 2;
-    const hasZoomIndex = imageIndex !== undefined && imageIndex !== null;
-    const hasSliceIndex = sliceIndex !== undefined && sliceIndex !== null;
-    const hasExplicitImageOffset = imageOffset !== undefined && imageOffset !== null;
-    const hasExplicitVideoOffset = videoOffset !== undefined && videoOffset !== null;
+    const hasZoomIndex = imageIndex != null;
+    const hasSliceIndex = sliceIndex != null;
+    const hasExplicitImageOffset = imageOffset != null;
+    const hasExplicitVideoOffset = videoOffset != null;
     const startOffset = hasExplicitImageOffset && Number.isInteger(imageOffset) && imageOffset > 0 ? imageOffset : 0;
     const videoStartOffset = hasExplicitVideoOffset && Number.isInteger(videoOffset) && videoOffset > 0 ? videoOffset : 0;
     const isFollowUpImagePage = hasZoomIndex || hasSliceIndex || startOffset > 0;
@@ -333,12 +333,12 @@ function selectForwardPage({ imageIndex, sliceIndex, imageOffset, videoOffset, i
                 : []
             : images.slice(startOffset, startOffset + PAGE_SIZE);
     const pickedVideos = isFollowUpImagePage && !hasExplicitVideoOffset ? [] : videos.slice(videoStartOffset, videoStartOffset + MAX_VIDEOS);
-    const pageStartNo = effectiveZoomIdx !== null ? effectiveZoomIdx : pickedImages.length ? pickedImages[0]._displayIndex : 0;
-    const pageEndNo = effectiveZoomIdx !== null ? effectiveZoomIdx : pickedImages.length ? pickedImages[pickedImages.length - 1]._displayIndex : 0;
+    const pageStartNo = effectiveZoomIdx ?? pickedImages[0]?._displayIndex ?? 0;
+    const pageEndNo = effectiveZoomIdx ?? pickedImages.at(-1)?._displayIndex ?? 0;
     const hasMoreImages = effectiveZoomIdx === null && pageEndNo > 0 && pageEndNo < images.length;
     const nextImageOffset = hasMoreImages ? pageEndNo : null;
-    const videoStartNo = pickedVideos.length ? pickedVideos[0]._displayIndex : 0;
-    const videoEndNo = pickedVideos.length ? pickedVideos[pickedVideos.length - 1]._displayIndex : 0;
+    const videoStartNo = pickedVideos[0]?._displayIndex ?? 0;
+    const videoEndNo = pickedVideos.at(-1)?._displayIndex ?? 0;
     const hasMoreVideos = videoEndNo > 0 && videoEndNo < videos.length;
     const nextVideoOffset = hasMoreVideos ? videoEndNo : null;
     const videoMetaFields = videos.length > 0
@@ -434,28 +434,31 @@ async function appendMedia(req, { pickedImages, pickedVideos, hasSliceIndex }, c
         }
         if (vidSettled.status === 'fulfilled') {
             const mediaVideos = Array.isArray(vidSettled.value?.videos) ? vidSettled.value.videos : [];
-            for (const v of mediaVideos) {
-                const sumTag = v?.summary ? ` (${v.summary})` : '';
-                if (v?.ok && v.mode === 'grid' && v.data && v.mimeType) {
-                    const fbTag = v.fallbackReason ? `，原生降级：${v.fallbackReason}` : '';
-                    content.push({ type: 'image', mimeType: v.mimeType, data: v.data });
-                    videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag} 九宫格画面 (${Math.round((v.bytes || 0) / 1024)}KB${fbTag})]`);
+            const appendVideoSegments = () => {
+                for (const v of mediaVideos) {
+                    const sumTag = v?.summary ? ` (${v.summary})` : '';
+                    if (v?.ok && v.mode === 'grid' && v.data && v.mimeType) {
+                        const fbTag = v.fallbackReason ? `，原生降级：${v.fallbackReason}` : '';
+                        content.push({ type: 'image', mimeType: v.mimeType, data: v.data });
+                        videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag} 九宫格画面 (${Math.round((v.bytes || 0) / 1024)}KB${fbTag})]`);
+                    }
+                    else if (v?.ok && v.filePath) {
+                        const clipHint = v.clipMode === 'head-tail-15m' ? '，已自动拼接头尾各15分钟' : v.clipMode === 'head-tail-5m' ? '，已自动拼接头尾各5分钟' : '';
+                        const saveHint = v.videoKey
+                            ? `；看完后可调 qq_get_message_video(key=${JSON.stringify(key)}, messageId=${JSON.stringify(String(id))}, videoKey=${JSON.stringify(v.videoKey)}, saveNote="画面要点/台词/梗点与观感", token=...) 保存3天看片笔记`
+                            : '';
+                        videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag} 已就绪 (${v.mimeType || 'video/mp4'}, ${Math.round((v.bytes || 0) / 1024)}KB${clipHint})] 请立即调用 read_file(Path=${JSON.stringify(v.filePath)}) 原生观看视频画面与声音${saveHint}！`);
+                    }
+                    else if (v?.ok && v.alreadyWatched && !v.filePath) {
+                        const noteLine = v.watchNote ? ` — 看片笔记：${v.watchNote}` : '';
+                        videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag} 命中3天看片缓存（免重看省 token）${noteLine}]`);
+                    }
+                    else {
+                        videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag}（获取失败：${v?.error || '未知原因'}）]`);
+                    }
                 }
-                else if (v?.ok && v.filePath) {
-                    const clipHint = v.clipMode === 'head-tail-15m' ? '，已自动拼接头尾各15分钟' : v.clipMode === 'head-tail-5m' ? '，已自动拼接头尾各5分钟' : '';
-                    const saveHint = v.videoKey
-                        ? `；看完后可调 qq_get_message_video(key=${JSON.stringify(key)}, messageId=${JSON.stringify(String(id))}, videoKey=${JSON.stringify(v.videoKey)}, saveNote="画面要点/台词/梗点与观感", token=...) 保存3天看片笔记`
-                        : '';
-                    videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag} 已就绪 (${v.mimeType || 'video/mp4'}, ${Math.round((v.bytes || 0) / 1024)}KB${clipHint})] 请立即调用 read_file(Path=${JSON.stringify(v.filePath)}) 原生观看视频画面与声音${saveHint}！`);
-                }
-                else if (v?.ok && v.alreadyWatched && !v.filePath) {
-                    const noteLine = v.watchNote ? ` — 看片笔记：${v.watchNote}` : '';
-                    videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag} 命中3天看片缓存（免重看省 token）${noteLine}]`);
-                }
-                else {
-                    videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag}（获取失败：${v?.error || '未知原因'}）]`);
-                }
-            }
+            };
+            appendVideoSegments();
         }
         else if (pickedVideos.length) {
             const reason = vidSettled.reason?.message ?? String(vidSettled.reason || '未知原因');

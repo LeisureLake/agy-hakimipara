@@ -87,7 +87,8 @@ export async function executeClientLsTurnMethod(session, job) {
             });
             return;
         }
-        const normFinalUsage = normalizeAgyUsage(result?.usage, result?.model || turnModel);
+        const finalTurnModel = result?.model || turnModel;
+        const normFinalUsage = normalizeAgyUsage(result?.usage, finalTurnModel);
         let stepCtx = Number(result?.lastStepPromptTokens) || 0;
         if (stepCtx <= 0 && session.conversationId && !this._hasCustomSpawn) {
             stepCtx = probeTranscriptLastPromptTokens(session.conversationId, this._homeDir);
@@ -104,7 +105,7 @@ export async function executeClientLsTurnMethod(session, job) {
             this._emitSessionEvent(sessionId, 'assistant/message', {
                 turn: turnNumber,
                 step: 99,
-                model: result?.model || turnModel,
+                model: finalTurnModel,
                 provider: 'antigravity',
                 usage: !progress.emittedAnyUsage ? normFinalUsage : undefined,
                 message: {
@@ -120,7 +121,7 @@ export async function executeClientLsTurnMethod(session, job) {
             type: 'turn_end',
             sessionId,
             turnId,
-            model: result?.model || turnModel,
+            model: finalTurnModel,
             effort: turnEffort,
             conversationId: session.conversationId,
             status: 'SUCCESS',
@@ -191,7 +192,8 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
             });
             return;
         }
-        const normFinalUsage = normalizeAgyUsage(result?.usage, result?.model || turnModel);
+        const finalTurnModel = result?.model || turnModel;
+        const normFinalUsage = normalizeAgyUsage(result?.usage, finalTurnModel);
         const stepCtx = Number(result?.lastStepPromptTokens) || 0;
         if (stepCtx > 0)
             session.lastPromptTokens = stepCtx;
@@ -205,7 +207,7 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
             this._emitSessionEvent(sessionId, 'assistant/message', {
                 turn: turnNumber,
                 step: 99,
-                model: result?.model || turnModel,
+                model: finalTurnModel,
                 provider: effProvider,
                 usage: !progress.emittedAnyUsage ? normFinalUsage : undefined,
                 message: {
@@ -223,7 +225,7 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
             turnId,
             backend: effProvider,
             isQuotaFallback,
-            model: result?.model || turnModel,
+            model: finalTurnModel,
             effort: turnEffort,
             conversationId: session.conversationId,
             status: 'SUCCESS',

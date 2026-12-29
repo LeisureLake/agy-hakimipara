@@ -201,18 +201,16 @@ async function postDouyinAction({ ensureEnabled, dCfg, sendJson, readBody, douyi
         const body = await readBody();
         const action = String(body?.action || '').trim();
         let result;
-        if (action === 'next')
-            result = await douyinCdp.nextVideo();
-        else if (action === 'previous')
-            result = await douyinCdp.previousVideo();
-        else if (action === 'pause')
-            result = await douyinCdp.pause();
-        else if (action === 'play')
-            result = await douyinCdp.play();
-        else if (action === 'mute')
-            result = await douyinCdp.setMuted(true);
-        else if (action === 'unmute')
-            result = await douyinCdp.setMuted(false);
+        const playback = {
+            next: () => douyinCdp.nextVideo(),
+            previous: () => douyinCdp.previousVideo(),
+            pause: () => douyinCdp.pause(),
+            play: () => douyinCdp.play(),
+            mute: () => douyinCdp.setMuted(true),
+            unmute: () => douyinCdp.setMuted(false),
+        };
+        if (Object.hasOwn(playback, action))
+            result = await playback[action]();
         else if (action === 'frame') {
             const isLite = Boolean(body?.lite);
             const onlyIfConnected = body?.onlyIfConnected === true;
@@ -303,14 +301,17 @@ async function postDouyinAction({ ensureEnabled, dCfg, sendJson, readBody, douyi
         if (['play', 'pause', 'next', 'previous', 'mute', 'unmute', 'open_video', 'open_live'].includes(action) &&
             typeof douyinCdp.capturePreviewFrame === 'function') {
             const frame = await douyinCdp.capturePreviewFrame().catch(() => null);
-            if (frame?.previewBase64) {
+            const decorateActionResult = (activeFrame) => {
                 result = {
                     ...(result && typeof result === 'object' ? result : {}),
-                    ...(frame.state && typeof frame.state === 'object' ? frame.state : {}),
-                    previewBase64: frame.previewBase64,
-                    mimeType: frame.mimeType || 'image/jpeg',
-                    capturedAt: frame.capturedAt,
+                    ...(activeFrame.state && typeof activeFrame.state === 'object' ? activeFrame.state : {}),
+                    previewBase64: activeFrame.previewBase64,
+                    mimeType: activeFrame.mimeType || 'image/jpeg',
+                    capturedAt: activeFrame.capturedAt,
                 };
+            };
+            if (frame?.previewBase64) {
+                decorateActionResult(frame);
             }
         }
         const watch = action === 'frame' ? getAdminWatchSnapshot() : douyinWatch.getWatchSnapshot();
@@ -650,6 +651,7 @@ async function postDouyinAgentSocial({ readBody, douyinCallerKind, sendJson, dCf
         }
         let res;
         if (action === 'status') {
+            const snapshot = douyinWatch.getWatchSnapshot();
             res = {
                 ok: true,
                 ...(!isWatchOnlyCaller ? { allowedFriends: dCfg.allowedFriends, ownerSecUid: dCfg.ownerSecUid } : {}),
@@ -668,8 +670,8 @@ async function postDouyinAgentSocial({ readBody, douyinCallerKind, sendJson, dCf
                     replyPollIntervalSec: dCfg.replyPollIntervalSec,
                     dailyCommentLimit: dCfg.dailyCommentLimit,
                 },
-                chatPoller: douyinWatch.getWatchSnapshot().chatPoller,
-                ledger: douyinWatch.getWatchSnapshot().ledger,
+                chatPoller: snapshot.chatPoller,
+                ledger: snapshot.ledger,
             };
         }
         else if (action === 'contacts') {

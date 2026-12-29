@@ -69,18 +69,21 @@ export function createContactRefresh(input, cache) {
             ]);
             if (epoch !== cache.contactsCacheEpoch)
                 return memContactsCache;
-            const qqFriends = fRes.status === 'fulfilled' && Array.isArray(fRes.value) ? fRes.value.map((f) => ({ ...f, platform: 'qq' })) : null;
-            const qqGroups = gRes.status === 'fulfilled' && Array.isArray(gRes.value) ? gRes.value.map((g) => ({ ...g, platform: 'qq' })) : null;
-            const wxFriends = wxFRes.status === 'fulfilled' && Array.isArray(wxFRes.value) ? wxFRes.value.map((f) => ({ ...f, platform: 'wechat' })) : null;
-            const wxGroups = wxGRes.status === 'fulfilled' && Array.isArray(wxGRes.value) ? wxGRes.value.map((g) => ({ ...g, platform: 'wechat' })) : null;
-            const whaleFriends = whaleHasContacts && !paused.wechat.contacts ? whaleAdapter.listFriends?.() || [] : null;
-            const whaleGroups = whaleHasContacts && !paused.wechat.groups ? whaleAdapter.listGroups?.() || [] : null;
-            const mergedFriends = qqFriends || wxFriends || whaleFriends ? [...(qqFriends || []), ...(wxFriends || []), ...(whaleFriends || [])] : null;
-            const mergedGroups = qqGroups || wxGroups || whaleGroups ? [...(qqGroups || []), ...(wxGroups || []), ...(whaleGroups || [])] : null;
-            if (Array.isArray(mergedFriends) || Array.isArray(mergedGroups)) {
-                applyContactsSnapshotImpl({ friends: mergedFriends, groups: mergedGroups, persist: true });
-                memContactsCache.at = now;
-            }
+            const combineContactResults = () => {
+                const qqFriends = fRes.status === 'fulfilled' && Array.isArray(fRes.value) ? fRes.value.map((f) => ({ ...f, platform: 'qq' })) : null;
+                const qqGroups = gRes.status === 'fulfilled' && Array.isArray(gRes.value) ? gRes.value.map((g) => ({ ...g, platform: 'qq' })) : null;
+                const wxFriends = wxFRes.status === 'fulfilled' && Array.isArray(wxFRes.value) ? wxFRes.value.map((f) => ({ ...f, platform: 'wechat' })) : null;
+                const wxGroups = wxGRes.status === 'fulfilled' && Array.isArray(wxGRes.value) ? wxGRes.value.map((g) => ({ ...g, platform: 'wechat' })) : null;
+                const whaleFriends = whaleHasContacts && !paused.wechat.contacts ? whaleAdapter.listFriends?.() || [] : null;
+                const whaleGroups = whaleHasContacts && !paused.wechat.groups ? whaleAdapter.listGroups?.() || [] : null;
+                const mergedFriends = qqFriends || wxFriends || whaleFriends ? [...(qqFriends || []), ...(wxFriends || []), ...(whaleFriends || [])] : null;
+                const mergedGroups = qqGroups || wxGroups || whaleGroups ? [...(qqGroups || []), ...(wxGroups || []), ...(whaleGroups || [])] : null;
+                if (Array.isArray(mergedFriends) || Array.isArray(mergedGroups)) {
+                    applyContactsSnapshotImpl({ friends: mergedFriends, groups: mergedGroups, persist: true });
+                    memContactsCache.at = now;
+                }
+            };
+            combineContactResults();
         }
         return memContactsCache;
     }

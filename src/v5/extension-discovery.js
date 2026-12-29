@@ -10,95 +10,54 @@ import { pathToFileURL } from 'node:url';
 function recordUnavailablePlugin(m, prev, nextMap, log) {
     const modNorm = normalizeExtensionModule(m.module);
     const caps = normalizeCapabilities(m.capabilities);
-    if (m.skippedDisabled) {
-        nextMap.set(m.id, {
-            id: m.id,
-            name: prev?.name || m.name || m.id,
-            version: prev?.version || m.version || '-',
-            description: prev?.description || '已停用（未加载）',
-            author: m.author || prev?.author || '',
-            license: m.license || prev?.license || '',
-            homepage: m.homepage || prev?.homepage || '',
-            api: m.api || prev?.api || 1,
-            module: modNorm.module,
-            moduleLabel: modNorm.moduleLabel,
-            capsuleId: String(m.capsuleId || prev?.capsuleId || '')
-                .trim()
-                .slice(0, 64),
-            capsuleLabel: String(m.capsuleLabel || prev?.capsuleLabel || '')
-                .trim()
-                .slice(0, 40),
-            tags: Array.isArray(m.tags) ? m.tags : prev?.tags || [],
-            capabilities: caps,
-            source: m.source || prev?.source || 'local',
-            marketSource: m.marketSource || prev?.marketSource || null,
-            isDirectory: Boolean(m.isDirectory),
-            dirPath: m.dirPath || '',
-            fileName: m.fileName,
-            filePath: m.filePath,
-            commands: {},
-            hooks: {},
-            settings: prev?.settings || [],
-            defaultConfig: prev?.defaultConfig || {},
-            actions: {},
-            hasSetupGuide: false,
-            hasOnConfigChange: false,
-            skippedDisabled: true,
-            loadedAt: Date.now(),
-            enabled: false,
-            errorCount: prev?.errorCount || 0,
-            lastError: prev?.lastError || '',
-            hitCount: prev?.hitCount || 0,
-            loadFailed: false,
-        });
-        return true;
-    }
-    if (m.loadFailed) {
-        const msg = String(m.loadError || '扩展加载失败').slice(0, 200);
+    const disabled = Boolean(m.skippedDisabled);
+    if (!disabled && !m.loadFailed)
+        return false;
+    const saved = disabled ? prev : undefined;
+    const msg = disabled ? '' : String(m.loadError || '扩展加载失败').slice(0, 200);
+    if (!disabled)
         log(`[extensions] 沙箱加载扩展 ${m.fileName} 失败: ${msg}`);
-        nextMap.set(m.id, {
-            id: m.id,
-            name: m.name || m.id,
-            version: m.version || '-',
-            description: '加载失败',
-            author: m.author || '',
-            license: m.license || '',
-            homepage: m.homepage || '',
-            api: m.api || 1,
-            module: modNorm.module,
-            moduleLabel: modNorm.moduleLabel,
-            capsuleId: String(m.capsuleId || '')
-                .trim()
-                .slice(0, 64),
-            capsuleLabel: String(m.capsuleLabel || '')
-                .trim()
-                .slice(0, 40),
-            tags: Array.isArray(m.tags) ? m.tags : [],
-            capabilities: caps,
-            source: m.source || 'local',
-            marketSource: m.marketSource || null,
-            isDirectory: Boolean(m.isDirectory),
-            dirPath: m.dirPath || '',
-            fileName: m.fileName,
-            filePath: m.filePath,
-            commands: {},
-            hooks: {},
-            settings: [],
-            defaultConfig: {},
-            actions: {},
-            hasSetupGuide: false,
-            hasOnConfigChange: false,
-            skippedDisabled: false,
-            loadedAt: Date.now(),
-            enabled: false,
-            errorCount: (prev?.errorCount || 0) + 1,
-            lastError: msg,
-            hitCount: prev?.hitCount || 0,
-            loadFailed: true,
-        });
-        return true;
-    }
-    return false;
+    nextMap.set(m.id, {
+        id: m.id,
+        name: saved?.name || m.name || m.id,
+        version: saved?.version || m.version || '-',
+        description: disabled ? saved?.description || '已停用（未加载）' : '加载失败',
+        author: m.author || saved?.author || '',
+        license: m.license || saved?.license || '',
+        homepage: m.homepage || saved?.homepage || '',
+        api: m.api || saved?.api || 1,
+        module: modNorm.module,
+        moduleLabel: modNorm.moduleLabel,
+        capsuleId: String(m.capsuleId || saved?.capsuleId || '')
+            .trim()
+            .slice(0, 64),
+        capsuleLabel: String(m.capsuleLabel || saved?.capsuleLabel || '')
+            .trim()
+            .slice(0, 40),
+        tags: Array.isArray(m.tags) ? m.tags : saved?.tags || [],
+        capabilities: caps,
+        source: m.source || saved?.source || 'local',
+        marketSource: m.marketSource || saved?.marketSource || null,
+        isDirectory: Boolean(m.isDirectory),
+        dirPath: m.dirPath || '',
+        fileName: m.fileName,
+        filePath: m.filePath,
+        commands: {},
+        hooks: {},
+        settings: saved?.settings || [],
+        defaultConfig: saved?.defaultConfig || {},
+        actions: {},
+        hasSetupGuide: false,
+        hasOnConfigChange: false,
+        skippedDisabled: disabled,
+        loadedAt: Date.now(),
+        enabled: false,
+        errorCount: (prev?.errorCount || 0) + (disabled ? 0 : 1),
+        lastError: disabled ? saved?.lastError || '' : msg,
+        hitCount: prev?.hitCount || 0,
+        loadFailed: !disabled,
+    });
+    return true;
 }
 export async function reloadExtensionsSandboxed({ sandboxHost, prevStats, scope, warm, validate, disabledIds, registry, log = () => { }, }) {
     const nextMap = new Map();
@@ -191,7 +150,7 @@ export async function reloadExtensionsSandboxed({ sandboxHost, prevStats, scope,
     }
     return nextMap;
 }
-function readDirectoryEntry(fn, { extDir, log }) {
+async function readDirectoryEntry(fn, { extDir, log }) {
     if (SKIP_DIR_NAMES.has(fn))
         return null;
     const dirFull = path.join(extDir, fn);
@@ -200,7 +159,7 @@ function readDirectoryEntry(fn, { extDir, log }) {
     const extId = String(manifest?.id || fn)
         .trim()
         .replace(/[^\w.-]/g, '_');
-    let entryFile = String(manifest?.entry || 'index.mjs').trim();
+    const entryFile = String(manifest?.entry || 'index.mjs').trim();
     const baseDirResolved = path.resolve(dirFull);
     const entryResolved = path.resolve(dirFull, entryFile);
     const entryRel = path.relative(baseDirResolved, entryResolved);
@@ -208,24 +167,21 @@ function readDirectoryEntry(fn, { extDir, log }) {
         log(`[extensions] 拒绝越界入口路径: ${fn} -> ${entryFile}`);
         return null;
     }
-    if (!fs.existsSync(entryResolved)) {
-        if (fs.existsSync(path.join(dirFull, 'index.mjs')))
-            entryFile = 'index.mjs';
-        else if (fs.existsSync(path.join(dirFull, 'index.js')))
-            entryFile = 'index.js';
-        else
-            return null;
+    for (const candidate of new Set([entryFile, 'index.mjs', 'index.js'])) {
+        const fullPath = path.join(dirFull, candidate);
+        if (await fs.promises.access(fullPath).then(() => true, () => false)) {
+            return { fullPath, dirFull, manifest, marketSource, entryFile: candidate, extId };
+        }
     }
-    const fullPath = path.join(dirFull, entryFile);
-    return { fullPath, dirFull, manifest, marketSource, entryFile, extId };
+    return null;
 }
 async function loadDirectory(fn, discovery) {
-    const entry = readDirectoryEntry(fn, discovery);
+    const entry = await readDirectoryEntry(fn, discovery);
     if (!entry)
         return;
     const { fullPath, dirFull, manifest, marketSource, entryFile, extId } = entry;
     const { log, prevStats, disabledIds, nextMap } = discovery;
-    if (disabledIds.has(extId) || disabledIds.has(fn)) {
+    const reuseOrLoadPlugin = () => {
         const prev = prevStats.get(extId) || prevStats.get(fn);
         const modNorm = normalizeExtensionModule(manifest?.module);
         nextMap.set(extId, {
@@ -270,6 +226,9 @@ async function loadDirectory(fn, discovery) {
             loadFailed: false,
         });
         return;
+    };
+    if (disabledIds.has(extId) || disabledIds.has(fn)) {
+        return reuseOrLoadPlugin();
     }
     try {
         const stamp = computeDirStamp(dirFull);
@@ -397,7 +356,7 @@ async function loadFile(fn, { extDir, nextMap, prevStats, disabledIds, log }) {
     }
     let mtimeMs = Date.now();
     try {
-        mtimeMs = Math.round(fs.statSync(fullPath).mtimeMs) || Date.now();
+        mtimeMs = Math.round((await fs.promises.stat(fullPath)).mtimeMs) || Date.now();
     }
     catch (cause) {
         fallbackChannel.publish('extensions.loader-helpers:lookup:reloadExtensionsInProcess.statSync', cause);
@@ -479,7 +438,7 @@ export async function reloadExtensionsInProcess({ extDir, prevStats, disabledIds
     const nextMap = new Map();
     let entries = [];
     try {
-        entries = fs.readdirSync(extDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        entries = (await fs.promises.readdir(extDir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
     }
     catch (err) {
         log(`[extensions] 读取扩展目录失败: ${errorMessage(err)}`);

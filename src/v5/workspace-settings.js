@@ -223,7 +223,7 @@ export async function postWorkspaceReset({ ctx, unwrap, withTimeout, api, DSH_CO
     ctx.toolCallNames.clear();
     ctx.saveState();
     try {
-        fs.writeFileSync(ctx.ACTIVITY_LOG, '');
+        await fs.promises.writeFile(ctx.ACTIVITY_LOG, '');
     }
     catch {
         const error = '已清空会话映射，但活动日志清空失败，请检查文件权限';

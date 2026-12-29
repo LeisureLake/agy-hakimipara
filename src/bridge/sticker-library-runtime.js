@@ -114,6 +114,8 @@ function createLocalCatalog({ cfg, builtinStickersDir, userStickersDir, }) {
                         break;
                     const full = path.join(dir, d.name);
                     if (d.isDirectory()) {
+                        if (d.name.startsWith('.hakimi-install-'))
+                            continue;
                         walk(full);
                         continue;
                     }
@@ -237,6 +239,41 @@ function createImageReader({ builtinStickersDir, userStickersDir, maxMediaBytes,
         localStickerBufferCache.set(cacheKey, record);
         localStickerCacheBytes += record.buffer.length;
     }
+    const pending = new Map();
+    async function readLocal(rel) {
+        const roots = [...new Set([userStickersDir, builtinStickersDir].map((dir) => path.resolve(dir)))];
+        for (const root of roots) {
+            const resolved = path.resolve(root, rel);
+            if (!resolved.startsWith(root + path.sep))
+                throw new Error('拒绝访问本地表情目录之外的路径');
+            const stat = await fs.promises.stat(resolved).catch((error) => {
+                if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+                    return null;
+                throw error;
+            });
+            if (!stat)
+                continue;
+            if (!stat.isFile())
+                throw new Error(`无效的本地表情文件：${rel}`);
+            if (stat.size > maxMediaBytes)
+                throw new Error(`本地表情过大（超过 ${Math.round(maxMediaBytes / 1024 / 1024)}MB）`);
+            const cached = localStickerBufferCache.get(rel);
+            const { size, mtimeMs, ctimeMs, ino } = stat;
+            if (cached?.resolved === resolved && cached.size === size && cached.mtimeMs === mtimeMs &&
+                cached.ctimeMs === ctimeMs && cached.ino === ino) {
+                localStickerBufferCache.delete(rel);
+                localStickerBufferCache.set(rel, cached);
+                return { buffer: cached.buffer, fromCache: true };
+            }
+            const buffer = await fs.promises.readFile(resolved);
+            if (buffer.length > maxMediaBytes)
+                throw new Error(`本地表情过大（超过 ${Math.round(maxMediaBytes / 1024 / 1024)}MB）`);
+            putLocalStickerCache(rel, { resolved, size, mtimeMs, ctimeMs, ino, buffer });
+            return { buffer };
+        }
+        evictLocalStickerCacheKey(rel);
+        throw new Error(`本地表情文件不存在：${rel}`);
+    }
     async function readStickerImageBuffer(entry) {
         const url = String(entry?.url || '').trim();
         if (!url)
@@ -245,50 +282,12 @@ function createImageReader({ builtinStickersDir, userStickersDir, maxMediaBytes,
             const rel = url.slice('local://'.length).replace(/^\/+/, '');
             if (!rel || rel.includes('\0'))
                 throw new Error('无效的本地表情路径');
-            const cacheKey = `${path.resolve(userStickersDir)}|${path.resolve(builtinStickersDir)}|${rel}`;
-            const cached = localStickerBufferCache.get(cacheKey);
-            if (cached) {
-                try {
-                    const st = fs.statSync(cached.resolved);
-                    if (st.isFile() && st.size === cached.size && st.mtimeMs === cached.mtimeMs) {
-                        localStickerBufferCache.delete(cacheKey);
-                        localStickerBufferCache.set(cacheKey, cached);
-                        return { buffer: cached.buffer, fromCache: true };
-                    }
-                }
-                catch (cause) {
-                    fallbackChannel.publish('bridge.sticker-library-runtime:write:readStickerImageBuffer.delete', cause);
-                }
-                evictLocalStickerCacheKey(cacheKey);
-            }
-            const candidateRoots = [...new Set([userStickersDir, builtinStickersDir].map((d) => path.resolve(d)))];
-            let resolved = '';
-            for (const rootDir of candidateRoots) {
-                const cand = path.resolve(rootDir, rel);
-                if (!cand.startsWith(rootDir + path.sep)) {
-                    throw new Error('拒绝访问本地表情目录之外的路径');
-                }
-                if (fs.existsSync(cand)) {
-                    resolved = cand;
-                    break;
-                }
-            }
-            if (!resolved) {
-                throw new Error(`本地表情文件不存在：${rel}`);
-            }
-            const stat = fs.statSync(resolved);
-            if (!stat.isFile())
-                throw new Error(`无效的本地表情文件：${rel}`);
-            if (stat.size > maxMediaBytes)
-                throw new Error(`本地表情过大（超过 ${Math.round(maxMediaBytes / 1024 / 1024)}MB）`);
-            const buffer = fs.readFileSync(resolved);
-            putLocalStickerCache(cacheKey, {
-                resolved,
-                size: stat.size,
-                mtimeMs: stat.mtimeMs,
-                buffer,
-            });
-            return { buffer };
+            const active = pending.get(rel);
+            if (active)
+                return active;
+            const read = readLocal(rel).finally(() => pending.delete(rel));
+            pending.set(rel, read);
+            return read;
         }
         return safeFetchBuffer(url, maxMediaBytes, { allowPorts: mediaFetchAllowPorts });
     }

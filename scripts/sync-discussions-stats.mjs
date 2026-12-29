@@ -51,6 +51,7 @@ export async function runDiscussionsStatsSyncCli(argv = process.argv.slice(2)) {
     const catalogObj = JSON.parse(fs.readFileSync(catalogPath, 'utf8').replace(/^\uFEFF/, ''));
     const mode = String(flags.mode || 'auto').trim();
     const repoSlug = String(flags.repo || process.env.GITHUB_REPOSITORY || '').trim();
+    const [owner, repo] = repoSlug.split('/');
     let discussions = [];
     let repositoryId = '';
     let categoryId = '';
@@ -63,7 +64,6 @@ export async function runDiscussionsStatsSyncCli(argv = process.argv.slice(2)) {
                 : [];
     }
     else {
-        const [owner, repo] = repoSlug.split('/');
         if (!owner || !repo) {
             throw new Error('在线同步请通过 --repo <Owner/Repo> 或环境变量 GITHUB_REPOSITORY 指定目标仓库，或用 --fixtures 指定离线快照');
         }
@@ -93,7 +93,6 @@ export async function runDiscussionsStatsSyncCli(argv = process.argv.slice(2)) {
     if (!flags.fixtures &&
         flags['no-downloads'] !== true &&
         (plan.mode === 'mods' || flags['sync-downloads'] === true)) {
-        const [owner, repo] = repoSlug.split('/');
         if (owner && repo) {
             downloadsMap = await fetchJsDelivrDownloadStats({
                 owner,

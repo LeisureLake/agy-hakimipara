@@ -415,11 +415,11 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
       pill.title = supported ? def.desc : '当前模型未开放';
     });
   } else {
-    track.replaceChildren();
+    const controls = [];
     thumbEl = document.createElement('div');
     thumbEl.className = 'ms-lg-thumb';
     thumbEl.setAttribute('aria-hidden', 'true');
-    track.appendChild(thumbEl);
+    controls.push(thumbEl);
     for (const def of effortsToRender) {
       const supported = activeSupportedKeys.includes(def.id);
       const pill = document.createElement('button');
@@ -461,8 +461,9 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
           window.autoSaveModelSelection();
         }
       });
-      track.appendChild(pill);
+      controls.push(pill);
     }
+    track.replaceChildren(...controls);
   }
   // 驱动 Apple 液态玻璃水滴滑块二阶弹簧定位与拉伸形变
   syncLiquidEffortThumb({ immediate: reason === 'init' && !track.__lgThumbReady });

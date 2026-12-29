@@ -285,11 +285,12 @@ async function refreshDshModel(force = false, opts = {}) {
         applyBackendBranding(lastKnownStatus
             ? { ...lastKnownStatus, backend: currentBackend }
             : { backend: currentBackend, agy: { backend: msActiveProvider } });
-        const spActive = splitModelAndEffort(r.model || '', r.model || '');
+        const activeModel = r.model || '';
+        const rawProvider = r.provider || (isAgy ? 'antigravity' : '-');
+        const spActive = splitModelAndEffort(activeModel, activeModel);
         const activeEffort = spActive.suffixEffort || String(r.reasoningEffort || 'medium');
         const providerEl = modelNode('dshProviderText');
         if (providerEl) {
-            const rawProvider = r.provider || (isAgy ? 'antigravity' : '-');
             providerEl.textContent = formatProviderDisplayLabel(rawProvider, currentBackend);
             providerEl.title = `引擎提供方：${rawProvider}`;
         }
@@ -298,9 +299,9 @@ async function refreshDshModel(force = false, opts = {}) {
             Array.isArray(r.options) && r.options.length ? r.options : ['low', 'medium', 'high', 'xhigh'];
         const normalizedEff = !activeEffort || activeEffort === 'none' ? 'medium' : activeEffort;
         msGlobalModelState = {
-            model: String(r.model || ''),
+            model: String(activeModel),
             effort: normalizedEff,
-            provider: r.provider || (isAgy ? 'antigravity' : '-'),
+            provider: rawProvider,
         };
         msSessionModelOverrides =
             r.sessionModelOverrides && typeof r.sessionModelOverrides === 'object' ? r.sessionModelOverrides : {};
@@ -312,7 +313,7 @@ async function refreshDshModel(force = false, opts = {}) {
         }
         msSelectedEffort = normalizedEff;
         populateDshModelSelect(models, r.model);
-        updateLiveModelChip(r.model || '', normalizedEff);
+        updateLiveModelChip(activeModel, normalizedEff);
         const sideEffectEl = modelNode('dshEffortSideEffect');
         if (sideEffectEl)
             sideEffectEl.textContent = '';

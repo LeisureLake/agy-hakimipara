@@ -193,7 +193,7 @@ function renderBiliStatusCard(data) {
                 (pending && '请点击验证登录状态') ||
                 '点击右侧「生成扫码二维码」，用手机哔哩哔哩 App 扫一扫即可连接（凭据仅存本机 state/，绝不外传）。';
     }
-    if (diagEl) {
+    const renderBiliIdentity = (activeDiagEl) => {
         const parts = [];
         const hasInboxListen = cfg.listenDm !== false || Boolean(cfg.listenMentions);
         parts.push(`B 站联动总开关：${cfg.enabled ? '已开启' : '已关闭（QQ 内解析 B 站视频亦不可用）'}`);
@@ -215,7 +215,10 @@ function renderBiliStatusCard(data) {
         if (poller.lastError) {
             parts.push(`最近提示：${poller.lastError}`);
         }
-        diagEl.textContent = parts.join(' · ');
+        activeDiagEl.textContent = parts.join(' · ');
+    };
+    if (diagEl) {
+        renderBiliIdentity(diagEl);
     }
 }
 function fillBiliConfigForm(cfg = {}) {
@@ -395,37 +398,24 @@ function wallpaperPreview(ui) {
         var renderUrl = '';
         var fallbackUrl = typeof fallbackDataUrl === 'string' ? fallbackDataUrl : '';
         if (sourceOrUrl) {
-            if (typeof Blob !== 'undefined' && sourceOrUrl instanceof Blob) {
-                if (!ui.isMcpEmbeddedEnv() && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-                    try {
-                        renderUrl = URL.createObjectURL(sourceOrUrl);
-                    }
-                    catch (e) {
-                        renderUrl = '';
-                    }
-                }
-                if (!renderUrl && fallbackUrl)
-                    renderUrl = fallbackUrl;
-            }
-            else if (typeof sourceOrUrl === 'string') {
+            const isText = typeof sourceOrUrl === 'string';
+            if (isText)
                 fallbackUrl = fallbackUrl || sourceOrUrl;
-                if (!ui.isMcpEmbeddedEnv() &&
-                    sourceOrUrl.indexOf('data:image/') === 0 &&
-                    typeof URL !== 'undefined' &&
-                    typeof URL.createObjectURL === 'function') {
-                    var convertedBlob = ui.dataUrlToBlobSafe(sourceOrUrl);
-                    if (convertedBlob) {
-                        try {
-                            renderUrl = URL.createObjectURL(convertedBlob);
-                        }
-                        catch (e) {
-                            renderUrl = '';
-                        }
+            if (!ui.isMcpEmbeddedEnv() && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                const blob = isText
+                    ? (sourceOrUrl.startsWith('data:image/') ? ui.dataUrlToBlobSafe(sourceOrUrl) : null)
+                    : (typeof Blob !== 'undefined' && sourceOrUrl instanceof Blob ? sourceOrUrl : null);
+                if (blob) {
+                    try {
+                        renderUrl = URL.createObjectURL(blob);
+                    }
+                    catch {
+                        globalThis.noteFallback?.('bilibili:background:createObjectURL');
                     }
                 }
-                if (!renderUrl)
-                    renderUrl = sourceOrUrl;
             }
+            if (!renderUrl)
+                renderUrl = isText ? sourceOrUrl : fallbackUrl;
         }
         if (ui.currentObjectUrl && ui.currentObjectUrl !== renderUrl && ui.currentObjectUrl.indexOf('blob:') === 0) {
             try {

@@ -98,14 +98,15 @@ function createPublisher(services) {
             const uploaded = [];
             for (const imgPath of cleanImages)
                 uploaded.push(await uploadSingleImageToQzone(imgPath, creds));
+            const richType = uploaded.length ? '1' : '';
             const form = new URLSearchParams({
                 syn_tweet_verson: '1',
                 paramstr: '1',
                 pic_template: uploaded.length > 1 ? `tpl-${uploaded.length}-1` : '',
-                richtype: uploaded.length > 0 ? '1' : '',
-                richval: uploaded.length > 0 ? uploaded.map((u) => u.richval).join('\t') : '',
+                richtype: richType,
+                richval: richType ? uploaded.map((u) => u.richval).join('\t') : '',
                 special_url: '',
-                subrichtype: uploaded.length > 0 ? '1' : '',
+                subrichtype: richType,
                 con: textCheck.text,
                 feedversion: '1',
                 ver: '1',
@@ -116,7 +117,7 @@ function createPublisher(services) {
                 format: 'json',
                 qzreferrer: `https://user.qzone.qq.com/${creds.uin}`,
             });
-            if (uploaded.length > 0) {
+            if (richType) {
                 const bos = uploaded.map((u) => u.bo).filter(Boolean);
                 if (bos.length > 0) {
                     const joinedBo = bos.join(',');

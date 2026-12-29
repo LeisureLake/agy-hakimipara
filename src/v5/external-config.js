@@ -1,5 +1,5 @@
 import dns from 'node:dns';
-import '../../public/views/external-reasoning.js';
+import { reasoningPolicy } from './reasoning-policy.js';
 export const EXTERNAL_CHAT_PROVIDERS = Object.freeze(['openai-compat', 'gemini-api']);
 export const DEFAULT_EXTERNAL_API_CONFIG = Object.freeze({
     openaiBaseUrl: 'https://api.openai.com/v1',
@@ -119,13 +119,13 @@ export function isLoopbackEndpointUrl(urlStr) {
     }
 }
 const DEEPSEEK_EFFORTS = new Set(['default', 'off', 'low', 'high', 'max']);
-const { resolve: resolveExternalReasoning, routerLevels } = globalThis.HakimiReasoning;
+const { resolve: resolveExternalReasoning, routerLevels } = reasoningPolicy;
 export { resolveExternalReasoning, routerLevels };
 function normalizeReasoning(openaiBaseUrl, openaiModel, deepseekEffort, draft) {
     const options = resolveExternalReasoning({ openaiBaseUrl, openaiModel, deepseekEffort, openaiReasoning: draft });
     const { format, effort, budget } = options;
     const reported = options.name === 'OpenRouter' && Array.isArray(draft?.reported)
-        ? [...new Set(draft.reported.filter((v) => typeof v === 'string' && Object.hasOwn(globalThis.HakimiReasoning.labels, v)))].slice(0, 10)
+        ? [...new Set(draft.reported.filter((v) => typeof v === 'string' && Object.hasOwn(reasoningPolicy.labels, v)))].slice(0, 10)
         : undefined;
     return { format, effort, budget, ...(reported ? { reported } : {}) };
 }
@@ -196,6 +196,30 @@ function mergeApiKey(src, provider, useFlat, previous) {
     const update = src[field] !== undefined ? src[field] : useFlat ? src.apiKey : undefined;
     return sanitizeSecretKey(update) || previous;
 }
+function normalizeGenerationOptions(src, base) {
+    const defaults = DEFAULT_EXTERNAL_API_CONFIG;
+    const autoFallbackOnQuota = src.autoFallbackOnQuota !== undefined
+        ? Boolean(src.autoFallbackOnQuota)
+        : Boolean(base.autoFallbackOnQuota ?? defaults.autoFallbackOnQuota);
+    const q = Number(src.quotaThresholdPercent !== undefined ? src.quotaThresholdPercent : base.quotaThresholdPercent ?? defaults.quotaThresholdPercent);
+    const quotaThresholdPercent = Number.isFinite(q) ? Math.min(99, Math.max(0, Math.round(q))) : 0;
+    const fallback = String(src.fallbackProvider ?? base.fallbackProvider ?? defaults.fallbackProvider).trim();
+    const fallbackProvider = EXTERNAL_CHAT_PROVIDERS.includes(fallback) ? fallback : 'openai-compat';
+    const visionEnabled = src.visionEnabled !== undefined ? Boolean(src.visionEnabled)
+        : base.visionEnabled !== undefined ? Boolean(base.visionEnabled) : defaults.visionEnabled;
+    const rawTemp = src.temperature !== undefined ? src.temperature
+        : base.temperature !== undefined ? base.temperature : defaults.temperature;
+    const t = Number(rawTemp);
+    const temperature = rawTemp === null || src.temperature === '' || !Number.isFinite(t)
+        ? null : Math.min(2, Math.max(0, Math.round(t * 100) / 100));
+    const m = Number(src.maxTokens !== undefined ? src.maxTokens : base.maxTokens);
+    const maxTokens = Number.isFinite(m) && m > 0 ? Math.min(65536, Math.max(64, Math.round(m))) : 0;
+    const value = src.geminiThinkingBudget !== undefined ? src.geminiThinkingBudget : base.geminiThinkingBudget;
+    const budget = Number(value);
+    const geminiThinkingBudget = value == null || value === '' || value === 'auto' || !Number.isFinite(budget)
+        ? null : Math.min(24576, Math.max(-1, Math.round(budget)));
+    return { autoFallbackOnQuota, quotaThresholdPercent, fallbackProvider, visionEnabled, temperature, maxTokens, geminiThinkingBudget };
+}
 /**
  * 归一化外部聊天 API 配置，同时兼容：
  * - 分通道字段：`openaiBaseUrl` / `openaiApiKey` / `openaiModel` 与 `geminiBaseUrl` / `geminiApiKey` / `geminiModel`
@@ -211,12 +235,12 @@ export function normalizeExternalApiConfig(raw = {}, prev = {}) {
     const flatTargetsGemini = targetHint === 'gemini-api';
     const prevOpenaiUrl = sanitizeExternalUrlBase(base.openaiBaseUrl, DEFAULT_EXTERNAL_API_CONFIG.openaiBaseUrl);
     const prevGeminiUrl = sanitizeExternalUrlBase(base.geminiBaseUrl, DEFAULT_EXTERNAL_API_CONFIG.geminiBaseUrl);
-    const rawOpenaiUrl = src.openaiBaseUrl !== undefined ? src.openaiBaseUrl : !flatTargetsGemini && src.baseUrl !== undefined ? src.baseUrl : undefined;
-    const rawGeminiUrl = src.geminiBaseUrl !== undefined ? src.geminiBaseUrl : flatTargetsGemini && src.baseUrl !== undefined ? src.baseUrl : undefined;
+    const rawOpenaiUrl = src.openaiBaseUrl !== undefined ? src.openaiBaseUrl : flatTargetsGemini ? undefined : src.baseUrl;
+    const rawGeminiUrl = src.geminiBaseUrl !== undefined ? src.geminiBaseUrl : flatTargetsGemini ? src.baseUrl : undefined;
     const openaiBaseUrl = rawOpenaiUrl !== undefined ? sanitizeExternalUrlBase(rawOpenaiUrl, prevOpenaiUrl) : prevOpenaiUrl;
     const geminiBaseUrl = rawGeminiUrl !== undefined ? sanitizeExternalUrlBase(rawGeminiUrl, prevGeminiUrl) : prevGeminiUrl;
     // Preserve OpenAI credentials only within the same service origin.
-    const sameOrigin = new URL(openaiBaseUrl).origin === new URL(prevOpenaiUrl).origin;
+    const sameOrigin = openaiBaseUrl === prevOpenaiUrl || new URL(openaiBaseUrl).origin === new URL(prevOpenaiUrl).origin;
     const openaiApiKey = mergeApiKey(src, 'openai', !flatTargetsGemini, sameOrigin ? sanitizeSecretKey(base.openaiApiKey) : '');
     const geminiApiKey = mergeApiKey(src, 'gemini', flatTargetsGemini, sanitizeSecretKey(base.geminiApiKey));
     const effort = src.deepseekEffort ?? base.deepseekEffort;
@@ -238,53 +262,7 @@ export function normalizeExternalApiConfig(raw = {}, prev = {}) {
         DEEPSEEK_EFFORTS.has(openaiReasoning.effort) &&
         draft?.effort !== undefined)
         deepseekEffort = openaiReasoning.effort;
-    const autoFallbackOnQuota = src.autoFallbackOnQuota !== undefined
-        ? Boolean(src.autoFallbackOnQuota)
-        : Boolean(base.autoFallbackOnQuota ?? DEFAULT_EXTERNAL_API_CONFIG.autoFallbackOnQuota);
-    let quotaThresholdPercent = Number(base.quotaThresholdPercent ?? DEFAULT_EXTERNAL_API_CONFIG.quotaThresholdPercent);
-    if (src.quotaThresholdPercent !== undefined) {
-        const q = Number(src.quotaThresholdPercent);
-        quotaThresholdPercent = Number.isFinite(q) ? Math.min(99, Math.max(0, Math.round(q))) : 0;
-    }
-    else {
-        quotaThresholdPercent = Number.isFinite(quotaThresholdPercent) ? Math.min(99, Math.max(0, Math.round(quotaThresholdPercent))) : 0;
-    }
-    const rawFbProv = String(src.fallbackProvider ?? base.fallbackProvider ?? DEFAULT_EXTERNAL_API_CONFIG.fallbackProvider).trim();
-    const fallbackProvider = EXTERNAL_CHAT_PROVIDERS.includes(rawFbProv) ? rawFbProv : 'openai-compat';
-    const visionEnabled = src.visionEnabled !== undefined
-        ? Boolean(src.visionEnabled)
-        : base.visionEnabled !== undefined
-            ? Boolean(base.visionEnabled)
-            : DEFAULT_EXTERNAL_API_CONFIG.visionEnabled;
-    let temperature = base.temperature !== undefined ? base.temperature : DEFAULT_EXTERNAL_API_CONFIG.temperature;
-    if (src.temperature !== undefined) {
-        if (src.temperature === null || src.temperature === '') {
-            temperature = null;
-        }
-        else {
-            const t = Number(src.temperature);
-            temperature = Number.isFinite(t) ? Math.min(2, Math.max(0, Math.round(t * 100) / 100)) : null;
-        }
-    }
-    else if (temperature !== null) {
-        const t = Number(temperature);
-        temperature = Number.isFinite(t) ? Math.min(2, Math.max(0, Math.round(t * 100) / 100)) : null;
-    }
-    let maxTokens = Number(base.maxTokens) || 0;
-    if (src.maxTokens !== undefined) {
-        const m = Number(src.maxTokens);
-        maxTokens = Number.isFinite(m) && m > 0 ? Math.min(65536, Math.max(64, Math.round(m))) : 0;
-    }
-    else {
-        maxTokens = Number.isFinite(maxTokens) && maxTokens > 0 ? Math.min(65536, Math.max(64, Math.round(maxTokens))) : 0;
-    }
-    const parseThinkingBudget = (val) => {
-        if (val === null || val === undefined || val === '' || val === 'auto')
-            return null;
-        const n = Number(val);
-        return Number.isFinite(n) ? Math.min(24576, Math.max(-1, Math.round(n))) : null;
-    };
-    const geminiThinkingBudget = src.geminiThinkingBudget !== undefined ? parseThinkingBudget(src.geminiThinkingBudget) : parseThinkingBudget(base.geminiThinkingBudget);
+    const { autoFallbackOnQuota, quotaThresholdPercent, fallbackProvider, visionEnabled, temperature, maxTokens, geminiThinkingBudget } = normalizeGenerationOptions(src, base);
     return {
         openaiBaseUrl,
         openaiApiKey,

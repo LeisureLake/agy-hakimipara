@@ -27,10 +27,9 @@ function pickTrpgSpeakerColor(name = '') {
 let __qzFormHydrated = false;
 let __qzCookieDirty = false;
 let __qzEditSeq = 0;
-function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
+function renderQzoneBadges(data) {
     const cfg = data.config || {};
     const cred = data.credential || {};
-    const ledger = data.ledger || {};
     const mcpBadge = document.getElementById('qzMcpBadge');
     if (mcpBadge) {
         const active = Boolean(data.mcpToolActive ?? cfg.enabled);
@@ -44,6 +43,11 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
             : `凭据通道：${cfg.cookieMode || 'onebot'}`;
         authBadge.className = cred.ready ? 'pill g' : 'pill';
     }
+}
+function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
+    const cfg = data.config || {};
+    const ledger = data.ledger || {};
+    renderQzoneBadges(data);
     const clearBtn = document.getElementById('qzClearPauseBtn');
     if (clearBtn)
         clearBtn.hidden = !ledger.pausedReason;
@@ -81,6 +85,12 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
             setVal('qzDailyPostLimit', cfg.dailyPostLimit ?? 3);
             setVal('qzMinPostIntervalMin', cfg.minPostIntervalMin ?? 30);
             setVal('qzDailyInteractLimit', cfg.dailyInteractLimit ?? 20);
+            setChk('qzPostAgent', cfg.postAgent === true);
+            setChk('qzPostNativeImage', cfg.postNativeImage === true);
+            setChk('qzPostSchedule', cfg.postSchedule !== false);
+            setChk('qzPostPublic', cfg.postPublic === true);
+            setChk('qzBrowseVision', cfg.browseVision === true);
+            setChk('qzBrowseMain', cfg.browseMain === true);
             setVal('qzAutoPostHour', cfg.autoPostHour ?? 20);
             setVal('qzFriendFilterMode', cfg.friendFilterMode || 'all');
             setVal('qzInteractStrategy', cfg.interactStrategy || 'like_and_comment');
@@ -123,6 +133,10 @@ async function loadQzoneStatus({ fillForm = false, verify = false } = {}) {
     }
 }
 let __qzAutoSaveTimer = null;
+function qzoneNumber(id, fallback) {
+    const field = document.getElementById(id);
+    return Number(field?.value ?? fallback);
+}
 async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
     if (silentToast && (!__qzFormHydrated || document.getElementById('section-v2-qzone')?.hidden)) {
         return;
@@ -145,18 +159,24 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
             recordSightingsToSharedMemory: Boolean(document.getElementById('qzRecordSightings')?.checked),
             replyToCommentsEnabled: Boolean(document.getElementById('qzReplyToCommentsEnabled')?.checked),
             cookieMode: document.getElementById('qzCookieMode')?.value || 'onebot',
-            dailyPostLimit: Number(document.getElementById('qzDailyPostLimit')?.value ?? 3),
-            minPostIntervalMin: Number(document.getElementById('qzMinPostIntervalMin')?.value ?? 30),
-            dailyInteractLimit: Number(document.getElementById('qzDailyInteractLimit')?.value ?? 20),
-            autoPostHour: Number(document.getElementById('qzAutoPostHour')?.value ?? 20),
+            dailyPostLimit: qzoneNumber('qzDailyPostLimit', 3),
+            minPostIntervalMin: qzoneNumber('qzMinPostIntervalMin', 30),
+            dailyInteractLimit: qzoneNumber('qzDailyInteractLimit', 20),
+            postAgent: document.getElementById('qzPostAgent')?.checked === true,
+            postNativeImage: document.getElementById('qzPostNativeImage')?.checked === true,
+            postSchedule: document.getElementById('qzPostSchedule')?.checked === true,
+            postPublic: document.getElementById('qzPostPublic')?.checked === true,
+            browseVision: document.getElementById('qzBrowseVision')?.checked === true,
+            browseMain: document.getElementById('qzBrowseMain')?.checked === true,
+            autoPostHour: qzoneNumber('qzAutoPostHour', 20),
             friendFilterMode: document.getElementById('qzFriendFilterMode')?.value || 'all',
             interactStrategy: document.getElementById('qzInteractStrategy')?.value || 'like_and_comment',
-            commentProbability: Number(document.getElementById('qzCommentProbability')?.value ?? 0.35),
+            commentProbability: qzoneNumber('qzCommentProbability', 0.35),
             browseActiveHours: document.getElementById('qzBrowseActiveHours')?.value?.trim() ||
                 '09:00-23:00',
-            browseMinIntervalMin: Number(document.getElementById('qzBrowseMinIntervalMin')?.value ?? 30),
-            browseMaxIntervalMin: Number(document.getElementById('qzBrowseMaxIntervalMin')?.value ?? 90),
-            browseBatchSize: Number(document.getElementById('qzBrowseBatchSize')?.value ?? 5),
+            browseMinIntervalMin: qzoneNumber('qzBrowseMinIntervalMin', 30),
+            browseMaxIntervalMin: qzoneNumber('qzBrowseMaxIntervalMin', 90),
+            browseBatchSize: qzoneNumber('qzBrowseBatchSize', 5),
             maxRepliesPerFeed: maxRepliesRaw === '' || maxRepliesRaw === undefined ? 2 : Number(maxRepliesRaw),
             friendWhitelist: document.getElementById('qzFriendWhitelist')?.value?.trim() || '',
             friendBlacklist: document.getElementById('qzFriendBlacklist')?.value?.trim() || '',
@@ -221,6 +241,12 @@ for (const id of [
     'qzDailyPostLimit',
     'qzMinPostIntervalMin',
     'qzDailyInteractLimit',
+    'qzPostAgent',
+    'qzPostNativeImage',
+    'qzPostSchedule',
+    'qzPostPublic',
+    'qzBrowseVision',
+    'qzBrowseMain',
     'qzAutoPostHour',
     'qzFriendFilterMode',
     'qzInteractStrategy',

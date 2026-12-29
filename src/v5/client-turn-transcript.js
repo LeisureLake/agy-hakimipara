@@ -1,5 +1,5 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
-import { readTranscriptEntries, createTrajectoryReader, formatCascadeErrorMessage } from '../client-ls/transcript-and-trajectory.js';
+import { resolveGeminiRootDirs, readPollingTranscript, createTrajectoryReader, formatCascadeErrorMessage } from '../client-ls/transcript-and-trajectory.js';
 import { shouldRefreshMcpOnToolError } from '../client-ls/conversation-archiver.js';
 export function createOutput(input) {
     const { timeoutMs, session, guidedWake, rawEnvelope, sessionKey, metrics, hasPendingGuidedBubble, maxThinkingMs, maxThinkingChars, toolStallTimeoutMs, toolStallSlowTimeoutMs, asyncImageGraceMs, pollIntervalMs, } = input;
@@ -148,15 +148,10 @@ export function createThinking(input) {
                     thinkingStartByStep.set(idx, Date.now());
                 }
                 const prev = streamedThinkingByStep.get(idx) || '';
-                if (!prev) {
-                    if (liveThinking.trim()) {
-                        noteFirstDelta();
-                        streamedThinkingByStep.set(idx, liveThinking);
-                        onThinking?.(liveThinking, idx);
-                        output.sawRunningOrNewStep = true;
-                    }
-                }
-                else if (liveThinking.length > prev.length && liveThinking.startsWith(prev)) {
+                const extendsPrevious = prev
+                    ? liveThinking.length > prev.length && liveThinking.startsWith(prev)
+                    : Boolean(liveThinking.trim());
+                if (extendsPrevious) {
                     noteFirstDelta();
                     const delta = liveThinking.slice(prev.length);
                     streamedThinkingByStep.set(idx, liveThinking);
@@ -200,7 +195,7 @@ export function createThinking(input) {
     return { ...input, tripThinkingGuard, checkThinkingDurationOnly, streamInFlightThinkingFromTrajectory };
 }
 function processPlanner(input, entry, stepNo, source) {
-    const { output, streamedThinkingByStep, onThinking, completedStepThinkingFlushed, noteFirstDelta, metrics, onToolCall, pendingToolBatch, toolTimeoutFor, noteFirstText, streamedResponseByStep, onTextDelta, onAssistantStep, } = input;
+    const { output, streamedThinkingByStep, onThinking, completedStepThinkingFlushed, noteFirstDelta, metrics, onToolCall, pendingToolBatch, toolTimeoutFor, } = input;
     output.sawPlannerSuccess = true;
     output.lastSystemError = '';
     if (entry.model)
@@ -254,6 +249,10 @@ function processPlanner(input, entry, stepNo, source) {
             isImageSendTool,
         });
     }
+    recordAssistantOutput(input, entry, stepNo, source);
+}
+function recordAssistantOutput(input, entry, stepNo, source) {
+    const { output, noteFirstText, streamedResponseByStep, onTextDelta, onAssistantStep } = input;
     const inTok = Number(entry.input_tokens) || 0;
     const cacheTok = Number(entry.cache_read_tokens) || 0;
     const outTok = Number(entry.output_tokens) || 0;
@@ -350,10 +349,19 @@ export function createTranscript(input) {
         }
         return idx;
     };
-    const consumeAvailableSteps = (fallbackTrajSteps = null) => {
+    const prepareAvailableSteps = async (forceRootProbe = false) => {
+        if (!lifecycle.active())
+            return () => false;
+        if (session.missingTranscriptRoot && (forceRootProbe || Date.now() >= session.nextRootCheck)) {
+            session.missingTranscriptRoot = !resolveGeminiRootDirs(homeDir, { existingPrimaryOnly: true }).length;
+            session.nextRootCheck = Date.now() + 250;
+        }
+        const disk = session.missingTranscriptRoot ? null : await readPollingTranscript(session.convId, homeDir, () => !lifecycle.active());
+        return (fallbackTrajSteps = null) => applySteps(disk?.entries ?? [], fallbackTrajSteps);
+    };
+    function applySteps(diskEntries, fallbackTrajSteps) {
         if (!lifecycle.active())
             return false;
-        const diskEntries = readTranscriptEntries(session.convId, homeDir);
         if (diskEntries.length > 0 || output.usingDiskTranscript) {
             output.usingDiskTranscript = true;
             output.processedIdx = processEntryList(diskEntries, output.processedIdx, 'transcript');
@@ -367,6 +375,10 @@ export function createTranscript(input) {
             return output.trajectoryReader.progressed;
         }
         return false;
-    };
-    return { ...input, consumeAvailableSteps };
+    }
+    async function consumeAvailableSteps(steps = null, forceRootProbe = false) {
+        const consume = await prepareAvailableSteps(forceRootProbe);
+        return consume(steps);
+    }
+    return { ...input, consumeAvailableSteps, prepareAvailableSteps };
 }

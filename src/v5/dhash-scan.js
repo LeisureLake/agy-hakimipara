@@ -461,20 +461,23 @@ export function decodeScan(buf, segStart, segEnd, frame) {
     const scratch = new Int16Array(64);
     try {
         let mcuCount = 0;
+        let nextRestart = restartInterval > 0 ? restartInterval : Infinity;
         if (ns === 1) {
             const sc = scanComps[0];
             const c = sc.comp;
             const visBlocksX = Math.ceil((width * c.h) / (maxH * 8));
             const visBlocksY = Math.ceil((height * c.v) / (maxV * 8));
             for (let by = 0; by < visBlocksY; by += 1) {
+                const row = by * c.blocksX;
                 for (let bx = 0; bx < visBlocksX; bx += 1) {
-                    if (restartInterval > 0 && mcuCount > 0 && mcuCount % restartInterval === 0) {
+                    if (mcuCount === nextRestart) {
+                        nextRestart += restartInterval;
                         consumeRestart();
                     }
                     const dstArr = c.blocks;
-                    const dstOff = dstArr ? (by * c.blocksX + bx) * 64 : 0;
+                    const dstOff = dstArr ? (row + bx) * 64 : 0;
                     if (!progressive)
-                        decodeBlockBaseline(sc, dstArr || scratch, dstArr ? dstOff : 0);
+                        decodeBlockBaseline(sc, dstArr || scratch, dstOff);
                     else if (ss === 0 && ah === 0)
                         decodeBlockProgDcFirst(sc, dstArr, dstOff);
                     else if (ss === 0 && ah > 0)
@@ -490,7 +493,8 @@ export function decodeScan(buf, segStart, segEnd, frame) {
         else {
             for (let my = 0; my < mcuRows; my += 1) {
                 for (let mx = 0; mx < mcuCols; mx += 1) {
-                    if (restartInterval > 0 && mcuCount > 0 && mcuCount % restartInterval === 0) {
+                    if (mcuCount === nextRestart) {
+                        nextRestart += restartInterval;
                         consumeRestart();
                     }
                     for (let ci = 0; ci < ns; ci += 1) {
@@ -499,11 +503,12 @@ export function decodeScan(buf, segStart, segEnd, frame) {
                         const dstArr = c.blocks;
                         for (let vy = 0; vy < c.v; vy += 1) {
                             const by = my * c.v + vy;
+                            const row = by * c.blocksX;
                             for (let hx = 0; hx < c.h; hx += 1) {
                                 const bx = mx * c.h + hx;
-                                const dstOff = dstArr ? (by * c.blocksX + bx) * 64 : 0;
+                                const dstOff = dstArr ? (row + bx) * 64 : 0;
                                 if (!progressive)
-                                    decodeBlockBaseline(sc, dstArr || scratch, dstArr ? dstOff : 0);
+                                    decodeBlockBaseline(sc, dstArr || scratch, dstOff);
                                 else if (ss === 0 && ah === 0)
                                     decodeBlockProgDcFirst(sc, dstArr, dstOff);
                                 else if (ss === 0 && ah > 0)

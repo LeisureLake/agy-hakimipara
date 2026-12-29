@@ -145,7 +145,7 @@ const BASE_SECURITY_HEADERS = Object.freeze({
   'content-security-policy':
     "default-src 'self' data: blob:; img-src 'self' data: blob: https: http:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'self' plugin: sidecar: vscode-webview: file: http://127.0.0.1:* http://localhost:*;",
 });
-function serveSidecarAsset({ req, res, pathname, codeRoot, trustedCorsHeaders }) {
+async function serveSidecarAsset({ req, res, pathname, codeRoot, trustedCorsHeaders }) {
   if (req.method === 'GET' && pathname === '/preload.js') {
     res.writeHead(200, {
       'content-type': 'application/javascript; charset=utf-8',
@@ -175,7 +175,7 @@ function serveSidecarAsset({ req, res, pathname, codeRoot, trustedCorsHeaders })
       return true;
     }
     try {
-      const buf = fs.readFileSync(hitPath);
+      const buf = await fs.promises.readFile(hitPath);
       res.writeHead(200, {
         'content-type': 'image/jpeg',
         'cache-control': 'public, max-age=86400',
@@ -196,7 +196,7 @@ function serveSidecarAsset({ req, res, pathname, codeRoot, trustedCorsHeaders })
       return true;
     }
     try {
-      const cssBuf = fs.readFileSync(path.join(codeRoot, 'public', 'styles', fileName));
+      const cssBuf = await fs.promises.readFile(path.join(codeRoot, 'public', 'styles', fileName));
       res.writeHead(200, {
         'content-type': 'text/css; charset=utf-8',
         ...BASE_SECURITY_HEADERS,
@@ -217,7 +217,7 @@ function serveSidecarAsset({ req, res, pathname, codeRoot, trustedCorsHeaders })
       return true;
     }
     try {
-      const jsBuf = fs.readFileSync(path.join(codeRoot, 'public', 'views', fileName));
+      const jsBuf = await fs.promises.readFile(path.join(codeRoot, 'public', 'views', fileName));
       res.writeHead(200, {
         'content-type': 'application/javascript; charset=utf-8',
         ...BASE_SECURITY_HEADERS,
@@ -314,6 +314,19 @@ function forwardVerifiedRequest({ req, res, urlObj, pathname, trustedCorsHeaders
   });
   req.pipe(upReq);
 }
+function validateLocalHost(req, res, sidecarPort) {
+  // 1. Host 头校验（防 DNS Rebinding）
+  if (!isAllowedSidecarHost(req.headers.host, sidecarPort)) {
+    const safeHost = String(req.headers.host || '')
+      .replace(/[\r\n\0]+/g, ' ')
+      .slice(0, 120);
+    console.warn(`[cat_studio] 拒绝未授权 Host 头: ${safeHost || '(空)'}`);
+    res.writeHead(403, { 'content-type': 'application/json; charset=utf-8', ...BASE_SECURITY_HEADERS });
+    res.end(JSON.stringify({ ok: false, error: 'Host 头不被允许：拒绝非本机回环访问' }));
+    return false;
+  }
+  return true;
+}
 export function createSidecarRequestHandler({
   sidecarPort = 0,
   sidecarToken = '',
@@ -334,28 +347,19 @@ export function createSidecarRequestHandler({
       return;
     }
     const pathname = urlObj.pathname;
-    // 1. Host 头校验（防 DNS Rebinding）
-    if (!isAllowedSidecarHost(req.headers.host, sidecarPort)) {
-      const safeHost = String(req.headers.host || '')
-        .replace(/[\r\n\0]+/g, ' ')
-        .slice(0, 120);
-      console.warn(`[cat_studio] 拒绝未授权 Host 头: ${safeHost || '(空)'}`);
-      res.writeHead(403, { 'content-type': 'application/json; charset=utf-8', ...BASE_SECURITY_HEADERS });
-      res.end(JSON.stringify({ ok: false, error: 'Host 头不被允许：拒绝非本机回环访问' }));
-      return;
-    }
+    if (!validateLocalHost(req, res, sidecarPort)) return;
     // 2. Origin 白名单校验（禁止任意外站 CORS 反射与 Private Network Access）
     const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-    const isWallpaperWebSiteReq =
-      (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') && /^\/api\/ui-prefs\/wallpaper\/web-site\/[0-9a-f]{48}(?:\/|$)/i.test(pathname);
+    const isWallpaperWebSiteReq = ['GET', 'HEAD', 'OPTIONS'].includes(req.method ?? '') && /^\/api\/ui-prefs\/wallpaper\/web-site\/[0-9a-f]{48}(?:\/|$)/i.test(pathname);
     const currentBridgePort = Number(readBridgePortFn()) || 3120;
-    if (reqOrigin && !isAllowedSidecarOrigin(reqOrigin, sidecarPort, currentBridgePort) && !(isWallpaperWebSiteReq && reqOrigin === 'null')) {
+    const opaqueWallpaper = isWallpaperWebSiteReq && reqOrigin === 'null';
+    if (reqOrigin && !isAllowedSidecarOrigin(reqOrigin, sidecarPort, currentBridgePort) && !opaqueWallpaper) {
       res.writeHead(403, { 'content-type': 'application/json; charset=utf-8', ...BASE_SECURITY_HEADERS });
       res.end(JSON.stringify({ ok: false, error: 'Origin 不在 Sidecar 允许白名单内' }));
       return;
     }
     const trustedCorsHeaders = {};
-    if (reqOrigin && !(isWallpaperWebSiteReq && reqOrigin === 'null')) {
+    if (reqOrigin && !opaqueWallpaper) {
       trustedCorsHeaders['access-control-allow-origin'] = reqOrigin;
       trustedCorsHeaders.vary = 'Origin';
     }
@@ -384,7 +388,7 @@ export function createSidecarRequestHandler({
       return;
     }
     const route = { req, res, urlObj, pathname, codeRoot, trustedCorsHeaders, isWallpaperWebSiteReq };
-    if (serveSidecarAsset(route)) return;
+    if (await serveSidecarAsset(route)) return;
     const bridgePort = Number(await ensureBackendAliveFn()) || 3120;
     const consoleToken = String(readConsoleTokenFn() || '').trim();
     const providedSidecarTok = String(

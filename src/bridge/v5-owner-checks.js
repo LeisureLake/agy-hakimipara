@@ -1,3 +1,4 @@
+import { allowsBackground } from '../v5/lite-runtime-mode.js';
 import { deriveOwnerSleepWindow, classifyOwnerProactiveEvent, getBeijingTimeParts, validateOwnerScheduleCoverage, } from '../owner-proactive.js';
 import { claimNextOutboxThought, enqueueOutboxThought, evaluateLocalZeroTokenProactiveGate, getActiveTransientUserState, normalizeThoughtOutbox, transitionOutboxThought, } from '../autonomy-v20.js';
 import { resolveCircadianPhase } from '../companion-state.js';
@@ -123,7 +124,7 @@ export function createStartupCheck(ctx) {
     const { getDshReady, getCurrentMode, socialV2, cfg, isAnyOwnerChannelOnline, resolveOwnerProactiveTargetKey, proactiveTargetEnabled, isTargetKeyOnline, } = ctx;
     let ownerStartupCheckDone = false;
     function triggerOwnerStartupProactiveCheckV2(source = 'startup') {
-        if (ownerStartupCheckDone)
+        if (!allowsBackground() || ownerStartupCheckDone)
             return;
         if (!getDshReady() ||
             getCurrentMode() !== 'reserved2' ||

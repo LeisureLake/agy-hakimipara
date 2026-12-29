@@ -21,12 +21,12 @@ function selectExternalTurn(session, job, provider = 'openai-compat', { isQuotaF
     let guard;
     let turnModel = boundModel;
     if (candidate !== boundModel) {
-        if (!quickGuards.has(this))
-            quickGuards.set(this, new Map());
-        const guards = quickGuards.get(this);
-        if (!guards.has(effProvider))
-            guards.set(effProvider, createModelFallbackGuard());
+        let guards = quickGuards.get(this);
+        if (!guards)
+            quickGuards.set(this, guards = new Map());
         guard = guards.get(effProvider);
+        if (!guard)
+            guards.set(effProvider, guard = createModelFallbackGuard());
         turnModel = guard.pickModel(candidate, [boundModel]).model;
     }
     const requestedModel = turnModel === boundModel ? baseModel : job.quickModel;
@@ -353,6 +353,7 @@ export function buildExternalOptions(ctx) {
         sessionKey,
         boundToken,
         incomingBiliDmReply: job.incomingBiliDmReply,
+        botImages: job.botImages,
         requestedModel,
         isQuotaFallback,
         promptText: boundToken ? promptForExternal.replaceAll(boundToken, '[会话令牌由工具自动绑定]') : promptForExternal,

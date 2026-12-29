@@ -3,27 +3,80 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as pause } from 'node:timers/promises';
 export const maxBundleBytes = 32 * 1024 * 1024;
 export const maxOfflineBundleBytes = 128 * 1024 * 1024;
 const journalName = '.hakimi-import-pending';
+const deferredWriters = new WeakMap();
+class WriterBusy extends Error {
+}
+export async function runMigrationRequest(operation, onPublished) {
+    const deadline = performance.now() + 5000;
+    const request = { cleanup: new Set() };
+    const writer = {};
+    deferredWriters.set(request, writer);
+    let backoff = 10;
+    try {
+        for (;;) {
+            try {
+                const result = operation(request);
+                // Keep the atomic switch and in-memory refresh in one JS turn. No
+                // callback can observe new files paired with stale runtime settings.
+                if (writer.stage) {
+                    const publish = await writer.stage();
+                    publish();
+                }
+                onPublished?.(result);
+                return result;
+            }
+            catch (error) {
+                // Only a failed BEGIN is retried. Never replay a failed publish or a
+                // recovery step that has already retired a journal.
+                if (!(error instanceof WriterBusy) || writer.release || request.cleanup.size)
+                    throw error;
+                const remaining = deadline - performance.now();
+                if (remaining <= 0)
+                    throw error;
+                await pause(Math.min(remaining, backoff));
+                backoff = Math.min(100, backoff * 2);
+            }
+        }
+    }
+    finally {
+        deferredWriters.delete(request);
+        writer.release?.();
+        for (const dir of request.cleanup) {
+            try {
+                await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 2, retryDelay: 30 });
+            }
+            catch (err) {
+                console.warn('迁移已结束，临时目录待清理', path.basename(dir), err.code);
+            }
+        }
+    }
+}
 export function validateRole(name, value) {
     if (!name.toLowerCase().endsWith('.md') || !roleFileStem(name.slice(0, -3)))
         throw Error('角色卡文件名不可用：' + JSON.stringify(name));
     if (typeof value !== 'string' || Buffer.byteLength(value) > limit)
         throw Error('角色卡必须是 UTF-8 文本且不超过 8 MiB：' + name);
 }
-function assertDirectory(dir) {
+function assertDirectory(dir, allowRootAlias = false) {
     const st = fs.lstatSync(dir, { throwIfNoEntry: false });
+    // Preserve the historic mkdir validation of a user-selected root alias.
+    // Nested role and journal directories must always be ordinary directories.
+    if (allowRootAlias && st?.isSymbolicLink())
+        return undefined;
     if (st && !st.isDirectory())
         throw Error('迁移路径必须是普通目录：' + dir);
+    return st;
 }
 export function exportRoles(root) {
     const result = {};
     const names = new Set();
     let size = 0;
     const dir = path.join(root, 'roles');
-    assertDirectory(dir);
-    if (!fs.existsSync(dir))
+    if (!assertDirectory(dir))
         return result;
     for (const name of fs.readdirSync(dir)) {
         if (!/\.md$/iu.test(name))
@@ -48,33 +101,40 @@ export function exportRoles(root) {
     }
     return result;
 }
-function filePath(root, name, config) {
+function roleDirectory(root) {
+    const dir = path.join(root, 'roles');
+    assertDirectory(dir);
+    return dir;
+}
+function filePath(root, name, config, checkedDir) {
     if (name === 'config')
         return path.resolve(config);
     if (name === 'slang')
         return path.join(root, 'slang.json');
     validateRole(name, '');
-    const dir = path.join(root, 'roles');
-    assertDirectory(dir);
-    return path.join(dir, name);
+    return path.join(checkedDir ?? roleDirectory(root), name);
 }
 function resolveTargets(root, config, names, journal) {
     const seen = new Set();
+    // This synchronous validation pass never yields. Each publish and rollback
+    // still revalidates its parent, including after asynchronous staging.
+    const dir = names.some(name => name !== 'config' && name !== 'slang') ? roleDirectory(root) : undefined;
     return names.map(name => {
-        const target = filePath(root, name, config);
+        const target = filePath(root, name, config, dir);
         const id = target.normalize('NFC').toLowerCase();
         if (seen.has(id))
             throw Error(journal ? '迁移记录包含重复目标，请保留备份：' + journal : '迁移文件重名：' + name);
         seen.add(id);
-        const old = fs.lstatSync(target, { throwIfNoEntry: false });
+        const old = fs.lstatSync(target, { throwIfNoEntry: false, bigint: true });
         if (old && !old.isFile())
             throw Error('迁移目标不是普通文件：' + name);
         return { target, old };
     });
 }
-function write(file, content) {
+function write(file, content, opened) {
     const fd = fs.openSync(file, 'wx', 0o600);
     try {
+        opened?.();
         fs.writeFileSync(fd, content);
         fs.fsyncSync(fd);
     }
@@ -82,10 +142,42 @@ function write(file, content) {
         fs.closeSync(fd);
     }
 }
-function removeJournal(journal) {
+// A rename is atomic only within one volume. Keep the journal untouched until the
+// destination sibling is flushed, and retain .old until every target has settled.
+export function replaceLocal(target, bytes, beforeSwap) {
+    const tmp = path.join(path.dirname(target), '.hakimi-swap-' + randomUUID() + '.tmp');
+    let created = false;
+    try {
+        write(tmp, bytes, () => { created = true; });
+        beforeSwap?.();
+        fs.renameSync(tmp, target);
+    }
+    catch (err) {
+        if (created)
+            fs.rmSync(tmp, { force: true });
+        throw err;
+    }
+}
+function installStaged(staged, target) {
+    try {
+        fs.renameSync(staged, target);
+    }
+    catch (error) {
+        if (error.code !== 'EXDEV')
+            throw error;
+        // Removing the .new name marks this target as eligible for rollback, even
+        // after a crash between the two renames. Neither rename crosses volumes.
+        replaceLocal(target, fs.readFileSync(staged), () => fs.renameSync(staged, staged + '.applying'));
+    }
+}
+function removeJournal(journal, request) {
     // A completed transaction must never be rolled back because cleanup was interrupted.
     const retired = journal + '.done-' + randomUUID();
     fs.renameSync(journal, retired);
+    if (request) {
+        request.cleanup.add(retired);
+        return;
+    }
     try {
         fs.rmSync(retired, { recursive: true, force: true });
     }
@@ -93,7 +185,7 @@ function removeJournal(journal) {
         console.warn('迁移已完成，旧备份目录待清理', retired, err);
     }
 }
-function rollback(root, config, journal, entries) {
+function rollback(root, config, journal, entries, request) {
     // Keep the backup until every restoration succeeds, including after a second interruption.
     for (let i = entries.length - 1; i >= 0; i--) {
         if (fs.existsSync(path.join(journal, i + '.new')))
@@ -107,43 +199,84 @@ function rollback(root, config, journal, entries) {
         const backup = path.join(journal, i + '.old');
         if (!fs.lstatSync(backup).isFile())
             throw Error('迁移备份异常，请保留目录：' + journal);
-        const temp = path.join(journal, randomUUID());
-        write(temp, fs.readFileSync(backup));
-        fs.renameSync(temp, target);
+        replaceLocal(target, fs.readFileSync(backup));
     }
-    removeJournal(journal);
+    removeJournal(journal, request);
 }
-// Separate processes can reach recovery before the bridge owns its main lock.
+// A synchronous caller waiting on a writer owned by this event loop would
+// prevent that very writer from finishing. Compare identities, including
+// aliases to the same data directory, without disabling cross-process waits.
+const localWriters = new Set();
+function lockId(entry) {
+    return String(entry.dev) + ':' + String(entry.ino);
+}
+function beginWriter(db, request) {
+    try {
+        db.exec(request ? 'PRAGMA busy_timeout=0; BEGIN IMMEDIATE' : 'PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
+    }
+    catch (error) {
+        if (request && error.errcode === 5)
+            throw new WriterBusy('数据目录正在迁移，请稍后重试', { cause: error });
+        throw error;
+    }
+}
 // SQLite releases the writer lock even after an abrupt process exit. Keep the
 // lock file in place so competing open handles always address the same inode.
-function withMigrationLock(root, operation) {
+function withMigrationLock(root, operation, request) {
     const file = path.join(root, '.hakimi-import.lock');
-    const entry = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (entry && (!entry.isFile() || entry.nlink !== 1))
+    const entry = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+    if (entry && (!entry.isFile() || entry.nlink !== 1n))
         throw Error('迁移锁文件异常');
+    if (entry && localWriters.has(lockId(entry)))
+        throw new WriterBusy('数据目录正在迁移，请稍后重试');
     const db = new DatabaseSync(file);
+    let retained = false;
     try {
-        db.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
-        return operation();
+        beginWriter(db, request);
+        const result = operation();
+        const writer = request && deferredWriters.get(request);
+        if (writer?.stage) {
+            const key = lockId(entry ?? fs.lstatSync(file, { bigint: true }));
+            localWriters.add(key);
+            writer.release = () => {
+                localWriters.delete(key);
+                db.close();
+            };
+            retained = true;
+        }
+        return result;
     }
     finally {
-        db.close();
+        if (!retained)
+            db.close();
     }
 }
-export function recoverMigration(root, config = path.join(root, 'config.json')) {
+export function recoverMigration(root, config, request) {
     if (!root || !fs.lstatSync(path.join(root, journalName), { throwIfNoEntry: false }))
         return;
-    withMigrationLock(root, () => recoverPending(root, config));
+    withMigrationLock(root, () => recoverPending(root, config, request), request);
 }
-function recoverPending(root, config) {
+// A journal may identify a renamed JSON configuration in the same data
+// directory. Any external target must be explicitly supplied by the caller.
+function recoveryConfig(root, expected, recorded) {
+    if (expected !== undefined)
+        return path.resolve(expected);
+    if (typeof recorded !== 'string' || path.dirname(recorded) !== path.resolve(root))
+        return null;
+    const name = path.basename(recorded);
+    if (!/^[^.:/\\][^:/\\]*\.json$/iu.test(name) || name.toLowerCase() === 'slang.json')
+        return null;
+    return path.resolve(root, name);
+}
+function recoverPending(root, expected, request) {
     if (!root)
         return;
     const journal = path.join(root, journalName);
-    assertDirectory(journal);
-    if (!fs.existsSync(journal))
+    if (!assertDirectory(journal))
         return;
     const plan = JSON.parse(fs.readFileSync(path.join(journal, 'plan.json'), 'utf8'));
-    if (plan.config !== path.resolve(config) ||
+    const config = recoveryConfig(root, expected, plan.config);
+    if (!config || plan.config !== config ||
         !Number.isSafeInteger(plan.pid) ||
         plan.pid <= 0 ||
         !Array.isArray(plan.entries) ||
@@ -169,55 +302,135 @@ function recoverPending(root, config) {
         if (!prior?.isFile())
             throw Error('迁移备份异常，请保留目录：' + journal);
     }
-    rollback(root, config, journal, plan.entries);
+    rollback(root, config, journal, plan.entries, request);
 }
 /** Recovery, read/merge, snapshot and publication share a single writer lock. */
-export function migrationTransaction(root, config, operation) {
-    fs.mkdirSync(root, { recursive: true });
+export function migrationTransaction(root, config, operation, request) {
+    if (!assertDirectory(root, true))
+        fs.mkdirSync(root, { recursive: true });
     return withMigrationLock(root, () => {
-        recoverPending(root, config);
-        return operation(files => commitLocked(root, config, files));
-    });
+        recoverPending(root, config, request);
+        return operation(files => {
+            const plan = stagePlan(root, config, files);
+            const writer = request && deferredWriters.get(request);
+            if (writer && request) {
+                writer.stage = () => stagePending(plan, request);
+            }
+            else {
+                commitLocked(plan, fs.mkdtempSync(path.join(root, '.hakimi-import-stage-')));
+            }
+        });
+    }, request);
 }
-export function commitMigration(root, config, prepare) {
+export function commitMigration(root, config, prepare, request) {
     migrationTransaction(root, config, publish => {
         const files = typeof prepare === 'function' ? prepare() : prepare;
         if (files.length)
             publish(files);
-    });
+    }, request);
 }
-function commitLocked(root, config, files) {
-    const journal = path.join(root, journalName);
-    const targets = resolveTargets(root, config, files.map(file => file.target));
-    const stage = fs.mkdtempSync(path.join(root, '.hakimi-import-stage-'));
+function stagePlan(root, config, files) {
+    const names = files.map(file => file.target);
+    const targets = resolveTargets(root, config, names);
     const entries = [];
+    const writes = [];
+    for (const [i, file] of files.entries()) {
+        const { target, old } = targets[i];
+        if (old)
+            writes.push({ name: i + '.old', source: target });
+        writes.push({ name: i + '.new', bytes: file.text });
+        entries.push({ name: file.target, existed: !!old });
+    }
+    writes.push({
+        name: 'plan.json',
+        bytes: JSON.stringify({ pid: process.pid, config: path.resolve(config), entries }),
+    });
+    return { root, config, names, targets, entries, writes };
+}
+async function writePending(stage, item) {
+    const file = await fs.promises.open(path.join(stage, item.name), 'wx', 0o600);
+    try {
+        const bytes = 'source' in item ? await fs.promises.readFile(item.source) : item.bytes;
+        await file.writeFile(bytes);
+        await file.sync();
+    }
+    finally {
+        await file.close();
+    }
+}
+// Ordinary editors and configuration writes need not know about the SQLite
+// lock. Never replace a file or roll it back from a different generation.
+function verifyTargets({ root, config, names, targets }) {
+    const current = resolveTargets(root, config, names);
+    for (const [i, { old }] of current.entries()) {
+        const prior = targets[i].old;
+        if (prior?.dev !== old?.dev || prior?.ino !== old?.ino || prior?.size !== old?.size ||
+            prior?.mtimeNs !== old?.mtimeNs || prior?.ctimeNs !== old?.ctimeNs) {
+            throw Error('迁移期间目标文件已更改，请重新载入后再试');
+        }
+    }
+}
+async function stagePending(plan, request) {
+    const stage = await fs.promises.mkdtemp(path.join(plan.root, '.hakimi-import-stage-'));
+    request.cleanup.add(stage);
+    // Bound open files and wait for all in-flight writes before cleanup, even
+    // when one disk operation failed and others still have open handles.
+    for (let i = 0; i < plan.writes.length; i += 4) {
+        const batch = plan.writes.slice(i, i + 4);
+        const settled = await Promise.allSettled(batch.map(item => writePending(stage, item)));
+        for (const item of settled)
+            if (item.status === 'rejected')
+                throw item.reason;
+    }
+    return () => {
+        verifyTargets(plan);
+        commitLocked(plan, stage, request);
+    };
+}
+function retryStagePublication(error, attempt) {
+    if (attempt >= 2)
+        return false;
+    const code = error?.code;
+    return code === 'EPERM';
+}
+function commitLocked({ root, config, entries, writes }, stage, request) {
+    const journal = path.join(root, journalName);
     let published = false;
     try {
-        for (const [i, file] of files.entries()) {
-            const { target, old } = targets[i];
-            if (old)
-                write(path.join(stage, i + '.old'), fs.readFileSync(target));
-            write(path.join(stage, i + '.new'), file.text);
-            entries.push({ name: file.target, existed: !!old });
+        if (!request) {
+            for (const item of writes)
+                write(path.join(stage, item.name), 'source' in item ? fs.readFileSync(item.source) : item.bytes);
         }
-        write(path.join(stage, 'plan.json'), JSON.stringify({
-            pid: process.pid,
-            config: path.resolve(config),
-            entries,
-        }));
-        fs.renameSync(stage, journal);
+        // Windows scanners can briefly hold a newly populated directory.
+        // Only the unpublished stage is safe to retry. Never replay a file swap.
+        for (let attempt = 0;; attempt++) {
+            try {
+                fs.renameSync(stage, journal);
+                break;
+            }
+            catch (error) {
+                if (!retryStagePublication(error, attempt))
+                    throw error;
+            }
+        }
         published = true;
+        request?.cleanup.delete(stage);
+        const directories = new Set();
         for (const [i, entry] of entries.entries()) {
             const target = filePath(root, entry.name, config);
-            fs.mkdirSync(path.dirname(target), { recursive: true });
-            fs.renameSync(path.join(journal, i + '.new'), target);
+            const parent = path.dirname(target);
+            if (!directories.has(parent)) {
+                fs.mkdirSync(parent, { recursive: true });
+                directories.add(parent);
+            }
+            installStaged(path.join(journal, i + '.new'), target);
         }
-        removeJournal(journal);
+        removeJournal(journal, request);
     }
     catch (err) {
         if (published) {
             try {
-                rollback(root, config, journal, entries);
+                rollback(root, config, journal, entries, request);
             }
             catch (rollbackError) {
                 throw new AggregateError([err, rollbackError], '恢复未完成，请保留备份并重启：' + journal);
@@ -226,12 +439,12 @@ function commitLocked(root, config, files) {
         throw err;
     }
     finally {
-        if (!published)
+        if (!published && !request)
             fs.rmSync(stage, { recursive: true, force: true });
     }
 }
 // Legacy read-only directories need no lock file. Retry if a first writer arrived during the read.
-export function readMigration(root, config, read) {
+export function readMigration(root, config, read, request) {
     if (!root)
         return read();
     const needsLock = () => fs.existsSync(path.join(root, '.hakimi-import.lock')) || fs.existsSync(path.join(root, journalName));
@@ -246,5 +459,5 @@ export function readMigration(root, config, read) {
                 throw error;
         }
     }
-    return migrationTransaction(root, config, read);
+    return migrationTransaction(root, config, read, request);
 }

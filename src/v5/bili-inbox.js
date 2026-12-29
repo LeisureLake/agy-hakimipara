@@ -211,22 +211,29 @@ function createDmHistory(options) {
     }
     return getDmHistory;
 }
+async function readImageInput(filePath) {
+    const remote = Buffer.isBuffer(filePath);
+    const abs = remote ? '' : path.resolve(String(filePath || '').trim());
+    const info = remote ? null : await fs.promises.stat(abs).catch(() => null);
+    if (!remote && !info?.isFile()) {
+        throw new Error(`图片文件不存在：${abs}`);
+    }
+    const ext = remote ? '.' + sniffImage(filePath)?.format : path.extname(abs).toLowerCase();
+    if (!IMAGE_MIME_MAP[ext]) {
+        throw new Error('仅支持上传 PNG / JPG / GIF / WEBP 图片');
+    }
+    if (info && info.size > 15 * 1024 * 1024)
+        throw new Error('图片文件为空或超过 15MB 限制');
+    const buf = remote ? filePath : await fs.promises.readFile(abs);
+    if (!buf.length || buf.length > 15 * 1024 * 1024) {
+        throw new Error('图片文件为空或超过 15MB 限制');
+    }
+    return { buf, ext, fileName: remote ? 'sticker' + ext : path.basename(abs) };
+}
 function createUploader(options) {
     const { loadStoredCred, picCacheFile, now, assertNotBanned, buildHeaders, throttle, fetchImpl, handleBiliWriteOrPollFailure, banState, } = options;
     async function uploadImage(filePath) {
-        const remote = Buffer.isBuffer(filePath);
-        const abs = remote ? '' : path.resolve(String(filePath || '').trim());
-        if (!remote && (!fs.existsSync(abs) || !fs.statSync(abs).isFile())) {
-            throw new Error(`图片文件不存在：${abs}`);
-        }
-        const ext = remote ? '.' + sniffImage(filePath)?.format : path.extname(abs).toLowerCase();
-        if (!IMAGE_MIME_MAP[ext]) {
-            throw new Error('仅支持上传 PNG / JPG / GIF / WEBP 图片');
-        }
-        const buf = remote ? filePath : fs.readFileSync(abs);
-        if (!buf.length || buf.length > 15 * 1024 * 1024) {
-            throw new Error('图片文件为空或超过 15MB 限制');
-        }
+        const { buf, ext, fileName } = await readImageInput(filePath);
         const cred = loadStoredCred();
         if (!cred)
             throw new BiliAuthError('尚未连接 B 站账号');
@@ -245,7 +252,7 @@ function createUploader(options) {
         const headers = await buildHeaders(cred, 'https://t.bilibili.com/');
         const fd = new FormData();
         fd.append('csrf', cred.bili_jct);
-        fd.append('file_up', new Blob([new Uint8Array(buf)], { type: IMAGE_MIME_MAP[ext] ?? '' }), remote ? 'sticker' + ext : path.basename(abs));
+        fd.append('file_up', new Blob([new Uint8Array(buf)], { type: IMAGE_MIME_MAP[ext] ?? '' }), fileName);
         fd.append('category', 'daily');
         fd.append('biz', 'new_dyn');
         await throttle();

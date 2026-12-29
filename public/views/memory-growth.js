@@ -429,10 +429,11 @@ function createDetailFactAction(prof, reloadMember, syncDetailCountBadgesInPlace
             void refreshSqliteMemoryOverview({ skipDetailRender: true });
             return;
         }
-        if (info.action === 'restore' || info.action === 'delete' || info.action === 'undo-supersede') {
-            const hit = archArr.find((x) => Number(x.id) === fid);
+        const restoring = info.action === 'restore' || info.action === 'undo-supersede';
+        if (restoring || info.action === 'delete') {
             detCur.archivedFacts = archArr.filter((x) => Number(x.id) !== fid);
-            if (info.action === 'restore' || info.action === 'undo-supersede') {
+            if (restoring) {
+                const hit = archArr.find((x) => Number(x.id) === fid);
                 if (hit) {
                     const restored = { ...hit, archived: 0, superseded_by: 0, updated_at: Date.now() };
                     if (restored.visibility === 'dm') {
@@ -476,39 +477,39 @@ function createDetailFactAction(prof, reloadMember, syncDetailCountBadgesInPlace
             const rowEl = info.rowEl?.isConnected
                 ? info.rowEl
                 : pane.querySelector(`[data-fact-id="${fid}"]`);
-            if (target && rowEl && rowEl.parentElement) {
+            const applyGrowthAction = (activeTarget, activeRowEl) => {
                 if (info.action === 'habit') {
                     if (info.review === 'reset_feedback')
-                        target.topic_sent_at = target.topic_echo_at = 0;
+                        activeTarget.topic_sent_at = activeTarget.topic_echo_at = 0;
                     else
-                        target.ending_approved = Number(info.review === 'allow_ending');
+                        activeTarget.ending_approved = Number(info.review === 'allow_ending');
                 }
                 else if (info.action === 'topic') {
-                    target.topic_approved = Number(info.enabled);
-                    target.topic_sent_at = target.topic_echo_at = 0;
+                    activeTarget.topic_approved = Number(info.enabled);
+                    activeTarget.topic_sent_at = activeTarget.topic_echo_at = 0;
                 }
                 else if (info.action === 'noinject') {
-                    target.noInject = Boolean(info.noInject);
-                    target.no_inject = info.noInject ? 1 : 0;
+                    activeTarget.noInject = Boolean(info.noInject);
+                    activeTarget.no_inject = info.noInject ? 1 : 0;
                 }
                 else if (info.patch) {
-                    target.category = info.patch.category || target.category;
-                    target.kind = info.patch.kind || target.kind;
-                    target.importance = info.patch.importance || target.importance;
-                    target.fact_key = info.patch.factKey ?? target.fact_key;
-                    target.event_date = info.patch.eventDate ?? target.event_date;
-                    target.content = info.patch.content || target.content;
-                    target.noInject = Boolean(info.patch.noInject);
-                    target.no_inject = info.patch.noInject ? 1 : 0;
+                    activeTarget.category = info.patch.category || activeTarget.category;
+                    activeTarget.kind = info.patch.kind || activeTarget.kind;
+                    activeTarget.importance = info.patch.importance || activeTarget.importance;
+                    activeTarget.fact_key = info.patch.factKey ?? activeTarget.fact_key;
+                    activeTarget.event_date = info.patch.eventDate ?? activeTarget.event_date;
+                    activeTarget.content = info.patch.content || activeTarget.content;
+                    activeTarget.noInject = Boolean(info.patch.noInject);
+                    activeTarget.no_inject = info.patch.noInject ? 1 : 0;
                 }
-                target.updated_at = Date.now();
-                const listEl = rowEl.parentElement;
+                activeTarget.updated_at = Date.now();
+                const listEl = activeRowEl.parentElement;
                 withPreservedScroll(listEl, () => {
                     const tpl = document.createElement('div');
-                    tpl.innerHTML = renderFactRowHtml(target);
+                    tpl.innerHTML = renderFactRowHtml(activeTarget);
                     const nextRow = tpl.firstElementChild;
                     if (nextRow) {
-                        rowEl.replaceWith(nextRow);
+                        activeRowEl.replaceWith(nextRow);
                         bindFactRowActions(nextRow, handleDetailFactAction);
                         if (typeof window.scanAuroraSelects === 'function')
                             window.scanAuroraSelects(nextRow);
@@ -518,6 +519,9 @@ function createDetailFactAction(prof, reloadMember, syncDetailCountBadgesInPlace
                 });
                 void refreshSqliteMemoryOverview({ skipDetailRender: true });
                 return;
+            };
+            if (target && rowEl && rowEl.parentElement) {
+                return applyGrowthAction(target, rowEl);
             }
         }
         reloadMember();

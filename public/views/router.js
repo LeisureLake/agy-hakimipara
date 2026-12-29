@@ -65,58 +65,71 @@ function createPageLifecycle() {
   return { booted: new Set(), contactsFetched: false, sliderFrame: 0, cancel, hydrate };
 }
 const pageLifecycle = createPageLifecycle();
+function bootOverview() {
+  if (typeof refreshSessions === 'function') void refreshSessions();
+  if (typeof refreshOverviewLivePreview === 'function') void refreshOverviewLivePreview();
+  if (!pageLifecycle.contactsFetched && typeof fetchContactsQuietly === 'function') {
+    pageLifecycle.contactsFetched = true;
+    void fetchContactsQuietly({ manual: false });
+  }
+}
+const pageBootHandlers = {
+  overview: bootOverview,
+  persona: () => {
+    if (typeof refreshRoles === 'function') void refreshRoles();
+    if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: true });
+    if (typeof refreshSimPrompt === 'function') void refreshSimPrompt();
+  },
+  memory: () => {
+    if (typeof refreshSqliteMemoryOverview === 'function') void refreshSqliteMemoryOverview();
+    if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: true });
+  },
+  bilibili: () => {
+    if (typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ verify: true, fillForm: true });
+  },
+  telegram: () => void loadChatBotSettings('telegram'),
+  discord: () => void loadChatBotSettings('discord'),
+  wechat: () => {
+    if (typeof loadWechatDualPanel === 'function') void loadWechatDualPanel({ fillForm: true, loadContacts: true });
+  },
+  ncm: () => {
+    if (typeof refreshNcmAdmin === 'function') void refreshNcmAdmin({ fillForm: true });
+  },
+  ownerControl: () => {
+    void initOwnerControl();
+  },
+  sessions: () => {
+    if (typeof refreshSessions === 'function') void refreshSessions();
+    if (typeof loadSecurity === 'function') void loadSecurity();
+    if (typeof loadRemoteTaskPanel === 'function') void loadRemoteTaskPanel({ fillForm: true });
+    if (typeof loadJoinRequestsPanel === 'function') void loadJoinRequestsPanel({ fillForm: true });
+  },
+  'social-v2': () => {
+    if (typeof loadV2Config === 'function') void loadV2Config({ preserveFocused: true });
+    if (typeof refreshV2Activity === 'function') void refreshV2Activity();
+    if (typeof loadV2ToolLog === 'function') void loadV2ToolLog();
+    if (typeof loadQzoneStatus === 'function') void loadQzoneStatus({ fillForm: true });
+  },
+  slang: () => {
+    if (typeof refreshSlang === 'function') void refreshSlang();
+    if (typeof loadSlangConfig === 'function') void loadSlangConfig();
+  },
+  operations: () => {
+    if (typeof refreshPresets === 'function') void refreshPresets();
+    if (typeof refreshSimPrompt === 'function') void refreshSimPrompt();
+  },
+  usage: () => {
+    if (typeof refreshUsage === 'function') void refreshUsage();
+    if (typeof refreshUsageChart === 'function') void refreshUsageChart();
+    if (typeof refreshUsageRecent === 'function') void refreshUsageRecent();
+  },
+};
 function ensurePageBootLoaded(page) {
   const rawPage = normalizeConsolePage(page);
   page = rawPage === 'access' ? 'sessions' : rawPage;
   if (!window.__allViewsBootstrapped || pageLifecycle.booted.has(page)) return;
   pageLifecycle.booted.add(page);
-  if (page === 'overview') {
-    if (typeof refreshSessions === 'function') void refreshSessions();
-    if (typeof refreshOverviewLivePreview === 'function') void refreshOverviewLivePreview();
-    if (!pageLifecycle.contactsFetched && typeof fetchContactsQuietly === 'function') {
-      pageLifecycle.contactsFetched = true;
-      void fetchContactsQuietly({ manual: false });
-    }
-  } else if (page === 'persona') {
-    if (typeof refreshRoles === 'function') void refreshRoles();
-    if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: true });
-    if (typeof refreshSimPrompt === 'function') void refreshSimPrompt();
-  } else if (page === 'memory') {
-    if (typeof refreshSqliteMemoryOverview === 'function') void refreshSqliteMemoryOverview();
-    if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: true });
-  } else if (page === 'bilibili') {
-    if (typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ verify: true, fillForm: true });
-  } else if (page === 'telegram' || page === 'discord') {
-    void loadChatBotSettings(page);
-  } else if (page === 'wechat') {
-    if (typeof loadWechatDualPanel === 'function') void loadWechatDualPanel({ fillForm: true, loadContacts: true });
-  } else if (page === 'ncm') {
-    if (typeof refreshNcmAdmin === 'function') void refreshNcmAdmin({ fillForm: true });
-  } else if (page === 'sessions') {
-    if (typeof refreshSessions === 'function') void refreshSessions();
-    if (typeof loadSecurity === 'function') void loadSecurity();
-    if (typeof loadRemoteTaskPanel === 'function') void loadRemoteTaskPanel({ fillForm: true });
-    if (typeof loadJoinRequestsPanel === 'function') void loadJoinRequestsPanel({ fillForm: true });
-  } else if (page === 'social-v2') {
-    if (typeof loadV2Config === 'function') void loadV2Config({ preserveFocused: true });
-    if (typeof refreshV2Activity === 'function') void refreshV2Activity();
-    if (typeof loadV2ToolLog === 'function') void loadV2ToolLog();
-    if (typeof loadQzoneStatus === 'function') void loadQzoneStatus({ fillForm: true });
-  } else if (page === 'slang') {
-    if (typeof refreshSlang === 'function') void refreshSlang();
-    if (typeof loadSlangConfig === 'function') void loadSlangConfig();
-  } else if (page === 'access') {
-    if (typeof loadSecurity === 'function') void loadSecurity();
-    if (typeof loadRemoteTaskPanel === 'function') void loadRemoteTaskPanel({ fillForm: true });
-    if (typeof loadJoinRequestsPanel === 'function') void loadJoinRequestsPanel({ fillForm: true });
-  } else if (page === 'operations') {
-    if (typeof refreshPresets === 'function') void refreshPresets();
-    if (typeof refreshSimPrompt === 'function') void refreshSimPrompt();
-  } else if (page === 'usage') {
-    if (typeof refreshUsage === 'function') void refreshUsage();
-    if (typeof refreshUsageChart === 'function') void refreshUsageChart();
-    if (typeof refreshUsageRecent === 'function') void refreshUsageRecent();
-  }
+  if (Object.hasOwn(pageBootHandlers, page)) pageBootHandlers[page]();
 }
 window.ensurePageBootLoaded = ensurePageBootLoaded;
 var LG_BOTTOM_DOCK_SPECS = [
@@ -253,57 +266,60 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   // Keep the first WeChat status/contact render out of the navigation animation.
   const deferWechatBoot = page === 'wechat' && isInteractiveSwitch && (updateHash || focus);
   if (!deferWechatBoot) ensurePageBootLoaded(page);
-  revealConsoleSections(page, prevPage, target, isExtPage);
-  markActiveNavigation(page);
-  const bc = document.getElementById('breadcrumbPage');
-  const pageTitleText = isExtPage ? activeExt?.capsuleLabel || activeExt?.name || activeExtId || '扩展插件' : consolePages[page][0];
-  const pageDescText = isExtPage ? activeExt?.description || `扩展插件 ${activeExtId}` : consolePages[page][2];
-  if (bc) bc.textContent = pageTitleText;
-  document.getElementById('pageTitle').textContent = pageTitleText;
-  document.getElementById('pageDescription').textContent = pageDescText;
-  document.title = pageTitleText + ' · AGY哈基米控制台';
-  if (isExtPage && typeof window.renderExtensionCapsulePage === 'function') {
-    window.renderExtensionCapsulePage(activeExtId);
-  }
-  if (updateHash && location.hash !== '#' + page) history.pushState({}, '', '#' + page);
-  closeConsoleSearch();
-  // 所有文本与显隐 DOM 写入已全部完成，集中读取侧栏与主画布几何尺寸（全局单次布局计算）
-  if (typeof window.syncPrimaryNavThumb === 'function') {
-    window.syncPrimaryNavThumb({ immediate: !window.__allViewsBootstrapped });
-  }
-  // 触发当前页面所有顶层卡片按侧边栏相对上下方向执行纵向空间同频滑移与焦平面凝结
-  triggerPageCardCascade(page, { dirY: navMotion.dirY, span: navMotion.span });
-  scheduleIndicatorFrame(page);
-  if (page === 'overview') tickBridgeUptimeDisplay();
-  if (page !== 'bilibili' && typeof stopBiliQrPollLoop === 'function') stopBiliQrPollLoop();
-  const runPageHydration = () => hydrateActivePage(page, deferWechatBoot);
-  if (page === 'market' && typeof renderMarketPage === 'function') {
-    if (isInteractiveSwitch && (updateHash || focus)) {
-      setTimeout(() => {
-        if (currentConsolePage === 'market') renderMarketPage();
-      }, 180);
-    } else {
-      renderMarketPage();
+  const activatePageContent = () => {
+    revealConsoleSections(page, prevPage, target, isExtPage);
+    markActiveNavigation(page);
+    const bc = document.getElementById('breadcrumbPage');
+    const pageTitleText = isExtPage ? activeExt?.capsuleLabel || activeExt?.name || activeExtId || '扩展插件' : consolePages[page][0];
+    const pageDescText = isExtPage ? activeExt?.description || `扩展插件 ${activeExtId}` : consolePages[page][2];
+    if (bc) bc.textContent = pageTitleText;
+    document.getElementById('pageTitle').textContent = pageTitleText;
+    document.getElementById('pageDescription').textContent = pageDescText;
+    document.title = pageTitleText + ' · AGY哈基米控制台';
+    if (isExtPage && typeof window.renderExtensionCapsulePage === 'function') {
+      window.renderExtensionCapsulePage(activeExtId);
     }
-  }
-  // 用户主动交互切页期间：
-  // 1) 将后台 API 拉取推迟至 340ms（等主卡片弹簧与侧栏水滴完全落稳后再静默执行，彻底消除 155ms 撞在动画半山腰的二次掉帧）；
-  // 2) 20 秒热缓存：刚访问过的页面来回切换时 0 请求、0 列表重建，秒切满帧；首屏引导与无哈希程序跳转则同步直发。
-  pageLifecycle.hydrate(page, isInteractiveSwitch && (updateHash || focus), deferWechatBoot && !pageLifecycle.booted.has(page), runPageHydration);
-  // 实时围观仅在 live 页且前台可见时建立 SSE 流，切离页面立即释放连接，杜绝占满 Chromium 同源 6 连接上限。
-  if (page === 'live' && !document.hidden && typeof ensureLiveStream === 'function') {
-    ensureLiveStream();
-    if (typeof scheduleLiveAutoScroll === 'function') scheduleLiveAutoScroll();
-  } else if (page !== 'live' && typeof teardownLiveStream === 'function') {
-    teardownLiveStream();
-  }
-  if (focus) {
-    document.getElementById('mainContent').focus({ preventScroll: true });
-    document.getElementById(target || 'mainContent')?.scrollIntoView({
-      block: 'start',
-      behavior: 'instant',
-    });
-  }
+    if (updateHash && location.hash !== '#' + page) history.pushState({}, '', '#' + page);
+    closeConsoleSearch();
+    // 所有文本与显隐 DOM 写入已全部完成，集中读取侧栏与主画布几何尺寸（全局单次布局计算）
+    if (typeof window.syncPrimaryNavThumb === 'function') {
+      window.syncPrimaryNavThumb({ immediate: !window.__allViewsBootstrapped });
+    }
+    // 触发当前页面所有顶层卡片按侧边栏相对上下方向执行纵向空间同频滑移与焦平面凝结
+    triggerPageCardCascade(page, { dirY: navMotion.dirY, span: navMotion.span });
+    scheduleIndicatorFrame(page);
+    if (page === 'overview') tickBridgeUptimeDisplay();
+    if (page !== 'bilibili' && typeof stopBiliQrPollLoop === 'function') stopBiliQrPollLoop();
+    const runPageHydration = () => hydrateActivePage(page, deferWechatBoot);
+    if (page === 'market' && typeof renderMarketPage === 'function') {
+      if (isInteractiveSwitch && (updateHash || focus)) {
+        setTimeout(() => {
+          if (currentConsolePage === 'market') renderMarketPage();
+        }, 180);
+      } else {
+        renderMarketPage();
+      }
+    }
+    // 用户主动交互切页期间：
+    // 1) 将后台 API 拉取推迟至 340ms（等主卡片弹簧与侧栏水滴完全落稳后再静默执行，彻底消除 155ms 撞在动画半山腰的二次掉帧）；
+    // 2) 20 秒热缓存：刚访问过的页面来回切换时 0 请求、0 列表重建，秒切满帧；首屏引导与无哈希程序跳转则同步直发。
+    pageLifecycle.hydrate(page, isInteractiveSwitch && (updateHash || focus), deferWechatBoot && !pageLifecycle.booted.has(page), runPageHydration);
+    // 实时围观仅在 live 页且前台可见时建立 SSE 流，切离页面立即释放连接，杜绝占满 Chromium 同源 6 连接上限。
+    if (page === 'live' && !document.hidden && typeof ensureLiveStream === 'function') {
+      ensureLiveStream();
+      if (typeof scheduleLiveAutoScroll === 'function') scheduleLiveAutoScroll();
+    } else if (page !== 'live' && typeof teardownLiveStream === 'function') {
+      teardownLiveStream();
+    }
+    if (focus) {
+      document.getElementById('mainContent').focus({ preventScroll: true });
+      document.getElementById(target || 'mainContent')?.scrollIntoView({
+        block: 'start',
+        behavior: 'instant',
+      });
+    }
+  };
+  activatePageContent();
 }
 const __origSetConsolePage = setConsolePage;
 globalThis.setConsolePage = function wrappedSetConsolePage(page, opts) {
@@ -319,6 +335,15 @@ window.setConsolePage = setConsolePage;
 function hydrateActivePage(page, deferWechatBoot) {
   if (currentConsolePage !== page) return;
   if (deferWechatBoot) ensurePageBootLoaded(page);
+  const hydrateSocialSettings = () => {
+    if (typeof loadV2Config === 'function' && !(typeof v2Dirty !== 'undefined' && v2Dirty && v2Dirty.size > 0)) {
+      void loadV2Config({ preserveFocused: true });
+    }
+    if (typeof loadVoiceLibrary === 'function') loadVoiceLibrary();
+    if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
+    if (typeof loadSilenceJudge === 'function') void loadSilenceJudge();
+    if (!cgFormInitialized && typeof refreshSessions === 'function') void refreshSessions();
+  };
   if (page === 'overview') {
     if (typeof loadOnboardingConfig === 'function') void loadOnboardingConfig();
     void refreshOverviewCostMetric();
@@ -360,13 +385,7 @@ function hydrateActivePage(page, deferWechatBoot) {
       void fetchContactsQuietly({ manual: false });
     }
   } else if (page === 'social-v2') {
-    if (typeof loadV2Config === 'function' && !(typeof v2Dirty !== 'undefined' && v2Dirty && v2Dirty.size > 0)) {
-      void loadV2Config({ preserveFocused: true });
-    }
-    if (typeof loadVoiceLibrary === 'function') loadVoiceLibrary();
-    if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
-    if (typeof loadSilenceJudge === 'function') void loadSilenceJudge();
-    if (!cgFormInitialized && typeof refreshSessions === 'function') void refreshSessions();
+    hydrateSocialSettings();
   } else if (page === 'onboarding') {
     if (typeof loadOnboardingConfig === 'function') loadOnboardingConfig();
   }

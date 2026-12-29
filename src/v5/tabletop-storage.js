@@ -74,19 +74,13 @@ export function createTabletopPacks({ customPacks, packsDir, }) {
         if (!cleanId || cleanId === '__builtin__') {
             throw new Error('内置题库底座不可删除');
         }
-        const existed = customPacks.delete(cleanId);
-        if (packsDir) {
-            const fullPath = path.join(packsDir, cleanId);
-            if (fs.existsSync(fullPath)) {
-                try {
-                    fs.unlinkSync(fullPath);
-                }
-                catch (cause) {
-                    fallbackChannel.publish('tabletop-games:cleanup:deletePackFile.unlinkSync', cause);
-                }
-            }
-        }
-        return existed;
+        if (!customPacks.has(cleanId))
+            return false;
+        // Keep the in-memory view until the on-disk removal succeeds. A locked
+        // file must not reappear as an apparently new pack after restart.
+        if (packsDir)
+            fs.rmSync(path.join(packsDir, cleanId), { force: true });
+        return customPacks.delete(cleanId);
     }
     return { getAllSoups, getAllPairs, listPacks, savePackFile, deletePackFile };
 }

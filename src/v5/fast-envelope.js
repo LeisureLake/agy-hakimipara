@@ -295,9 +295,9 @@ export function extractSafeSentencePrefix(rawBodyPortion, { minFirstChars = 8, m
             parenDepth += 1;
         else if (ch === ')' || ch === '）')
             parenDepth = Math.max(0, parenDepth - 1);
-        else if (ch === '[' || ch === '【' || ch === '「' || ch === '『' || ch === '《')
+        else if ('[【「『《'.includes(ch))
             bracketDepth += 1;
-        else if (ch === ']' || ch === '】' || ch === '」' || ch === '』' || ch === '》')
+        else if (']】」』》'.includes(ch))
             bracketDepth = Math.max(0, bracketDepth - 1);
         else if (ch === '{')
             braceDepth += 1;
@@ -309,14 +309,13 @@ export function extractSafeSentencePrefix(rawBodyPortion, { minFirstChars = 8, m
             curlyQuoteDepth = Math.max(0, curlyQuoteDepth - 1);
         else if (ch === '"')
             straightQuoteOpen = !straightQuoteOpen;
-        const isNumericTildeRange = (ch === '~' || ch === '～') && i > 0 && /\d/.test(decoded[i - 1]) && /\d/.test(decoded[i + 1] || '');
-        if (isStrongEndPunct(ch) &&
-            !isNumericTildeRange &&
-            parenDepth === 0 &&
+        if (parenDepth === 0 &&
             bracketDepth === 0 &&
             braceDepth === 0 &&
             curlyQuoteDepth === 0 &&
-            !straightQuoteOpen) {
+            !straightQuoteOpen &&
+            isStrongEndPunct(ch) &&
+            !((ch === '~' || ch === '～') && i > 0 && /\d/.test(decoded[i - 1]) && /\d/.test(decoded[i + 1] || ''))) {
             let runEnd = i + 1;
             let cnPeriodCount = ch === '。' ? 1 : 0;
             while (runEnd < decoded.length && isStrongEndPunct(decoded[runEnd])) {
@@ -341,13 +340,18 @@ export function extractSafeSentencePrefix(rawBodyPortion, { minFirstChars = 8, m
         }
         i += 1;
     }
-    if (allowClauseSplit && decoded.length >= minClauseChars + minClauseTrailingChars) {
+    if (!allowClauseSplit)
+        return '';
+    return findClauseBoundary(decoded, minClauseChars, Math.min(maxFirstChars, maxClauseChars), minClauseTrailingChars);
+}
+function findClauseBoundary(decoded, minClauseChars, limit, minClauseTrailingChars) {
+    if (decoded.length >= minClauseChars + minClauseTrailingChars) {
         let pDepth = 0;
         let bDepth = 0;
         let cDepth = 0;
         let qDepth = 0;
         let sQuote = false;
-        const clauseLimit = Math.min(decoded.length, Math.min(maxFirstChars, maxClauseChars) + 2);
+        const clauseLimit = Math.min(decoded.length, limit + 2);
         for (let j = 0; j < clauseLimit; j += 1) {
             const ch = decoded[j];
             if (ch === '(' || ch === '（')
@@ -375,7 +379,7 @@ export function extractSafeSentencePrefix(rawBodyPortion, { minFirstChars = 8, m
                 qDepth === 0 &&
                 !sQuote) {
                 const runEnd = j + 1;
-                if (runEnd >= minClauseChars && runEnd <= Math.min(maxFirstChars, maxClauseChars)) {
+                if (runEnd >= minClauseChars && runEnd <= limit) {
                     const trailingTrimmed = decoded.slice(runEnd).trimStart();
                     if (trailingTrimmed.length >= minClauseTrailingChars &&
                         !isTrailingDisallowedLead(trailingTrimmed[0])) {

@@ -9,8 +9,7 @@ import { fallbackChannel } from '../runtime-error-telemetry.js';
  * - POST /api/remote-task/prewarm    : 手动触发备用任务会话预热
  * - POST /api/remote-task/cancel     : 从控制台一键中止运行中的远程任务
  */
-import fs from 'node:fs';
-import path from 'node:path';
+import { updateConfigSection } from '../v5/atomic-json-writer.js';
 import { refreshClientLsOnebotMcp } from '../client-ls-runner.js';
 import { normalizeRemoteTaskConfig } from '../remote-task-runner.js';
 export function createRemoteTaskRoutes(ctx) {
@@ -150,24 +149,7 @@ async function getRemoteTaskConfig({ ctx, sendJson, runner }) {
 }
 async function postRemoteTaskConfig({ readBody, ctx, runner, sendJson }) {
     const body = await readBody();
-    const liveCfg = typeof ctx.getCfg === 'function' ? ctx.getCfg() : ctx.cfg || {};
-    const prevCfg = normalizeRemoteTaskConfig(liveCfg?.remoteTask);
-    const mergedInput = {
-        ...prevCfg,
-        ...(body && typeof body === 'object' ? body : {}),
-    };
-    const nextCfg = normalizeRemoteTaskConfig(mergedInput);
-    if (typeof ctx.readConfigObject === 'function' && typeof ctx.atomicWriteJson === 'function' && ctx.ROOT) {
-        const configFile = path.join(ctx.ROOT, 'config.json');
-        const fileObj = (ctx.readConfigObject.length >= 1 && !fs.existsSync(configFile)
-            ? {}
-            : ctx.readConfigObject(configFile)) || {};
-        fileObj.remoteTask = nextCfg;
-        ctx.atomicWriteJson(configFile, fileObj);
-    }
-    if (liveCfg && typeof liveCfg === 'object') {
-        liveCfg.remoteTask = nextCfg;
-    }
+    const { previous: prevCfg, next: nextCfg } = updateConfigSection(ctx, 'remoteTask', normalizeRemoteTaskConfig, base => normalizeRemoteTaskConfig({ ...normalizeRemoteTaskConfig(base), ...body }));
     let shutdownInfo = null;
     if (prevCfg.enabled && !nextCfg.enabled) {
         shutdownInfo = await runner.shutdownPhysical('管理员已在控制台物理关闭远程派活总开关');

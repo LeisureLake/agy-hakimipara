@@ -1,24 +1,27 @@
+import { wakeDecision, wakeDeliveryDecision } from './wake-policy.js';
 import { releaseWake, captureWake } from './wake-ownership.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { channelMessage } from '../channel-message.js';
-import { createExtensionVoiceDeliveryTicket } from '../routes/route-guards.js';
-import { ownerReplySource } from '../bridge/reply-ticket.js';
+import { createExtensionVoiceDeliveryTicket } from './delivery-guards.js';
+import { ownerReplySource } from './reply-ticket.js';
 import { isPrivateSessionKey } from '../platform-key.js';
 import { mergeBuiltinHeartExtraPrompts } from '../memory/hakimi-heart-core.js';
-import { isDirectedWakeReason, isTimerWakeReason, capturePokeTrigger, executeControlledPokeBackV2, createWakeTriggerAndDigestHelpers, } from '../bridge/wake-scheduler-runtime.js';
+import { isTimerWakeReason, capturePokeTrigger, executeControlledPokeBackV2, } from './wake-scheduler-helpers.js';
 function messageOf(e) {
     return e && typeof e === 'object' && 'message' in e ? (e.message ?? e) : e;
 }
 function prepareWake(deps, runtime, checkOwnerChat, key, reason) {
     const { cfg, socialV2, getCurrentMode, getSocialV2State, isGroupMutedNow, ensureOwnerProactiveState, rollbackFactCheckAutoCooldown, isSessionAllowedInCurrentMode, log, } = deps;
-    const canWake = () => cfg.socialV2?.enabled !== false &&
-        !socialV2.paused &&
-        (typeof getCurrentMode === 'function'
+    const readDecision = () => {
+        if (socialV2.paused || cfg.socialV2?.enabled === false)
+            return 'skip';
+        const mode = typeof getCurrentMode === 'function'
             ? getCurrentMode()
-            : typeof currentMode !== 'undefined'
-                ? currentMode
-                : 'chat') === 'reserved2';
-    if (!canWake()) {
+            : typeof currentMode !== 'undefined' ? currentMode : 'chat';
+        return wakeDecision(mode, false, true, reason);
+    };
+    const decision = readDecision();
+    if (decision === 'skip') {
         rollbackFactCheckAutoCooldown(key, reason);
         return;
     }
@@ -32,7 +35,7 @@ function prepareWake(deps, runtime, checkOwnerChat, key, reason) {
         log(`[reserved2] 跳过唤醒 ${key}（${reason}）：该群当前处于禁言退避期`);
         return;
     }
-    if ((reason === 'proactiveCheck' || reason === 'ownerEventAlarm' || reason === 'ownerMorningAlarm') &&
+    if (decision === 'check-target' &&
         !runtime().proactiveTargetEnabled(key) &&
         !(checkOwnerChat(key) && ensureOwnerProactiveState(getSocialV2State(key))?.forceTestWake)) {
         if (checkOwnerChat(key)) {
@@ -55,7 +58,7 @@ function prepareWake(deps, runtime, checkOwnerChat, key, reason) {
         return;
     }
     st.pendingExtExtraPrompt = null;
-    return { canWake, st };
+    return { canWake: () => readDecision() !== 'skip', st };
 }
 function prepareHook(deps, checkOwnerChat, st, { key, retry, triggerSeqArg, reason }) {
     const { cfg, sqliteMemory, companionState, isOwnerQqSessionKey, ownerContext = null } = deps;
@@ -121,7 +124,7 @@ async function finishWake(deps, runtime, wakeRateLimitV2, onQueued, sendWakeProm
             st.rateLimitRetryTimer = setTimeout(() => {
                 st.rateLimitRetryTimer = null;
                 if (!isTimerWakeReason(reason) &&
-                    !isDirectedWakeReason(reason) &&
+                    !deps.isDirectedWakeReason(reason) &&
                     !(Array.isArray(st.unread) && st.unread.length > 0)) {
                     log(`[reserved2] 限频重试前发现未读已清空，跳过 ${key}（${reason}）`);
                     return;
@@ -161,67 +164,64 @@ async function finishWake(deps, runtime, wakeRateLimitV2, onQueued, sendWakeProm
     st.lastWakeReason = reason;
     saveSocialV2State({ key });
     log(`[reserved2] 唤醒 ${key}（${reason}）`);
-    const rollbackWakeTime = () => {
+    pendingWakeKeys.add(key);
+    const canSettle = captureWake(pendingWakeKeys, key, true);
+    const ownsLease = captureWake(pendingWakeKeys, key);
+    const rollback = () => {
+        releaseWake(pendingWakeKeys, key, disarmPendingWakeLease, ownsLease);
         const idx = st.wakeTimes.lastIndexOf(wakeTime);
         if (idx >= 0)
             st.wakeTimes.splice(idx, 1);
-        saveSocialV2State({ key });
-    };
-    let ownsLease = () => true;
-    try {
-        pendingWakeKeys.add(key);
-        // A synchronous skip releases its key before this caller rolls back the cooldown.
-        ownsLease = captureWake(pendingWakeKeys, key, true);
-        armPendingWakeLease(key);
-        const effectiveTriggerSeq = Number(retry?.triggerSeq ||
-            triggerSeqArg ||
-            (typeof wakeReasonSeq === 'function' ? wakeReasonSeq(reason) : 0)) || 0;
-        const result = await deliverPrompt(key, promptText, {
-            wakeReason: reason,
-            ...(replyDelivery ? { replyDelivery } : {}),
-            scheduledAt,
-            wakeAt,
-            retry,
-            prepTicket,
-            ...(effectiveTriggerSeq > 0 ? { triggerSeq: effectiveTriggerSeq } : {}),
-        });
-        if (!ownsLease())
-            return;
-        const restoreFiniteSleep = () => {
-            if (hadFiniteSleep) {
-                st.wakeConfig.sleepUntil = prevSleepUntil;
-                st.wakeConfig.infinite = false;
-                saveSocialV2State({ key });
-                runtime().setupSleepTimerV2(key);
-            }
-        };
-        if (result && (result.ok === false || result.skipped === true)) {
-            releaseWake(pendingWakeKeys, key, disarmPendingWakeLease);
-            rollbackWakeTime();
-            rollbackFactCheckAutoCooldown(key, reason);
-            restoreFiniteSleep();
-            log(`[reserved2] 唤醒${result.skipped ? '已跳过' : '投递被拒'} ${key}: ${result.error || 'skipped'}`);
+        rollbackFactCheckAutoCooldown(key, reason);
+        if (hadFiniteSleep) {
+            st.wakeConfig.sleepUntil = prevSleepUntil;
+            st.wakeConfig.infinite = false;
         }
-        else if (result && result.queued === true) {
+        saveSocialV2State({ key });
+        if (hadFiniteSleep)
+            runtime().setupSleepTimerV2(key);
+    };
+    try {
+        let result;
+        try {
+            armPendingWakeLease(key);
+            const effectiveTriggerSeq = Number(retry?.triggerSeq ||
+                triggerSeqArg ||
+                (typeof wakeReasonSeq === 'function' ? wakeReasonSeq(reason) : 0)) || 0;
+            result = await deliverPrompt(key, promptText, {
+                wakeReason: reason,
+                ownsLease,
+                ...(replyDelivery ? { replyDelivery } : {}),
+                scheduledAt,
+                wakeAt,
+                retry,
+                prepTicket,
+                ...(effectiveTriggerSeq > 0 ? { triggerSeq: effectiveTriggerSeq } : {}),
+            });
+        }
+        catch (error) {
+            if (!canSettle())
+                return;
+            rollback();
+            log(`[reserved2] 唤醒投递失败 ${key}: ${messageOf(error)}`);
+            return;
+        }
+        if (!canSettle())
+            return;
+        const decision = wakeDeliveryDecision(result);
+        if (decision === 'rollback') {
+            rollback();
+            log(`[reserved2] 唤醒${result?.skipped ? '已跳过' : '投递被拒'} ${key}: ${result?.error || 'skipped'}`);
+        }
+        else if (decision === 'queued') {
             onQueued(key, reason);
         }
         else {
             clearPendingFactCheckCooldown(key, reason);
         }
     }
-    catch (error) {
-        if (!ownsLease())
-            return;
-        releaseWake(pendingWakeKeys, key, disarmPendingWakeLease);
-        rollbackWakeTime();
-        rollbackFactCheckAutoCooldown(key, reason);
-        if (hadFiniteSleep) {
-            st.wakeConfig.sleepUntil = prevSleepUntil;
-            st.wakeConfig.infinite = false;
-            saveSocialV2State({ key });
-            runtime().setupSleepTimerV2(key);
-        }
-        log(`[reserved2] 唤醒投递失败 ${key}: ${messageOf(error)}`);
+    finally {
+        canSettle.dispose();
     }
 }
 export function createWakeDelivery(deps, runtime, checkOwnerChat, wakeRateLimitV2, onQueued) {
@@ -292,8 +292,9 @@ export function createWakeDelivery(deps, runtime, checkOwnerChat, wakeRateLimitV
         return finishWake(deps, runtime, wakeRateLimitV2, onQueued, sendWakePromptV2, request, st, replyDelivery);
     };
 }
-export function wakeDeliveryPorts(parts) {
+export function wakeDeliveryPorts(parts, isDirectedWakeReason) {
     return {
+        isDirectedWakeReason,
         ...(parts.wakeServices.STATE_DIR !== undefined ? { STATE_DIR: parts.wakeServices.STATE_DIR } : {}),
         cfg: parts.wakeServices.cfg,
         extensionManager: parts.wakeServices.extensionManager,

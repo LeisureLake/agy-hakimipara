@@ -1,8 +1,8 @@
 const heartHost = globalThis;
 import { fallbackChannel } from '../runtime-error-telemetry.js';
-import { notifySessionUnreadAdvancement } from '../routes/http-abort-and-error-helpers.js';
+import { notifySessionUnreadAdvancement } from '../v5/session-activity.js';
 import { hasSoupReveal } from '../tabletop-games.js';
-import { extractAndStripHakimiScoreBlocks } from '../v2-hybrid-speedup.js';
+import { extractAndStripHakimiScoreBlocks } from '../v5/turn-rollover.js';
 import { evaluateFactCheckCacheEligibility } from '../fact-check.js';
 export function createMessageHistory(deps) {
     return {
@@ -102,10 +102,11 @@ function createSentRecorder(deps) {
         const selfAfterSeq = Math.max(Number(st.lastReadSeq) || 0, Number(st.seq) || 0);
         const deliveredTexts = [];
         for (let i = 0; i < list.length; i++) {
-            const rawStr = String(list[i] ?? '').trim();
+            const raw = String(list[i] ?? '');
+            const rawStr = raw.trim();
             if (rawStr)
                 deliveredTexts.push(rawStr);
-            const msgText = redactKnownTokensOnly(String(list[i] ?? '')).slice(0, 200);
+            const msgText = redactKnownTokensOnly(raw).slice(0, 200);
             const msgIdStr = msgIds[i] != null ? String(msgIds[i]) : null;
             st.recentMessages.push({
                 ...(msgIdStr ? { messageId: msgIdStr } : {}),
@@ -380,35 +381,35 @@ function createExtensionRecorder(deps) {
             .trim()
             .slice(0, 200);
         let wrote = 0;
-        if (userMessage && typeof userMessage === 'object') {
-            const textStr = cleanText(userMessage.text ?? userMessage.plain);
-            const plainStr = cleanText(userMessage.plain ?? userMessage.text);
+        const appendToolHistory = (activeUserMessage) => {
+            const textStr = cleanText(activeUserMessage.text ?? activeUserMessage.plain);
+            const plainStr = cleanText(activeUserMessage.plain ?? activeUserMessage.text);
             if (textStr || plainStr) {
                 const seq = (Number.isSafeInteger(st.lastUnreadSeq) ? st.lastUnreadSeq : 0) + 1;
                 st.lastUnreadSeq = seq;
                 notifySessionUnreadAdvancement(st);
                 const sender = (typeof sanitizeDisplayName === 'function'
-                    ? sanitizeDisplayName(userMessage.sender)
-                    : String(userMessage.sender || '').trim()) || String(userMessage.userId ?? '未知');
-                const isOwner = Boolean(userMessage.isOwner);
-                const msgId = userMessage.messageId != null && String(userMessage.messageId) !== ''
-                    ? String(userMessage.messageId)
+                    ? sanitizeDisplayName(activeUserMessage.sender)
+                    : String(activeUserMessage.sender || '').trim()) || String(activeUserMessage.userId ?? '未知');
+                const isOwner = Boolean(activeUserMessage.isOwner);
+                const msgId = activeUserMessage.messageId != null && String(activeUserMessage.messageId) !== ''
+                    ? String(activeUserMessage.messageId)
                     : null;
-                const msgTime = Number(userMessage.time) > 0 ? Number(userMessage.time) : now;
+                const msgTime = Number(activeUserMessage.time) > 0 ? Number(activeUserMessage.time) : now;
                 st.recentMessages.push({
                     seq,
                     ...(msgId ? { messageId: msgId } : {}),
                     ...(activeScopeId ? { scopeId: activeScopeId } : {}),
                     sender,
-                    userId: userMessage.userId != null ? String(userMessage.userId) : null,
+                    userId: activeUserMessage.userId != null ? String(activeUserMessage.userId) : null,
                     text: textStr || plainStr,
                     plain: plainStr || textStr,
                     tail: (plainStr || textStr).slice(-200),
-                    quoteTargetIsSelf: Boolean(userMessage.quoteTargetIsSelf),
+                    quoteTargetIsSelf: Boolean(activeUserMessage.quoteTargetIsSelf),
                     isOwner,
                     ownerLabel: isOwner
                         ? String(key || '').startsWith('wechat:')
-                            ? `管理员（微信 ${userMessage.userId ?? cfg.wechat?.ownerWechatId ?? ''}）`
+                            ? `管理员（微信 ${activeUserMessage.userId ?? cfg.wechat?.ownerWechatId ?? ''}）`
                             : `管理员（ownerQQ ${cfg.ownerQQ ?? ''}）`
                         : '',
                     isSelf: false,
@@ -423,11 +424,11 @@ function createExtensionRecorder(deps) {
                     sqliteMemory.recordEvent({
                         scope: key,
                         groupId: sqliteGroupId,
-                        userId: userMessage.userId != null ? String(userMessage.userId) : '',
+                        userId: activeUserMessage.userId != null ? String(activeUserMessage.userId) : '',
                         nickname: sender && sender !== '私聊' ? sender : '',
                         text: plainStr || textStr,
                         isSelf: false,
-                        isDirectToBot: Boolean(userMessage.quoteTargetIsSelf),
+                        isDirectToBot: Boolean(activeUserMessage.quoteTargetIsSelf),
                         habitEvidence: false,
                         ...(msgId ? { messageId: msgId } : {}),
                         ts: msgTime,
@@ -435,6 +436,9 @@ function createExtensionRecorder(deps) {
                 }
                 wrote += 1;
             }
+        };
+        if (userMessage && typeof userMessage === 'object') {
+            appendToolHistory(userMessage);
         }
         const replyList = Array.isArray(replies) ? replies : [];
         wrote += recordExtensionReplies(deps, {

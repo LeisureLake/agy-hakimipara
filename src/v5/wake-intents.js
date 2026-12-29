@@ -11,9 +11,7 @@ export function hasExplicitBiliWatchIntent({ unreadMessages = [], recentMessages
     if (/^bili/i.test(reason))
         return true;
     const unreadList = Array.isArray(unreadMessages) ? unreadMessages.filter((m) => m && !m.isSelf) : [];
-    const recentList = Array.isArray(recentMessages)
-        ? recentMessages.filter((m) => m && !m.isSelf).slice(-3)
-        : [];
+    const recentList = recentHumanMessages(recentMessages, 3);
     const stripCardBlocks = (txt) => String(txt || '').replace(/\[(?:分享卡片|音乐分享|转发消息)[^\]]*\]/g, ' ');
     const unreadText = unreadList.map((m) => String(m.plain || m.text || '')).join('\n');
     const humanUnreadText = unreadList.map((m) => stripCardBlocks(m.plain || m.text || '')).join('\n');
@@ -45,9 +43,7 @@ export function hasExplicitBiliDigestIntent(opts = {}) {
     const unreadList = Array.isArray(opts.unreadMessages)
         ? opts.unreadMessages.filter((m) => m && !m.isSelf)
         : [];
-    const recentList = Array.isArray(opts.recentMessages)
-        ? opts.recentMessages.filter((m) => m && !m.isSelf).slice(-4)
-        : [];
+    const recentList = recentHumanMessages(opts.recentMessages, 4);
     const effectiveOpts = unreadList.length === 0 && opts.allowRecentFallback === true && recentList.length > 0
         ? { ...opts, unreadMessages: recentList }
         : opts;
@@ -74,9 +70,7 @@ function messageContainsLocalVideo(m) {
  */
 export function hasLocalVideoInMessages(unreadMessages = [], recentMessages = []) {
     const unreadList = Array.isArray(unreadMessages) ? unreadMessages.filter((m) => m && !m.isSelf) : [];
-    const recentList = Array.isArray(recentMessages)
-        ? recentMessages.filter((m) => m && !m.isSelf).slice(-3)
-        : [];
+    const recentList = recentHumanMessages(recentMessages, 3);
     return [...unreadList, ...recentList].some(messageContainsLocalVideo);
 }
 /**
@@ -84,9 +78,7 @@ export function hasLocalVideoInMessages(unreadMessages = [], recentMessages = []
  */
 export function hasExplicitLocalVideoWatchIntent({ unreadMessages = [], recentMessages = [], wakeReason = '', isPrivate = false, isOwner = false, directedWake = false, selfNames = [], } = {}) {
     const unreadList = Array.isArray(unreadMessages) ? unreadMessages.filter((m) => m && !m.isSelf) : [];
-    const recentList = Array.isArray(recentMessages)
-        ? recentMessages.filter((m) => m && !m.isSelf).slice(-3)
-        : [];
+    const recentList = recentHumanMessages(recentMessages, 3);
     const hasLocalVideo = [...unreadList, ...recentList].some(messageContainsLocalVideo);
     if (!hasLocalVideo)
         return false;
@@ -166,6 +158,17 @@ function hasDynamicRoleDrawIntent(corpus, selfNames = []) {
 /**
  * `<0.2ms` 确定性前置意图嗅探器（按需懒加载重型工具说明书 + 驱动群聊动态只读 MCP 最小权限放行）：
  */
+function recentHumanMessages(messages, limit) {
+    const recent = [];
+    if (!Array.isArray(messages))
+        return recent;
+    for (let i = messages.length - 1; i >= 0 && recent.length < limit; i--) {
+        const item = messages[i];
+        if (item && !item.isSelf)
+            recent.push(item);
+    }
+    return recent.reverse();
+}
 export function sniffWakePromptIntents({ unreadMessages = [], recentMessages = [], wakeReason = '', contextQuery = '', selfNames = [], isPrivate = false, isOwner = false, directedWake = false, lazyEnabled = true, } = {}) {
     const reason = String(wakeReason || '').trim();
     const isBootstrap = reason === 'bootstrap';

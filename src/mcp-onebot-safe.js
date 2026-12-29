@@ -613,13 +613,12 @@ if (cfg.socialV2?.tools?.getImages !== false) {
             const content = [];
             const textParts = [];
             for (const img of images) {
-                if (img?.data && img?.mimeType) {
-                    textParts.push(`[${img.kind === 'face' ? '表情' : '图片'}${img.index ?? ''}${img.text ? ' ' + img.text : ''}]`);
+                const available = img?.data && img?.mimeType;
+                const label = img?.kind === 'face' ? '表情' : '图片';
+                const detail = img?.text ? ' ' + img.text : available ? '' : '（获取失败）';
+                textParts.push(`[${label}${img?.index ?? ''}${detail}]`);
+                if (available)
                     content.push({ type: 'image', mimeType: img.mimeType, data: img.data });
-                }
-                else {
-                    textParts.push(`[${img.kind === 'face' ? '表情' : '图片'}${img.index ?? ''}${img.text ? ' ' + img.text : '（获取失败）'}]`);
-                }
             }
             if (data?.selfReferenceImage?.data && data?.selfReferenceImage?.mimeType) {
                 content.push({

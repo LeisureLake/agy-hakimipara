@@ -400,8 +400,8 @@ export function createInbox(input) {
         // 连续多轮对话桥指令（/mt、/mt-pause、/mt-continue、/mt-cancel、/mt-end、/mt-new、/mt-status）
         let mtCmd = !parsed ? parseMultiturnCommand(effectiveRaw) : null;
         // 免斜杠 AGY 关键词直通（如「AGY 查一下日志」「让AGY把测试跑一下」「AGY 暂停/接回/状态/取消」）
-        const rtKeywordEnabled = normalizeRemoteTaskConfig(cfg?.remoteTask).allowKeywordTrigger;
-        if (!parsed && !mtCmd && adminOk && rtKeywordEnabled && !hasPendingDecision(sessionKey)) {
+        if (!parsed && !mtCmd && adminOk && normalizeRemoteTaskConfig(cfg?.remoteTask).allowKeywordTrigger &&
+            !hasPendingDecision(sessionKey)) {
             const rewritten = normalizeAgyKeywordToCommand(effectiveRaw);
             if (rewritten) {
                 effectiveRaw = rewritten;
@@ -419,7 +419,7 @@ export function createInbox(input) {
             return handleMultiturn(input, { ...conversation, mtCmd });
         }
         // 引用远程任务气泡免前缀直接续派 / 追补排队 / 取消（不抢占挂起拍板和斜杠命令）
-        if (!parsed && adminOk && !raw.startsWith('/') && !hasPendingDecision(sessionKey) && quotedMessageId) {
+        if (!parsed && adminOk && !raw.startsWith('/') && quotedMessageId && !hasPendingDecision(sessionKey)) {
             const quotedTid = resolveTaskIdByQuotedMessage(quotedMessageId);
             if (quotedTid) {
                 if (/^(?:取消|停止|停掉|别跑了|中止|算了别跑了|cancel|stop)[吧了啊！!。.~～]*$/i.test(raw)) {

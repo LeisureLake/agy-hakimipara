@@ -5,7 +5,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BILI_NATIVE_TARGET_MAX_BYTES, signWbi, parseVideoIdentifier, API_ORIGIN, BILI_WATCH_NOTE_TTL_MS, BILI_VIDEO_FILE_TTL_MS, BILI_GROUP_FULL_MAX_DURATION_SEC, BILI_OWNER_FULL_MAX_DURATION_SEC, BILI_GROUP_HEAD_TAIL_SEGMENT_SEC, BILI_OWNER_HEAD_TAIL_SEGMENT_SEC, BILI_NATIVE_CACHE_FILE_RE, DEFAULT_UA, formatSec, } from '../bili/helpers-and-wbi.js';
 import { findVideoCacheEntry } from './bili-media.js';
-import { createNativeDownloader } from './bili-download.js';
 function clipModeRank(mode) {
     if (mode === 'full')
         return 3;
@@ -292,11 +291,10 @@ function readCache(services, details) {
     const isFreshWatched = Boolean(existing &&
         Number(existing.noteExpiresAt || existing.expiresAt) > curNow &&
         Number(existing.watchCount || 0) >= 1);
-    const cacheSatisfiesClip = Boolean(isFreshWatched &&
-        existing &&
-        clipModeRank(existing.clipMode || 'full') >= clipModeRank(requestedClipMode));
+    const clipCompatible = Boolean(existing && clipModeRank(existing.clipMode || 'full') >= clipModeRank(requestedClipMode));
+    const cacheSatisfiesClip = isFreshWatched && clipCompatible;
     let existingFileSize = 0;
-    if (existing?.filePath && Number(existing.fileExpiresAt) > curNow && fs.existsSync(existing.filePath)) {
+    if (existing?.filePath && Number(existing.fileExpiresAt) > curNow) {
         try {
             existingFileSize = fs.statSync(existing.filePath).size;
         }
@@ -304,10 +302,7 @@ function readCache(services, details) {
             existingFileSize = 0;
         }
     }
-    const hasFreshFile = Boolean(existing &&
-        existingFileSize > 0 &&
-        existingFileSize <= BILI_NATIVE_TARGET_MAX_BYTES &&
-        clipModeRank(existing.clipMode || 'full') >= clipModeRank(requestedClipMode));
+    const hasFreshFile = Boolean(clipCompatible && existingFileSize > 0 && existingFileSize <= BILI_NATIVE_TARGET_MAX_BYTES);
     if (isFreshWatched && existing?.watchNote) {
         summary.watchNote = String(existing.watchNote);
     }
@@ -316,6 +311,7 @@ function readCache(services, details) {
         existing,
         cacheSatisfiesClip,
         hasFreshFile,
+        existingFileSize,
         curNow,
         noteTtl,
         cacheObj,
@@ -355,7 +351,6 @@ function useCachedVideo(services, details, cache) {
         summary.visual = null;
     }
     else if (existing?.filePath && cacheSatisfiesClip && forceRewatch && hasFreshFile) {
-        const st = fs.statSync(existing.filePath);
         const nextNoteExp = curNow + noteTtl;
         existing.watchCount = (Number(existing.watchCount) || 1) + 1;
         existing.lastWatchedAt = curNow;
@@ -374,7 +369,7 @@ function useCachedVideo(services, details, cache) {
             clipMode: existing.clipMode || 'full',
             filePath: existing.filePath,
             mimeType: 'video/mp4',
-            bytes: st.size,
+            bytes: cache.existingFileSize,
             cached: true,
             fileCached: true,
             alreadyWatched: true,
@@ -468,11 +463,12 @@ function addDownloadedVideo(services, details, cache, dl) {
     };
     summary.visual = null;
 }
-async function readNative(services, details, cache, downloadBiliNativeVideo) {
+async function readNative(services, details, cache, downloadBiliNativeVideo, signal) {
     const { bvid, aid, cid, summary, cred, wbiImg, referer, isOwner, groupFullMaxSec, ownerFullMaxSec, groupHeadTailSec, ownerHeadTailSec, coverUrl, } = details;
     const { cacheKey, requestedClipMode } = cache;
     const { buildVideoVisual } = services;
     const dl = await downloadBiliNativeVideo({
+        signal,
         bvid,
         aid,
         cid,
@@ -487,6 +483,7 @@ async function readNative(services, details, cache, downloadBiliNativeVideo) {
         groupHeadTailSec,
         ownerHeadTailSec,
     });
+    signal.throwIfAborted();
     if (dl.ok) {
         addDownloadedVideo(services, details, cache, dl);
     }
@@ -510,17 +507,28 @@ async function readNative(services, details, cache, downloadBiliNativeVideo) {
     }
 }
 export function createVideoReader(services) {
-    const downloadBiliNativeVideo = createNativeDownloader(services);
+    let downloadBiliNativeVideo;
     return async function readVideo(rawInput, options = {}) {
+        const budget = AbortSignal.timeout(150_000);
+        const signal = options.signal ? AbortSignal.any([budget, options.signal]) : budget;
+        signal.throwIfAborted();
         const details = await readMetadata(services, rawInput, options);
+        signal.throwIfAborted();
         await readExtras(services, details);
+        signal.throwIfAborted();
         const cache = readCache(services, details);
         const { normVisual } = cache;
         const { summary, bvid, cid, coverUrl, cred, wbiImg, referer } = details;
         const { buildVideoVisual } = services;
         if (normVisual === 'native') {
-            if (!useCachedVideo(services, details, cache))
-                await readNative(services, details, cache, downloadBiliNativeVideo);
+            if (!useCachedVideo(services, details, cache)) {
+                if (!downloadBiliNativeVideo) {
+                    const module = await import('./bili-download.js');
+                    signal.throwIfAborted();
+                    downloadBiliNativeVideo ??= module.createNativeDownloader(services);
+                }
+                await readNative(services, details, cache, downloadBiliNativeVideo, signal);
+            }
         }
         else if (normVisual === 'grid' || (normVisual === 'auto' && !summary.subtitle)) {
             summary.visual = await buildVideoVisual({

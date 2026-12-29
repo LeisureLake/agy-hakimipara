@@ -1,4 +1,4 @@
-import { normalizeProfileGroupId } from '../memory/text-and-member-heuristics.js';
+import { normalizeProfileGroupId, memberRoleScope, memoryRoleName } from '../memory/text-and-member-heuristics.js';
 import { postMemoryV2Fact, postMemoryV2FactUpdate, postMemoryV2HabitReview, postMemoryV2TopicApproval, postMemoryV2FactUndoSupersede, postMemoryV2AffectionSet, postMemoryV2AffectionEval, postMemoryV2MemberConsolidate, postMemoryV2Relation, postMemoryV2GroupSummary, postMemoryV2ConflictResolve, postMemoryV2SelfFactDelete, } from '../v5/memory-edits.js';
 import { getMemoryV2Events, getMemoryV2Dlq, postMemoryV2DlqReplay, postMemoryV2DlqDiscard, getMemoryV2Wiki, getMemoryV2Recalls, getMemoryV2Preview, getMemoryV2V20Hub, postMemoryV2Promise, postMemoryV2SpecialDay, postMemoryV2WordGraphRebuild, } from '../v5/memory-recall-tools.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
@@ -187,6 +187,7 @@ async function handleFlush({ cfg, ctx, sqliteMemory, semanticAux, embedRecentMem
             if (isNoEventsCached(p, scanNow))
                 continue;
             probes += 1;
+            const lastSeenAt = Number(p.lastSeenAt) || 0;
             try {
                 const cr = await sqliteMemory.consolidateMemberAsync({
                     groupId: p.groupId,
@@ -194,17 +195,13 @@ async function handleFlush({ cfg, ctx, sqliteMemory, semanticAux, embedRecentMem
                     requireLlmEvents: true,
                     llmConsolidate: (args) => semanticAux.consolidateMemberProfileWithLlm({
                         ...args,
-                        roleName: (typeof ctx.resolveSessionRole === 'function'
-                            ? ctx.resolveSessionRole(args?.groupId || p.groupId)
-                            : '') ||
-                            (typeof ctx.getSelfDisplayName === 'function' ? ctx.getSelfDisplayName() : '') ||
-                            '',
+                        roleName: memoryRoleName(ctx, memberRoleScope(args, p.groupId, p.userId)),
                     }),
                 });
                 if (cr?.insufficientEvents) {
                     putBoundedMap(flushNoEventsState, key, {
                         attemptedAt: Date.now(),
-                        lastSeenAt: Number(p.lastSeenAt) || 0,
+                        lastSeenAt,
                     });
                     continue;
                 }
@@ -220,7 +217,7 @@ async function handleFlush({ cfg, ctx, sqliteMemory, semanticAux, embedRecentMem
                 else {
                     putBoundedMap(flushErrorBackoff, key, {
                         attemptedAt: Date.now(),
-                        lastSeenAt: Number(p.lastSeenAt) || 0,
+                        lastSeenAt,
                     });
                 }
             }
@@ -228,7 +225,7 @@ async function handleFlush({ cfg, ctx, sqliteMemory, semanticAux, embedRecentMem
                 llmAttempts += 1;
                 putBoundedMap(flushErrorBackoff, key, {
                     attemptedAt: Date.now(),
-                    lastSeenAt: Number(p.lastSeenAt) || 0,
+                    lastSeenAt,
                 });
             }
         }
@@ -252,7 +249,7 @@ async function handleFlush({ cfg, ctx, sqliteMemory, semanticAux, embedRecentMem
     return true;
 }
 function resolveRoutePorts(ctx) {
-    const { getCfg, ROOT, readConfigObject, atomicWriteJson, botPermissions, silenceJudge, sqliteMemory, semanticAux, normalizeSemanticAuxConfig: normFn = normalizeSemanticConfig, maskSemanticAuxConfig: maskFn = maskSemanticConfig, runSleepWithSemantic, embedSingleFactQuietly, currentEmbeddingModelLabel, getMemContactsCached, dismissFriendProfile = () => false, undismissFriendProfile = () => false, sanitizeDisplayName, getRoleName = () => '哈基米', log = () => { }, } = ctx;
+    const { getCfg, ROOT, readConfigObject, atomicWriteJson, botPermissions, silenceJudge, sqliteMemory, semanticAux, normalizeSemanticAuxConfig: normFn = normalizeSemanticConfig, maskSemanticAuxConfig: maskFn = maskSemanticConfig, runSleepWithSemantic, embedSingleFactQuietly, currentEmbeddingModelLabel, getMemContactsCached, dismissFriendProfile = () => false, undismissFriendProfile = () => false, sanitizeDisplayName, getRoleName = (key) => memoryRoleName(ctx, key), log = () => { }, } = ctx;
     function restorePrivateFriend(gid, uid) {
         if (!uid || !isPrivateProfile(gid))
             return;

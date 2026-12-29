@@ -2,7 +2,7 @@ import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { applyFastAffection } from '../affection-mood.js';
 import { buildAssistantStickerRecord, hasRecentCrossChannelEcho } from './outbound-reply-pipeline.js';
 import { truncateText } from '../md-to-plain.js';
-import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
+import { evaluateReplyGuard } from '../v5/reply-output-guard.js';
 import { evaluateStickerTurnGate } from '../sticker-lib.js';
 import { pickContextualAutoSticker } from '../group-enhancements.js';
 import { SENSITIVE_RE } from '../sensitive.js';

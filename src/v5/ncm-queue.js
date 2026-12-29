@@ -285,9 +285,7 @@ export function createQueue(runtime, library) {
                 const parsedLink = await resolveLinkFromText(rawQuery);
                 targetId = normalizeNcmSongIdInput(parsedLink?.songId || '');
             }
-            if (!targetId) {
-                targetId = normalizeNcmSongIdInput(rawQuery);
-            }
+            targetId ||= normalizeNcmSongIdInput(rawQuery);
             if (!targetId) {
                 const searched = await searchSongsWithMeta(rawQuery, 5);
                 if (!searched.items.length) {

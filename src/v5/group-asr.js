@@ -260,6 +260,14 @@ async function readQqVoice(media, idx, bot, { messageId, queuePressure, stillQue
     }
     return { recognized, source };
 }
+function recordMedia(segData) {
+    return {
+        kind: 'audio',
+        file: String(segData.file ?? ''),
+        url: String(segData.url ?? ''),
+        inlineText: String(segData.text ?? segData.transcript ?? segData.asr_text ?? ''),
+    };
+}
 export async function transcribeIncomingVoiceSegments({ queuePressure = null, stillQueued = () => true, canReadVoice = () => true, segments = [], mediaList = [], plainContent = '', textContent = '', messageId = null, sessionKey = '', channel = 'qq', bot = null, config = DEFAULT_SMART_CHIME_CONFIG, resolveAudioPayload = null, fetchFn = proxyAwareFetch, log = null, } = {}) {
     const cfg = normalizeSmartChimeConfig(config);
     if (!cfg.autoAsrEnabled) {
@@ -267,23 +275,16 @@ export async function transcribeIncomingVoiceSegments({ queuePressure = null, st
     }
     const audioMedias = Array.isArray(mediaList) ? mediaList.filter((m) => m && m.kind === 'audio') : [];
     const recordSegs = Array.isArray(segments) ? segments.filter((s) => s && s.type === 'record') : [];
-    if (audioMedias.length === 0 && recordSegs.length === 0) {
+    if (audioMedias.length + recordSegs.length === 0) {
         return { transcribed: false, transcripts: [], plainContent, textContent };
     }
-    const targets = audioMedias.length > 0
-        ? audioMedias
-        : recordSegs.map((s) => ({
-            kind: 'audio',
-            file: String(s.data?.file ?? ''),
-            url: String(s.data?.url ?? ''),
-            inlineText: String(s.data?.text ?? s.data?.transcript ?? s.data?.asr_text ?? ''),
-        }));
+    const targetCount = audioMedias.length || recordSegs.length;
     const transcripts = [];
-    for (let idx = 0; idx < targets.length; idx++) {
+    for (let idx = 0; idx < targetCount; idx++) {
         if (!canReadVoice())
             break;
-        const media = targets[idx];
         const segData = recordSegs[idx]?.data ?? {};
+        const media = audioMedias[idx] || recordMedia(segData);
         let recognized = cleanSenseVoiceTranscript(media.transcript || media.inlineText || segData.text || segData.transcript || segData.asr_text || '');
         let source = recognized ? 'segment' : '';
         if (!recognized && channel === 'qq' && bot && typeof bot.call === 'function') {

@@ -37,7 +37,7 @@ function createStickerCache(ports) {
         }
         return '';
     }
-    function resolveLocalStickerFileUri(targetBot, entry, options = {}) {
+    async function resolveLocalStickerFileUri(targetBot, entry, options = {}) {
         if (cfg?.socialV2?.fastPath?.localMediaFileUri === false)
             return null;
         if (options?.preferLocalFileUri === false)
@@ -49,7 +49,7 @@ function createStickerCache(ports) {
         if (!peerKey || localFileUriRejectedPeers.has(peerKey))
             return null;
         try {
-            const st = fs.statSync(localPath);
+            const st = await fs.promises.stat(localPath);
             if (!st.isFile() || st.size <= 0)
                 return null;
             return { fileUri: pathToFileURL(localPath).href, peerKey };
@@ -147,19 +147,28 @@ export function createStickerSender(ports, { resolveTurnAwareMediaDelayMs, remem
             throw new Error(`无效会话 key: ${key}`);
         const { kind, id } = partsSticker;
         const segments = stickerSegments(key, kind, id, options, botPermissions);
-        const targetBotForSticker = getBotForKey(key);
-        const localFastUri = resolveLocalStickerFileUri(targetBotForSticker, entry, options);
-        let encodedFile = localFastUri ? localFastUri.fileUri : await encodeSticker(entry);
-        const imageSegData = {
-            file: encodedFile,
-            sub_type: 1,
-            subType: 1,
-            summary: '[动画表情]',
-        };
-        segments.push({ type: 'image', data: imageSegData });
-        const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
-        const buildParams = () => (kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments });
+        const isInlineChain = options?.inlineOnCurrentChain === true || activeSendChainStore.getStore() === sendChainKey(key);
+        const delayBeforeSendMs = Number.isFinite(Number(options?.customDelayMs))
+            ? Math.max(0, Math.round(Number(options.customDelayMs)))
+            : isInlineChain
+                ? 0
+                : resolveTurnAwareMediaDelayMs(key, randInt(800, 2000));
         const callBotWithLocalUriFallback = async () => {
+            const targetBotForSticker = getBotForKey(key);
+            const localFastUri = await resolveLocalStickerFileUri(targetBotForSticker, entry, options);
+            const encodedFile = localFastUri ? localFastUri.fileUri : await encodeSticker(entry);
+            const imageSegData = {
+                file: encodedFile,
+                sub_type: 1,
+                subType: 1,
+                summary: '[动画表情]',
+            };
+            segments.push({ type: 'image', data: imageSegData });
+            const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
+            const buildParams = () => (kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments });
+            if (delayBeforeSendMs > 0)
+                await sleep(delayBeforeSendMs);
+            assertSendAllowed();
             const botInst = getBotForKey(key);
             try {
                 return await botInst.call(action, buildParams(), { timeoutMs: 20000 });
@@ -169,39 +178,14 @@ export function createStickerSender(ports, { resolveTurnAwareMediaDelayMs, remem
                     throw err;
                 localFileUriRejectedPeers.add(localFastUri.peerKey);
                 imageSegData.file = await encodeSticker(entry);
+                assertSendAllowed();
                 return await botInst.call(action, buildParams(), { timeoutMs: 20000 });
             }
         };
-        const isInlineChain = options?.inlineOnCurrentChain === true || activeSendChainStore.getStore() === sendChainKey(key);
-        const delayBeforeSendMs = Number.isFinite(Number(options?.customDelayMs))
-            ? Math.max(0, Math.round(Number(options.customDelayMs)))
-            : isInlineChain
-                ? 0
-                : resolveTurnAwareMediaDelayMs(key, randInt(800, 2000));
-        let data;
-        if (isInlineChain) {
-            if (delayBeforeSendMs > 0)
-                await sleep(delayBeforeSendMs);
-            assertSendAllowed();
-            data = await callBotWithLocalUriFallback();
-        }
-        else {
-            const { promise: sendResult, resolve: sendResolve, reject: sendReject } = Promise.withResolvers();
-            let sendChain = sendChainFor(key).then(async () => {
-                try {
-                    if (delayBeforeSendMs > 0)
-                        await sleep(delayBeforeSendMs);
-                    assertSendAllowed();
-                    const resp = await callBotWithLocalUriFallback();
-                    sendResolve(resp);
-                }
-                catch (error) {
-                    sendReject(error);
-                }
-            });
-            rememberSendChain(key, sendChain);
-            data = await sendResult;
-        }
+        const send = isInlineChain ? callBotWithLocalUriFallback() : sendChainFor(key).then(callBotWithLocalUriFallback);
+        if (!isInlineChain)
+            rememberSendChain(key, send.then(() => undefined, () => undefined));
+        const data = await send;
         const curEntries = typeof getStickerEntries === 'function' ? getStickerEntries() : stickerEntries;
         const updated = markStickerUsed(curEntries, entry.id, 'sticker');
         if (typeof setStickerEntries === 'function')
@@ -338,15 +322,6 @@ export function createSelfImages(ports, { resolveTurnAwareMediaDelayMs, remember
     async function sendSelfImageV2(key) {
         const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
         const selfPath = resolveSelfAvatarPath();
-        let stat;
-        try {
-            stat = fs.statSync(selfPath);
-        }
-        catch {
-            throw new Error('未找到猫猫形象图片 assets/cat-avatar.png');
-        }
-        if (stat.size > 8 * 1024 * 1024)
-            throw new Error('形象图片过大（超过 8MB）');
         const partsSelfImg = parsePlatformKey(key);
         if (!partsSelfImg)
             throw new Error(`无效会话 key: ${key}`);
@@ -355,6 +330,15 @@ export function createSelfImages(ports, { resolveTurnAwareMediaDelayMs, remember
         const { promise: sendResult, resolve: sendResolve, reject: sendReject } = Promise.withResolvers();
         let sendChain = sendChainFor(key).then(async () => {
             try {
+                let stat;
+                try {
+                    stat = await fs.promises.stat(selfPath);
+                }
+                catch {
+                    throw new Error('未找到猫猫形象图片 assets/cat-avatar.png');
+                }
+                if (stat.size > 8 * 1024 * 1024)
+                    throw new Error('形象图片过大（超过 8MB）');
                 const buf = await fs.promises.readFile(selfPath);
                 const segments = [{ type: 'image', data: { file: 'base64://' + buf.toString('base64') } }];
                 const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };

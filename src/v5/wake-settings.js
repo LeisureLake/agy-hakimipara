@@ -169,7 +169,8 @@ export async function postSocialV2WakeConfig({ readBody, sendJson, req, ctx, can
     // 沉睡前强制观察窗口：除非对方明确结束、或已经安静/等待足够时间，否则不允许 AI 聊两句就设置潜水。
     if (ctx.isSleepingConfigV2(next) && ctx.preSleepWaitBlockedV2(st, key)) {
         const preSleepMs = Math.max(0, Number(ctx.cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
-        const remaining = Math.max(0, preSleepMs - (st.lastIncomingAt || 0 ? Date.now() - st.lastIncomingAt : 0));
+        const lastIncoming = st.lastIncomingAt;
+        const remaining = Math.max(0, preSleepMs - (lastIncoming ? Date.now() - lastIncoming : 0));
         const remainMin = Math.ceil(remaining / 60000);
         sendJson({
             ok: false,
@@ -288,62 +289,65 @@ function parseWakePatch({ ctx, req, sendJson, body, st, key, }) {
                 : current.batchWindowMs,
     };
     // 从 active 切回 diving 时，若 AI 没显式保留 anyMessage，则清除，避免“潜水=每条都唤醒”的语义矛盾。
-    if (next.mode === 'diving' && !('anyMessage' in inputTriggers)) {
-        next.triggers.anyMessage = false;
-    }
-    if (next.mode === 'active') {
+    const applyDivingSettings = () => {
+        if (next.mode === 'diving' && !('anyMessage' in inputTriggers)) {
+            next.triggers.anyMessage = false;
+        }
+        if (next.mode === 'active') {
+            next.infinite = true;
+            next.sleepUntil = null;
+            next.triggers.anyMessage = true;
+        }
+        // 单群独立每小时常规唤醒上限（仅控制台管理员请求可写；0 表示跟随全局，AI 调用无权自行抬高或取消单群限频）
+        if (!req.headers['x-agent-token'] && 'maxWakePerHour' in input) {
+            const rawH = input.maxWakePerHour;
+            if (rawH === null || rawH === '' || Number(rawH) <= 0) {
+                next.maxWakePerHour = 0;
+            }
+            else if (Number.isFinite(Number(rawH))) {
+                next.maxWakePerHour = Math.min(200, Math.max(1, Math.round(Number(rawH))));
+            }
+        }
+        else if (Number(current.maxWakePerHour) > 0) {
+            next.maxWakePerHour = Math.min(200, Math.round(Number(current.maxWakePerHour)));
+        }
+        else {
+            const persistedMaxHour = Number(ctx.resolveSessionWakeCustomV2?.(key)?.maxWakePerHour) || 0;
+            if (persistedMaxHour > 0) {
+                next.maxWakePerHour = Math.min(200, Math.round(persistedMaxHour));
+            }
+        }
+        // 控制台档位锁定：禁止智能体在群聊里自己切回 active / anyMessage=true 或擅自调高随机概率导致 100% 参团刷屏。
+        if (req.headers['x-agent-token'] &&
+            ctx.cfg.socialV2?.wake?.lockAgentWakeOverride !== false &&
+            !isPrivateSessionKey(key)) {
+            if (next.mode === 'active')
+                next.mode = 'diving';
+            next.triggers.anyMessage = false;
+            const recProb = Math.min(1, Math.max(0, Number(ctx.cfg.socialV2?.wake?.recommendedProbability ?? 0.05) || 0));
+            const curProb = Math.min(1, Math.max(0, Number(current.triggers?.probability) || 0));
+            const capProb = current.confirmedBy === 'set_wake_config_admin' ? curProb : Math.max(curProb, recProb);
+            if (Number(next.triggers.probability) > capProb)
+                next.triggers.probability = capProb;
+        }
+        // 已移除有限定时潜水闹钟：无论调用方是否传 infinite: false / sleepMs / sleepUntil，
+        // 一律收敛为无限潜水 + 条件触发，彻底杜绝无人说话时每 5 分钟定时空转烧额度。
         next.infinite = true;
         next.sleepUntil = null;
-        next.triggers.anyMessage = true;
-    }
-    // 单群独立每小时常规唤醒上限（仅控制台管理员请求可写；0 表示跟随全局，AI 调用无权自行抬高或取消单群限频）
-    if (!req.headers['x-agent-token'] && 'maxWakePerHour' in input) {
-        const rawH = input.maxWakePerHour;
-        if (rawH === null || rawH === '' || Number(rawH) <= 0) {
-            next.maxWakePerHour = 0;
+        // 归一化概率
+        if (next.triggers.probability !== undefined) {
+            next.triggers.probability = Math.min(1, Math.max(0, Number(next.triggers.probability) || 0));
         }
-        else if (Number.isFinite(Number(rawH))) {
-            next.maxWakePerHour = Math.min(200, Math.max(1, Math.round(Number(rawH))));
+        // 归一化拍一拍触发（只接受布尔，防脏字符串被当成 true）
+        if (input.triggers && typeof input.triggers === 'object' && 'poke' in input.triggers) {
+            next.triggers.poke = input.triggers.poke === true;
         }
-    }
-    else if (Number(current.maxWakePerHour) > 0) {
-        next.maxWakePerHour = Math.min(200, Math.round(Number(current.maxWakePerHour)));
-    }
-    else {
-        const persistedMaxHour = Number(ctx.resolveSessionWakeCustomV2?.(key)?.maxWakePerHour) || 0;
-        if (persistedMaxHour > 0) {
-            next.maxWakePerHour = Math.min(200, Math.round(persistedMaxHour));
-        }
-    }
-    // 控制台档位锁定：禁止智能体在群聊里自己切回 active / anyMessage=true 或擅自调高随机概率导致 100% 参团刷屏。
-    if (req.headers['x-agent-token'] &&
-        ctx.cfg.socialV2?.wake?.lockAgentWakeOverride !== false &&
-        !isPrivateSessionKey(key)) {
-        if (next.mode === 'active')
-            next.mode = 'diving';
-        next.triggers.anyMessage = false;
-        const recProb = Math.min(1, Math.max(0, Number(ctx.cfg.socialV2?.wake?.recommendedProbability ?? 0.05) || 0));
-        const curProb = Math.min(1, Math.max(0, Number(current.triggers?.probability) || 0));
-        const capProb = current.confirmedBy === 'set_wake_config_admin' ? curProb : Math.max(curProb, recProb);
-        if (Number(next.triggers.probability) > capProb)
-            next.triggers.probability = capProb;
-    }
-    // 已移除有限定时潜水闹钟：无论调用方是否传 infinite: false / sleepMs / sleepUntil，
-    // 一律收敛为无限潜水 + 条件触发，彻底杜绝无人说话时每 5 分钟定时空转烧额度。
-    next.infinite = true;
-    next.sleepUntil = null;
-    // 归一化概率
-    if (next.triggers.probability !== undefined) {
-        next.triggers.probability = Math.min(1, Math.max(0, Number(next.triggers.probability) || 0));
-    }
-    // 归一化拍一拍触发（只接受布尔，防脏字符串被当成 true）
-    if (input.triggers && typeof input.triggers === 'object' && 'poke' in input.triggers) {
-        next.triggers.poke = input.triggers.poke === true;
-    }
-    // 归一化“指定成员”触发：只保留正整数 QQ 号，去重，限制数量；
-    // null/undefined/非法值统一清空，避免“null”被当成有效唤醒条件绕过防永眠。
-    next.triggers.speakerIds = ctx.normalizeSpeakerIdsV2(next.triggers.speakerIds);
-    return { input, inputTriggers, next };
+        // 归一化“指定成员”触发：只保留正整数 QQ 号，去重，限制数量；
+        // null/undefined/非法值统一清空，避免“null”被当成有效唤醒条件绕过防永眠。
+        next.triggers.speakerIds = ctx.normalizeSpeakerIdsV2(next.triggers.speakerIds);
+        return { input, inputTriggers, next };
+    };
+    return applyDivingSettings();
 }
 function commitWakePatch({ ctx, req, sendJson, persistSessionWakeCustomTuning, }, key, st, { input, next, inputTriggers }, throughSeq) {
     const markedCount = throughSeq !== null ? ctx.acknowledgeMessagesV2(st, throughSeq) : 0;

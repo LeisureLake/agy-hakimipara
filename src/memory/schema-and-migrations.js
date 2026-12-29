@@ -529,9 +529,12 @@ export function createBackupAndRunStartupMigrations({ db, stateDir, isClosed, sc
             const escapedPath = backupPath.replace(/'/g, "''");
             db.exec(`VACUUM INTO '${escapedPath}';`);
             const cap = Math.max(1, Math.min(20, Math.round(Number(maxBackups) || 3)));
-            const files = fs
+            const names = fs
                 .readdirSync(backupsDir)
-                .filter((f) => /^memory-v2\..*\.bak\.sqlite$/i.test(f))
+                .filter((name) => /^memory-v2\..*\.bak\.sqlite$/i.test(name));
+            if (names.length <= cap)
+                return { ok: true, backupPath, schemaVersion: curVer };
+            const files = names
                 .map((f) => {
                 const full = path.join(backupsDir, f);
                 let mtimeMs = 0;

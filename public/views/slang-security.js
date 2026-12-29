@@ -331,19 +331,20 @@ function renderSlangPanel(opts) {
                 : '<span class="meta">无</span>';
         const checked = slangSelected.has(e.id) ? ' checked' : '';
         const srcHtml = slangSourcesHtml(e);
+        const escapedId = esc(e.id);
         const actions = [];
         if (status === 'candidate') {
-            actions.push(`<button type="button" class="small slang-confirm-pill" data-slang-confirm="${esc(e.id)}">确认</button>`);
-            actions.push(`<button type="button" class="small" data-slang-edit="${esc(e.id)}">编辑</button>`);
-            actions.push(`<button type="button" class="small" data-slang-reject="${esc(e.id)}">拒绝</button>`);
+            actions.push(`<button type="button" class="small slang-confirm-pill" data-slang-confirm="${escapedId}">确认</button>`);
+            actions.push(`<button type="button" class="small" data-slang-edit="${escapedId}">编辑</button>`);
+            actions.push(`<button type="button" class="small" data-slang-reject="${escapedId}">拒绝</button>`);
         }
         else if (status === 'confirmed') {
-            actions.push(`<button type="button" class="small" data-slang-edit="${esc(e.id)}">编辑</button>`);
+            actions.push(`<button type="button" class="small" data-slang-edit="${escapedId}">编辑</button>`);
         }
         else {
-            actions.push(`<button type="button" class="small" data-slang-restore="${esc(e.id)}">恢复候选</button>`);
+            actions.push(`<button type="button" class="small" data-slang-restore="${escapedId}">恢复候选</button>`);
         }
-        actions.push(`<button type="button" class="small is-subtle-danger" data-slang-del="${esc(e.id)}">删</button>`);
+        actions.push(`<button type="button" class="small is-subtle-danger" data-slang-del="${escapedId}">删</button>`);
         const goodCnt = Number(e.goodCount) || 0;
         const coldCnt = Number(e.coldCount) || 0;
         const isColdDemoted = goodCnt + coldCnt >= 2 && coldCnt >= goodCnt * 1.5 + 1.5;
@@ -351,7 +352,7 @@ function renderSlangPanel(opts) {
             ? `<br><span class="meta">接梗 +${goodCnt} / 冷场 ${coldCnt}</span>${isColdDemoted ? ' <span class="pill y" title="连续冷场后日常自动隐藏不硬刷，仅对方主动提起时带出释义">冷场降权</span>' : ''}`
             : '';
         html += `<tr>
-      <td class="slang-col-sel"><input type="checkbox" data-slang-select="${esc(e.id)}"${checked}></td>
+      <td class="slang-col-sel"><input type="checkbox" data-slang-select="${escapedId}"${checked}></td>
       <td class="slang-col-term"><b>${esc(e.content)}</b><br><span class="${slangStatusClass(status)}">${slangStatusLabel(status)}</span>${reactionHtml}</td>
       <td class="slang-col-count">${esc(e.count)}</td>
       <td class="slang-col-source">${esc(slangSourceLabel(e))}</td>
@@ -679,6 +680,7 @@ async function loadRemoteTaskPanel({ fillForm = true } = {}) {
 window.loadRemoteTaskPanel = loadRemoteTaskPanel;
 // Presentation layer: keep every existing control mounted so drafts and API contracts survive navigation.
 const consolePages = {
+    ownerControl: ['主人私聊总控', '按群授权', '仅在主人主动查询时读取已授权群聊。'],
     onboarding: ['机器人接入', '三步接入 OneBot，在反重力里开始养猫。', '配置 OneBot v11 连接方式与推理引擎。'],
     wechat: [
         '微信接入',

@@ -330,6 +330,55 @@ function rasterizeJpeg(components, quantTables, width, height, maxH, maxV) {
     }
     return areaAverageGrayTo9x8(cropped, yPl.cropW, yPl.cropH);
 }
+function readDhashFrame(buf, segStart, segEnd, marker, hasJfif, adobeTransform) {
+    const precision = buf.readUInt8(segStart);
+    if (precision !== 8)
+        return null;
+    const height = buf.readUInt16BE(segStart + 1);
+    const width = buf.readUInt16BE(segStart + 3);
+    const nf = buf.readUInt8(segStart + 5);
+    if (!width || !height || width > 8192 || height > 8192 || width * height > 20_000_000)
+        return null;
+    if (nf !== 1 && nf !== 3 && nf !== 4)
+        return null;
+    if (segStart + 6 + nf * 3 > segEnd)
+        return null;
+    const progressive = marker === 0xc2;
+    const components = [];
+    const compById = new Map();
+    let maxH = 1;
+    let maxV = 1;
+    for (let i = 0; i < nf; i += 1) {
+        const cid = buf.readUInt8(segStart + 6 + i * 3);
+        const hv = buf.readUInt8(segStart + 7 + i * 3);
+        const h = hv >> 4;
+        const v = hv & 0x0f;
+        const tq = buf.readUInt8(segStart + 8 + i * 3);
+        if (!h || !v || h > 4 || v > 4 || tq > 3)
+            return null;
+        if (h > maxH)
+            maxH = h;
+        if (v > maxV)
+            maxV = v;
+        const comp = { index: i, id: cid, h, v, tq, blocksX: 0, blocksY: 0, blocks: null };
+        components.push(comp);
+        compById.set(cid, comp);
+    }
+    const mcuCols = Math.ceil(width / (maxH * 8));
+    const mcuRows = Math.ceil(height / (maxV * 8));
+    const isRgbSpace = components.length === 3 &&
+        !hasJfif &&
+        (adobeTransform === 0 ||
+            (components[0].id === 82 && components[1].id === 71 && components[2].id === 66));
+    for (let i = 0; i < components.length; i += 1) {
+        const c = components[i];
+        c.blocksX = mcuCols * c.h;
+        c.blocksY = mcuRows * c.v;
+        c.keepCoeffs = i === 0 || isRgbSpace;
+        c.blocks = c.keepCoeffs ? new Int16Array(c.blocksX * c.blocksY * 64) : null;
+    }
+    return { width, height, progressive, components, compById, maxH, maxV, mcuCols, mcuRows };
+}
 /**
  * 纯 Node 内置 JPEG 解码器（支持 Baseline SOF0/SOF1 与 Progressive SOF2），输出 9x8 面积均值灰度矩阵。
  */
@@ -342,15 +391,7 @@ export function tryDecodeJpegTo9x8Gray(buf) {
         const quantTables = [null, null, null, null];
         const dcTables = [null, null, null, null];
         const acTables = [null, null, null, null];
-        let width = 0;
-        let height = 0;
-        let progressive = false;
-        let components = null;
-        let compById = new Map();
-        let maxH = 1;
-        let maxV = 1;
-        let mcuCols = 0;
-        let mcuRows = 0;
+        let frame = null;
         let restartInterval = 0;
         let adobeTransform = -1;
         let hasJfif = false;
@@ -393,67 +434,17 @@ export function tryDecodeJpegTo9x8Gray(buf) {
                     return null;
             }
             else if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
-                const precision = buf.readUInt8(segStart);
-                if (precision !== 8)
+                frame = readDhashFrame(buf, segStart, segEnd, marker, hasJfif, adobeTransform);
+                if (!frame)
                     return null;
-                height = buf.readUInt16BE(segStart + 1);
-                width = buf.readUInt16BE(segStart + 3);
-                const nf = buf.readUInt8(segStart + 5);
-                if (!width || !height || width > 8192 || height > 8192 || width * height > 20_000_000)
-                    return null;
-                if (nf !== 1 && nf !== 3 && nf !== 4)
-                    return null;
-                if (segStart + 6 + nf * 3 > segEnd)
-                    return null;
-                progressive = marker === 0xc2;
-                components = [];
-                compById = new Map();
-                maxH = 1;
-                maxV = 1;
-                for (let i = 0; i < nf; i += 1) {
-                    const cid = buf.readUInt8(segStart + 6 + i * 3);
-                    const hv = buf.readUInt8(segStart + 7 + i * 3);
-                    const h = hv >> 4;
-                    const v = hv & 0x0f;
-                    const tq = buf.readUInt8(segStart + 8 + i * 3);
-                    if (!h || !v || h > 4 || v > 4 || tq > 3)
-                        return null;
-                    if (h > maxH)
-                        maxH = h;
-                    if (v > maxV)
-                        maxV = v;
-                    const comp = { index: i, id: cid, h, v, tq, blocksX: 0, blocksY: 0, blocks: null };
-                    components.push(comp);
-                    compById.set(cid, comp);
-                }
-                mcuCols = Math.ceil(width / (maxH * 8));
-                mcuRows = Math.ceil(height / (maxV * 8));
-                const isRgbSpace = components.length === 3 &&
-                    !hasJfif &&
-                    (adobeTransform === 0 ||
-                        (components[0].id === 82 && components[1].id === 71 && components[2].id === 66));
-                for (let i = 0; i < components.length; i += 1) {
-                    const c = components[i];
-                    c.blocksX = mcuCols * c.h;
-                    c.blocksY = mcuRows * c.v;
-                    c.keepCoeffs = i === 0 || isRgbSpace;
-                    c.blocks = c.keepCoeffs ? new Int16Array(c.blocksX * c.blocksY * 64) : null;
-                }
             }
             else if (marker === 0xda) {
-                if (!components)
+                if (!frame)
                     return null;
                 const next = decodeScan(buf, segStart, segEnd, {
+                    ...frame,
                     dcTables,
                     acTables,
-                    compById,
-                    maxH,
-                    maxV,
-                    width,
-                    height,
-                    mcuCols,
-                    mcuRows,
-                    progressive,
                     restartInterval,
                     decodedAnyScan,
                 });
@@ -465,8 +456,9 @@ export function tryDecodeJpegTo9x8Gray(buf) {
             }
             pos = segEnd;
         }
-        if (!components || !decodedAnyScan || !components[0]?.blocks)
+        if (!frame || !decodedAnyScan || !frame.components[0]?.blocks)
             return null;
+        const { components, width, height, maxH, maxV } = frame;
         return rasterizeJpeg(components, quantTables, width, height, maxH, maxV);
     }
     catch {
@@ -560,7 +552,7 @@ export function tryDecodeWithSystemToolSync(buf, ext = '.webp') {
             stdio: 'ignore',
             timeout: 5000,
         });
-        if (res.status === 0 && fs.existsSync(outFile)) {
+        if (res.status === 0) {
             return tryDecodePngTo9x8Gray(fs.readFileSync(outFile));
         }
     }

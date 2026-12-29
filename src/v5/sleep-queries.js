@@ -363,13 +363,11 @@ function createBundleReader(ports) {
             .sort((a, b) => a.id - b.id || a.createdAt - b.createdAt)
             .slice(-contextLimit);
         const mergedMap = new Map(coreEvents.map((e) => [e.id, e]));
-        if (mergedMap.size < contextLimit) {
-            for (const m of mentionMap.values()) {
-                if (mergedMap.size >= contextLimit)
-                    break;
-                if (!mergedMap.has(m.id))
-                    mergedMap.set(m.id, m);
-            }
+        for (const m of mentionMap.values()) {
+            if (mergedMap.size >= contextLimit)
+                break;
+            if (!mergedMap.has(m.id))
+                mergedMap.set(m.id, m);
         }
         const dialogueEvents = [...mergedMap.values()]
             .sort((a, b) => a.id - b.id || a.createdAt - b.createdAt)
@@ -380,9 +378,11 @@ function createBundleReader(ports) {
                 continue;
             if (!peerMap.has(ev.userId) && ev.nickname) {
                 peerMap.set(ev.userId, ev.nickname);
+                if (peerMap.size === 16)
+                    break;
             }
         }
-        const peerDirectory = [...peerMap.entries()].slice(0, 16).map(([peerUid, peerNick]) => ({
+        const peerDirectory = [...peerMap.entries()].map(([peerUid, peerNick]) => ({
             userId: peerUid,
             nickname: peerNick,
         }));

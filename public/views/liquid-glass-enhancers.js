@@ -547,6 +547,12 @@ function createIconNormalization({ EXEMPT_IDS, SF_DYNAMIC_PATHS, STATUS_DOT_MAP,
     var tv = (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.themeVariant) || '';
     return String(tv).indexOf('google-') === 0;
   }
+  function makeLeadingStatusDot(style) {
+    const dot = document.createElement('span');
+    dot.className = 'lg-status-dot ' + style;
+    dot.setAttribute?.('aria-hidden', 'true');
+    return dot;
+  }
   function normalizeElementLeadingGlyph(el) {
     if (!el || isGoogleVariantMode() || isExemptFromMonochrome(el)) return false;
     if (el.querySelector && el.querySelector('.lg-sf-ico, .lg-status-dot')) return false;
@@ -560,10 +566,9 @@ function createIconNormalization({ EXEMPT_IDS, SF_DYNAMIC_PATHS, STATUS_DOT_MAP,
       var rest0 = rawTxt.slice(mTxt[0].length);
       if (!rest0) return false;
       el.textContent = rest0;
-      if (STATUS_DOT_MAP[tok0]) {
-        var dot0 = document.createElement('span');
-        dot0.className = 'lg-status-dot ' + STATUS_DOT_MAP[tok0];
-        if (dot0.setAttribute) dot0.setAttribute('aria-hidden', 'true');
+      const statusStyle = STATUS_DOT_MAP[tok0];
+      if (statusStyle) {
+        const dot0 = makeLeadingStatusDot(statusStyle);
         if (typeof el.prepend === 'function') el.prepend(dot0);
         else el.appendChild(dot0);
         return true;
@@ -599,11 +604,9 @@ function createIconNormalization({ EXEMPT_IDS, SF_DYNAMIC_PATHS, STATUS_DOT_MAP,
     var rest = first.nodeValue.slice(m[0].length);
     if (!rest && (!el.childNodes || el.childNodes.length <= 1)) return false;
     first.nodeValue = rest;
-    if (STATUS_DOT_MAP[tok]) {
-      var dot = document.createElement('span');
-      dot.className = 'lg-status-dot ' + STATUS_DOT_MAP[tok];
-      dot.setAttribute('aria-hidden', 'true');
-      el.insertBefore(dot, first);
+    const style = STATUS_DOT_MAP[tok];
+    if (style) {
+      el.insertBefore(makeLeadingStatusDot(style), first);
       return true;
     }
     var svgPath = SF_DYNAMIC_PATHS[tok];

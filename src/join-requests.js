@@ -592,9 +592,10 @@ function createOwnerCommands({ isEnabled, sendToQQ }, { executeDecision }, { lis
                 return { handled: true };
             }
             const it = execRes.item;
+            const applicant = `[#${it.shortCode}] ${it.userName || it.userId}(${it.userId})`;
             await sendToQQ(key, approve
-                ? `✅ 已通过 [#${it.shortCode}] ${it.userName || it.userId}(${it.userId}) 的${it.reqKind === 'friend_add' ? '好友' : '入群'}申请${it.friendRemark ? `（备注：${it.friendRemark}）` : ''}。`
-                : `🛑 已拒绝 [#${it.shortCode}] ${it.userName || it.userId}(${it.userId}) 的申请${it.rejectReason ? `（理由：${it.rejectReason}）` : ''}。`, { ai: false });
+                ? `✅ 已通过 ${applicant} 的${it.reqKind === 'friend_add' ? '好友' : '入群'}申请${it.friendRemark ? `（备注：${it.friendRemark}）` : ''}。`
+                : `🛑 已拒绝 ${applicant} 的申请${it.rejectReason ? `（理由：${it.rejectReason}）` : ''}。`, { ai: false });
             return { handled: true };
         }
         if (parsed.category === 'group_admin') {

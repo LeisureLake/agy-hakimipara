@@ -34,7 +34,7 @@ const viewOrder = [
     'sidebar-nav-logic v5-sidebar-reorder sidebar-nav sidebar-customizer',
     'liquid-glass-optics v5-glass-controls v5-glass-droplets v5-glass-springs v5-glass-surface',
     'liquid-glass liquid-glass-toggle v5-glass-selects v5-glass-popovers liquid-glass-enhancers',
-    'v5-ops-panels ops-hub',
+    'v5-owner-control v5-ops-panels ops-hub',
 ].flatMap(group => group.split(' '));
 const viewRank = new Map(viewOrder.map((name, index) => [name, index]));
 const deferredView = /<script src="\/views\/([a-z0-9-]+)\.js" defer><\/script>/g;

@@ -1,7 +1,9 @@
+import { createGroupOrigins } from './group-memory.js';
 import { createFirstEraTracking } from './memory-first-era.js';
 import { buildCjkFtsTerms } from '../memory/text-and-member-heuristics.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
-export function prepareMemoryJournal({ db, state }) {
+export function prepareMemoryJournal(runtime) {
+    const { db, state } = runtime;
     function writeAudit(action, targetType, scope = '', targetId = '', detail = '', nowMs = Date.now()) {
         if (state.closed)
             return;
@@ -117,6 +119,7 @@ export function prepareMemoryJournal({ db, state }) {
     return {
         writeAudit,
         checkHasSupersededFacts,
+        origins: createGroupOrigins(runtime),
         stmtInsertEvent,
         stmtUpsertActivity,
         stmtSelectScopeFacts,

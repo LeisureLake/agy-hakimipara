@@ -38,7 +38,8 @@ export function createLsContext(session, job) {
     const hadExistingConv = Boolean(session.conversationId);
     startInputSample(job, session, turnModel, startedAt);
     const promptPreview = summarizePromptForLivePreview(job.promptText, job.promptPreview);
-    const promptForLs = fitPromptWithinBudget(job.promptText, MAX_CLIENT_LS_PROMPT_CHARS);
+    const { botImageGuide: guide = '' } = job;
+    const promptForLs = fitPromptWithinBudget(job.promptText, MAX_CLIENT_LS_PROMPT_CHARS - guide.length) + guide;
     if (session.activeTurn?.aborted) {
         session.activeTurn.finished = true;
         return;

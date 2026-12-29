@@ -8,7 +8,7 @@ import { createWaitAndInspectRoutes } from './social-v2-wait-and-inspect.js';
 import { handleExtractAndSendVideoRoute, handleSendBiliDigestForwardRoute, handleWechatSendFileRoute, reserveGroupImageQuotaSync, shouldRollbackImageQuota, } from './social-v2-wechat-file.js';
 import { getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media-pipeline.js';
 import { SENSITIVE_RE } from '../sensitive.js';
-import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
+import { evaluateReplyGuard } from '../v5/reply-output-guard.js';
 import { filterStickerEntries, formatStickerList, stickerForScope } from '../sticker-lib.js';
 import { validateRouteSessionTarget } from '../platform-key.js';
 import { handleSocialVoice } from '../v5/social-voice.js';
@@ -84,10 +84,9 @@ function createStickerListHandler(ctx) {
         const isAgent = Boolean(req.headers['x-agent-token']);
         const compact = isAgent || body.compact === true;
         const maxCount = Math.max(1, Number(ctx.cfg.socialV2?.sticker?.maxListCount) || 250);
-        const rawCount = body.count ?? body.limit;
-        const count = compact
-            ? Math.min(Math.min(maxCount, 40), Math.max(1, Number(rawCount) || (query ? 15 : 20)))
-            : Math.min(500, Math.max(1, Math.min(Number(rawCount) || 30, maxCount)));
+        const requested = Number(body.count ?? body.limit);
+        const defaultCount = compact ? (query ? 15 : 20) : 30;
+        const count = Math.min(maxCount, compact ? 40 : 500, Math.max(1, requested || defaultCount));
         let force = body.refresh === true;
         if (!key) {
             sendJson({ ok: false, error: 'key 不能为空' }, 400);
@@ -115,9 +114,10 @@ function createStickerListHandler(ctx) {
         try {
             const synced = await ctx.syncStickerLibrary(force);
             const shareCollectedAcrossGroups = ctx.cfg.socialV2?.sticker?.collect?.shareAcrossGroups === true;
+            const entries = synced?.entries ?? ctx.stickerEntries;
             const visible = typeof ctx.getVisibleStickerEntries === 'function'
-                ? ctx.getVisibleStickerEntries(synced?.entries ?? ctx.stickerEntries, key)
-                : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, {
+                ? ctx.getVisibleStickerEntries(entries, key)
+                : filterStickerEntries(entries, {
                     includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false,
                     currentKey: key,
                     shareCollectedAcrossGroups,

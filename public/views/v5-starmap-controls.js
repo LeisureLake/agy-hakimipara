@@ -79,10 +79,10 @@ function stepMemStarmapVisualSprings(dtSec, nowMs) {
         }
     }
     // 3) 点击冲击波涟漪、相连星轨光子流光生命周期与聚焦遮罩平滑插值
-    const wantFocusMix = map.hoveredId || map.selectedId ? 1 : 0;
-    if (map.hoveredId || map.selectedId) {
-        map.activeFocusId = map.hoveredId || map.selectedId;
-    }
+    const focusId = map.hoveredId || map.selectedId;
+    const wantFocusMix = focusId ? 1 : 0;
+    if (focusId)
+        map.activeFocusId = focusId;
     const curFocusMix = Number(map.focusMix) || 0;
     if (Math.abs(wantFocusMix - curFocusMix) > 0.006) {
         const blend = 1 - Math.exp(-dt * 18);

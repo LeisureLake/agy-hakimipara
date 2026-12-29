@@ -122,9 +122,9 @@ async function readRound(request, res) {
             const msg = typeof frame.error === 'string' ? frame.error : frame.error.message || JSON.stringify(frame.error);
             throw new Error(`Google Gemini API 错误: ${redactSecretsFromError(msg, [apiKey])}`);
         }
-        if (typeof frame.modelVersion === 'string' && frame.modelVersion.trim()) {
-            request.actualModel = frame.modelVersion.trim();
-        }
+        const version = typeof frame.modelVersion === 'string' ? frame.modelVersion.trim() : '';
+        if (version)
+            request.actualModel = version;
         if (frame.usageMetadata && typeof frame.usageMetadata === 'object') {
             rawUsageMeta = frame.usageMetadata;
         }

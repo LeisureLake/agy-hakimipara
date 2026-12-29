@@ -329,16 +329,15 @@ function createJournal({ file, log, progress, baselines, samples, evicted, sessi
         }
         catch (error) {
             log('token 账本：压缩失败', error instanceof Error ? error.message : error);
-            return false;
-        }
-        finally {
             try {
-                if (fs.existsSync(tmp))
-                    fs.unlinkSync(tmp);
+                fs.unlinkSync(tmp);
             }
             catch (cause) {
-                fallbackChannel.publish('token-ledger:cleanup:compact.unlinkSync', cause);
+                if (cause.code !== 'ENOENT') {
+                    fallbackChannel.publish('token-ledger:cleanup:compact.unlinkSync', cause);
+                }
             }
+            return false;
         }
     }
     return { appendLine, compact };

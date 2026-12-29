@@ -123,7 +123,7 @@ function createIndex({ refDir, indexFile, writeJson, log, cache, }) {
         }
         return out;
     }
-    async function resolveImageFile(id) {
+    async function resolveImageEntry(id) {
         const targetId = sanitizeRefText(id, 64);
         if (!targetId)
             throw new Error('缺少参考图 id');
@@ -134,6 +134,10 @@ function createIndex({ refDir, indexFile, writeJson, log, cache, }) {
         const file = resolveEntryFile(entry.file);
         if (!file || !isInsideDir(refDir, file))
             throw new Error('无效的参考图路径');
+        return { file, entry };
+    }
+    async function resolveImageFile(id) {
+        const { file, entry } = await resolveImageEntry(id);
         return { path: file, mimeType: entry.mimeType || 'image/png' };
     }
     function loadRawEntries() {
@@ -161,7 +165,7 @@ function createIndex({ refDir, indexFile, writeJson, log, cache, }) {
             const filePath = resolveEntryFile(entry.file);
             let missing = true;
             try {
-                missing = !(filePath && fs.existsSync(filePath) && fs.statSync(filePath).isFile());
+                missing = !(filePath && fs.statSync(filePath, { throwIfNoEntry: false })?.isFile());
             }
             catch {
                 missing = true;
@@ -213,7 +217,7 @@ function createIndex({ refDir, indexFile, writeJson, log, cache, }) {
             entry: matched ? { ...matched, missing: false } : null,
         };
     }
-    return { list, getSelfEntry, setSelf, resolveImageFile, resolveEntryFile, loadRawEntries, persistEntries };
+    return { list, getSelfEntry, setSelf, resolveImageFile, resolveImageEntry, resolveEntryFile, loadRawEntries, persistEntries };
 }
 function createStudioConfig(refDir, studioCfgFile) {
     function getStudioConfig({ maskSecret = false } = {}) {
@@ -259,11 +263,11 @@ function createThumbCache(cache, { getSelfEntry }) {
     async function getSelfThumbCache({ fallbackFilePath = '', compressFn = null } = {}) {
         const selfEntry = getSelfEntry();
         const targetPath = selfEntry?.filePath || (fallbackFilePath ? path.resolve(fallbackFilePath) : '');
-        if (!targetPath || !fs.existsSync(targetPath))
+        if (!targetPath)
             return null;
         let stat;
         try {
-            stat = fs.statSync(targetPath);
+            stat = await fs.promises.stat(targetPath);
         }
         catch {
             return null;
@@ -274,7 +278,9 @@ function createThumbCache(cache, { getSelfEntry }) {
         if (cache.thumbCacheSig === sig && cache.thumbCachePayload) {
             return cache.thumbCachePayload;
         }
-        const rawBuf = fs.readFileSync(targetPath);
+        const rawBuf = await fs.promises.readFile(targetPath);
+        if (rawBuf.length !== stat.size)
+            return null;
         let outBuf = rawBuf;
         let outMime = detectRefImageMime(rawBuf) || 'image/png';
         if (typeof compressFn === 'function') {
@@ -391,7 +397,7 @@ function createReferenceWriter(refDir, cache, { loadRawEntries, resolveEntryFile
     }
     return add;
 }
-function createReferenceEditor(refDir, cache, { loadRawEntries, resolveEntryFile, persistEntries }) {
+function createReferenceEditor(refDir, cache, { loadRawEntries, resolveImageEntry, resolveEntryFile, persistEntries }) {
     function update(id, patch = {}) {
         const targetId = sanitizeRefText(id, 64);
         if (!targetId)
@@ -476,7 +482,27 @@ function createReferenceEditor(refDir, cache, { loadRawEntries, resolveEntryFile
         }
         return { ok: true, id: targetId, removedFile };
     }
-    function readFileBuffer(id) {
+    function checkedImage(entry, abs, buffer) {
+        const targetId = entry.id;
+        if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+            throw new Error(`参考图文件为空 (${targetId})`);
+        }
+        if (buffer.length > MAX_REF_IMAGE_BYTES) {
+            throw new Error(`参考图体积超出限制 (${targetId})`);
+        }
+        const mimeType = detectRefImageMime(buffer) || entry.mimeType || 'image/png';
+        return { buffer, mimeType, filePath: abs, entry };
+    }
+    async function readImageAsync(id) {
+        const { file, entry } = await resolveImageEntry(id);
+        const stat = await fs.promises.stat(file);
+        if (stat.size > MAX_REF_IMAGE_BYTES)
+            throw new Error(`参考图体积超出限制 (${entry.id})`);
+        return checkedImage(entry, file, await fs.promises.readFile(file));
+    }
+    function readFileBuffer(id, options) {
+        if (options?.async)
+            return readImageAsync(id);
         const targetId = sanitizeRefText(id, 64);
         if (!targetId)
             throw new Error('缺少参考图 id');
@@ -487,15 +513,7 @@ function createReferenceEditor(refDir, cache, { loadRawEntries, resolveEntryFile
         if (!abs || !isInsideDir(refDir, abs) || !fs.existsSync(abs)) {
             throw new Error(`参考图文件不存在 (${targetId})`);
         }
-        const buffer = fs.readFileSync(abs);
-        if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
-            throw new Error(`参考图文件为空 (${targetId})`);
-        }
-        if (buffer.length > MAX_REF_IMAGE_BYTES) {
-            throw new Error(`参考图体积超出限制 (${targetId})`);
-        }
-        const mimeType = detectRefImageMime(buffer) || entry.mimeType || 'image/png';
-        return { buffer, mimeType, filePath: abs, entry };
+        return checkedImage(entry, abs, fs.readFileSync(abs));
     }
     return { update, remove, readFileBuffer };
 }

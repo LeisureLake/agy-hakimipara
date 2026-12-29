@@ -207,15 +207,15 @@ async function applyV2WakeEcoPreset(presetId) {
         return;
     if (presetId === 'custom') {
         const customCardEl = presetNode('v2CustomPresetCard');
-        const hasAny = (typeof v2CustomPresetsCache !== 'undefined' &&
-            Array.isArray(v2CustomPresetsCache) &&
-            v2CustomPresetsCache.length > 0) ||
-            (typeof v2CustomPresetCache !== 'undefined' && Boolean(v2CustomPresetCache));
+        const presets = typeof v2CustomPresetsCache !== 'undefined' && Array.isArray(v2CustomPresetsCache)
+            ? v2CustomPresetsCache
+            : [];
+        const hasAny = presets.length > 0 || (typeof v2CustomPresetCache !== 'undefined' && Boolean(v2CustomPresetCache));
         if (!hasAny || customCardEl?.dataset?.manualTuning === '1') {
             openV2PresetEditor({ mode: 'create' });
             return;
         }
-        const firstId = (Array.isArray(v2CustomPresetsCache) && v2CustomPresetsCache[0]?.id) || '';
+        const firstId = presets[0]?.id || '';
         await applyV2CustomPresetById(firstId);
         return;
     }

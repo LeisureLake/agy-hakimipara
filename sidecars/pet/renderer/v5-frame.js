@@ -37,6 +37,22 @@ function createPetLifecycle(pet) {
 function createPetPackets(pet) {
     const { receiveArt, animator, hud, fx, STAGE } = pet.base;
     const { state } = pet;
+    function applyPetFacts(message) {
+        if (!state.sulking)
+            animator.setState(message.state);
+        animator.setMood({
+            quota: message.quota || 'ok',
+            late: !!message.late,
+            stashLevel: message.stashLevel ?? null,
+            stashLabel: message.stashLabel || '',
+            subagents: message.subagents || 0,
+        });
+        state.hudRows = message.hud || [];
+        if (hud.classList.contains('show')) {
+            pet.hud.renderHud();
+            pet.hud.placeHud();
+        }
+    }
     function receive(message) {
         state.lastMessageAt = performance.now();
         switch (message.t) {
@@ -86,20 +102,7 @@ function createPetPackets(pet) {
                     pet.panel.openPanel();
                 break;
             case 'facts':
-                if (!state.sulking)
-                    animator.setState(message.state);
-                animator.setMood({
-                    quota: message.quota || 'ok',
-                    late: !!message.late,
-                    stashLevel: message.stashLevel ?? null,
-                    stashLabel: message.stashLabel || '',
-                    subagents: message.subagents || 0,
-                });
-                state.hudRows = message.hud || [];
-                if (hud.classList.contains('show')) {
-                    pet.hud.renderHud();
-                    pet.hud.placeHud();
-                }
+                applyPetFacts(message);
                 break;
             case 'react':
                 if (message.state && !state.sulking && !state.dragging && !state.docked)
@@ -119,7 +122,7 @@ function createPetPackets(pet) {
                     mood: message.mood,
                     ai: message.ai,
                     ms: message.ms,
-                    queuedAt: performance.now(),
+                    queuedAt: state.lastMessageAt,
                 });
                 if (state.speechQueue.length > 2)
                     state.speechQueue.shift();

@@ -17,13 +17,9 @@ function collectWhaleManagedLauncherFormPayload() {
             : true,
     };
 }
-function renderWhaleWechatPanel(whale, { fillForm = false } = {}) {
-    if (!whale || typeof whale !== 'object')
-        return;
+function renderWebhookUrls(whale) {
     const wCfg = whale.config || {};
     const eps = whale.endpoints || {};
-    const lSt = whale.launcher || {};
-    const mCfg = wCfg.managedLauncher || lSt.config || {};
     const fb = buildWhaleFallbackUrls();
     const localUrlEl = wechatFormControl('wxWhaleLocalUrl');
     if (localUrlEl)
@@ -35,6 +31,14 @@ function renderWhaleWechatPanel(whale, { fillForm = false } = {}) {
             : eps.dockerDesktopWebhookUrl || fb.dockerUrl;
         dockerUrlEl.textContent = String(preferredDocker);
     }
+}
+function renderWhaleWechatPanel(whale, { fillForm = false } = {}) {
+    if (!whale || typeof whale !== 'object')
+        return;
+    const wCfg = whale.config || {};
+    const lSt = whale.launcher || {};
+    const mCfg = wCfg.managedLauncher || lSt.config || {};
+    renderWebhookUrls(whale);
     const badgeEl = wechatFormControl('wxWhaleStatusBadge');
     if (badgeEl) {
         if (whale.online) {
@@ -42,12 +46,8 @@ function renderWhaleWechatPanel(whale, { fillForm = false } = {}) {
             badgeEl.textContent = whale.account ? `${kind} (${whale.account})` : kind;
             badgeEl.className = 'pill g';
         }
-        else if (lSt.running) {
-            badgeEl.textContent = '托管桥运行中 · 等待心跳';
-            badgeEl.className = 'pill y';
-        }
-        else if (wCfg.enabled) {
-            badgeEl.textContent = '已启用 · 等待桥心跳';
+        else if (lSt.running || wCfg.enabled) {
+            badgeEl.textContent = lSt.running ? '托管桥运行中 · 等待心跳' : '已启用 · 等待桥心跳';
             badgeEl.className = 'pill y';
         }
         else {
@@ -75,11 +75,7 @@ function renderWhaleWechatPanel(whale, { fillForm = false } = {}) {
     if (detectedInfoEl) {
         const det = whale.detected || lSt.detected || null;
         if (lSt.running) {
-            const flv = lSt.activeFlavor === 'webrige'
-                ? 'Webrige'
-                : lSt.activeFlavor === 'whale_girl'
-                    ? 'whale_girl'
-                    : lSt.activeFlavor || '外部桥';
+            const flv = lSt.activeFlavor === 'webrige' ? 'Webrige' : lSt.activeFlavor || '外部桥';
             const drv = lSt.activeDriverVersion ? ` (wechatauto ${lSt.activeDriverVersion})` : '';
             const rootTxt = lSt.activeInstallRoot ? ` · 目录: ${lSt.activeInstallRoot}` : '';
             detectedInfoEl.textContent = `当前托管: ${flv}${drv}${rootTxt}`;

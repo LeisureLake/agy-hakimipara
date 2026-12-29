@@ -37,7 +37,7 @@ function renderOverviewPresetDetails(cfg, paused, extra = {}) {
     if (toolsEl) {
         const vals = cfg.tools && typeof cfg.tools === 'object' ? Object.values(cfg.tools) : [];
         const total = vals.length;
-        const onCount = vals.filter((v) => v === true).length;
+        const onCount = vals.reduce((count, enabled) => count + Number(enabled === true), 0);
         toolsEl.textContent = total > 0 ? `工具 ${onCount}/${total}` : '工具 —';
         toolsEl.title = total > 0 ? `已开启 ${onCount} / ${total} 个工具` : '';
     }
@@ -204,71 +204,74 @@ function renderOverviewChannelsTile(status, douyinData, ncmData) {
                 dyTone = 'is-ok';
         }
     }
-    setOvChannelRowState('ovChDouyinChip', 'ovChDouyinDot', 'ovChDouyinDetail', '抖音', dyText, dyTone);
-    const wc = st.wechat || {};
-    let wcText = '去接入';
-    let wcTip = '去接入 →';
-    let wcTone = 'is-idle';
-    if (wc.enabled) {
-        if (wc.connected) {
-            const rel = wc.lastPacketAt > 0 ? formatOvRelativeTime(wc.lastPacketAt) : '';
-            wcText = '已连接';
-            wcTip = rel ? `已连接 · ${rel}` : '已连接';
-            wcTone = 'is-ok';
-        }
-        else {
-            wcText = '待连接';
-            wcTip = '待连接';
-            wcTone = 'is-idle';
-        }
-    }
-    setOvChannelRowState('ovChWechatChip', 'ovChWechatDot', 'ovChWechatDetail', '微信', wcText, wcTone, wcTip);
-    const navWx = document.getElementById('navWechatBadge');
-    if (navWx) {
-        navWx.textContent = wc.enabled ? (wc.connected ? '已连' : '待连') : '未连';
-    }
-    let ncmText = '未登录';
-    let ncmTip = '未扫码登录';
-    let ncmTone = 'is-idle';
-    if (ncmData && typeof ncmData === 'object') {
-        const room = ncmData.room;
-        const inRoom = Boolean(room && room.active);
-        const playing = Boolean(inRoom && room.playing);
-        const trackName = room?.track?.name ? String(room.track.name) : '';
-        if (ncmData.loggedIn) {
-            if (playing) {
-                ncmText = '听歌中';
-                ncmTip = trackName ? `听歌中 · ${trackName}` : '一起听播放中';
-                ncmTone = 'is-active is-pulse';
-            }
-            else if (inRoom) {
-                ncmText = '在房';
-                ncmTip = trackName ? `在房待命 · ${trackName}` : '一起听房间待命';
-                ncmTone = 'is-ok';
+    const renderAuxiliaryChannels = () => {
+        setOvChannelRowState('ovChDouyinChip', 'ovChDouyinDot', 'ovChDouyinDetail', '抖音', dyText, dyTone);
+        const wc = st.wechat || {};
+        let wcText = '去接入';
+        let wcTip = '去接入 →';
+        let wcTone = 'is-idle';
+        if (wc.enabled) {
+            if (wc.connected) {
+                const rel = wc.lastPacketAt > 0 ? formatOvRelativeTime(wc.lastPacketAt) : '';
+                wcText = '已连接';
+                wcTip = rel ? `已连接 · ${rel}` : '已连接';
+                wcTone = 'is-ok';
             }
             else {
-                ncmText = '已登录';
-                ncmTip = ncmData.profile?.nickname ? `已登录 · ${ncmData.profile.nickname}` : '已登录空闲';
-                ncmTone = 'is-ok';
+                wcText = '待连接';
+                wcTip = '待连接';
+                wcTone = 'is-idle';
             }
         }
-        const navNcm = document.getElementById('navNcmBadge');
-        if (navNcm) {
-            navNcm.textContent = !ncmData.loggedIn ? '扫码' : playing ? '听歌中' : inRoom ? '在房' : '空闲';
+        setOvChannelRowState('ovChWechatChip', 'ovChWechatDot', 'ovChWechatDetail', '微信', wcText, wcTone, wcTip);
+        const navWx = document.getElementById('navWechatBadge');
+        if (navWx) {
+            navWx.textContent = wc.enabled ? (wc.connected ? '已连' : '待连') : '未连';
         }
-    }
-    else {
-        const navNcmText = document.getElementById('navNcmBadge')?.textContent?.trim();
-        if (navNcmText && navNcmText !== '扫码') {
-            ncmText = navNcmText === '空闲' ? '已登录' : navNcmText;
-            ncmTip = ncmText;
-            ncmTone = navNcmText === '听歌中' ? 'is-active is-pulse' : 'is-ok';
+        let ncmText = '未登录';
+        let ncmTip = '未扫码登录';
+        let ncmTone = 'is-idle';
+        if (ncmData && typeof ncmData === 'object') {
+            const room = ncmData.room;
+            const inRoom = Boolean(room && room.active);
+            const playing = Boolean(inRoom && room.playing);
+            const trackName = room?.track?.name ? String(room.track.name) : '';
+            if (ncmData.loggedIn) {
+                if (playing) {
+                    ncmText = '听歌中';
+                    ncmTip = trackName ? `听歌中 · ${trackName}` : '一起听播放中';
+                    ncmTone = 'is-active is-pulse';
+                }
+                else if (inRoom) {
+                    ncmText = '在房';
+                    ncmTip = trackName ? `在房待命 · ${trackName}` : '一起听房间待命';
+                    ncmTone = 'is-ok';
+                }
+                else {
+                    ncmText = '已登录';
+                    ncmTip = ncmData.profile?.nickname ? `已登录 · ${ncmData.profile.nickname}` : '已登录空闲';
+                    ncmTone = 'is-ok';
+                }
+            }
+            const navNcm = document.getElementById('navNcmBadge');
+            if (navNcm) {
+                navNcm.textContent = !ncmData.loggedIn ? '扫码' : playing ? '听歌中' : inRoom ? '在房' : '空闲';
+            }
         }
-    }
-    setOvChannelRowState('ovChNcmChip', 'ovChNcmDot', 'ovChNcmDetail', '网易云', ncmText, ncmTone, ncmTip);
-    const activeCount = [biliTone, dyTone, wcTone, ncmTone].filter((t) => t !== 'is-idle').length;
-    if (sumEl)
-        sumEl.textContent = activeCount > 0 ? `${activeCount} / 4 活跃` : '均空闲';
+        else {
+            const navNcmText = document.getElementById('navNcmBadge')?.textContent?.trim();
+            if (navNcmText && navNcmText !== '扫码') {
+                ncmText = navNcmText === '空闲' ? '已登录' : navNcmText;
+                ncmTip = ncmText;
+                ncmTone = navNcmText === '听歌中' ? 'is-active is-pulse' : 'is-ok';
+            }
+        }
+        setOvChannelRowState('ovChNcmChip', 'ovChNcmDot', 'ovChNcmDetail', '网易云', ncmText, ncmTone, ncmTip);
+        const activeCount = [biliTone, dyTone, wcTone, ncmTone].filter((t) => t !== 'is-idle').length;
+        if (sumEl)
+            sumEl.textContent = activeCount > 0 ? `${activeCount} / 4 活跃` : '均空闲';
+    };
+    renderAuxiliaryChannels();
 }
 function setOvCapSwitch(id, checked) {
     const el = document.getElementById(id);

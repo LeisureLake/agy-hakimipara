@@ -245,11 +245,18 @@ function renderStickerPackChips(data) {
         chipsEl.appendChild(btn);
     }
 }
+function stickerMetadata(item) {
+    const originName = item.origin === 'builtin' ? '内置表情' : item.origin === 'user' ? '用户导入' : 'QQ 收藏';
+    return `${originName} · 收藏 ${item.collectedScope || item.imageScope || "global"} · 备注 ${item.noteScope || "global"} · ${item.id} · 已用 ${Number(item.useCount) || 0} 次`;
+}
 function openStickerEditModal(item) {
     const overlay = stickerControl('stickerEditModalOverlay');
     if (!overlay || !item)
         return;
     overlay.dataset.editId = item.id;
+    const publish = stickerControl('stickerPublishImage');
+    if (publish)
+        publish.hidden = !item.imageScope || item.imageScope === 'global';
     overlay.dataset.origPack = item.pack || '';
     overlay.dataset.origDesc = item.desc || '';
     overlay.dataset.origLocalNote = item.localNote || '';
@@ -260,8 +267,7 @@ function openStickerEditModal(item) {
         attachStickerImageThumb(img, item.id);
     const meta = stickerControl('stickerEditMeta');
     if (meta) {
-        const originName = item.origin === 'builtin' ? '内置表情' : item.origin === 'user' ? '用户导入' : 'QQ 收藏';
-        meta.textContent = `${originName} · ${item.id} · 已用 ${Number(item.useCount) || 0} 次`;
+        meta.textContent = stickerMetadata(item);
     }
     const en = stickerControl('stickerEditEnabled');
     if (en)
@@ -311,17 +317,19 @@ function syncStickerGridSelectionInPlace(grid) {
             chk.checked = on;
     });
 }
+function stickerCounts(data) {
+    const st = data?.stats || {};
+    const builtinOffHint = data?.includeBuiltinStickers === false ? ' · ⚠ 全局内置总开关当前已关闭' : '';
+    return `总计 ${st.total || 0} 张（全局启用 ${st.enabled || 0} / 禁用 ${st.disabled || 0} · 内置 ${st.builtin || 0} / 用户 ${st.user || 0} / QQ ${st.qq || 0}）${builtinOffHint}${st.available === undefined ? "" : " · 指定会话可用 " + st.available + " 张"}`;
+}
 function renderStickerManageGrid(data) {
     const grid = stickerControl('stickerManageGrid');
     const pager = stickerControl('stickerManagePager');
     const statsEl = stickerControl('stickerManageStats');
     if (!grid)
         return;
-    const st = data?.stats || {};
-    if (statsEl) {
-        const builtinOffHint = data?.includeBuiltinStickers === false ? ' · ⚠ 全局内置总开关当前已关闭' : '';
-        statsEl.textContent = `总计 ${st.total || 0} 张（启用 ${st.enabled || 0} / 禁用 ${st.disabled || 0} · 内置 ${st.builtin || 0} / 用户 ${st.user || 0} / QQ ${st.qq || 0}）${builtinOffHint}`;
-    }
+    if (statsEl)
+        statsEl.textContent = stickerCounts(data);
     const items = Array.isArray(data?.items) ? data.items : [];
     if (!items.length) {
         __stickerGridLastSig = 'empty';
@@ -481,6 +489,17 @@ stickerControl('officialPacksRefreshBtn')?.addEventListener('click', async funct
         this.disabled = false;
     }
 });
+function stickerManagerQuery() {
+    return new URLSearchParams({
+        session: stickerControl('stickerScopeKey')?.value.trim() || '',
+        source: stickerControl('stickerFilterSource')?.value || 'all',
+        pack: stickerControl('stickerFilterPack')?.value || 'all',
+        status: stickerControl('stickerFilterStatus')?.value || 'all',
+        query: (stickerControl('stickerFilterQuery')?.value || '').trim(),
+        page: String(stickerMgrPage),
+        pageSize: '36',
+    });
+}
 async function loadStickerManager({ page } = {}) {
     const grid = stickerControl('stickerManageGrid');
     if (!grid)
@@ -489,14 +508,7 @@ async function loadStickerManager({ page } = {}) {
     if (typeof page === 'number' && page >= 1)
         stickerMgrPage = page;
     const seq = ++stickerMgrReqSeq;
-    const q = new URLSearchParams({
-        source: stickerControl('stickerFilterSource')?.value || 'all',
-        pack: stickerControl('stickerFilterPack')?.value || 'all',
-        status: stickerControl('stickerFilterStatus')?.value || 'all',
-        query: (stickerControl('stickerFilterQuery')?.value || '').trim(),
-        page: String(stickerMgrPage),
-        pageSize: '36',
-    });
+    const q = stickerManagerQuery();
     try {
         const r = await api(`/api/stickers/manage?${q.toString()}`);
         if (seq !== stickerMgrReqSeq || !r?.ok)
@@ -573,6 +585,26 @@ stickerControl('stickerEditCancelBtn')?.addEventListener('click', closeStickerEd
 stickerControl('stickerEditModalOverlay')?.addEventListener('click', (ev) => {
     if (ev.target === ev.currentTarget)
         closeStickerEditModal();
+});
+stickerControl('stickerScopeKey')?.addEventListener('change', () => void loadStickerManager({ page: 1 }));
+stickerControl('stickerPublishImage')?.addEventListener('click', async function () {
+    const overlay = stickerControl('stickerEditModalOverlay');
+    const id = overlay?.dataset.editId;
+    if (!id || !(await uiConfirm('将此图片开放给所有会话？备注仍按原范围可见，未保存的修改不会提交。')))
+        return;
+    if (overlay?.dataset.editId !== id)
+        return;
+    this.disabled = true;
+    try {
+        const result = await api('/api/stickers/update', 'POST', { id, makePublic: true });
+        if (!result?.ok)
+            return showConsoleToast(result?.error || '公开失败');
+        closeStickerEditModal();
+        await loadStickerManager();
+    }
+    finally {
+        this.disabled = false;
+    }
 });
 stickerControl('stickerEditSaveBtn')?.addEventListener('click', async function () {
     const overlay = stickerControl('stickerEditModalOverlay');

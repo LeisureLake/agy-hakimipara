@@ -4,7 +4,7 @@ import { archiveClientConversationQuietly, probeTranscriptLastPromptTokens, prun
 import { archiveAndPruneRotatedSession, isProtectedSessionConversation, normalizeRotatedArchiveIds, scheduleSessionRotatedArchivePrune, } from '../client-ls-maintenance.js';
 import { executeAgyCliCompact, normalizePrivateCompactConfig } from '../agy/private-compact.js';
 import { prewarmExternalChatEndpoint, isExternalChatBackendMode } from '../external-chat-backend.js';
-import { createAsyncAtomicJsonWriter } from '../v2-hybrid-speedup.js';
+import { createAsyncAtomicJsonWriter } from './atomic-json-writer.js';
 import { normalizeContextGuardConfig, normalizeEffortValue, readJsonSafe, resolveEffectiveContextGuard } from '../agy/prompt-budget-and-preview.js';
 export const LIVE_STATE_WRITERS = new Map();
 let stateExitHookRegistered = false;
@@ -23,6 +23,10 @@ export function ensureStateExitHook() {
             }
         }
     });
+}
+function finiteSessionCounter(raw) {
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : 0;
 }
 export function _loadState() {
     if (!this.stateFile)
@@ -47,7 +51,7 @@ export function _loadState() {
         const convId = isEphemeralExtConv ? null : rawConvId;
         const recModel = typeof rec.model === 'string' && rec.model ? rec.model : this.defaultModel;
         const convModel = convId ? (typeof rec.conversationModel === 'string' && rec.conversationModel ? rec.conversationModel : recModel) : null;
-        let restoredPromptTokens = isEphemeralExtConv ? 0 : Number.isFinite(Number(rec.lastPromptTokens)) ? Number(rec.lastPromptTokens) : 0;
+        let restoredPromptTokens = isEphemeralExtConv ? 0 : finiteSessionCounter(rec.lastPromptTokens);
         const compactedZero = Number(rec.lastPrivateCompactAt) > 0 && Number(rec.lastPromptTokens) === 0;
         if (convId && restoredPromptTokens <= 0 && !compactedZero && !this._hasCustomSpawn) {
             restoredPromptTokens = probeTranscriptLastPromptTokens(convId, this._homeDir);
@@ -67,17 +71,17 @@ export function _loadState() {
             running: false,
             activeTurn: null,
             currentTool: null,
-            turnSeq: Number.isFinite(Number(rec.turnSeq)) ? Number(rec.turnSeq) : 0,
-            convTurns: isEphemeralExtConv ? 0 : Number.isFinite(Number(rec.convTurns)) ? Number(rec.convTurns) : 0,
+            turnSeq: finiteSessionCounter(rec.turnSeq),
+            convTurns: isEphemeralExtConv ? 0 : finiteSessionCounter(rec.convTurns),
             lastPromptTokens: restoredPromptTokens,
-            lastTurnEndedAt: Number.isFinite(Number(rec.lastTurnEndedAt)) ? Number(rec.lastTurnEndedAt) : 0,
-            rotationCount: Number.isFinite(Number(rec.rotationCount)) ? Number(rec.rotationCount) : 0,
+            lastTurnEndedAt: finiteSessionCounter(rec.lastTurnEndedAt),
+            rotationCount: finiteSessionCounter(rec.rotationCount),
             privateCompactCount: Number(rec.privateCompactCount) || 0,
             lastPrivateCompactAt: Number(rec.lastPrivateCompactAt) || 0,
             privateCompactFailedAt: Number(rec.privateCompactFailedAt) || 0,
             lastRotationReason: typeof rec.lastRotationReason === 'string' ? rec.lastRotationReason : '',
             rotatedArchiveIds: normalizeRotatedArchiveIds(rec.rotatedArchiveIds),
-            eventSeq: Number.isFinite(Number(rec.eventSeq)) ? Number(rec.eventSeq) : 0,
+            eventSeq: finiteSessionCounter(rec.eventSeq),
             createdAt: Number(rec.createdAt) || Date.now(),
             updatedAt: Number(rec.updatedAt) || Date.now(),
         });
@@ -397,10 +401,11 @@ export function rotateSessionConversation(sessionId, reason = 'manual_compact') 
     };
 }
 export function willRotateOnNextTurn(sessionId, nowMs = Date.now()) {
-    const s = this._sessions.get(String(sessionId || ''));
-    const sessionKey = this._resolveSessionKey(sessionId) || s?.sessionKey || String(sessionId || '');
+    const id = String(sessionId || '');
+    const s = this._sessions.get(id);
+    const sessionKey = this._resolveSessionKey(sessionId) || s?.sessionKey || id;
     const cg = resolveEffectiveContextGuard(this.contextGuard, sessionKey);
-    if (!cg || !cg.enabled)
+    if (!cg?.enabled)
         return { willRotate: false, reason: '' };
     if (!s || s.running || !s.conversationId)
         return { willRotate: false, reason: '' };
@@ -422,12 +427,13 @@ export function willRotateOnNextTurn(sessionId, nowMs = Date.now()) {
         };
     }
     // Recent cache hit ratio is a hint only. Never postpone a hard token cap or an idle reset.
+    const isGroupSession = /^(?:qq:)?group:\d+$/.test(sessionKey);
     const warmGroup = cg.warmGroupGrace &&
         idleMin >= 0 &&
         idleMin < 10 &&
         s.lastCacheRatio >= 0.75 &&
         turns < cg.maxTurnsPerConv + 10 &&
-        /^(?:qq:)?group:\d+$/.test(sessionKey);
+        isGroupSession;
     if (!warmGroup && cg.maxTurnsPerConv > 0 && turns >= cg.maxTurnsPerConv) {
         return {
             willRotate: true,
@@ -442,7 +448,7 @@ export function willRotateOnNextTurn(sessionId, nowMs = Date.now()) {
         s.coldInputStreak >= 2 &&
         s.coldConversation === s.conversationId &&
         promptTokens >= Math.max(50000, cg.idleMinTokens) &&
-        /^(?:qq:)?group:\d+$/.test(sessionKey)) {
+        isGroupSession) {
         return { willRotate: true, reason: '群聊连续两轮大上下文零命中，空闲后换新' };
     }
     if (cg.idleResetMinutes > 0 && idleMin >= cg.idleResetMinutes && promptTokens >= cg.idleMinTokens) {

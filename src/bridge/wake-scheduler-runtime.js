@@ -125,26 +125,38 @@ function triggerDebouncePrewarmV2(scope, key) {
     fallbackChannel.publish('bridge.wake-scheduler-runtime:fallback:triggerDebouncePrewarmV2.prewarmSessionForWake', cause);
   }
 }
+// Standalone scheduler consumers can supply only the basic merge policy.
+function isPrivateWakeKey(key) {
+  return typeof isPrivateSessionKey === 'function' ? isPrivateSessionKey(key) : /^(?:(?:qq|wechat):)?private:/i.test(String(key ?? ''));
+}
+function unfinishedWakeText(text) {
+  return typeof looksLikeUnfinished === 'function' && looksLikeUnfinished(text);
+}
 function resolveEffectiveMergeWaitMsV2(
   { cfg, userCadenceLearner },
   key,
   mergeCfg,
   { reason = '', lastMessageText = '', directBatchMs = 500, cadence = null } = {},
 ) {
-  const isPriv = typeof isPrivateSessionKey === 'function' ? isPrivateSessionKey(key) : /^(?:(?:qq|wechat):)?private:/i.test(String(key ?? ''));
+  const isPriv = isPrivateWakeKey(key);
   const punctFastEnabled = cfg.socialV2?.fastPath?.punctFastDebounce !== false;
   const adaptiveQuestions = cfg.socialV2?.fastPath?.enabled !== false && cfg.socialV2?.fastPath?.adaptiveQuestions !== false;
   const smartMergeEnabled = punctFastEnabled && cfg.socialV2?.fastPath?.enabled !== false && cfg.socialV2?.fastPath?.smartMergeCadence === true;
   const latestMsg = cadence ? latestIncomingV2(cadence) : undefined;
-  let cadenceStyle = 'unknown';
-  if (smartMergeEnabled && latestMsg?.userId && !latestMsg.isSelf && !latestMsg.recalled && latestMsg.receivedAt && latestMsg.receivedAt > 0) {
-    const sender = JSON.stringify([key, String(latestMsg.userId)]);
-    userCadenceLearner.observe(sender, latestMsg.receivedAt);
-    cadenceStyle = userCadenceLearner.getHint(sender).style;
+  function observeCadence() {
+    let cadenceStyle = 'unknown';
+    if (smartMergeEnabled && latestMsg?.userId && !latestMsg.isSelf && !latestMsg.recalled && latestMsg.receivedAt && latestMsg.receivedAt > 0) {
+      const sender = JSON.stringify([key, String(latestMsg.userId)]);
+      userCadenceLearner.observe(sender, latestMsg.receivedAt);
+      cadenceStyle = userCadenceLearner.getHint(sender).style;
+    }
+    return cadenceStyle;
   }
+  const cadenceStyle = observeCadence();
   const hasMedia = Boolean(latestMsg?.hasMedia || latestMsg?.media?.length);
   const isBurstContinuation = Boolean((cadence?.unread?.length || 0) >= 2);
   const rawPunctFast = Number(cfg.socialV2?.wake?.punctFastWaitMs);
+  const adaptiveMerge = !Number.isFinite(rawPunctFast) && cfg.socialV2?.fastPath?.adaptiveMerge !== false;
   const accelerateQuestions = Boolean(
     latestMsg &&
     cadence?.unread?.length === 1 &&
@@ -152,8 +164,7 @@ function resolveEffectiveMergeWaitMsV2(
     !latestMsg.forwardIds?.length &&
     !latestMsg.recalled &&
     !latestMsg.isSelf &&
-    !Number.isFinite(rawPunctFast) &&
-    cfg.socialV2?.fastPath?.adaptiveMerge !== false,
+    adaptiveMerge,
   );
   const defaultPunctMs = typeof DEFAULT_PUNCT_FAST_WAIT_MS === 'number' ? DEFAULT_PUNCT_FAST_WAIT_MS : 220;
   let punctFastMs = punctFastEnabled
@@ -161,58 +172,42 @@ function resolveEffectiveMergeWaitMsV2(
     : 0;
   if (
     cadence &&
-    !Number.isFinite(rawPunctFast) &&
+    adaptiveMerge &&
     punctFastMs > 150 &&
     adaptiveQuestions &&
-    cfg.socialV2?.fastPath?.adaptiveMerge !== false &&
     (isPriv ? reason === 'private' : isCalloutV2(reason)) &&
     canShortenQuestionWindow(cadence.recentMessages, latestMsg)
   ) {
     punctFastMs = 150;
   }
+  if (!isPriv && String(reason || '').trim() === 'direct:followup') {
+    return Math.min(mergeCfg.waitMs, Math.max(directBatchMs, 1500));
+  }
+  const shared = {
+    lastMessageText,
+    mergeWaitMs: mergeCfg.waitMs,
+    punctFastMs,
+    adaptiveQuestions,
+    accelerateQuestions,
+    smartMerge: smartMergeEnabled,
+    hasMedia,
+    isBurstContinuation,
+    cadenceStyle,
+  };
   if (!isPriv) {
-    if (String(reason || '').trim() === 'direct:followup') {
-      return Math.min(mergeCfg.waitMs, Math.max(directBatchMs, 1500));
-    }
     if (typeof resolveSmartDirectMergeWaitMs === 'function') {
-      return resolveSmartDirectMergeWaitMs({
-        isGroup: true,
-        reason,
-        lastMessageText,
-        mergeWaitMs: mergeCfg.waitMs,
-        directBatchMs,
-        punctFastMs,
-        adaptiveQuestions,
-        accelerateQuestions,
-        smartMerge: smartMergeEnabled,
-        hasMedia,
-        isBurstContinuation,
-        cadenceStyle,
-      });
+      return resolveSmartDirectMergeWaitMs({ ...shared, isGroup: true, reason, directBatchMs });
     }
-    const isDirectFinished =
-      /^(?:atMention|nameMention|poke|direct)\b/i.test(String(reason || '').trim()) &&
-      !(typeof looksLikeUnfinished === 'function' && looksLikeUnfinished(lastMessageText));
-    return isDirectFinished ? Math.min(mergeCfg.waitMs, directBatchMs) : mergeCfg.waitMs;
+    const direct = /^(?:atMention|nameMention|poke|direct)\b/i.test(String(reason || '').trim());
+    return direct && !unfinishedWakeText(lastMessageText) ? Math.min(mergeCfg.waitMs, directBatchMs) : mergeCfg.waitMs;
   }
   const rawPriv = cfg.socialV2?.wake?.privateMessageMergeWaitMs;
-  const privNum = rawPriv !== undefined && rawPriv !== null && rawPriv !== '' ? Number(rawPriv) : 600;
+  const privateWaitMs = rawPriv != null && rawPriv !== '' ? Number(rawPriv) : 600;
   if (typeof resolvePrivateFastMergeWaitMs === 'function') {
-    return resolvePrivateFastMergeWaitMs({
-      lastMessageText,
-      mergeWaitMs: mergeCfg.waitMs,
-      privateWaitMs: privNum,
-      adaptiveQuestions,
-      punctFastMs,
-      accelerateQuestions,
-      smartMerge: smartMergeEnabled,
-      hasMedia,
-      isBurstContinuation,
-      cadenceStyle,
-    });
+    return resolvePrivateFastMergeWaitMs({ ...shared, privateWaitMs });
   }
-  if (!Number.isFinite(privNum) || privNum <= 0) return 600;
-  return Math.min(30000, Math.max(150, Math.round(privNum)));
+  if (!Number.isFinite(privateWaitMs) || privateWaitMs <= 0) return 600;
+  return Math.min(30000, Math.max(150, Math.round(privateWaitMs)));
 }
 function isPrivateAntiInterruptActiveV2({ cfg }, isPriv, mergeCfg) {
   if (!isPriv) return mergeCfg.enabled;
@@ -241,7 +236,7 @@ function mergeTextV2({ cfg }, key, msg) {
   return String(msg?.text ?? msg?.plain ?? '');
 }
 function mergeElapsedV2(msg, replay = false) {
-  const unfinished = typeof looksLikeUnfinished === 'function' && looksLikeUnfinished(String(msg?.tail || msg?.plain || msg?.text || ''));
+  const unfinished = unfinishedWakeText(String(msg?.tail || msg?.plain || msg?.text || ''));
   const start = !unfinished && msg && Number(msg.receivedAt) > 0 ? msg.receivedAt : replay ? msg?.time : 0;
   return start && start > 0 ? Math.max(0, Date.now() - start) : 0;
 }
@@ -249,7 +244,7 @@ function extendPendingMessageMergeV2(scope, key, st) {
   const { cfg, armPendingWakeTimerV2, log } = scope;
   if (!st || !st.pendingWakeTimer || !st.pendingWakeFirstAt) return false;
   if (st.pendingWakeImmediateDeadlineAt > 0) return false;
-  const isPriv = typeof isPrivateSessionKey === 'function' ? isPrivateSessionKey(key) : /^(?:(?:qq|wechat):)?private:/i.test(String(key ?? ''));
+  const isPriv = isPrivateWakeKey(key);
   const mergeCfg = normalizeMessageMergeConfig(cfg.socialV2?.wake);
   if (!isPrivateAntiInterruptActiveV2(scope, isPriv, mergeCfg)) return false;
   if (st.pendingWakeReason && !shouldApplyMessageMerge(st.pendingWakeReason)) return false;
@@ -294,7 +289,7 @@ function queueBusyWakeV2({ log, rollbackFactCheckAutoCooldown, busyReasonV2 }, k
 }
 function resolveWakePlan(scope, key, st, reason, replay) {
   const { cfg } = scope;
-  const isPrivWake = typeof isPrivateSessionKey === 'function' ? isPrivateSessionKey(key) : /^(?:(?:qq|wechat):)?private:/i.test(String(key ?? ''));
+  const isPrivWake = isPrivateWakeKey(key);
   const isDirectWake = isPrivWake || /^(?:atMention|nameMention|poke|bootstrap|admin|direct|fact_check|idiom_analyze)/i.test(String(reason || ''));
   const normalBatchMs = boundedTimerDelay(Number(st.wakeConfig?.batchWindowMs) || 2800, 2800, 1000, 3600000);
   const directBatchMs = boundedTimerDelay(Number(st.wakeConfig?.directBatchWindowMs ?? cfg.socialV2?.wake?.directBatchWindowMs) || 500, 500, 300, 8000);
@@ -304,7 +299,7 @@ function resolveWakePlan(scope, key, st, reason, replay) {
   const directSender = groupCallout ? String(caller?.userId ?? '') : '';
   const mergeMessage = replay && directSender ? (st.unread.findLast((m) => m && !m.isSelf && String(m.userId) === directSender) ?? latest) : latest;
   const latestIncomingText = mergeTextV2(scope, key, mergeMessage);
-  const isGroupDirectFinished = groupCallout && !(typeof looksLikeUnfinished === 'function' && looksLikeUnfinished(latestIncomingText));
+  const isGroupDirectFinished = groupCallout && !unfinishedWakeText(latestIncomingText);
   const mergeCfg = normalizeMessageMergeConfig(cfg.socialV2?.wake);
   const continuesDirect =
     st.pendingWakeTimer &&

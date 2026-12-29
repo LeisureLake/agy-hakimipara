@@ -1,6 +1,6 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { recordOperationFailure } from '../runtime-error-telemetry.js';
-import { extractSafeSentencePrefix } from '../v2-hybrid-speedup.js';
+import { extractSafeSentencePrefix } from './fast-envelope.js';
 export function createLearnerPrompt({ learnerCollectors = new Map(), waitLearnerTurn = null, }) {
     async function runSingleLearnerPrompt(api, turnSessionId, promptText, timeoutMs, previewText = '', opts = {}) {
         if (!waitLearnerTurn)

@@ -504,7 +504,7 @@ export function handleTeamCommand({ cleanedRest = '', targets = [], sessionKey =
             ].join('\n'),
         };
     }
-    if (sub === 'add' || sub === 'join') {
+    if (['add', 'join'].includes(sub)) {
         const toAdd = targets.length > 0
             ? targets
             : [
@@ -528,10 +528,10 @@ export function handleTeamCommand({ cleanedRest = '', targets = [], sessionKey =
             publicReply: `🛡️ 已加入小队：${addedNames.join('、')}（当前小队共 ${total} 人，发 .team 查看状态面板）。`,
         };
     }
-    if (sub === 'rm' || sub === 'del' || sub === 'remove' || sub === 'leave') {
-        const toRm = targets.length > 0 ? targets.map((t) => t.userId) : [String(userId || '').trim()];
+    if (['rm', 'del', 'remove', 'leave'].includes(sub)) {
+        const toRm = targets.length > 0 ? targets : [{ userId: String(userId || '').trim() }];
         const removed = [];
-        for (const uid of toRm) {
+        for (const { userId: uid } of toRm) {
             const hit = store?.removeTeamMember?.(sessionKey, uid);
             if (hit)
                 removed.push(hit.name || uid);
@@ -541,7 +541,7 @@ export function handleTeamCommand({ cleanedRest = '', targets = [], sessionKey =
             publicReply: removed.length ? `🛡️ 已从小队移出：${removed.join('、')}` : '⚠️ 指定成员不在当前小队中。',
         };
     }
-    if (sub === 'clr' || sub === 'clear') {
+    if (['clr', 'clear'].includes(sub)) {
         store?.clearTeam?.(sessionKey);
         return { handled: true, publicReply: '🛡️ 已清空当前会话的跑团小队名册。' };
     }
@@ -552,7 +552,7 @@ export function handleTeamCommand({ cleanedRest = '', targets = [], sessionKey =
             publicReply: '🛡️ 当前会话尚未组建小队，发送 `.team join` 加入，或由 KP 发送 `.team add @队员1 @队员2` 组建！',
         };
     }
-    if (sub === 'draw' || sub === 'rand' || sub === 'pick') {
+    if (['draw', 'rand', 'pick'].includes(sub)) {
         const chosen = pickOne(members);
         const sheet = store?.getSheet?.(sessionKey, chosen.userId);
         const name = sheet?.customName || sheet?.name || chosen.name || chosen.userId;
@@ -561,14 +561,14 @@ export function handleTeamCommand({ cleanedRest = '', targets = [], sessionKey =
             publicReply: `🎯 小队随机点名（共 ${members.length} 人）→ 抽中了：【${name}】！`,
         };
     }
-    if (sub === 'call' || sub === 'at') {
+    if (['call', 'at'].includes(sub)) {
         const tags = members.map((m) => `@${m.name || m.userId}`).join(' ');
         return {
             handled: true,
             publicReply: `📣 小队集结呼叫${tail ? `（${tail}）` : ''}：\n${tags}`,
         };
     }
-    if ((sub === 'ra' || sub === 'rc') && tail && typeof batchCheckFn === 'function') {
+    if ((['ra', 'rc'].includes(sub)) && tail && typeof batchCheckFn === 'function') {
         const lines = [`🎲 小队集体「${tail}」检定（${activeRuleSet}）：`];
         for (const m of members) {
             const sheet = store?.getSheet?.(sessionKey, m.userId);
@@ -654,7 +654,7 @@ export function handleBotListCommand({ cleanedRest = '', targets = [], sessionKe
         .split(/\s+/)
         .filter(Boolean);
     const sub = (parts[0] || 'list').toLowerCase();
-    if (sub === 'list' || sub === 'show') {
+    if (['list', 'show'].includes(sub)) {
         const list = store?.listBotList?.(sessionKey) || [];
         if (!list.length) {
             return {

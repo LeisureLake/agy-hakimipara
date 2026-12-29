@@ -9,7 +9,7 @@ function renderIncoming(list, markdown, emitted, atMap, replyMap, includeReply, 
     const plainOut = [];
     let quoteTargetIsSelf = false;
     let quotedMessageId = null;
-    const selfStr = selfId != null ? String(selfId) : '';
+    const selfStr = String(selfId ?? '');
     for (const seg of list) {
         const d = seg?.data ?? {};
         switch (seg?.type) {
@@ -22,7 +22,8 @@ function renderIncoming(list, markdown, emitted, atMap, replyMap, includeReply, 
                 break;
             }
             case 'at': {
-                const piece = d.qq === 'all' ? '@全体成员' : atMap.get(String(d.qq)) ? `@${atMap.get(String(d.qq))}` : `@${d.qq}`;
+                const id = String(d.qq);
+                const piece = d.qq === 'all' ? '@全体成员' : '@' + (atMap.get(id) || id);
                 textOut.push(piece);
                 plainOut.push(piece);
                 break;
@@ -58,25 +59,17 @@ function renderIncoming(list, markdown, emitted, atMap, replyMap, includeReply, 
                 break;
             }
             case 'reply': {
-                if (quotedMessageId === null && d.id != null && String(d.id).trim() !== '') {
-                    quotedMessageId = String(d.id).trim();
-                }
-                const info = d.id != null ? replyMap.get(String(d.id)) : null;
+                const id = d.id != null ? String(d.id) : null;
+                if (quotedMessageId === null && id?.trim())
+                    quotedMessageId = id.trim();
+                const info = id !== null ? replyMap.get(id) : null;
                 if (selfStr && info?.userId != null && String(info.userId) === selfStr) {
                     quoteTargetIsSelf = true;
                 }
                 if (!includeReply)
                     break;
-                let replyText = '';
-                if (info?.sender || info?.text) {
-                    const parts = [];
-                    if (info.sender)
-                        parts.push(info.sender);
-                    if (info.text)
-                        parts.push(info.text);
-                    replyText = `[引用 ${parts.join('：')}]`;
-                }
-                textOut.push(replyText || '[引用消息]');
+                const parts = [info?.sender, info?.text].filter(Boolean);
+                textOut.push(parts.length ? `[引用 ${parts.join('：')}]` : '[引用消息]');
                 break;
             }
             case 'json': {

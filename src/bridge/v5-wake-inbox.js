@@ -1,5 +1,5 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
-import { notifySessionUnreadAdvancement } from '../routes/http-abort-and-error-helpers.js';
+import { notifySessionUnreadAdvancement } from '../v5/session-activity.js';
 import { rememberIncomingRef } from './group-member-reply-resolver.js';
 import { sanitizeDisplayName } from '../memory-sqlite.js';
 import { truncateText, truncateTextTail } from '../md-to-plain.js';
@@ -169,12 +169,14 @@ export function recordWakeMessage(services, runtime, recordPassive, interactionT
     for (const t of st.activeTopics || []) {
         if (!t || typeof t !== 'object')
             continue;
-        const topicHit = String(t.text || '').length > 0 && lowerPlain.includes(String(t.text || '').slice(0, 10));
+        const prefix = String(t.text || '').slice(0, 10);
+        const topicHit = prefix.length > 0 && lowerPlain.includes(prefix);
         const participantHit = Array.isArray(t.participants) && t.participants.some((p) => p && lowerPlain.includes(String(p)));
         if (topicHit || participantHit)
             t.lastMentionAt = Date.now();
     }
-    const bfImages = canBackfillVision(cfg) && isGroupSessionKey(key) ? pickBackfillableImages(safeMedia) : [];
+    const groupSession = isGroupSessionKey(key);
+    const bfImages = canBackfillVision(cfg) && groupSession ? pickBackfillableImages(safeMedia) : [];
     if (bfImages.length > 0 && runtimeDb) {
         msg.visionStatus = 'queued';
         try {
@@ -204,7 +206,7 @@ export function recordWakeMessage(services, runtime, recordPassive, interactionT
         const evNick = sender && sender !== '私聊' ? sender : '';
         sqliteMemory.recordEvent({
             scope: key,
-            groupId: isGroupSessionKey(key) ? parsePlatformKey(key)?.id || '' : '',
+            groupId: groupSession ? parsePlatformKey(key)?.id || '' : '',
             userId: userId != null ? String(userId) : '',
             nickname: evNick,
             text: interactionText,

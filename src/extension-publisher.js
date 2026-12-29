@@ -1,6 +1,7 @@
+import { mutateExtensionRoot } from './v5/extension-common.js';
 import { createPublishSettings, probeGhCliToken, REPO_SLUG_RE, } from './v5/extension-publish-settings.js';
 export { maskGithubToken } from './v5/extension-publish-settings.js';
-import { DEFAULT_MOD_REPO, DEFAULT_MOD_BRANCH, SEMVER_RE, detectCapabilitiesInFiles, normalizeLocalExtensionInput, auditExtensionFileEntries, fileBytes, isPlainObject, inferMetaFromScriptSource, generateDefaultReadme, generateDefaultMitLicense, collectDeterministicExtensionFiles, } from './v5/extension-package.js';
+import { DEFAULT_MOD_REPO, DEFAULT_MOD_BRANCH, SEMVER_RE, detectCapabilitiesInFiles, normalizeLocalExtensionInput, auditExtensionFileEntries, fileBytes, isPlainObject, inferMetaFromScriptSource, generateDefaultReadme, generateDefaultMitLicense, collectInstalledFiles, persistExtensionChanges, } from './v5/extension-package.js';
 export { DEFAULT_MOD_REPO, DEFAULT_MOD_BRANCH, SEMVER_RE, detectCapabilitiesInFiles, normalizeLocalExtensionInput, auditExtensionFileEntries, isTestPlaceholderExtension, } from './v5/extension-package.js';
 import { createGitRequest, submitRegistryChange, } from './v5/extension-publish-git.js';
 const message = (e) => (e instanceof Error ? e.message : String(e));
@@ -103,7 +104,12 @@ export function createExtensionPublisher({ extensionManager, stateDir = '', fetc
     }
     const ghRequest = createGitRequest(fetcher);
     const inspection = { manager, readSavedSettings, resolveAuthToken, fetcher, getPublishConfig };
-    const inspectForPublish = inspectPackage.bind(null, inspection);
+    function inspectForPublish(id, options = {}) {
+        const inspect = () => inspectPackage(inspection, id, options);
+        if (!extensionManager || hasPackageInput(options.rawInput))
+            return inspect();
+        return mutateExtensionRoot(extensionManager.extensionsDir, inspect);
+    }
     const publishToGithub = publishPackage.bind(null, {
         ghRequest,
         inspectForPublish,
@@ -186,12 +192,12 @@ function locateInstalledExtensionOnDisk(manager, id) {
     }
     const extRoot = manager().extensionsDir;
     const dirPath = path.join(extRoot, cleanId);
-    if (fs.existsSync(dirPath) && fs.lstatSync(dirPath).isDirectory()) {
+    if (fs.lstatSync(dirPath, { throwIfNoEntry: false })?.isDirectory()) {
         return { kind: 'directory', dirPath, singleFilePath: '' };
     }
     for (const ext of ['.mjs', '.js']) {
         const fp = path.join(extRoot, `${cleanId}${ext}`);
-        if (fs.existsSync(fp) && fs.lstatSync(fp).isFile()) {
+        if (fs.lstatSync(fp, { throwIfNoEntry: false })?.isFile()) {
             return { kind: 'file', dirPath: '', singleFilePath: fp };
         }
     }
@@ -202,22 +208,25 @@ function locateInstalledExtensionOnDisk(manager, id) {
         const candidate = path.join(extRoot, rec.fileName);
         if (rec.isDirectory) {
             const subDir = path.dirname(candidate);
-            if (fs.existsSync(subDir) && fs.lstatSync(subDir).isDirectory()) {
+            if (fs.lstatSync(subDir, { throwIfNoEntry: false })?.isDirectory()) {
                 return { kind: 'directory', dirPath: subDir, singleFilePath: '' };
             }
         }
-        else if (fs.existsSync(candidate) && fs.lstatSync(candidate).isFile()) {
+        else if (fs.lstatSync(candidate, { throwIfNoEntry: false })?.isFile()) {
             return { kind: 'file', dirPath: '', singleFilePath: candidate };
         }
     }
     throw new Error(`本地未找到已安装插件「${cleanId}」`);
 }
-async function loadPublishFiles({ manager, fetcher, readSavedSettings, resolveAuthToken }, id, { rawInput = null, patch = null }) {
-    const hasRawInput = Boolean(isPlainObject(rawInput) &&
+function hasPackageInput(rawInput) {
+    return Boolean(isPlainObject(rawInput) &&
         (rawInput.zipBase64 ||
             (Array.isArray(rawInput.files) && rawInput.files.length > 0) ||
             rawInput.localPath ||
             rawInput.remoteUrl));
+}
+async function loadPublishFiles({ manager, fetcher, readSavedSettings, resolveAuthToken }, id, { rawInput = null, patch = null }) {
+    const hasRawInput = hasPackageInput(rawInput);
     let cleanId = String(id || '').trim();
     let located = { kind: 'raw', dirPath: '', singleFilePath: '' };
     let loadedRec = null;
@@ -258,10 +267,10 @@ async function loadPublishFiles({ manager, fetcher, readSavedSettings, resolveAu
                 .list()
                 .find((x) => x.id === cleanId) || null;
         if (located.kind === 'directory') {
-            fileEntries = collectDeterministicExtensionFiles(located.dirPath);
+            fileEntries = await collectInstalledFiles(located.dirPath);
         }
         else {
-            fileEntries = [['index.mjs', fs.readFileSync(located.singleFilePath)]];
+            fileEntries = [['index.mjs', await fs.promises.readFile(located.singleFilePath)]];
         }
     }
     const fileMap = new Map(fileEntries);
@@ -305,61 +314,64 @@ function prepareManifest({ fileMap, cleanId, loadedRec }, { patch = null, autoFi
         const nextLicense = String(patch?.license ?? base.license ?? loadedRec?.license ?? inferred.license ?? 'MIT')
             .trim()
             .slice(0, 32) || 'MIT';
-        const nextHomepage = String(patch?.homepage ?? base.homepage ?? loadedRec?.homepage ?? inferred.homepage ?? '')
-            .trim()
-            .slice(0, 200);
-        const nextCapsuleLabel = String(patch?.capsuleLabel ?? base.capsuleLabel ?? loadedRec?.capsuleLabel ?? nextName)
-            .trim()
-            .slice(0, 40) || nextName;
-        const nextTags = patch?.tags !== undefined
-            ? (Array.isArray(patch.tags) ? patch.tags : String(patch.tags || '').split(/[,，\s]+/))
-                .map((t) => String(t || '')
+        const finalizeManifest = () => {
+            const nextHomepage = String(patch?.homepage ?? base.homepage ?? loadedRec?.homepage ?? inferred.homepage ?? '')
                 .trim()
-                .slice(0, 24))
-                .filter(Boolean)
-                .slice(0, 10)
-            : Array.isArray(base.tags) && base.tags.length
-                ? base.tags
-                : [modNorm.moduleLabel];
-        const baseCaps = normalizeCapabilities(Array.isArray(patch?.capabilities)
-            ? patch.capabilities
-            : base.capabilities || loadedRec?.capabilities || []);
-        const nextCaps = autoFix ? normalizeCapabilities([...baseCaps, ...scan.capabilities]) : baseCaps;
-        manifest = {
-            ...base,
-            id: cleanId,
-            name: nextName,
-            version: nextVer,
-            description: nextDesc,
-            module: modNorm.module,
-            capsuleId: String(base.capsuleId || loadedRec?.capsuleId || cleanId)
+                .slice(0, 200);
+            const nextCapsuleLabel = String(patch?.capsuleLabel ?? base.capsuleLabel ?? loadedRec?.capsuleLabel ?? nextName)
                 .trim()
-                .slice(0, 64),
-            capsuleLabel: nextCapsuleLabel,
-            tags: nextTags,
-            author: nextAuthor,
-            license: nextLicense,
-            homepage: nextHomepage,
-            api: Number(base.api ?? 1) || 1,
-            minPluginVersion: String(base.minPluginVersion || '3.1.5'),
-            requires: Array.isArray(base.requires) ? base.requires : [],
-            capabilities: nextCaps,
-        };
-        delete manifest.placeholder;
-        fileMap.set('extension.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'));
-        if (autoFix && !fileMap.has('README.md')) {
-            fileMap.set('README.md', Buffer.from(generateDefaultReadme(manifest), 'utf8'));
-        }
-        if (autoFix && !fileMap.has('LICENSE')) {
-            fileMap.set('LICENSE', Buffer.from(generateDefaultMitLicense(nextAuthor), 'utf8'));
-        }
-        // 若入口源码中硬编码了旧 version，与新 manifest.version 同步避免 market-check 报错
-        if (entryName && inferred.version && inferred.version !== manifest.version) {
-            const syncedCode = entryCode.replace(/(\bversion\s*:\s*['"`])([^'"`\r\n]+)(['"`])/, `$1${manifest.version}$3`);
-            if (syncedCode !== entryCode) {
-                fileMap.set(entryName, Buffer.from(syncedCode, 'utf8'));
+                .slice(0, 40) || nextName;
+            const nextTags = patch?.tags !== undefined
+                ? (Array.isArray(patch.tags) ? patch.tags : String(patch.tags || '').split(/[,，\s]+/))
+                    .map((t) => String(t || '')
+                    .trim()
+                    .slice(0, 24))
+                    .filter(Boolean)
+                    .slice(0, 10)
+                : Array.isArray(base.tags) && base.tags.length
+                    ? base.tags
+                    : [modNorm.moduleLabel];
+            const baseCaps = normalizeCapabilities(Array.isArray(patch?.capabilities)
+                ? patch.capabilities
+                : base.capabilities || loadedRec?.capabilities || []);
+            const nextCaps = autoFix ? normalizeCapabilities([...baseCaps, ...scan.capabilities]) : baseCaps;
+            manifest = {
+                ...base,
+                id: cleanId,
+                name: nextName,
+                version: nextVer,
+                description: nextDesc,
+                module: modNorm.module,
+                capsuleId: String(base.capsuleId || loadedRec?.capsuleId || cleanId)
+                    .trim()
+                    .slice(0, 64),
+                capsuleLabel: nextCapsuleLabel,
+                tags: nextTags,
+                author: nextAuthor,
+                license: nextLicense,
+                homepage: nextHomepage,
+                api: Number(base.api ?? 1) || 1,
+                minPluginVersion: String(base.minPluginVersion || '3.1.5'),
+                requires: Array.isArray(base.requires) ? base.requires : [],
+                capabilities: nextCaps,
+            };
+            delete manifest.placeholder;
+            fileMap.set('extension.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'));
+            if (autoFix && !fileMap.has('README.md')) {
+                fileMap.set('README.md', Buffer.from(generateDefaultReadme(manifest), 'utf8'));
             }
-        }
+            if (autoFix && !fileMap.has('LICENSE')) {
+                fileMap.set('LICENSE', Buffer.from(generateDefaultMitLicense(nextAuthor), 'utf8'));
+            }
+            // 若入口源码中硬编码了旧 version，与新 manifest.version 同步避免 market-check 报错
+            if (entryName && inferred.version && inferred.version !== manifest.version) {
+                const syncedCode = entryCode.replace(/(\bversion\s*:\s*['"`])([^'"`\r\n]+)(['"`])/, `$1${manifest.version}$3`);
+                if (syncedCode !== entryCode) {
+                    fileMap.set(entryName, Buffer.from(syncedCode, 'utf8'));
+                }
+            }
+        };
+        finalizeManifest();
     }
     return manifest;
 }
@@ -371,29 +383,17 @@ async function inspectPackage(ports, id, options = {}) {
     const { autoFix = false, patch = null, persistChanges = false, repo, branch } = options;
     const files = await loadPublishFiles(ports, id, options);
     const { fileMap, cleanId, loadedRec, located, hasRawInput, wasRawSingleFile } = files;
+    const diskChanged = persistChanges && !hasRawInput && (isPlainObject(patch) || autoFix);
+    const before = diskChanged ? new Map(fileMap) : null;
     const manifest = prepareManifest(files, options);
-    let diskChanged = false;
-    if (isPlainObject(patch) || autoFix) {
-        if (persistChanges && !hasRawInput) {
-            const targetDir = path.join(manager().extensionsDir, cleanId);
-            manager().pauseWatch?.(cleanId);
-            try {
-                fs.mkdirSync(targetDir, { recursive: true });
-                for (const [rel, buf] of fileMap.entries()) {
-                    const dst = path.join(targetDir, ...rel.split('/'));
-                    fs.mkdirSync(path.dirname(dst), { recursive: true });
-                    fs.writeFileSync(dst, buf);
-                }
-                if (located.kind === 'file' && located.singleFilePath && fs.existsSync(located.singleFilePath)) {
-                    fs.unlinkSync(located.singleFilePath);
-                }
-                diskChanged = true;
-            }
-            finally {
-                manager().resumeWatch?.();
-            }
-            await manager().reload({ changedEntry: cleanId });
-        }
+    if (before) {
+        const host = manager();
+        await persistExtensionChanges({
+            root: host.extensionsDir, id: cleanId, located, before, after: fileMap,
+            pause: () => host.pauseWatch?.(cleanId),
+            resume: () => host.resumeWatch?.(),
+        });
+        await host.reload({ changedEntry: cleanId });
     }
     const sortedEntries = [...fileMap.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     const saved = readSavedSettings();
@@ -417,19 +417,20 @@ async function inspectPackage(ports, id, options = {}) {
     const zipFileName = `${cleanId}-v${ver}.zip`;
     const modNorm = normalizeExtensionModule(effManifest.module || latestRec?.module || 'ops');
     const today = new Date().toISOString().slice(0, 10);
+    const field = (manifestValue, loadedValue, fallback = '') => String(manifestValue || loadedValue || fallback);
     const registryEntry = {
         id: cleanId,
-        name: String(effManifest.name || latestRec?.name || cleanId),
+        name: field(effManifest.name, latestRec?.name, cleanId),
         version: ver,
-        description: String(effManifest.description || latestRec?.description || ''),
+        description: field(effManifest.description, latestRec?.description),
         module: modNorm.module,
-        capsuleId: String(effManifest.capsuleId || latestRec?.capsuleId || cleanId),
+        capsuleId: field(effManifest.capsuleId, latestRec?.capsuleId, cleanId),
         capsuleLabel: String(effManifest.capsuleLabel || latestRec?.capsuleLabel || effManifest.name || cleanId),
         tags: Array.isArray(effManifest.tags) ? effManifest.tags.slice(0, 10) : [],
         ...audit.marketMetadata,
-        author: String(effManifest.author || latestRec?.author || 'HAKIMI☆PARA Community'),
-        license: String(effManifest.license || latestRec?.license || 'MIT'),
-        homepage: String(effManifest.homepage || latestRec?.homepage || ''),
+        author: field(effManifest.author, latestRec?.author, 'HAKIMI☆PARA Community'),
+        license: field(effManifest.license, latestRec?.license, 'MIT'),
+        homepage: field(effManifest.homepage, latestRec?.homepage),
         api: Number(effManifest.api ?? 1) || 1,
         minPluginVersion: String(effManifest.minPluginVersion || '3.1.5'),
         requires: Array.isArray(effManifest.requires) ? effManifest.requires : [],

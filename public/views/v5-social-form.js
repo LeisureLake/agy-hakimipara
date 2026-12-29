@@ -312,9 +312,8 @@ function fillStickerAndVoiceFields(c) {
     const stkBuiltinEl = document.getElementById('v2StickerIncludeBuiltin');
     if (stkBuiltinEl)
         stkBuiltinEl.checked = stk.includeBuiltinStickers !== false;
-    const stkProb = stk.sendProbability !== undefined && Number.isFinite(Number(stk.sendProbability))
-        ? Math.min(1, Math.max(0, Number(stk.sendProbability)))
-        : 1;
+    const probability = Number(stk.sendProbability);
+    const stkProb = Number.isFinite(probability) ? Math.min(1, Math.max(0, probability)) : 1;
     const stkProbInput = document.getElementById('v2StickerSendProb');
     if (stkProbInput)
         stkProbInput.value = stkProb;

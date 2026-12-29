@@ -357,17 +357,24 @@ function applyStarEdges(nodes, edges, relDeg, alpha) {
 }
 function separateStarNodes(nodes, nLen) {
     // 4. 硬碰撞分离通道（2 次迭代，彻底杜绝头像之间或头像与猫窝中心重叠）
+    const visible = [];
+    const radii = [];
+    for (let i = 0; i < nLen; i++) {
+        const node = nodes[i];
+        if (!isStarmapNodeVisible(node))
+            continue;
+        visible.push(i);
+        radii.push(Number(node.radius) || 6);
+    }
     for (let pass = 0; pass < 2; pass += 1) {
-        for (let i = 0; i < nLen; i += 1) {
+        for (let left = 0; left < visible.length; left++) {
+            const i = visible[left];
             const a = nodes[i];
-            if (!isStarmapNodeVisible(a))
-                continue;
-            for (let j = i + 1; j < nLen; j += 1) {
+            const rA = radii[left];
+            for (let right = left + 1; right < visible.length; right++) {
+                const j = visible[right];
                 const b = nodes[j];
-                if (!isStarmapNodeVisible(b))
-                    continue;
-                const rA = Number(a.radius) || 6;
-                const rB = Number(b.radius) || 6;
+                const rB = radii[right];
                 let minDist = rA + rB + 10;
                 let wA = 0.5;
                 let wB = 0.5;

@@ -406,12 +406,9 @@ function mountMemberView(pane, view, innerHtml) {
                 savedListScrolls.set(lid, lEl.scrollTop);
         }
     }
-    const prevWinX = isSameRenderedView && typeof window !== 'undefined'
-        ? Number(window.scrollX ?? window.pageXOffset) || 0
-        : 0;
-    const prevWinY = isSameRenderedView && typeof window !== 'undefined'
-        ? Number(window.scrollY ?? window.pageYOffset) || 0
-        : 0;
+    const preserveScroll = isSameRenderedView && typeof window !== 'undefined';
+    const prevWinX = preserveScroll ? Number(window.scrollX ?? window.pageXOffset) || 0 : 0;
+    const prevWinY = preserveScroll ? Number(window.scrollY ?? window.pageYOffset) || 0 : 0;
     pane.dataset.renderedKey = curRenderKey;
     pane.innerHTML = `
     <div class="mem-detail-header">

@@ -203,9 +203,9 @@ function createCommand({ isClosed, supported, read, store, snapshot, change, sto
         if (!s && action !== '开启')
             return '尚未开启。' + help;
         s ||= { enabled: false, linked: false, evidence: {}, blocked: [], history: [], count: 0 };
-        if (group && (!action || action === '状态'))
-            return s.enabled ? '本群成长已开启，仅记录类别和日期。' : '本群成长已暂停。';
         if (!action || action === '状态') {
+            if (group)
+                return s.enabled ? '本群成长已开启，仅记录类别和日期。' : '本群成长已暂停。';
             const v = snapshot(scope, t);
             return [
                 v.enabled ? '成长已开启' : '已暂停',

@@ -1,7 +1,7 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { normalizeOwnerSendLimits } from '../send-limits.js';
 import { imageLimitDefaults, validImageLimit } from '../image-send-limits.js';
-import { createSocialV2RouteHelpers, isPlainObj, isValidSocialV2ActivePreset, resolveMatchingSocialPreset, } from '../routes/social-v2-route-helpers.js';
+import { createSocialV2RouteHelpers, isPlainObj, isValidSocialV2ActivePreset, resolveMatchingSocialPreset, } from './session-presets.js';
 import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
 import { syncLiveFfmpegPathFromDisk } from '../voice-core.js';
@@ -351,10 +351,10 @@ function rejectInvalidDeliverySettings({ body, current, merged, sendJson }) {
         for (const k of ['checkIntervalMinMs', 'checkIntervalMaxMs', 'idleThresholdMs', 'probability']) {
             if (merged.proactive[k] !== undefined) {
                 const n = Number(merged.proactive[k]);
-                merged.proactive[k] = Number.isFinite(n) ? n : (current.proactive?.[k] ?? 0);
-                // 毫秒类字段统一非负取整；概率字段单独 clamp。
-                if (k !== 'probability')
-                    merged.proactive[k] = Math.max(0, Math.round(Number(merged.proactive[k])));
+                const parsed = Number.isFinite(n) ? n : Number(current.proactive?.[k] ?? 0);
+                merged.proactive[k] = k === 'probability'
+                    ? Math.min(1, Math.max(0, parsed || 0))
+                    : Math.max(0, Math.round(parsed));
             }
         }
         if (merged.proactive.enabled !== undefined)
@@ -363,8 +363,6 @@ function rejectInvalidDeliverySettings({ body, current, merged, sendJson }) {
             merged.proactive.ownerPrivateEnabled = merged.proactive.ownerPrivateEnabled === true;
         if (merged.proactive.friendPrivateEnabled !== undefined)
             merged.proactive.friendPrivateEnabled = merged.proactive.friendPrivateEnabled === true;
-        if (merged.proactive.probability !== undefined)
-            merged.proactive.probability = Math.min(1, Math.max(0, Number(merged.proactive.probability) || 0));
         if (body.proactive.ownerSchedule !== undefined) {
             merged.proactive.ownerSchedule = normalizeOwnerProactiveSchedule(body.proactive.ownerSchedule, current.proactive?.ownerSchedule ?? DEFAULT_OWNER_PROACTIVE_SCHEDULE);
         }

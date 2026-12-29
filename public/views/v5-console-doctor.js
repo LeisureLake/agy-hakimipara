@@ -43,7 +43,8 @@ async function runConsoleDoctor({ manual = false } = {}) {
         const minSpin = manual ? new Promise((resolve) => setTimeout(resolve, 220)) : Promise.resolve();
         const [r] = await Promise.all([api('/api/doctor'), minSpin]);
         if (!r || !Array.isArray(r.checks)) {
-            box.innerHTML = `<div class="meta err">体检接口异常：${esc(r?.error || '未知错误')}</div>`;
+            const errorText = r?.error || '未知错误';
+            box.innerHTML = `<div class="meta err">体检接口异常：${esc(errorText)}</div>`;
             if (manual)
                 showConsoleToast('❌ 体检失败：' + (r?.error || '未知错误'));
             return;
@@ -60,7 +61,8 @@ async function runConsoleDoctor({ manual = false } = {}) {
             else
                 failCount += 1;
         }
-        const score = Number.isFinite(Number(r.score))
+        const reportedScore = Number(r.score);
+        const score = Number.isFinite(reportedScore)
             ? Number(r.score)
             : Math.max(0, Math.round(((okCount + warnCount * 0.6) / Math.max(1, r.checks.length)) * 100));
         if (scoreBanner) {

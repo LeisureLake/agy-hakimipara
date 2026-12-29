@@ -99,7 +99,7 @@ export function selectReusableCandidates(tasks = [], { originKey = '', userId = 
     })
         .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
     const latestWithConv = sameScope.find((t) => String(t.conversationId || '').trim());
-    if (normRef) {
+    const selectSameScopeCandidate = () => {
         const exact = sameScope.find((t) => String(t.taskId || '').toUpperCase() === normRef)
             || sameScope.find((t) => String(t.rootTaskId || '').toUpperCase() === normRef && (String(t.conversationId || '').trim() || t.status === 'running'));
         if (!exact)
@@ -128,11 +128,15 @@ export function selectReusableCandidates(tasks = [], { originKey = '', userId = 
                     ? [...threadHead.taintReasons]
                     : (threadHead.taintReasons instanceof Set ? [...threadHead.taintReasons] : []),
             }];
+    };
+    if (normRef) {
+        return selectSameScopeCandidate();
     }
     const seenConvIds = new Set();
     const out = [];
-    const ttl = Number.isFinite(Number(maxAgeMs)) && Number(maxAgeMs) > 0
-        ? Number(maxAgeMs)
+    const ageLimit = Number(maxAgeMs);
+    const ttl = Number.isFinite(ageLimit) && ageLimit > 0
+        ? ageLimit
         : DEFAULT_SESSION_REUSE_MAX_AGE_MS;
     for (const t of sameScope) {
         const convId = String(t.conversationId || '').trim();
@@ -276,8 +280,9 @@ export async function chooseRemoteTaskSession({ op = {}, candidates = [], smartR
     if (smartRouting === false) {
         return { action: 'new', chosen: null, reason: 'smart_routing_disabled' };
     }
-    const ttl = Number.isFinite(Number(maxAgeMs)) && Number(maxAgeMs) > 0
-        ? Number(maxAgeMs)
+    const ageLimit = Number(maxAgeMs);
+    const ttl = Number.isFinite(ageLimit) && ageLimit > 0
+        ? ageLimit
         : DEFAULT_SESSION_REUSE_MAX_AGE_MS;
     // 3. 明确续接短语（0-Token 秒判）
     if (isFollowPhrase(text)) {

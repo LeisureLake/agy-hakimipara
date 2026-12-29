@@ -128,6 +128,11 @@ export function createPromptAuditStore({ maxEntries = 40 } = {}) {
         clear,
     };
 }
+function estimateSkipRatio(stats) {
+    const sEvaluated = Number(stats?.totalEvaluated) || 0;
+    const sWould = (Number(stats?.wouldSkip) || 0) + (Number(stats?.actuallyBlocked) || 0);
+    return sEvaluated >= 10 ? Math.min(0.45, Math.max(0.05, sWould / sEvaluated)) : 0.18;
+}
 function prepareSavingsEstimate({ cfg = {}, auditReport = null, runtimeMetrics = null, silenceStats = null, priceTable = null, modelId = '', overrides = {}, } = {}) {
     const safeCfg = cfg && typeof cfg === 'object' ? cfg : {};
     const ov = overrides && typeof overrides === 'object' ? overrides : {};
@@ -158,13 +163,13 @@ function prepareSavingsEstimate({ cfg = {}, auditReport = null, runtimeMetrics =
     const silenceMode = ['off', 'shadow', 'active'].includes(ov.silenceMode ?? '')
         ? ov.silenceMode
         : safeCfg.socialV2?.silenceJudge?.mode || 'shadow';
-    const sEvaluated = Number(silenceStats?.totalEvaluated) || 0;
-    const sWould = (Number(silenceStats?.wouldSkip) || 0) + (Number(silenceStats?.actuallyBlocked) || 0);
-    const silenceSkipRatio = sEvaluated >= 10 ? Math.min(0.45, Math.max(0.05, sWould / sEvaluated)) : 0.18;
+    const silenceSkipRatio = estimateSkipRatio(silenceStats);
+    const overrideTokens = Number(ov.maxContextTokens);
+    const overrideInterval = Number(ov.injectEveryNWakes);
     const cgCfg = safeCfg.agy?.contextGuard || {};
     const cgEnabled = ov.contextGuardEnabled !== undefined ? Boolean(ov.contextGuardEnabled) : cgCfg.enabled !== false;
-    const cgMaxTokens = Number.isFinite(Number(ov.maxContextTokens)) && Number(ov.maxContextTokens) > 0
-        ? Number(ov.maxContextTokens)
+    const cgMaxTokens = Number.isFinite(overrideTokens) && overrideTokens > 0
+        ? overrideTokens
         : Number(cgCfg.maxContextTokens) || 80000;
     const cgTargetMaxTokens = 65000;
     const cgMaxRatio = 0.38;
@@ -173,8 +178,8 @@ function prepareSavingsEstimate({ cfg = {}, auditReport = null, runtimeMetrics =
         ? Boolean(ov.preSleepWaitEnabled)
         : safeCfg.socialV2?.wake?.preSleepWaitEnabled === true;
     const slangAutoExtract = ov.slangAutoExtract !== undefined ? Boolean(ov.slangAutoExtract) : safeCfg.slang?.autoExtract === true;
-    const injectEveryNWakes = Number.isFinite(Number(ov.injectEveryNWakes)) && Number(ov.injectEveryNWakes) >= 1
-        ? Math.round(Number(ov.injectEveryNWakes))
+    const injectEveryNWakes = Number.isFinite(overrideInterval) && overrideInterval >= 1
+        ? Math.round(overrideInterval)
         : Math.max(1, Number(safeCfg.role?.injectEveryNWakes) || 12);
     const repeatChainEnabled = ov.repeatChainEnabled !== undefined
         ? Boolean(ov.repeatChainEnabled)

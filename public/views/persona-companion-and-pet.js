@@ -18,8 +18,10 @@ function renderCompanionState(data, { fillForm = false } = {}) {
     const srcPart = mood.lastReason ? `最近波动原因：${mood.lastReason}` : '';
     reasonEl.textContent = [tonePart, srcPart].filter(Boolean).join(' ｜ ') || '按日常节奏运转中';
   }
-  const v = Number.isFinite(Number(mood.valence)) ? Number(mood.valence) : 12;
-  const a = Number.isFinite(Number(mood.arousal)) ? Number(mood.arousal) : 48;
+  const valence = Number(mood.valence);
+  const arousal = Number(mood.arousal);
+  const v = Number.isFinite(valence) ? valence : 12;
+  const a = Number.isFinite(arousal) ? arousal : 48;
   const vVal = companionNode('compValenceVal');
   const vBar = companionNode('compValenceBar');
   const aVal = companionNode('compArousalVal');

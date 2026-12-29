@@ -7,7 +7,23 @@ export class PendingWakes extends Set {
                 this.add(key);
     }
     #owners = new Map();
+    // Only in-flight deliveries need to distinguish a synchronous skip from a
+    // replacement that has already finished. No history of completed keys is kept.
+    #settling = new Map();
+    trackSettlement(key) {
+        const owner = this.owner(key);
+        if (owner)
+            this.#settling.set(key, owner);
+        const current = () => !!owner && this.#settling.get(key) === owner;
+        return Object.assign(current, {
+            dispose: () => {
+                if (current())
+                    this.#settling.delete(key);
+            },
+        });
+    }
     add(key) {
+        this.#settling.delete(key);
         this.#owners.set(key, Symbol());
         return super.add(key);
     }
@@ -16,6 +32,7 @@ export class PendingWakes extends Set {
         return super.delete(key);
     }
     clear() {
+        this.#settling.clear();
         this.#owners.clear();
         super.clear();
     }
@@ -24,15 +41,19 @@ export class PendingWakes extends Set {
     }
 }
 export function captureWake(keys, key, allowReleased = false) {
+    if (keys instanceof PendingWakes && allowReleased)
+        return keys.trackSettlement(key);
     const owner = keys instanceof PendingWakes ? keys.owner(key) : undefined;
-    return () => !(keys instanceof PendingWakes) || (allowReleased && !keys.has(key)) || owner === keys.owner(key);
+    return Object.assign(() => !(keys instanceof PendingWakes) || owner === keys.owner(key), {
+        dispose: () => undefined,
+    });
 }
 // Cleanup after a delayed completion is scoped to the original registration.
 export function registerWake(keys, key, arm) {
     keys.add(key);
-    const owner = keys instanceof PendingWakes ? keys.owner(key) : undefined;
+    const owns = captureWake(keys, key);
     arm(key);
-    return () => !(keys instanceof PendingWakes) || owner === keys.owner(key);
+    return owns;
 }
 export function releaseWake(keys, key, disarm, owns) {
     if (owns && !owns())

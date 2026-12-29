@@ -428,9 +428,14 @@ function createDeckEditor(store) {
         }
         const safeName = sanitizeDeckFileName(clean);
         const target = path.join(decksDir, safeName);
-        if (!fs.existsSync(target))
-            return false;
-        fs.unlinkSync(target);
+        try {
+            fs.unlinkSync(target);
+        }
+        catch (cause) {
+            if (cause.code === 'ENOENT')
+                return false;
+            throw cause;
+        }
         reload();
         return true;
     }

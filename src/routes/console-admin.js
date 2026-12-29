@@ -11,10 +11,10 @@ import { text } from '../onebot-client.js';
 import { validateRouteSessionTarget } from '../platform-key.js';
 import { createWallpaperRoutes } from './wallpaper-routes.js';
 import { SENSITIVE_RE } from '../sensitive.js';
-import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
+import { evaluateReplyGuard } from '../v5/reply-output-guard.js';
 import { createSlangAdminRoutes } from './slang-admin-routes.js';
 import { DEFAULT_UI_SIDEBAR, normalizeUiSidebar } from './console-admin-ui-prefs.js';
-import { postRestart } from '../v5/admin-restart.js';
+import { handleRuntimeRequest } from '../v5/admin-restart.js';
 import { handleUiPrefs } from '../v5/admin-appearance.js';
 const DEFAULT_UI_OPTICS = Object.freeze({
     refract: 1.2,
@@ -367,10 +367,9 @@ async function updateAccess({ readBody, ROOT, readConfigObject, cfg, ctx, sendJs
         return false;
     };
     const curProactive = Array.isArray(cfg.proactiveGroupIds) ? cfg.proactiveGroupIds.map(String) : [];
-    const removed = curProactive.filter((id) => !isProactiveGroupAllowed(id));
-    if (removed.length) {
-        file.proactiveGroupIds = curProactive.filter((id) => isProactiveGroupAllowed(id));
-    }
+    const { allowed = [], denied: removed = [] } = Object.groupBy(curProactive, (id) => isProactiveGroupAllowed(id) ? 'allowed' : 'denied');
+    if (removed.length)
+        file.proactiveGroupIds = allowed;
     atomicWriteJson(configFile, file);
     if (removed.length) {
         cfg.proactiveGroupIds = file.proactiveGroupIds;
@@ -580,9 +579,9 @@ async function handleWorkspace(input) {
     return handleCompanionAndStyles(input);
 }
 function handleCompanionAndStyles(input) {
-    const { req, url, sendJson, ctx, readConfigObject, ROOT, cfg, bot, log, STATE_DIR, readBody, atomicWriteJson } = input;
-    if (req.method === 'POST' && url.pathname === '/api/restart')
-        return postRestart({ req, sendJson, url, ctx, readConfigObject, ROOT, cfg, bot, log, STATE_DIR });
+    const { req, url, sendJson, ctx, readConfigObject, ROOT, cfg, log, readBody, atomicWriteJson } = input;
+    if (['/api/restart', '/api/system/lite-runtime'].includes(url.pathname))
+        return handleRuntimeRequest(input);
     if (req.method === 'GET' && url.pathname === '/api/companion/status') {
         const cs = ctx.companionState;
         if (!cs) {

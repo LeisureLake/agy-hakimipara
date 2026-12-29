@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildOutfitExtractionPrompt, detectRefImageMime, MAX_REF_IMAGE_BYTES, generateImageViaComfyUi, generateImageViaOpenAiCompat, normalizeRefTags, probeLocalComfyUi, probeOpenAiCompatModels, sanitizeRefText, validateLocalComfyUiUrl, } from '../ref-image-lib.js';
-import { generateImageWithCodex } from '../codex-imagegen.js';
-import { sendImageFile, sendChunkableImageJson, JSON_IMAGE_INLINE_MAX_BYTES, } from '../routes/image-response.js';
+import { managedStudio, renderStudio } from './studio-fallback.js';
+import { sendImageFile, sendChunkableImageJson, JSON_IMAGE_INLINE_MAX_BYTES, } from './image-response.js';
 export async function handleRefImages(request) {
     const { refImageStore, sendJson, req, url } = request;
     if (!refImageStore) {
@@ -266,7 +266,7 @@ async function prepareOutfitRequest({ req, refImageStore, ROOT, readJsonBodyWith
     let sourceEntry = null;
     const sourceRefId = sanitizeRefText(body?.sourceRefId, 64);
     if (sourceRefId) {
-        const loaded = refImageStore.readFileBuffer(sourceRefId);
+        const loaded = await refImageStore.readFileBuffer(sourceRefId, { async: true });
         sourceBuf = loaded.buffer;
         sourceEntry = loaded.entry;
     }
@@ -298,7 +298,7 @@ async function prepareOutfitRequest({ req, refImageStore, ROOT, readJsonBodyWith
     const outDir = ROOT
         ? path.join(ROOT, 'cat-workspace', 'outfit-extract')
         : path.join(os.tmpdir(), 'hakimi-outfit-extract');
-    fs.mkdirSync(outDir, { recursive: true });
+    await fs.promises.mkdir(outDir, { recursive: true });
     return {
         body,
         sourceEntry,
@@ -308,10 +308,11 @@ async function prepareOutfitRequest({ req, refImageStore, ROOT, readJsonBodyWith
         includeAccessories,
         promptUsed,
         studioCfg,
+        currentStudio: () => refImageStore.getStudioConfig({ maskSecret: false }),
         outDir,
     };
 }
-async function generateOutfit({ referenceImages, style, includeAccessories, promptUsed, studioCfg, outDir, }, extractImageImpl) {
+async function generateOutfit({ referenceImages, style, includeAccessories, promptUsed, studioCfg, currentStudio, outDir, }, extractImageImpl) {
     const useComfyUi = studioCfg?.provider === 'comfyui' && Boolean(studioCfg.comfyuiBaseUrl);
     const useOpenAi = studioCfg?.provider === 'openai-compat' && Boolean(studioCfg.apiKey);
     let engineLabel = 'Codex';
@@ -359,13 +360,14 @@ async function generateOutfit({ referenceImages, style, includeAccessories, prom
     }
     else {
         try {
-            genRes = await generateImageWithCodex({
+            genRes = await renderStudio(managedStudio(studioCfg) ? studioCfg : { provider: 'codex' }, {
                 prompt: promptUsed,
                 referenceImages,
                 shape: '3:4 portrait',
                 outputDir: outDir,
                 timeoutMs: 135_000,
-            });
+            }, undefined, currentStudio);
+            engineLabel = genRes.engine;
         }
         catch (codexErr) {
             const msg = String(codexErr instanceof Error ? codexErr.message : codexErr);
@@ -385,10 +387,13 @@ async function extractOutfit(request) {
         const { body, sourceEntry, promptUsed } = input;
         const { genRes, engineLabel } = await generateOutfit(input, extractImageImpl);
         tempOutFile = String(genRes?.outputPath || '').trim();
-        if (!tempOutFile || !fs.existsSync(tempOutFile)) {
+        const outBuf = tempOutFile ? await fs.promises.readFile(tempOutFile).catch((cause) => {
+            if (cause.code === 'ENOENT')
+                return null;
+            throw cause;
+        }) : null;
+        if (!outBuf)
             throw new Error('服饰提取未返回有效图片文件');
-        }
-        const outBuf = await fs.promises.readFile(tempOutFile);
         const outMime = detectRefImageMime(outBuf) || 'image/png';
         const previewDataUrl = `data:${outMime};base64,${outBuf.toString('base64')}`;
         const rawBaseName = sanitizeRefText(String(body?.fileName || '').replace(/\.[^.]+$/, ''), 36);
@@ -450,7 +455,7 @@ async function extractOutfit(request) {
     finally {
         if (tempOutFile) {
             try {
-                fs.unlinkSync(tempOutFile);
+                await fs.promises.unlink(tempOutFile);
             }
             catch (cause) {
                 fallbackChannel.publish('routes.extensions-and-stickers:cleanup:handleExtensionsAndStickersRoutes.unlinkSync', cause);

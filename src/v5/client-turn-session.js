@@ -1,8 +1,8 @@
 import { createTurnLifecycle } from './client-turn-lifecycle.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { buildFirstTurnSystemEnvelope } from './client-models.js';
-import { registerCatClientConversation, unregisterCatClientConversation } from '../client-ls/conversation-registry.js';
-import { lookupCachedTrajectoryBaseline, rememberTrajectoryBaseline, readTranscriptState } from '../client-ls/transcript-and-trajectory.js';
+import { updateClientConversationRegistration } from '../client-ls/conversation-registry.js';
+import { lookupCachedTrajectoryBaseline, rememberTrajectoryBaseline, readTranscriptState, resolveGeminiRootDirs } from '../client-ls/transcript-and-trajectory.js';
 import { resolveFirstOutputStallTimeoutMs } from '../client-ls/first-output-stall.js';
 export function createTurnTiming(input) {
     const { firstOutputStallTimeoutMs, model, reasoningEffort, contextPromptTokens, promptText } = input;
@@ -50,7 +50,7 @@ export function openSession(input, candidate) {
     const effectiveModel = model || 'flash';
     const shouldRegisterSandbox = registerSandbox !== undefined ? Boolean(registerSandbox) : !rawEnvelope;
     const shouldArchive = archiveConversation !== false;
-    const deferMidTurnArchive = shouldArchive && shouldDeferArchiveUntilIdle(endpoint);
+    const deferMidTurnArchive = shouldArchive && shouldDeferArchiveUntilIdle(endpoint, fetchImpl);
     const effectiveTags = Array.isArray(customTags) && customTags.length > 0 ? customTags : shouldRegisterSandbox ? ['qq-cat'] : ['im-task'];
     const convTitle = String(customTitle || '').trim() || (sessionKey ? `[QQ猫猫] ${sessionKey}` : '[QQ猫猫] 会话');
     const reportConversationIdOnce = (cid) => {
@@ -79,6 +79,8 @@ export function openSession(input, candidate) {
         endpoint,
         convId,
         baselineCount: 0,
+        missingTranscriptRoot: false,
+        nextRootCheck: 0,
         rawTrajBaselineLen: 0,
         maxDiskStepIdx: -1,
         effectiveModel,
@@ -110,10 +112,8 @@ export function openSession(input, candidate) {
 }
 export async function readBaseline(input) {
     const { session, shouldRegisterSandbox, stateDir, turnState, standbyBootstrap, homeDir, metrics, callClientLsRpc, fetchImpl, } = input;
-    if (shouldRegisterSandbox)
-        registerCatClientConversation(stateDir, session.convId);
-    else
-        unregisterCatClientConversation(stateDir, session.convId);
+    if (stateDir)
+        await updateClientConversationRegistration(stateDir, session.convId, shouldRegisterSandbox, input.lifecycle.active);
     if (turnState?.aborted) {
         return { conversationId: session.convId, model: session.effectiveModel, aborted: true };
     }
@@ -123,9 +123,10 @@ export async function readBaseline(input) {
         session.maxDiskStepIdx = -1;
     }
     else {
-        const read = readTranscriptState(session.convId, homeDir, () => Boolean(turnState?.aborted));
-        const disk = read instanceof Promise ? await read : read;
-        if (turnState?.aborted) {
+        session.missingTranscriptRoot = !resolveGeminiRootDirs(homeDir, { existingPrimaryOnly: true }).length;
+        session.nextRootCheck = Date.now() + 250;
+        const disk = session.missingTranscriptRoot ? null : await readTranscriptState(session.convId, homeDir, () => !input.lifecycle.active());
+        if (!input.lifecycle.active()) {
             return { conversationId: session.convId, model: session.effectiveModel, aborted: true };
         }
         metrics.observationBaseline = disk?.entries ?? [];
@@ -191,7 +192,7 @@ export async function createFresh(input) {
     metrics.turnDispatchedAt = metrics.rpcDispatchedAt;
     session.convId = bootstrap.convId;
     session.endpoint = bootstrap.endpoint;
-    session.deferMidTurnArchive = shouldArchive && shouldDeferArchiveUntilIdle(session.endpoint);
+    session.deferMidTurnArchive = shouldArchive && shouldDeferArchiveUntilIdle(session.endpoint, input.fetchImpl);
     session.effectiveModel = bootstrap.effectiveModel;
     if (bootstrap.aborted || turnState?.aborted) {
         if (session.convId) {
@@ -209,10 +210,12 @@ export async function createFresh(input) {
     if (session.convId) {
         bindClientLsCancelHook(session.endpoint, session.convId);
         reportConversationIdOnce(session.convId);
-        if (shouldRegisterSandbox)
-            registerCatClientConversation(stateDir, session.convId);
-        else
-            unregisterCatClientConversation(stateDir, session.convId);
+        if (stateDir)
+            await updateClientConversationRegistration(stateDir, session.convId, shouldRegisterSandbox, input.lifecycle.active);
+        if (!input.lifecycle.active()) {
+            await rearchiveDeferredAfterStop();
+            return { conversationId: '', tempConversationId: session.convId, model: session.effectiveModel, aborted: true };
+        }
     }
     if (!session.deferMidTurnArchive) {
         session.pendingArchivePromise = archive.update(session.endpoint, session.convId, shouldArchive, {

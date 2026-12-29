@@ -322,11 +322,14 @@ function createDispatcher(input) {
             .trim()
             .toUpperCase();
         const reusedConversation = Boolean(reuseConvId || pendingParentId);
-        const model = modelOverride
-            ? resolveConfiguredModel(modelOverride)
-            : reusedConversation && normalizeModelFlag(reuseTarget?.model)
-                ? normalizeModelFlag(reuseTarget?.model)
-                : resolveConfiguredModel('');
+        let model;
+        if (modelOverride) {
+            model = resolveConfiguredModel(modelOverride);
+        }
+        else {
+            const inherited = reusedConversation && normalizeModelFlag(reuseTarget?.model);
+            model = inherited || resolveConfiguredModel('');
+        }
         const taintReasons = new Set();
         if (isGroupSessionKey(originKey)) {
             taintReasons.add('group_origin');

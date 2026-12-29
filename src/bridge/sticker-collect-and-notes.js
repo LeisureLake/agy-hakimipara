@@ -156,11 +156,11 @@ function createCollector(services, loadStickerImage, finalizeCollect, applyStick
         const messageRef = String(opts.messageId ?? opts.seq ?? '').trim();
         const primaryUrl = String(opts.imageUrl ?? '').trim();
         const altUrl = String(opts.fallbackUrl ?? '').trim();
-        const imageIndex = Number.isFinite(Number(opts.imageIndex))
-            ? Math.max(0, Math.round(Number(opts.imageIndex)))
-            : 0;
+        const requestedIndex = Number(opts.imageIndex);
+        const imageIndex = Number.isFinite(requestedIndex) ? Math.max(0, Math.round(requestedIndex)) : 0;
         const compress = opts.compress === true;
-        const customEdge = Number(opts.maxEdge) > 0 ? Math.round(Number(opts.maxEdge)) : 0;
+        const requestedEdge = Number(opts.maxEdge);
+        const customEdge = requestedEdge > 0 ? Math.round(requestedEdge) : 0;
         const rawTags = Array.isArray(opts.tags) ? opts.tags : [];
         const cleanTags = rawTags
             .map((t) => String(t ?? '')
@@ -201,8 +201,9 @@ function createCollector(services, loadStickerImage, finalizeCollect, applyStick
         const collectionScope = key ? normalizeNoteScope(key) : 'global';
         const rawMd5 = crypto.createHash('md5').update(rawBuf).digest('hex').toUpperCase();
         const inflightKey = `${collectionScope}::${rawMd5}`;
-        if (opts.forceDuplicate !== true && inFlightCollects.has(inflightKey)) {
-            const sharedRes = await inFlightCollects.get(inflightKey).catch(() => null);
+        const shared = opts.forceDuplicate === true ? undefined : inFlightCollects.get(inflightKey);
+        if (shared) {
+            const sharedRes = await shared.catch(() => null);
             if (sharedRes?.emojiId) {
                 recordCollectionNotes(sharedRes.emojiId);
                 const latestShared = findSticker(getStickerEntries(), sharedRes.emojiId) || sharedRes.entry;

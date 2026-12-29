@@ -199,13 +199,16 @@ function createRoleHints(base) {
     roleHintForMode,
     convertExampleSpacesToComma,
   } = base;
+  function roleSessionTag(key) {
+    const liveState = getState ? getState() : state;
+    return key ? String(liveState?.sessions?.[key] ?? '') : '';
+  }
   function roleForWake(key, { allowStub = true, forceFull = false, readOnly = false } = {}) {
     const activeRole = resolveSessionRole(key);
     if (!activeRole) return { text: '', full: false };
     if (readOnly && forceFull) return { text: currentRoleHintV2(key), full: true };
     const every = Math.max(1, Number(cfg.role?.injectEveryNWakes) || 12);
-    const liveState = getState ? getState() : state;
-    const sessionTag = key ? String(liveState?.sessions?.[key] ?? '') : '';
+    const sessionTag = roleSessionTag(key);
     const cs = sessionTag && isAgyBackend && api.getSessionContextStats ? api.getSessionContextStats(sessionTag) : null;
     const rotTag = cs ? `:r${Number(cs.rotationCount) || 0}` : '';
     const curConvId = String(cs?.conversationId || '').trim();
@@ -217,9 +220,11 @@ function createRoleHints(base) {
       const rec = readOnly ? { ...base } : base;
       const n = Math.max(0, Number(rec.n) || 0);
       const now = Date.now();
-      const dedupeMs = Number.isFinite(Number(cfg.role?.injectDedupeWindowMs)) ? Number(cfg.role?.injectDedupeWindowMs) : 8000;
-      const sameWake = dedupeMs > 0 && rec.lastAt && now - Number(rec.lastAt) < dedupeMs && rec.sig === sig;
-      if (rec.lastAt && now - Number(rec.lastAt) >= Math.max(60_000, Number(cfg.role?.reanchorIdleMs) || 2700_000)) rec.sig = '';
+      const configuredWindow = Number(cfg.role?.injectDedupeWindowMs);
+      const dedupeMs = Number.isFinite(configuredWindow) ? configuredWindow : 8000;
+      const elapsed = now - Number(rec.lastAt);
+      const sameWake = dedupeMs > 0 && rec.lastAt && elapsed < dedupeMs && rec.sig === sig;
+      if (rec.lastAt && elapsed >= Math.max(60_000, Number(cfg.role?.reanchorIdleMs) || 2700_000)) rec.sig = '';
       const freshUnderlying = Boolean(cs && !curConvId);
       const convSwitched = Boolean(rec.convId && curConvId && rec.convId !== curConvId);
       if (forceFull || freshUnderlying || convSwitched || rec.sig !== sig) {

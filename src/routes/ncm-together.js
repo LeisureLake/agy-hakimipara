@@ -7,7 +7,7 @@ import path from 'node:path';
 import { normalizeNcmConfig } from '../ncm-together.js';
 import { renderQrDataUrl } from '../bili-qr.js';
 import { safeFetchBuffer } from '../safe-fetch.js';
-import { mimeFromBuffer } from '../bridge/media-pipeline.js';
+import { mimeFromBuffer } from '../v5/media-formats.js';
 export function createNcmTogetherRoutes(ctx) {
     function refreshMcpCatalog() {
         const refresh = ctx.refreshClientLsOnebotMcp ||
@@ -232,8 +232,27 @@ async function postNcmLinkPreview({ readBody, mgr, sendJson, ctx }) {
     }
     return true;
 }
+function authorizeNcm({ ctx, req, isLoopback }, key) {
+    // The desktop MCP legitimately uses x-agent-call without a session token,
+    // but a client-ls conversation may use that same process. Verify the
+    // desktop credential (including the active non-owner turn guard), never
+    // treat an unbound agent as the owner merely because CLI mode is active.
+    const hasToken = req.headers['x-agent-token'] !== undefined;
+    const hasResolver = typeof ctx.resolveAgentTokenIdentity === 'function';
+    const desktopOwner = !hasToken &&
+        req.headers['x-agent-call'] !== undefined &&
+        checkLoopbackRequest(req, isLoopback) &&
+        typeof ctx.verifyDesktopOwnerCall === 'function' &&
+        ctx.verifyDesktopOwnerCall(req);
+    const ncmAuth = desktopOwner
+        ? { ok: true, canonicalKey: key }
+        : hasResolver && !hasToken && req.headers['x-agent-call'] !== undefined
+            ? { ok: false, error: '请提供当前会话 key/token 或经验证的桌面身份', status: 403 }
+            : verifyAgentRouteAuth(req, ctx, { key });
+    return { desktopOwner, hasToken, hasResolver, ncmAuth };
+}
 async function handleNcmAgent(input) {
-    const { ctx, req, url, sendJson, readBody, isLoopback } = input;
+    const { ctx, req, url, sendJson, readBody } = input;
     if (ctx.cfg.ncm?.enabled === false) {
         sendJson({ ok: false, error: '网易云一起听已关闭' }, 403);
         return true;
@@ -253,22 +272,7 @@ async function handleNcmAgent(input) {
             return true;
         }
     }
-    // The desktop MCP legitimately uses x-agent-call without a session token,
-    // but a client-ls conversation may use that same process. Verify the
-    // desktop credential (including the active non-owner turn guard), never
-    // treat an unbound agent as the owner merely because CLI mode is active.
-    const hasToken = req.headers['x-agent-token'] !== undefined;
-    const hasResolver = typeof ctx.resolveAgentTokenIdentity === 'function';
-    const desktopOwner = !hasToken &&
-        req.headers['x-agent-call'] !== undefined &&
-        checkLoopbackRequest(req, isLoopback) &&
-        typeof ctx.verifyDesktopOwnerCall === 'function' &&
-        ctx.verifyDesktopOwnerCall(req);
-    const ncmAuth = desktopOwner
-        ? { ok: true, canonicalKey: key }
-        : hasResolver && !hasToken && req.headers['x-agent-call'] !== undefined
-            ? { ok: false, error: '请提供当前会话 key/token 或经验证的桌面身份', status: 403 }
-            : verifyAgentRouteAuth(req, ctx, { key });
+    const { ncmAuth, desktopOwner, hasToken, hasResolver } = authorizeNcm(input, key);
     if (!ncmAuth.ok) {
         sendJson({ ok: false, error: ncmAuth.error }, ncmAuth.status || 403);
         return true;
@@ -277,8 +281,9 @@ async function handleNcmAgent(input) {
         sendJson({ ok: false, error: '桌面调用不得使用非主人会话 key' }, 403);
         return true;
     }
-    const ident = hasToken && hasResolver ? ctx.resolveAgentTokenIdentity(hdrTok) : null;
-    if (hasToken && hasResolver && !ident?.valid) {
+    const checkIdentity = hasToken && hasResolver;
+    const ident = checkIdentity ? ctx.resolveAgentTokenIdentity(hdrTok) : null;
+    if (checkIdentity && !ident?.valid) {
         sendJson({ ok: false, error: '会话令牌无效或已过期' }, 403);
         return true;
     }

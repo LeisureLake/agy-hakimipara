@@ -1,7 +1,6 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { buildOwnerRecentCrossChannelDialog, DESKTOP_PET_SESSION_KEY, parsePetReplyEmotion, resolveOwnerChannelPersonaSignature, } from '../desktop-pet.js';
 import { buildPrivateCrossGroupMemory } from '../bm25-search.js';
-import { isGroupSessionKey, parsePlatformKey } from '../platform-key.js';
 import { cleanRoleCardForDesktopPet } from '../../sidecars/pet/lib/persona.mjs';
 function persistPetSharedMemories(ctx, { userText = '', replyText = '', explicitMemories = [], now = Date.now(), ownerUidStr = 'desktop_owner', } = {}) {
     const extracted = [];
@@ -130,18 +129,11 @@ function appendLongTermMemory(ctx, query, ownerInterop, lines) {
 function appendCrossGroupMemory(ctx, query, ownerInterop, lines, petPersonaSig, resolveChannelPersona) {
     try {
         if (ctx.socialV2?.conversations instanceof Map) {
-            const groupEntries = [];
             const privateEntries = [];
             for (const [gKey, gState] of ctx.socialV2.conversations.entries()) {
                 if (!gState || gKey === DESKTOP_PET_SESSION_KEY)
                     continue;
-                if (isGroupSessionKey(gKey)) {
-                    const gp = parsePlatformKey(gKey);
-                    if (gp && typeof ctx.allowed === 'function' && ctx.allowed('group', gp.id, ctx.cfg, gp.platform)) {
-                        groupEntries.push({ key: gKey, state: gState });
-                    }
-                }
-                else if ((ownerInterop.ownerQq &&
+                if ((ownerInterop.ownerQq &&
                     (gKey === `private:${ownerInterop.ownerQq}` || gKey === `qq:private:${ownerInterop.ownerQq}`)) ||
                     (ownerInterop.ownerWechatId && gKey === `wechat:private:${ownerInterop.ownerWechatId}`)) {
                     if (!petPersonaSig || !resolveChannelPersona || resolveChannelPersona(gKey) === petPersonaSig) {
@@ -154,7 +146,8 @@ function appendCrossGroupMemory(ctx, query, ownerInterop, lines, petPersonaSig, 
                 isOwner: true,
                 ownerQQ: ownerInterop.ownerQq,
                 ownerWechatId: ownerInterop.ownerWechatId,
-                groupEntries,
+                neutralHeading: true,
+                groupEntries: [],
                 privateEntries,
                 allowCrossPlatformForOwner: true,
                 contextQuery: query,

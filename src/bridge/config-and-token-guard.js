@@ -181,31 +181,34 @@ function createTokenStore() {
 }
 function extractMediaFromSegments(segments) {
   const media = [];
+  const fileMedia = (d) => {
+    const fname = String(d.name ?? d.file ?? '').trim();
+    const kind = /\.(?:mp4|webm|mov|mkv|avi)$/i.test(fname) ? 'video' : /\.(?:mp3|wav|ogg|flac|m4a|aac|amr)$/i.test(fname) ? 'audio' : null;
+    if (!kind) return;
+    media.push({
+      kind,
+      file: String(d.file ?? ''),
+      url: String(d.url ?? ''),
+      fileId: String(d.file_id ?? d.fileId ?? ''),
+      summary: sanitizeMediaSummary(fname),
+    });
+  };
   for (const seg of segments ?? []) {
     if (!seg || typeof seg !== 'object') continue;
     const d = seg.data ?? {};
-    const emojiFields = {
-      emojiId: String(d.emoji_id ?? d.emojiId ?? ''),
-      emojiPackageId: String(d.emoji_package_id ?? d.emojiPackageId ?? ''),
-      emojiKey: String(d.key ?? ''),
-    };
-    if (seg.type === 'image') {
+    if (seg.type === 'file') {
+      fileMedia(d);
+    } else if (seg.type === 'image' || seg.type === 'mface') {
+      const sticker = seg.type === 'mface';
       media.push({
-        kind: 'image',
+        kind: sticker ? 'sticker' : 'image',
         file: String(d.file ?? ''),
         url: String(d.url ?? ''),
-        subType: (d.sub_type ?? d.subType) != null ? String(d.sub_type ?? d.subType) : '',
+        subType: sticker ? '1' : String(d.sub_type ?? d.subType ?? ''),
         summary: sanitizeMediaSummary(d.summary),
-        ...emojiFields,
-      });
-    } else if (seg.type === 'mface') {
-      media.push({
-        kind: 'sticker',
-        file: String(d.file ?? ''),
-        url: String(d.url ?? ''),
-        subType: '1',
-        summary: sanitizeMediaSummary(d.summary),
-        ...emojiFields,
+        emojiId: String(d.emoji_id ?? d.emojiId ?? ''),
+        emojiPackageId: String(d.emoji_package_id ?? d.emojiPackageId ?? ''),
+        emojiKey: String(d.key ?? ''),
       });
     } else if (seg.type === 'face') {
       media.push({
@@ -214,41 +217,15 @@ function extractMediaFromSegments(segments) {
         url: String(d.url ?? ''),
         summary: sanitizeMediaSummary(d.summary),
       });
-    } else if (seg.type === 'video') {
+    } else if (seg.type === 'video' || seg.type === 'record') {
+      const video = seg.type === 'video';
       media.push({
-        kind: 'video',
+        kind: video ? 'video' : 'audio',
         file: String(d.file ?? ''),
         url: String(d.url ?? ''),
         fileId: String(d.file_id ?? d.fileId ?? ''),
-        summary: sanitizeMediaSummary(d.summary || d.file_name || d.name || ''),
+        summary: sanitizeMediaSummary(d.summary || (video ? d.file_name || d.name : d.text) || ''),
       });
-    } else if (seg.type === 'record') {
-      media.push({
-        kind: 'audio',
-        file: String(d.file ?? ''),
-        url: String(d.url ?? ''),
-        fileId: String(d.file_id ?? d.fileId ?? ''),
-        summary: sanitizeMediaSummary(d.summary || d.text || ''),
-      });
-    } else if (seg.type === 'file') {
-      const fname = String(d.name ?? d.file ?? '').trim();
-      if (/\.(?:mp4|webm|mov|mkv|avi)$/i.test(fname)) {
-        media.push({
-          kind: 'video',
-          file: String(d.file ?? ''),
-          url: String(d.url ?? ''),
-          fileId: String(d.file_id ?? d.fileId ?? ''),
-          summary: sanitizeMediaSummary(fname),
-        });
-      } else if (/\.(?:mp3|wav|ogg|flac|m4a|aac|amr)$/i.test(fname)) {
-        media.push({
-          kind: 'audio',
-          file: String(d.file ?? ''),
-          url: String(d.url ?? ''),
-          fileId: String(d.file_id ?? d.fileId ?? ''),
-          summary: sanitizeMediaSummary(fname),
-        });
-      }
     }
   }
   return media;
@@ -517,6 +494,10 @@ function applyBackend(cfg, log) {
     }
   }
 }
+function runtimeModeOption(value) {
+  // Preserve legacy config shapes until the user explicitly saves a preference.
+  return typeof value === 'boolean' ? { liteRuntime: value } : {};
+}
 function loadConfig() {
   const { ROOT, safeResolveAgyBinary, setRoleInjectMaxChars, log, rememberProtectedCredential } = this;
   const p = path.join(ROOT, 'config.json');
@@ -552,6 +533,7 @@ function loadConfig() {
     ackMessage: file.ackMessage ?? '🤔 收到，正在思考…',
     sendDelayMs: file.sendDelayMs ?? 300,
     questionTimeoutMs: file.questionTimeoutMs ?? 5 * 60 * 1000,
+    ...runtimeModeOption(file.liteRuntime),
     consolePort: file.consolePort ?? 3120,
     consoleToken: file.consoleToken ?? '',
     pricing: file.pricing ?? null,

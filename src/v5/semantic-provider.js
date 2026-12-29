@@ -225,10 +225,20 @@ function createImageDescription({ readCfg, primaryUnchanged }, postChat) {
     }
     return describeImageWithLlm;
 }
+function authorizedFallbacks(cfg, images) {
+    return images.length ? [] : cfg.openaiFallbacks;
+}
+function contentParts(text, images) {
+    if (!images.length)
+        return text;
+    return [{ type: 'text', text }, ...images.slice(0, 2).map(img => ({
+            type: 'image_url', image_url: { url: 'data:' + img.mimeType + ';base64,' + img.data },
+        }))];
+}
 export function createSemanticProvider(context) {
     const { primaryUnchanged, sourceCfg, normalizeOpenaiFallbacks, thinkingScope, log } = context;
     const { postChat, requestOpenAiChat } = createSend(context);
-    async function callOpenAiChat({ systemPrompt, userPrompt, cfg, saved, timeoutMs, taskKind, modelLabel }) {
+    async function callOpenAiChat({ images, systemPrompt, userPrompt, cfg, saved, timeoutMs, taskKind, modelLabel }) {
         const { openaiBaseUrl: baseUrl, openaiApiKey: apiKey, openaiChatModel: model } = cfg;
         const inScope = (scope) => taskKind === 'silence_judge' || scope === 'all';
         const applyDisableThinking = inScope(cfg.disableThinkingScope);
@@ -241,14 +251,15 @@ export function createSemanticProvider(context) {
                 disableThinking: cfg.disableThinking && applyDisableThinking,
                 stillActive: () => primaryUnchanged(saved),
             },
-            ...cfg.openaiFallbacks
+            ...authorizedFallbacks(cfg, images)
                 .map((entry, index) => ({
                 ...entry,
                 position: index + 2,
             }))
                 .filter((entry) => entry.enabled),
         ];
-        const messages = [...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []), { role: 'user', content: userPrompt }];
+        const messages = [...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []), { role: 'user', content: contentParts(userPrompt, images) }];
+        // 带图片时只允许首个通道。
         // 总预算不随通道数增加。为每个可用通道留出时间，快速失败时剩余时间留给后续模型。
         const deadline = performance.now() + timeoutMs;
         // 手写配置可能没有 ID。只按唯一的地址和模型补齐 ID，绝不继承已撤销的密钥。

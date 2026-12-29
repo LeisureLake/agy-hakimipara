@@ -5,6 +5,19 @@ import { DEFAULT_MESSAGE_MERGE_WAIT_MS, DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS, hasTe
 import { sanitizeUntrustedText } from '../qq-model-view.js';
 import { boundedTimerDelay } from './bootstrap-fs-and-lock.js';
 import {} from './v5-scheduler-contracts.js';
+function privateDialogue(st, label) {
+    const unreadSeqs = new Set((Array.isArray(st.unread) ? st.unread : []).map((u) => u?.seq).filter(Boolean));
+    const readHistory = (Array.isArray(st.recentMessages) ? st.recentMessages : []).filter((m) => m && !unreadSeqs.has(m.seq)).slice(-36);
+    if (readHistory.length < 4)
+        return [];
+    return readHistory
+        .map((m) => {
+        const who = m.isSelf ? label : m.isOwner ? '管理员' : sanitizeUntrustedText(m.sender || '对方');
+        const txt = truncateText(sanitizeUntrustedText(String(m.plain || m.text || '')), 180);
+        return txt ? `${who}: ${txt}` : '';
+    })
+        .filter(Boolean);
+}
 export function createReplyTimers(ports) {
     const { cfg, semanticAux, socialV2, resolveSessionWakeOverrideV2, getCurrentMode, getSocialV2State, sendWakePromptV2, log } = ports;
     async function compressPrivateSessionSummaryV2(key, st, effCg) {
@@ -12,17 +25,9 @@ export function createReplyTimers(ports) {
             return '';
         if (!cfg.semanticAux?.enabled || typeof semanticAux?.chatJson !== 'function')
             return '';
-        const unreadSeqs = new Set((Array.isArray(st.unread) ? st.unread : []).map((u) => u?.seq).filter(Boolean));
-        const readHistory = (Array.isArray(st.recentMessages) ? st.recentMessages : []).filter((m) => m && !unreadSeqs.has(m.seq)).slice(-36);
-        if (readHistory.length < 4)
-            return '';
-        const dialogLines = readHistory
-            .map((m) => {
-            const who = m.isSelf ? '猫猫' : m.isOwner ? '管理员' : sanitizeUntrustedText(m.sender || '对方');
-            const txt = truncateText(sanitizeUntrustedText(String(m.plain || m.text || '')), 180);
-            return txt ? `${who}: ${txt}` : '';
-        })
-            .filter(Boolean);
+        const role = ports.resolveSessionRole?.(key);
+        const label = sanitizeUntrustedText(role || '当前角色');
+        const dialogLines = privateDialogue(st, label);
         if (dialogLines.length < 4)
             return '';
         try {
@@ -31,6 +36,8 @@ export function createReplyTimers(ports) {
                 userPrompt: `会话: ${key}\n对话片段:\n${dialogLines.join('\n')}`,
                 timeoutMs: 4000,
             });
+            if (ports.resolveSessionRole?.(key) !== role)
+                return '';
             const summary = String(res?.summary || '').trim();
             return summary ? truncateText(summary, 600) : '';
         }
@@ -130,28 +137,32 @@ export function createMergePreparation(ports, { isConversationBusyV2 }, { prebui
         if (typeof prewarmWakeInputs === 'function')
             prewarmWakeInputs(key, reason, st, ticket);
         try {
-            prebuildWakePromptBundleV2(key, reason, st);
+            // Delay lore matching until this wake owns its lease.
+            prebuildWakePromptBundleV2(key, reason, st, true);
         }
         catch (cause) {
             fallbackChannel.publish('bridge.wake-scheduler-runtime:fallback:prepareDuringMerge.prebuildWakePromptBundleV2', cause);
         }
         maybeNotifyPrivateTypingV2(key, st);
     }
-    function canShortenDirectAtV2(key, st, direct) {
+    function usesDirectAtDefaults() {
         const fp = cfg.socialV2?.fastPath;
         const wake = cfg.socialV2?.wake ?? {};
-        if (fp?.directAtTurbo !== true ||
+        return !(fp?.directAtTurbo !== true ||
             fp.enabled === false ||
             fp.punctFastDebounce === false ||
             wake.preSleepWaitEnabled === true ||
             wake.messageMergeEnabled === false ||
             wake.punctFastWaitMs !== undefined ||
             Number(wake.directBatchWindowMs ?? 500) !== 500 ||
-            Number(st.wakeConfig?.directBatchWindowMs ?? 500) !== 500 ||
             Number(wake.messageMergeWaitMs ?? DEFAULT_MESSAGE_MERGE_WAIT_MS) !== DEFAULT_MESSAGE_MERGE_WAIT_MS ||
-            Number(wake.messageMergeMaxWaitMs ?? DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS) !== DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS)
+            Number(wake.messageMergeMaxWaitMs ?? DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS) !== DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS);
+    }
+    function canShortenDirectAtV2(key, st, direct) {
+        if (!usesDirectAtDefaults() || Number(st.wakeConfig?.directBatchWindowMs ?? 500) !== 500)
             return false;
         const { msg, text } = direct;
+        const checkedAt = Date.now();
         if (!/^(?:qq|wechat):group:\d+$/.test(key) ||
             !msg ||
             !msg.messageId ||
@@ -166,7 +177,7 @@ export function createMergePreparation(ports, { isConversationBusyV2 }, { prebui
             st.unread[0] !== msg ||
             st.recentMessages?.at(-1) !== msg ||
             st.lastUnreadSeq !== msg.seq ||
-            !(msg.receivedAt && Number(msg.receivedAt) > 0 && msg.receivedAt <= Date.now()) ||
+            !(msg.receivedAt && Number(msg.receivedAt) > 0 && msg.receivedAt <= checkedAt) ||
             text.length > 120 ||
             /[\r\n@]|^[/.。]/u.test(text) ||
             !hasTerminalSentencePunctuation(text) ||
@@ -181,7 +192,7 @@ export function createMergePreparation(ports, { isConversationBusyV2 }, { prebui
             getCurrentMode() === 'reserved2' &&
             !isConversationBusyV2(key, st, true) &&
             !isGroupMutedNow(key) &&
-            !wakeRateLimitV2(key, 'atMention', st, Date.now()).waitMs);
+            !wakeRateLimitV2(key, 'atMention', st, checkedAt).waitMs);
     }
     return { maybeNotifyPrivateTypingV2, prepareDuringMerge, canShortenDirectAtV2 };
 }

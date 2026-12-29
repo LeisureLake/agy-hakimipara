@@ -106,9 +106,11 @@ export function readLocalBridgePersona(bridgeStateDirs = []) {
                 continue;
             const rolesDir = resolve(dataRoot, 'roles');
             const roleFile = resolve(rolesDir, `${safeStem}.md`);
-            if (!roleFile.startsWith(rolesDir + sep) || !existsSync(roleFile))
+            if (!roleFile.startsWith(rolesDir + sep))
                 continue;
-            const roleStat = statSync(roleFile);
+            const roleStat = statSync(roleFile, { throwIfNoEntry: false });
+            if (!roleStat)
+                continue;
             const cfgFile = join(dataRoot, 'config.json');
             let cfgSig = '';
             if (existsSync(cfgFile)) {

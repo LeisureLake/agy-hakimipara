@@ -148,6 +148,8 @@ function collectTtsConfigFromForm() {
         doubaoVoice: readTrim('v2TtsDoubaoVoice') || 'zh_female_vv_uranus_bigtts',
         doubaoResourceId: readTrim('v2TtsDoubaoResourceId'),
         doubaoSpeedRatio: Number(ttsField('v2TtsDoubaoSpeed')?.value ?? 1) || 1,
+        geminiPlatform: readTrim('v2TtsGeminiPlatform'),
+        geminiLocation: readTrim('v2TtsGeminiLocation'),
         geminiApiKey: readTrim('v2TtsGeminiKey'),
         geminiBaseUrl: readTrim('v2TtsGeminiBaseUrl'),
         geminiModel: readTrim('v2TtsGeminiModel') || 'gemini-3.8-flash-lite-tts',
@@ -276,6 +278,8 @@ function fillTtsConfigForm(cfg, extra = {}) {
     fillTtsProviders(cfg, setVal, setChk);
 }
 function fillTtsProviders(cfg, setVal, setChk) {
+    setVal('v2TtsGeminiPlatform', cfg.geminiPlatform || 'studio');
+    setVal('v2TtsGeminiLocation', cfg.geminiLocation || 'global');
     setVal('v2TtsGeminiBaseUrl', cfg.geminiBaseUrl || '');
     const gmSel = ttsField('v2TtsGeminiModel');
     const targetGm = cfg.geminiModel || 'gemini-3.8-flash-lite-tts';
@@ -313,57 +317,49 @@ function fillTtsProviders(cfg, setVal, setChk) {
     setVal('v2TtsGcPitch', cfg.googlecloudPitch ?? 0);
     setVal('v2TtsGcVolumeGain', cfg.googlecloudVolumeGainDb ?? 0);
     setVal('v2TtsGcEffectsProfile', cfg.googlecloudEffectsProfile || '');
-    const gcKeyEl = ttsField('v2TtsGcKey');
-    if (gcKeyEl)
-        gcKeyEl.placeholder = cfg.hasGooglecloudApiKey
-            ? '已保存 Key（留空保持不变）'
-            : '输入 Google Cloud Text-to-Speech API Key';
+    const keyHint = (id, saved, hint) => {
+        const field = ttsField(id);
+        if (field)
+            field.placeholder = saved ? '已保存 Key（留空保持不变）' : hint;
+    };
+    keyHint('v2TtsGcKey', cfg.hasGooglecloudApiKey, '输入 Google Cloud Text-to-Speech API Key');
     setVal('v2TtsBreezeBaseUrl', cfg.breezeBaseUrl || '');
-    setVal('v2TtsBreezeVoiceId', cfg.breezeVoiceId || '');
-    setVal('v2TtsBreezeModelId', cfg.breezeModelId || 'breeze-tts-2');
-    setVal('v2TtsBreezeOutputFormat', cfg.breezeOutputFormat === 'wav' ? 'wav' : 'mp3');
-    setVal('v2TtsBreezeGuidanceScale', cfg.breezeGuidanceScale ?? 1);
-    setChk('v2TtsBreezeSpeakerBoost', cfg.breezeSpeakerBoost !== false);
-    setVal('v2TtsBreezeInstructions', cfg.breezeInstructions || '');
-    const brzKeyEl = ttsField('v2TtsBreezeApiKey');
-    if (brzKeyEl)
-        brzKeyEl.placeholder = cfg.hasBreezeApiKey ? '已保存 Key（留空保持不变）' : '输入 brz_...（留空保持已存 Key）';
-    setVal('v2TtsFishVoice', cfg.fishVoiceId || '');
-    setVal('v2TtsFishInstructions', cfg.fishInstructions || '');
-    const fishKeyEl = ttsField('v2TtsFishKey');
-    if (fishKeyEl)
-        fishKeyEl.placeholder = cfg.hasFishApiKey
-            ? '已保存 Key（留空保持不变）'
-            : '输入 Fish Audio Bearer API Key（留空保持已存 Key）';
-    setVal('v2TtsDashscopeBaseUrl', cfg.dashscopeBaseUrl || 'https://dashscope.aliyuncs.com');
-    setVal('v2TtsDashscopeModel', cfg.dashscopeModel || 'qwen-audio-3.1-tts-plus');
-    setVal('v2TtsDashscopeVoice', cfg.dashscopeVoice || 'Cherry');
-    setVal('v2TtsDashscopeFormat', cfg.dashscopeFormat === 'wav' ? 'wav' : 'mp3');
-    setVal('v2TtsDashscopeSampleRate', cfg.dashscopeSampleRate || 24000);
-    setVal('v2TtsDashscopeInstruction', cfg.dashscopeInstruction || '');
-    const dsKeyEl = ttsField('v2TtsDashscopeKey');
-    if (dsKeyEl)
-        dsKeyEl.placeholder = cfg.hasDashscopeApiKey
-            ? '已保存 Key（留空保持不变）'
-            : '输入阿里云百炼 sk-... API Key（留空保留已存）';
-    setVal('v2TtsOpenaiBaseUrl', cfg.openaiBaseUrl || '');
-    setVal('v2TtsOpenaiModel', cfg.openaiModel || 'tts-1');
-    setVal('v2TtsOpenaiVoice', cfg.openaiVoice || 'alloy');
-    setChk('v2TtsOpenaiPreserveMarkup', cfg.openaiPreserveMarkup === true);
-    const okEl = ttsField('v2TtsOpenaiKey');
-    if (okEl)
-        okEl.placeholder = cfg.hasOpenaiApiKey ? '已保存 Key（留空保持不变）' : '输入 Bearer Key';
-    setVal('v2TtsGptUrl', cfg.gptsovitsUrl || 'http://127.0.0.1:9880/tts');
-    setVal('v2TtsGptRefAudio', cfg.gptsovitsRefAudio || '');
-    setVal('v2TtsGptPromptText', cfg.gptsovitsPromptText || '');
-    setVal('v2TtsGptSplitMethod', cfg.gptsovitsSplitMethod || 'cut0');
-    setChk('v2TtsStrictRoleVoice', cfg.strictRoleVoice === true);
-    v2TtsRoleVoicesState =
-        cfg.roleVoices && typeof cfg.roleVoices === 'object' && !Array.isArray(cfg.roleVoices)
-            ? JSON.parse(JSON.stringify(cfg.roleVoices))
-            : {};
-    renderTtsRoleBindingsList();
-    syncTtsEnginePanels();
+    const populateVoiceSettings = () => {
+        setVal('v2TtsBreezeVoiceId', cfg.breezeVoiceId || '');
+        setVal('v2TtsBreezeModelId', cfg.breezeModelId || 'breeze-tts-2');
+        setVal('v2TtsBreezeOutputFormat', cfg.breezeOutputFormat === 'wav' ? 'wav' : 'mp3');
+        setVal('v2TtsBreezeGuidanceScale', cfg.breezeGuidanceScale ?? 1);
+        setChk('v2TtsBreezeSpeakerBoost', cfg.breezeSpeakerBoost !== false);
+        setVal('v2TtsBreezeInstructions', cfg.breezeInstructions || '');
+        keyHint('v2TtsBreezeApiKey', cfg.hasBreezeApiKey, '输入 brz_...（留空保持已存 Key）');
+        setVal('v2TtsFishVoice', cfg.fishVoiceId || '');
+        setVal('v2TtsFishInstructions', cfg.fishInstructions || '');
+        keyHint('v2TtsFishKey', cfg.hasFishApiKey, '输入 Fish Audio Bearer API Key（留空保持已存 Key）');
+        setVal('v2TtsDashscopeBaseUrl', cfg.dashscopeBaseUrl || 'https://dashscope.aliyuncs.com');
+        setVal('v2TtsDashscopeModel', cfg.dashscopeModel || 'qwen-audio-3.1-tts-plus');
+        setVal('v2TtsDashscopeVoice', cfg.dashscopeVoice || 'Cherry');
+        setVal('v2TtsDashscopeFormat', cfg.dashscopeFormat === 'wav' ? 'wav' : 'mp3');
+        setVal('v2TtsDashscopeSampleRate', cfg.dashscopeSampleRate || 24000);
+        setVal('v2TtsDashscopeInstruction', cfg.dashscopeInstruction || '');
+        keyHint('v2TtsDashscopeKey', cfg.hasDashscopeApiKey, '输入阿里云百炼 sk-... API Key（留空保留已存）');
+        setVal('v2TtsOpenaiBaseUrl', cfg.openaiBaseUrl || '');
+        setVal('v2TtsOpenaiModel', cfg.openaiModel || 'tts-1');
+        setVal('v2TtsOpenaiVoice', cfg.openaiVoice || 'alloy');
+        setChk('v2TtsOpenaiPreserveMarkup', cfg.openaiPreserveMarkup === true);
+        keyHint('v2TtsOpenaiKey', cfg.hasOpenaiApiKey, '输入 Bearer Key');
+        setVal('v2TtsGptUrl', cfg.gptsovitsUrl || 'http://127.0.0.1:9880/tts');
+        setVal('v2TtsGptRefAudio', cfg.gptsovitsRefAudio || '');
+        setVal('v2TtsGptPromptText', cfg.gptsovitsPromptText || '');
+        setVal('v2TtsGptSplitMethod', cfg.gptsovitsSplitMethod || 'cut0');
+        setChk('v2TtsStrictRoleVoice', cfg.strictRoleVoice === true);
+        v2TtsRoleVoicesState =
+            cfg.roleVoices && typeof cfg.roleVoices === 'object' && !Array.isArray(cfg.roleVoices)
+                ? JSON.parse(JSON.stringify(cfg.roleVoices))
+                : {};
+        renderTtsRoleBindingsList();
+        syncTtsEnginePanels();
+    };
+    populateVoiceSettings();
 }
 async function loadTtsConfig() {
     try {

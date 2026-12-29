@@ -1,3 +1,4 @@
+import { runtimeModeStatus } from './lite-runtime-mode.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import path from 'node:path';
 import { spawn as spawnDetached } from 'node:child_process';
@@ -55,6 +56,43 @@ async function reloadConfiguration({ ctx, readConfigObject, ROOT, cfg, bot, log,
         bootId: PROCESS_BOOT_ID,
         message: '已在当前面板进程内完成热重载与重连！',
     });
+    return true;
+}
+export function handleRuntimeRequest(input) {
+    const { req, url } = input;
+    if (url.pathname === '/api/restart')
+        return req.method === 'POST' && postRestart(input);
+    return (req.method === 'POST' || req.method === 'GET') && handleRuntimeMode(input);
+}
+export async function handleRuntimeMode({ req, ROOT, readBody, readConfigObject, atomicWriteJson, sendJson }) {
+    if (req.headers['x-agent-token'] !== undefined || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '仅控制台管理员可以管理运行模式' }, 403);
+        return true;
+    }
+    try {
+        const file = path.join(ROOT, 'config.json');
+        const update = req.method === 'POST';
+        const body = update ? await readBody() : null;
+        const requested = body?.liteRuntime;
+        if (update && typeof requested !== 'boolean') {
+            sendJson({ ok: false, error: '请选择轻量或完整运行模式' }, 400);
+            return true;
+        }
+        // Keep the existing read/replace transaction together, after reading the request.
+        const disk = readConfigObject(file);
+        const before = runtimeModeStatus(disk.liteRuntime);
+        if (update && before.closing) {
+            sendJson({ ok: false, error: '桥接正在退出，请重连后再试' }, 409);
+            return true;
+        }
+        if (update && requested !== disk.liteRuntime) {
+            atomicWriteJson(file, { ...disk, liteRuntime: requested });
+        }
+        sendJson({ ok: true, ...runtimeModeStatus(update ? requested : disk.liteRuntime), bootId: PROCESS_BOOT_ID });
+    }
+    catch {
+        sendJson({ ok: false, error: '配置读取或保存失败，请检查配置文件和备份，当前模式未改变' }, 500);
+    }
     return true;
 }
 export async function postRestart(input) {

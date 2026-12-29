@@ -324,8 +324,9 @@ function createFeedComments({ getConfig, fetchImpl, resolveCredentials, buildQzo
                         continue;
                     const subUin = String(sub.uin ?? '').replace(/\D/g, '');
                     const subCid = String(sub.tid ?? sub.id ?? `${cid}_sub_${si}_${subUin}`).trim();
-                    const subContent = cleanShortText(stripHtmlTagsToPlain(sub.content || ''), 240);
-                    const replyMatch = /@\{uin:(\d+)/.exec(String(sub.content || ''));
+                    const rawReply = sub.content || '';
+                    const subContent = cleanShortText(stripHtmlTagsToPlain(rawReply), 240);
+                    const replyMatch = /@\{uin:(\d+)/.exec(String(rawReply));
                     comments.push({
                         commentId: subCid,
                         parentCommentId: cid,

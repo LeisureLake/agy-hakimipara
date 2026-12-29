@@ -11,9 +11,11 @@ export function createCliTurn(session, job, isRetryWithoutConversation, sessionI
         job.clock.fresh = !usedConversationId;
     const isPrivateKey = /(?:^|:)private:/i.test(String(session.sessionKey || this.resolveKey?.(sessionId) || ''));
     const MAX_CLI_PROMPT_CHARS = isPrivateKey ? 36000 : 24000;
-    const promptForCli = job.promptText.length > MAX_CLI_PROMPT_CHARS
+    const textForCli = job.promptText.length > MAX_CLI_PROMPT_CHARS
         ? `${job.promptText.slice(0, MAX_CLI_PROMPT_CHARS)}\n\n[提示：上下文过长已截断，未读消息请调用 qq_get_unread_messages 读取]`
         : job.promptText;
+    const { botImageGuide = '' } = job;
+    const promptForCli = textForCli + botImageGuide;
     const cliArgs = ['--output-format', 'stream-json', '--model', turnModel];
     // 模型 ID 已携带强度后缀（如 -low/-medium/-high/-xhigh/-max）时不重复传 --effort，避免 agy.exe 冲突报错
     if (!MODEL_HAS_EFFORT_SUFFIX_RE.test(turnModel) && turnEffort && AGY_ACCEPTED_EFFORT_OPTIONS.includes(turnEffort)) {
@@ -121,7 +123,7 @@ export function createCliStream(ctx) {
     const reportStep = createCliStepReporter.call(this, ctx, guards);
     const handleNdjsonLine = (line) => {
         const trimmed = line.trim();
-        if (!trimmed || !trimmed.startsWith('{'))
+        if (!trimmed.startsWith('{'))
             return;
         let msg;
         try {
@@ -151,7 +153,8 @@ export function createCliStream(ctx) {
         if (msg.event === 'step_update' && msg.step_update && typeof msg.step_update === 'object') {
             const su = msg.step_update;
             maybeUpdateConversationId(su.conversation_id || msg.conversation_id);
-            const stepIndex = Number.isFinite(Number(su.step_index)) ? Number(su.step_index) : 0;
+            const index = Number(su.step_index);
+            const stepIndex = Number.isFinite(index) ? index : 0;
             const stepType = String(su.step_type || '');
             const state = String(su.state || '').toUpperCase();
             if (typeof su.thinking_delta === 'string' && su.thinking_delta.length > 0) {
@@ -285,6 +288,7 @@ function createCliGuards(ctx) {
     };
     return { maybeUpdateConversationId, tripCliThinkingGuard, resetCliThinkingGuard, emitToolCallForStep };
 }
+const hasMcpTarget = (params) => Boolean(params && (params.ServerName || params.serverName || params.ToolName || params.toolName));
 function createCliStepReporter(ctx, { resetCliThinkingGuard, emitToolCallForStep }) {
     const { stream, job, session, sessionId, turnNumber, turnId, turnModel } = ctx;
     const reportStep = (su, stepType, stepIndex, state) => {
@@ -293,9 +297,7 @@ function createCliStepReporter(ctx, { resetCliThinkingGuard, emitToolCallForStep
                 job.clock.tools = true;
             const rawToolName = String(su.tool_name || su.tool_info?.name || '');
             const toolInfo = su.tool_info && typeof su.tool_info === 'object' ? su.tool_info : {};
-            const hasMcpParams = rawToolName !== 'call_mcp_tool' ||
-                Boolean(toolInfo.parameters &&
-                    (toolInfo.parameters.ServerName || toolInfo.parameters.serverName || toolInfo.parameters.ToolName || toolInfo.parameters.toolName));
+            const hasMcpParams = rawToolName !== 'call_mcp_tool' || hasMcpTarget(toolInfo.parameters);
             if (state === 'ACTIVE') {
                 resetCliThinkingGuard();
                 if (rawToolName && hasMcpParams) {

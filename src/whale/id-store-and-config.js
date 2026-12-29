@@ -268,10 +268,7 @@ export class WhaleWeChatIdStore {
     }
     _save() {
         fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-        const entries = {};
-        for (const [k, v] of this.byScopedKey.entries()) {
-            entries[k] = v;
-        }
+        const entries = Object.fromEntries(this.byScopedKey);
         const payload = {
             nextGroupId: this.nextGroupId,
             nextFriendId: this.nextFriendId,

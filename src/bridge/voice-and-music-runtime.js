@@ -380,12 +380,13 @@ function createMusicDelivery({ getBotForKey, sendChainFor, sleep, randInt, remem
             const negUntil = Number(unsupportedNativeMusicCardUntil.get(negKey) || 0);
             const skipNativeByNegCache = negUntil > Date.now();
             let attemptedNative = false;
-            if (!skipNativeByNegCache && chatPlat === 'qq' && song.songId && /^\d+$/.test(String(song.songId))) {
+            const songId = String(song.songId || '');
+            if (!skipNativeByNegCache && chatPlat === 'qq' && /^\d+$/.test(songId)) {
                 attemptedNative = true;
                 try {
                     cardData = await runCardAttempt({
                         type: song.platform === 'qq' ? 'qq' : '163',
-                        id: String(song.songId),
+                        id: songId,
                     });
                     unsupportedNativeMusicCardUntil.delete(negKey);
                     deliveryMode = `native_${song.platform}_card`;

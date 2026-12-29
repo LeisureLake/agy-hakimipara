@@ -79,7 +79,8 @@ function queryOneBot(state, cleanAct, params) {
         };
     }
     if (cleanAct === 'get_status') {
-        return { online: isOnline(), good: isOnline() };
+        const online = isOnline();
+        return { online, good: online };
     }
     if (cleanAct === 'get_version_info') {
         return { app_name: 'hakimi-whale-4x-gateway', app_version: '2.0.0', protocol_version: 'v11' };
@@ -99,11 +100,12 @@ function queryOneBot(state, cleanAct, params) {
                 continue;
             const uidStr = String(m.userId);
             if (!membersMap.has(uidStr)) {
+                const nickname = String(m.sender || uidStr);
                 membersMap.set(uidStr, {
                     group_id: gid,
                     user_id: Number(uidStr) || uidStr,
-                    nickname: String(m.sender || uidStr),
-                    card: String(m.sender || uidStr),
+                    nickname,
+                    card: nickname,
                     role: 'member',
                 });
             }
@@ -143,11 +145,12 @@ function queryOneBot(state, cleanAct, params) {
             ? st.recentMessages.findLast((m) => m && !m.isSelf && String(m.userId) === uidStr)
             : null;
         if (msgHit) {
+            const nickname = String(msgHit.sender || uidStr);
             return {
                 group_id: gid,
                 user_id: uid || uidStr,
-                nickname: String(msgHit.sender || uidStr),
-                card: String(msgHit.sender || uidStr),
+                nickname,
+                card: nickname,
                 role: 'member',
             };
         }
@@ -247,17 +250,7 @@ function createMessageSender(state) {
             if (!seg || typeof seg !== 'object')
                 continue;
             const data = (typeof seg.data === 'object' && seg.data !== null ? seg.data : {});
-            if (seg.type === 'text') {
-                const t = String(data.text ?? '');
-                if (t)
-                    textChunks.push(t);
-            }
-            else if (seg.type === 'reply') {
-                const rid = String(data.id ?? '').trim();
-                if (rid)
-                    quoteMsgId = sentOutboxMsgMap.get(rid)?.realMsgId || rid;
-            }
-            else if (seg.type === 'at' && isGroup) {
+            const appendMention = () => {
                 const atUid = String(data.qq ?? '').trim();
                 if (atUid && atUid !== 'all') {
                     const memberRec = /^\d+$/.test(atUid)
@@ -270,6 +263,19 @@ function createMessageSender(state) {
                     if (!atName)
                         atName = obs?.card || obs?.nickname || memberRec?.name || atUid;
                 }
+            };
+            if (seg.type === 'text') {
+                const t = String(data.text ?? '');
+                if (t)
+                    textChunks.push(t);
+            }
+            else if (seg.type === 'reply') {
+                const rid = String(data.id ?? '').trim();
+                if (rid)
+                    quoteMsgId = sentOutboxMsgMap.get(rid)?.realMsgId || rid;
+            }
+            else if (seg.type === 'at' && isGroup) {
+                appendMention();
             }
             else if (seg.type === 'image') {
                 const imgBuf = decodeOneBotImageFileRef(String(data.file ?? ''));

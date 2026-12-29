@@ -1,10 +1,10 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { recordReplySuccess } from '../reply-completion.js';
 import { sessionSendConfig } from '../send-limits.js';
-import { parseRouteMessagesList } from '../routes/social-v2-route-helpers.js';
-import { evaluateScopedMcpAccess } from '../v2-hybrid-speedup.js';
+import { parseRouteMessagesList } from './session-presets.js';
+import { evaluateScopedMcpAccess } from './turn-access-policy.js';
 import { validateRouteSessionTarget } from '../platform-key.js';
-import { hasRecentCrossChannelEcho, prepareOutboundV2Messages } from '../bridge/outbound-reply-pipeline.js';
+import { hasRecentCrossChannelEcho, prepareOutboundV2Messages } from './outbound-reply-pipeline.js';
 function authorizeSend({ ctx, sendJson, req }, body, key, messages, tool) {
     if (!key || !messages.length) {
         sendJson({ ok: false, error: 'key 和 messages 不能为空' }, 400);
@@ -130,12 +130,23 @@ export async function postSocialV2SendBurst({ readBody, ctx, sendJson, req, }) {
     const nowB = Date.now();
     return deliverBurst({ ctx, key, messages, sendCfgB, stBurst, nowB, sendJson, prepBurst });
 }
+function recentSendCounts(times, now) {
+    let recMinB = 0;
+    let recHrB = 0;
+    for (const time of times) {
+        const age = now - time;
+        if (age < 60_000)
+            recMinB++;
+        if (age < 3_600_000)
+            recHrB++;
+    }
+    return { recMinB, recHrB };
+}
 async function deliverBurst({ ctx, key, messages, sendCfgB, stBurst, nowB, sendJson, prepBurst, }) {
     try {
         const maxPerMinB = Number(sendCfgB.maxSendPerMinute) || 0;
         const maxPerHrB = Number(sendCfgB.maxSendPerHour) || 0;
-        const recMinB = (stBurst.sendTimes || []).filter((t) => nowB - t < 60000).length;
-        const recHrB = (stBurst.sendTimes || []).filter((t) => nowB - t < 3600000).length;
+        const { recMinB, recHrB } = recentSendCounts(stBurst.sendTimes || [], nowB);
         if ((maxPerMinB > 0 && recMinB + messages.length > maxPerMinB) ||
             (maxPerHrB > 0 && recHrB + messages.length > maxPerHrB)) {
             sendJson({ ok: false, error: '发送频率超限，请稍后再试' }, 429);

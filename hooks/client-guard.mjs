@@ -179,14 +179,17 @@ function normalizeBarePrivateToolName(toolName) {
     const m = PRIVATE_BILI_DOUYIN_TOOL_RE.exec(String(toolName || '').trim());
     return m ? m[1].toLowerCase() : '';
 }
+function matchesQqOwner(sk, ownerQQ) {
+    const ownerRe = ownerQQ
+        ? new RegExp(`^qqb-p-${ownerQQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-[0-9a-f]{8,}$`, 'i')
+        : null;
+    return Boolean(ownerQQ && (sk === `private:${ownerQQ}` || sk === `qq:private:${ownerQQ}` || (ownerRe && ownerRe.test(sk))));
+}
 function evaluatePrivateBiliDouyinHookAccess(bareTool, ctx, args = {}) {
     const sk = String(ctx?.sessionKey || '').trim();
     const ownerQQ = String(ctx?.ownerQQ || '').trim();
     const ownerMid = String(ctx?.ownerMid || '').trim();
-    const ownerRe = ownerQQ
-        ? new RegExp(`^qqb-p-${ownerQQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-[0-9a-f]{8,}$`, 'i')
-        : null;
-    const isQqOwnerPrivateSession = Boolean(ownerQQ && (sk === `private:${ownerQQ}` || sk === `qq:private:${ownerQQ}` || (ownerRe && ownerRe.test(sk))));
+    const isQqOwnerPrivateSession = matchesQqOwner(sk, ownerQQ);
     if (QQ_FILE_BRIDGE_PRIVATE_TOOL_RE.test(bareTool)) {
         if (isQqOwnerPrivateSession)
             return null;
@@ -203,9 +206,9 @@ function evaluatePrivateBiliDouyinHookAccess(bareTool, ctx, args = {}) {
     const dmMatch = /^bili-dm:(\d{1,20})$/.exec(sk);
     if (dmMatch) {
         const friendMid = dmMatch[1];
+        const hasTok = Boolean(args?.token && String(args.token).trim());
         if (bareTool === 'bili_get_dm_messages') {
             const reqMid = args?.mid != null ? String(args.mid).trim() : '';
-            const hasTok = Boolean(args?.token && String(args.token).trim());
             if (reqMid && reqMid !== friendMid) {
                 return `安全边界：B站好友私信会话 (UID:${friendMid}) 仅可读取当前好友私信，禁止访问其他 UID。`;
             }
@@ -216,7 +219,6 @@ function evaluatePrivateBiliDouyinHookAccess(bareTool, ctx, args = {}) {
         }
         if (bareTool === 'bili_send_dm') {
             const toMid = args?.toMid != null ? String(args.toMid).trim() : '';
-            const hasTok = Boolean(args?.token && String(args.token).trim());
             if (toMid && toMid !== friendMid) {
                 return `安全边界：B站好友私信会话 (UID:${friendMid}) 仅可回复当前好友，禁止向其他 UID 发私信。`;
             }

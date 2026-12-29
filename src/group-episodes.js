@@ -216,7 +216,6 @@ function createEpisodeRecall({ sync, db, weight }, { evidence }) {
         const episodes = rowsOf(db.prepare('SELECT * FROM group_episodes WHERE scope=? AND hidden=0 AND last_ts>=? AND first_ts<? ORDER BY pinned DESC,last_id DESC LIMIT ?')).all(scope, from, until, explicit ? 400 : 48);
         const wantSelf = /你.{0,6}(说|答应|承诺|讲|选)/.test(query);
         const wantMe = /我(?!们).{0,5}(说|发|讲|提|选)/.test(query);
-        const picked = [];
         const historical = /上次|以前|之前|前几天|当时/.test(query);
         const cutoff = historical && !window ? Math.min(until, now - 5 * 60000) : until;
         const score = (r) => {
@@ -229,46 +228,47 @@ function createEpisodeRecall({ sync, db, weight }, { evidence }) {
                 (wantMe && r.uid === speaker ? 6 : 0) +
                 (pledge.test(query) && pledge.test(r.text) ? 8 : 0));
         };
-        for (const ep of episodes) {
-            const today = stamp(ep.last_ts).slice(0, 10) === stamp(now).slice(0, 10);
-            const index = fresh && !explicit && (today || ep.pinned);
-            const samples = parseExcerpts(ep.excerpts);
-            if (ep.note && ep.last_ts >= until)
-                continue;
-            // Read full rows on explicit recall so a brief remark need not have made the index.
-            const source = ep.note
-                ? [{ id: ep.id, at: ep.last_ts, who: '管理员更正', text: ep.note }]
-                : explicit
-                    ? evidence(scope, ep)
-                    : samples;
-            const items = source.filter((x) => x.at >= from && x.at < cutoff && (explicit || weight(x) >= 0));
-            if (!ep.note && explicit && wantMe && speaker && !items.some((r) => !r.self && r.uid === speaker))
-                continue;
-            if (!ep.note && explicit && wantSelf && !wantMe && !items.some((r) => r.self))
-                continue;
-            if (!items.length)
-                continue;
-            const candidates = ep.note || !explicit
-                ? items
-                : wantMe && speaker
-                    ? items.filter((r) => !r.self && r.uid === speaker)
-                    : wantSelf && !wantMe
-                        ? items.filter((r) => r.self)
-                        : items;
-            const ranked = candidates
-                .map((r) => ({ r, score: score(r) }))
-                .sort((a, b) => b.score - a.score || weight(b.r) - weight(a.r) || b.r.id - a.r.id);
-            const { r: best, score: relevance } = ranked[0];
-            if (pledge.test(query) && !window && !items.some((x) => pledge.test(x.text)) && relevance < 8)
-                continue;
-            if (!explicit && !index && (relevance < 8 || now - best.at < 600000))
-                continue;
-            if (explicit && !window && !relevance && (!historical || terms.length > 0))
-                continue;
-            const age = Math.max(0, (now - best.at) / DAY);
-            const priority = relevance + (ep.pinned ? 3 : 0) + (pledge.test(best.text) ? 1 : 0) + 3 / (1 + age / 7);
-            picked.push({ ep, items, best, priority });
-        }
+        const collectEpisodeCandidates = () => {
+            const picked = [];
+            for (const ep of episodes) {
+                const today = stamp(ep.last_ts).slice(0, 10) === stamp(now).slice(0, 10);
+                const index = fresh && !explicit && (today || ep.pinned);
+                const samples = parseExcerpts(ep.excerpts);
+                if (ep.note && ep.last_ts >= until)
+                    continue;
+                // Read full rows on explicit recall so a brief remark need not have made the index.
+                const source = ep.note
+                    ? [{ id: ep.id, at: ep.last_ts, who: '管理员更正', text: ep.note }]
+                    : explicit
+                        ? evidence(scope, ep)
+                        : samples;
+                const items = source.filter((x) => x.at >= from && x.at < cutoff && (explicit || weight(x) >= 0));
+                const candidates = ep.note || !explicit
+                    ? items
+                    : wantMe && speaker
+                        ? items.filter((r) => !r.self && r.uid === speaker)
+                        : wantSelf && !wantMe
+                            ? items.filter((r) => r.self)
+                            : items;
+                if (!candidates.length)
+                    continue;
+                const ranked = candidates
+                    .map((r) => ({ r, score: score(r) }))
+                    .sort((a, b) => b.score - a.score || weight(b.r) - weight(a.r) || b.r.id - a.r.id);
+                const { r: best, score: relevance } = ranked[0];
+                if (pledge.test(query) && !window && !items.some((x) => pledge.test(x.text)) && relevance < 8)
+                    continue;
+                if (!explicit && !index && (relevance < 8 || now - best.at < 600000))
+                    continue;
+                if (explicit && !window && !relevance && (!historical || terms.length > 0))
+                    continue;
+                const age = Math.max(0, (now - best.at) / DAY);
+                const priority = relevance + (ep.pinned ? 3 : 0) + (pledge.test(best.text) ? 1 : 0) + 3 / (1 + age / 7);
+                picked.push({ ep, items, best, priority });
+            }
+            return picked;
+        };
+        const picked = collectEpisodeCandidates();
         if (!picked.length && !explicit)
             return null;
         picked.sort((a, b) => b.priority - a.priority);

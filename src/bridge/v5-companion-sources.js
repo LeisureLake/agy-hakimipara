@@ -1,5 +1,7 @@
+import { allowsBackground } from '../v5/lite-runtime-mode.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import path from 'node:path';
+import { runtimeResources } from './v5-resource-scope.js';
 import { DEFAULT_NCM_CONFIG, createNcmTogetherManager, normalizeNcmConfig } from '../ncm-together.js';
 import { createCompanionStateManager, normalizeCompanionConfig } from '../companion-state.js';
 import { createAgyDailySchedule } from '../agy-daily-schedule.js';
@@ -14,7 +16,10 @@ export function createCompanionSources(ports, cfgInit) {
     const ncmTogether = createNcmTogetherManager({
         stateFile: path.join(STATE_DIR, 'ncm-together.json'),
         cacheDir: path.join(STATE_DIR, 'media-cache'),
-        getConfig: () => getCfg().ncm,
+        getConfig: () => {
+            const ncm = getCfg().ncm;
+            return allowsBackground() ? ncm : { ...ncm, processHookEnabled: false };
+        },
         fetchImpl: proxyAwareFetch,
         log,
         onSoloClientOpened: async ({ openedAt, track }) => {
@@ -46,14 +51,24 @@ export function createCompanionSources(ports, cfgInit) {
     globalThis.__qqCatStopNcm = () => ncmTogether.stopProcessHook?.();
     cfgInit.companion = normalizeCompanionConfig(cfgInit.companion);
     const companionState = createCompanionStateManager({
+        bufferAutomaticWrites: true,
         stateDir: STATE_DIR,
         getConfig: () => getCfg().companion ?? {},
         getRoleName: () => {
             const r = readRoleState();
-            return String(r?.role || '哈基米').trim() || '哈基米';
+            return String(r?.role || '').trim() || getSelfDisplayName()?.trim() || '当前角色';
         },
         log,
     });
+    const flushCompanion = () => {
+        if (!companionState.flushPendingSync())
+            log('[companion] 停机时无法保存状态，原文件已保留');
+    };
+    runtimeResources().register('storage', companionState, () => {
+        process.off('exit', flushCompanion);
+        flushCompanion();
+    });
+    process.once('exit', flushCompanion);
     const agyDailySchedule = createAgyDailySchedule({
         rootDir: ROOT,
         getRoleText: () => {
@@ -62,7 +77,7 @@ export function createCompanionSources(ports, cfgInit) {
         },
         getRoleName: () => {
             const r = readRoleState();
-            return String(r?.role || getSelfDisplayName() || '猫猫').trim() || '猫猫';
+            return String(r?.role || getSelfDisplayName() || '当前角色').trim() || '当前角色';
         },
         getStudioItems: () => refImageStore.list(),
         chatJsonFn: ({ systemPrompt, userPrompt, timeoutMs }) => {
@@ -111,11 +126,12 @@ function createIncomingChat(ports, getWatch) {
             const sharedVideoCtx = wv && (wv.title || wv.author)
                 ? `对方刚分享了抖音视频卡片（你已先点开看完）：标题=${wv.title || '未知'}；作者=${wv.author || '未知'}；弹幕=${(wv.danmaku || []).slice(0, 5).join(' / ') || '无'}`
                 : '';
-            const sceneLabel = item.convType === 'group'
+            const inGroup = item.convType === 'group';
+            const sceneLabel = inGroup
                 ? `抖音群聊「${item.recipientName}」（群友「${speakerLabel}」@ 了你）`
                 : `抖音私信「${item.recipientName}」`;
             const sys = [
-                `你是「${roleName || '哈基米'}」，正在${sceneLabel}里自然聊天（仅返回严格 JSON，绝不调用任何工具）。`,
+                `你是「${roleName || '当前角色'}」，正在${sceneLabel}里自然聊天（仅返回严格 JSON，绝不调用任何工具）。`,
                 roleCard ? `人设参考：\n${roleCard}` : '',
                 '请基于对话上下文（若对方分享了视频请结合你刚看完的视频内容）写一句简短自然、口语化的中文回复（1~2句话，<=100字，不要自己手写 @ 前缀，系统在群聊会自动挂载真 @；不值得回就返回空字符串）。',
                 '严格返回 JSON：{"reply":"..."}',
@@ -138,7 +154,7 @@ function createIncomingChat(ports, getWatch) {
                 hasKnownTokenFragment(rawReply)) {
                 return;
             }
-            const groupAutoMentions = item.convType === 'group' && item.senderName
+            const groupAutoMentions = inGroup && item.senderName
                 ? [{ name: item.senderName, secUid: item.senderSecUid || '' }]
                 : [];
             const sent = await getWatch().replyDirectMessage({
@@ -176,7 +192,7 @@ export function createDouyinSources(ports, cfgInit, companionState) {
         hasKnownTokenFragment,
         getRoleName: () => {
             const r = readRoleState();
-            return String(r?.role || '哈基米').trim() || '哈基米';
+            return String(r?.role || '当前角色').trim() || '当前角色';
         },
         decideFn: async ({ roleName, topTopics, state: dyState }) => {
             const sc = getCfg().semanticAux || {};
@@ -229,6 +245,7 @@ export function createDouyinSources(ports, cfgInit, companionState) {
         onIncomingChat: createIncomingChat(ports, () => douyinWatch),
         log,
     });
-    douyinWatch.syncChatPoller();
+    if (allowsBackground())
+        douyinWatch.syncChatPoller();
     return { douyinCdp, douyinWatch };
 }

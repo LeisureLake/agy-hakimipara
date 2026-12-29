@@ -111,21 +111,28 @@ function resolvePrimaryNavDirection(prevPage, nextPage) {
   };
 }
 window.resolvePrimaryNavDirection = resolvePrimaryNavDirection;
+function selectOutgoingPanels(prevPage) {
+  const candidates = [];
+  const panels = document.querySelectorAll(`section.card[data-page="${prevPage}"]:not([hidden])`);
+  for (let index = 0; index < panels.length; index++) {
+    const el = panels[index];
+    if (!el || el.classList?.contains('persona-tab-hidden') || el.offsetWidth <= 0) continue;
+    // 大卡片跳过整树克隆，找到两张候选卡后不再读取其余卡片布局。
+    const height = el.offsetHeight;
+    if (height <= 0 || height > 560) continue;
+    if (typeof el.querySelectorAll === 'function' && el.querySelectorAll('*').length > 110) continue;
+    candidates.push(el);
+    if (candidates.length === 2) break;
+  }
+  return candidates;
+}
 function spawnOutgoingPageGhosts(prevPage, dirY = 1, span = 1) {
   const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion'));
   if (reduced || !prevPage) return;
   const sign = dirY < 0 ? -1 : 1;
   const shiftAbs = Math.min(38, 26 + Math.max(0, (Number(span) || 1) - 1) * 2.2);
   const exitY = -sign * Math.round(shiftAbs * 0.78);
-  const candidates = Array.from(document.querySelectorAll(`section.card[data-page="${prevPage}"]:not([hidden])`))
-    .filter((el) => {
-      if (!el || el.classList?.contains('persona-tab-hidden') || el.offsetWidth <= 0 || el.offsetHeight <= 0) return false;
-      // 重型大数据量卡片（如 500 词条黑话表 / 36 缩略图表情库 / 多控件表单卡）跳过整树克隆，保持 120fps 纯合成器切页
-      if (el.offsetHeight > 560) return false;
-      if (typeof el.querySelectorAll === 'function' && el.querySelectorAll('*').length > 110) return false;
-      return true;
-    })
-    .slice(0, 2);
+  const candidates = selectOutgoingPanels(prevPage);
   if (!candidates.length) return;
   const maxGhostH = Math.max(480, typeof window.innerHeight === 'number' && window.innerHeight > 0 ? window.innerHeight - 90 : 720);
   const prepared = [];

@@ -1,5 +1,4 @@
 name: CI & Privacy Audit
-
 on:
   push:
     branches: [main, beta]
@@ -9,7 +8,11 @@ permissions:
   contents: read
 
 env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  HAKIMI_STRICT_NO_SKIP: '1'
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
 
 jobs:
   test-and-audit:
@@ -17,30 +20,83 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        node-version: ['22.x', '24.x']
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: app
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
+          path: app
           fetch-depth: 0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/checkout@v4
         with:
-          node-version: '22.x'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run full test suite (OneBot v11 + Dual Engine + Sandbox Guard)
+          path: mods-registry-wt
+          ref: mods-registry
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify fixed test and singer sources
+        shell: bash
+        run: |
+          test "$(git rev-parse 'v4.9.10^{commit}')" = 8b8878eab1ced5b8e4d557e9f41afa59c7604b84
+          reg=0169d308a15d46ef653d45cd5d1766f4657e8663
+          git -C ../mods-registry-wt merge-base --is-ancestor "$reg" HEAD
+          git -C ../mods-registry-wt checkout --detach "$reg"
+          test -s ../mods-registry-wt/extensions/sing-cover/index.mjs
+          test -s ../mods-registry-wt/extensions/sing-cover/server/hakimi_singer.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version
+          python3 --version
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          update: true
+          install: python
+      - if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          python3 --version
+          echo "HAKIMI_POSIX_BIN=$(cygpath -w /usr/bin)" >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ffmpeg -version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -c "import os; assert os.name == 'nt'"
+      - run: npm ci
+      - name: Run all 196 immutable suites and reject missing or skipped results
         run: npm test
-
-      - name: Check reply latency budgets
-        run: npm run perf:gate
-
-      - name: Check steady-state memory and queue cleanup
-        run: npm run perf:soak -- 20
-
-      - name: Run repository & git history privacy scan
-        run: npm run privacy-scan:history
+        env:
+          HAKIMI_REQUIRE_FULL: '1'
+          HAKIMI_VERIFY_TRACKED: '1'
+          HAKIMI_TEST_GIT_REPO: ${{ github.workspace }}/app
+          HAKIMI_SINGER_REPO: ${{ github.workspace }}/mods-registry-wt
+          HAKIMI_TEST_REPORT: ${{ runner.temp }}/regression.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: regression-${{ matrix.os }}-${{ matrix.node-version }}
+          path: ${{ runner.temp }}/regression.json
+          if-no-files-found: error
+      - run: npm run perf:gate
+      - run: npm run perf:soak -- 20
+      - run: npm run privacy-scan:history

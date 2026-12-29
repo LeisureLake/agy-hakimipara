@@ -1,7 +1,7 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { handleExtDeliverVoiceRoute } from '../routes/route-guards.js';
+import { handleExtDeliverVoiceRoute } from './delivery-guards.js';
 import { refreshClientLsOnebotMcp } from '../client-ls-runner.js';
 import { DOUBAO_TTS_VOICES, EDGE_TTS_VOICES, GOOGLECLOUD_TTS_VOICES, maskTtsConfig, normalizeTtsConfig, synthesizeSpeech, } from '../v5/tts-core.js';
 import { describeAudio, inspectAudio, listAudioFiles, parseTargetKey, resolveAudioProcessing, } from '../send-voice-lib.js';
@@ -331,64 +331,67 @@ async function configureTts({ ctx, req, readBody, sendJson }) {
             : incoming && typeof incoming.autoVoice === 'object' && incoming.autoVoice
                 ? incoming.autoVoice
                 : null;
-        const prev = normFn(ctx.cfg?.socialV2?.voice?.tts ?? {});
-        const nextTts = normFn(incoming, prev);
-        const prevSendVoiceTool = ctx.cfg?.socialV2?.tools?.sendVoice === true;
-        const configFile = path.join(ctx.ROOT, 'config.json');
-        const file = ctx.readConfigObject(configFile);
-        file.socialV2 = file.socialV2 && typeof file.socialV2 === 'object' ? file.socialV2 : {};
-        file.socialV2.voice =
-            file.socialV2.voice && typeof file.socialV2.voice === 'object' ? file.socialV2.voice : {};
-        if (nextTts.enabled === true)
-            file.socialV2.voice.enabled = true;
-        file.socialV2.voice.tts = nextTts;
-        if (typeof rawAllowTool === 'boolean') {
-            file.socialV2.tools =
-                file.socialV2.tools && typeof file.socialV2.tools === 'object' ? file.socialV2.tools : {};
-            file.socialV2.tools.sendVoice = rawAllowTool;
-        }
-        if (rawAutoVoice) {
-            file.socialV2.smartChime = normalizeSmartChimeConfig(rawAutoVoice, file.socialV2.smartChime ?? ctx.cfg?.socialV2?.smartChime ?? {});
-        }
-        ctx.atomicWriteJson(configFile, file);
-        ctx.cfg.socialV2 = ctx.cfg.socialV2 && typeof ctx.cfg.socialV2 === 'object' ? ctx.cfg.socialV2 : {};
-        ctx.cfg.socialV2.voice =
-            ctx.cfg.socialV2.voice && typeof ctx.cfg.socialV2.voice === 'object' ? ctx.cfg.socialV2.voice : {};
-        if (nextTts.enabled === true)
-            ctx.cfg.socialV2.voice.enabled = true;
-        ctx.cfg.socialV2.voice.tts = nextTts;
-        if (typeof rawAllowTool === 'boolean') {
-            ctx.cfg.socialV2.tools =
-                ctx.cfg.socialV2.tools && typeof ctx.cfg.socialV2.tools === 'object' ? ctx.cfg.socialV2.tools : {};
-            ctx.cfg.socialV2.tools.sendVoice = rawAllowTool;
-        }
-        if (rawAutoVoice) {
-            ctx.cfg.socialV2.smartChime = file.socialV2.smartChime;
-        }
-        const scNext = normalizeSmartChimeConfig(ctx.cfg?.socialV2?.smartChime ?? {});
-        const autoVoice = {
-            privateAutoVoiceProb: scNext.privateAutoVoiceProb,
-            groupAutoVoiceProb: scNext.groupAutoVoiceProb,
-            autoVoiceMaxChars: scNext.autoVoiceMaxChars,
+        const saveVoiceConfig = () => {
+            const prev = normFn(ctx.cfg?.socialV2?.voice?.tts ?? {});
+            const nextTts = normFn(incoming, prev);
+            const prevSendVoiceTool = ctx.cfg?.socialV2?.tools?.sendVoice === true;
+            const configFile = path.join(ctx.ROOT, 'config.json');
+            const file = ctx.readConfigObject(configFile);
+            file.socialV2 = file.socialV2 && typeof file.socialV2 === 'object' ? file.socialV2 : {};
+            file.socialV2.voice =
+                file.socialV2.voice && typeof file.socialV2.voice === 'object' ? file.socialV2.voice : {};
+            if (nextTts.enabled === true)
+                file.socialV2.voice.enabled = true;
+            file.socialV2.voice.tts = nextTts;
+            if (typeof rawAllowTool === 'boolean') {
+                file.socialV2.tools =
+                    file.socialV2.tools && typeof file.socialV2.tools === 'object' ? file.socialV2.tools : {};
+                file.socialV2.tools.sendVoice = rawAllowTool;
+            }
+            if (rawAutoVoice) {
+                file.socialV2.smartChime = normalizeSmartChimeConfig(rawAutoVoice, file.socialV2.smartChime ?? ctx.cfg?.socialV2?.smartChime ?? {});
+            }
+            ctx.atomicWriteJson(configFile, file);
+            ctx.cfg.socialV2 = ctx.cfg.socialV2 && typeof ctx.cfg.socialV2 === 'object' ? ctx.cfg.socialV2 : {};
+            ctx.cfg.socialV2.voice =
+                ctx.cfg.socialV2.voice && typeof ctx.cfg.socialV2.voice === 'object' ? ctx.cfg.socialV2.voice : {};
+            if (nextTts.enabled === true)
+                ctx.cfg.socialV2.voice.enabled = true;
+            ctx.cfg.socialV2.voice.tts = nextTts;
+            if (typeof rawAllowTool === 'boolean') {
+                ctx.cfg.socialV2.tools =
+                    ctx.cfg.socialV2.tools && typeof ctx.cfg.socialV2.tools === 'object' ? ctx.cfg.socialV2.tools : {};
+                ctx.cfg.socialV2.tools.sendVoice = rawAllowTool;
+            }
+            if (rawAutoVoice) {
+                ctx.cfg.socialV2.smartChime = file.socialV2.smartChime;
+            }
+            const scNext = normalizeSmartChimeConfig(ctx.cfg?.socialV2?.smartChime ?? {});
+            const autoVoice = {
+                privateAutoVoiceProb: scNext.privateAutoVoiceProb,
+                groupAutoVoiceProb: scNext.groupAutoVoiceProb,
+                autoVoiceMaxChars: scNext.autoVoiceMaxChars,
+            };
+            const nextSendVoiceTool = ctx.cfg?.socialV2?.tools?.sendVoice === true;
+            if (prevSendVoiceTool !== nextSendVoiceTool) {
+                void refreshClientLsOnebotMcp({
+                    fetchImpl: ctx.fetchImpl || fetch,
+                    log: ctx.log || (() => { }),
+                }).catch((cause) => fallbackChannel.publish('v5.social-voice:fallback:configureTts.refreshClientLsOnebotMcp', cause));
+            }
+            ctx.log?.(`控制台：已保存 TTS 语音配置 (enabled=${nextTts.enabled}, allowSpeakTool=${nextSendVoiceTool}, spontaneous=${nextTts.spontaneousSpeak}, privAuto=${autoVoice.privateAutoVoiceProb}, groupAuto=${autoVoice.groupAutoVoiceProb}, engine=${nextTts.engine})`);
+            sendJson({
+                ok: true,
+                allowAiSpeakTool: nextSendVoiceTool,
+                autoVoice,
+                config: { ...maskFn(nextTts), allowAiSpeakTool: nextSendVoiceTool },
+                voices: ctx.EDGE_TTS_VOICES || EDGE_TTS_VOICES,
+                doubaoVoices: ctx.DOUBAO_TTS_VOICES || DOUBAO_TTS_VOICES,
+                googlecloudVoices: ctx.GOOGLECLOUD_TTS_VOICES || GOOGLECLOUD_TTS_VOICES,
+            });
+            return true;
         };
-        const nextSendVoiceTool = ctx.cfg?.socialV2?.tools?.sendVoice === true;
-        if (prevSendVoiceTool !== nextSendVoiceTool) {
-            void refreshClientLsOnebotMcp({
-                fetchImpl: ctx.fetchImpl || fetch,
-                log: ctx.log || (() => { }),
-            }).catch((cause) => fallbackChannel.publish('v5.social-voice:fallback:configureTts.refreshClientLsOnebotMcp', cause));
-        }
-        ctx.log?.(`控制台：已保存 TTS 语音配置 (enabled=${nextTts.enabled}, allowSpeakTool=${nextSendVoiceTool}, spontaneous=${nextTts.spontaneousSpeak}, privAuto=${autoVoice.privateAutoVoiceProb}, groupAuto=${autoVoice.groupAutoVoiceProb}, engine=${nextTts.engine})`);
-        sendJson({
-            ok: true,
-            allowAiSpeakTool: nextSendVoiceTool,
-            autoVoice,
-            config: { ...maskFn(nextTts), allowAiSpeakTool: nextSendVoiceTool },
-            voices: ctx.EDGE_TTS_VOICES || EDGE_TTS_VOICES,
-            doubaoVoices: ctx.DOUBAO_TTS_VOICES || DOUBAO_TTS_VOICES,
-            googlecloudVoices: ctx.GOOGLECLOUD_TTS_VOICES || GOOGLECLOUD_TTS_VOICES,
-        });
-        return true;
+        return saveVoiceConfig();
     }
     return false;
 }
@@ -416,12 +419,12 @@ async function previewTts({ ctx, req, readBody, sendJson }) {
             cacheDir,
             log: ctx.log,
         });
-        const buf = fs.readFileSync(res.filePath);
+        const buf = await fs.promises.readFile(res.filePath);
         try {
-            fs.unlinkSync(res.filePath);
+            await fs.promises.unlink(res.filePath);
         }
         catch (cause) {
-            fallbackChannel.publish('v5.social-voice:cleanup:handleSocialVoice.unlinkSync', cause);
+            fallbackChannel.publish('v5.social-voice:cleanup:handleSocialVoice.unlink', cause);
         }
         sendJson({
             ok: true,

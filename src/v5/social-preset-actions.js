@@ -207,11 +207,13 @@ function applyPreset(input) {
     const liveSessionHints = normalizeSessionHintOverridesMap(restoredV2.wake?.sessionHintOverrides);
     const liveSessionWakes = normalizeSessionWakeOverridesMap(restoredV2.wake?.sessionWakeOverrides);
     mergePresetFields(input, snap.socialV2, restoredV2);
+    const restoredWake = restoredV2.wake;
+    const hasWake = isPlainObj(restoredWake);
     if (isPlainObj(snap.socialV2.wake) &&
         snap.socialV2.wake.privateMessageMergeWaitMs === undefined &&
         snap.socialV2.wake.messageMergeWaitMs !== undefined &&
-        isPlainObj(restoredV2.wake)) {
-        restoredV2.wake.privateMessageMergeWaitMs = Math.min(30000, Math.max(200, Math.round(Number(snap.socialV2.wake.messageMergeWaitMs) || 600)));
+        hasWake) {
+        restoredWake.privateMessageMergeWaitMs = Math.min(30000, Math.max(200, Math.round(Number(snap.socialV2.wake.messageMergeWaitMs) || 600)));
     }
     if (isPlainObj(snap.socialV2.send) &&
         snap.socialV2.send.stickerGapMs === undefined &&
@@ -219,9 +221,9 @@ function applyPreset(input) {
         isPlainObj(restoredV2.send)) {
         restoredV2.send.stickerGapMs = 900;
     }
-    if (isPlainObj(restoredV2.wake)) {
-        restoredV2.wake.sessionHintOverrides = liveSessionHints;
-        restoredV2.wake.sessionWakeOverrides = liveSessionWakes;
+    if (hasWake) {
+        restoredWake.sessionHintOverrides = liveSessionHints;
+        restoredWake.sessionWakeOverrides = liveSessionWakes;
     }
     restoredV2.customPreset = stripNestedPresetFieldsFromSnapshot(snap);
     restoredV2.customPresets = clonePlainJson(presetsList);

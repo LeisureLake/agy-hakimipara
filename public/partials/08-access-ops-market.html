@@ -957,6 +957,22 @@
       </div>
     </section>
 <section id="section-maintenance" data-page="operations" class="card span-all">
+      <div class="setting-list" id="liteRuntimeCard">
+        <div class="setting-row">
+          <div class="setting-info">
+            <label for="liteRuntime"><strong>轻量省电运行（仅保留 QQ 对话与控制台）</strong></label>
+            <div id="liteRuntimeState" class="meta" role="status" aria-live="polite">正在读取运行模式…</div>
+            <div class="meta">保留 QQ 收发、角色、基础记忆、主人按需查群、全部推理后端和当前控制台端口。</div>
+            <div class="meta">轻量模式暂停微信、Telegram、Discord、B 站和 QQ 空间轮询、桌宠、扩展、记忆后台归档、黑话提取和主动搭话。取消勾选并重启可恢复原配置。</div>
+          </div>
+          <input type="checkbox" role="switch" id="liteRuntime" aria-describedby="liteRuntimeState" disabled>
+        </div>
+        <div class="actions">
+          <button type="button" id="liteRuntimeReload">重新读取</button>
+          <button type="button" id="liteRuntimeSave" disabled>保存模式</button>
+          <button type="button" id="liteRuntimeRestart" class="primary" disabled>保存并重启桥接</button>
+        </div>
+      </div>
       <div class="card-head-unified">
         <div>
           <h2>桥接与升级控制</h2>
@@ -1020,6 +1036,14 @@
         <button type="button" class="small primary" id="opsMigrationExportBtn">导出迁移包</button>
         <label class="small ops-file-btn" tabindex="0">导入迁移包<input type="file" id="opsMigrationImportFile" accept=".json,application/json" hidden></label>
         <span class="meta" id="opsMigrationMsg" role="status"></span>
+      </div>
+      <h3>本机存档备份与隔离恢复</h3>
+      <div class="meta">包含角色卡、黑话、长期和共享记忆、主人互通设置及插件配置。配置中的常见密钥字段将清空，不复制会话凭据文件和插件代码。自由文本可能含隐私，请将明文备份保存在仅本人可读的位置。恢复只创建新目录，原目录可回切。</div>
+      <div class="ops-mig-bar u-mt-10">
+        <button type="button" class="small" id="opsArchive-create">创建本机备份</button>
+        <label>备份凭据 <input id="opsMigReceipt" type="text" maxlength="160" autocomplete="off" placeholder="目录名:SHA-256"></label>
+        <button type="button" class="small" id="opsArchive-restore">校验并隔离恢复</button>
+        <span class="meta" id="opsArchiveStatus" role="status"></span>
       </div>
     </section>
     <section id="section-extensions" data-page="operations" class="card span-all">
@@ -1170,6 +1194,12 @@
             <button type="button" class="small primary" id="marketUpdateAllBtn" hidden>一键更新</button>
             <button type="button" class="small" id="marketLocalInstallBtn" title="从本地安装 .zip 插件包、.mjs 单脚本、插件文件夹或本机路径" hidden><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V16"/></svg><span>本地安装</span></button>
             <button type="button" class="small" id="marketOpenPublishBtn" title="将已安装的插件打包并一键提交到 GitHub MOD 仓库" hidden><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg><span>提交 MOD</span></button>
+            <button type="button" class="small" id="marketDeveloperBtn">开发我的插件</button>
+            <details id="marketDeveloperMore"><summary>更多操作</summary><button type="button" class="small" id="marketDeveloperMobile">开发我的插件</button></details>
+            <style>
+              #marketDeveloperMore{display:none}
+              @media(max-width:640px){#marketDeveloperBtn{display:none}#marketDeveloperMore{display:block;cursor:pointer;padding:6px}}
+            </style>
             <button type="button" class="small" id="marketRefreshBtn" title="刷新插件市场索引" hidden>刷新索引</button>
           </div>
         </div>

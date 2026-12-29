@@ -1,4 +1,4 @@
-import { attachRequestDisconnectGuard } from '../routes/http-abort-and-error-helpers.js';
+import { attachRequestDisconnectGuard } from './session-activity.js';
 import path from 'node:path';
 import { formatForwardResponse } from '../forward.js';
 import { LOCAL_VIDEO_POLICY_DEFAULTS, extractVideoStoryboardGrid, lookupLocalVideoCacheByMessage, prepareLocalVideoWithCache, } from '../native-media.js';
@@ -133,20 +133,21 @@ export async function getSocialV2ForwardMessage({ ctx, req, url, sendJson }) {
         const fwdBot = ctx.getBotForKey ? ctx.getBotForKey(target.key) : ctx.bot;
         const data = await fwdBot.raw('get_forward_msg', { id });
         const formatted = formatForwardResponse(data);
+        const messages = formatted.messages || [];
         const { remember, rememberForwardMediaAcrossScopes, registerForwardedAvNodes } = forwardRegistry(ctx, key, forwardScopeKeys);
         // 把本层出现的嵌套 forward id 登记为“本会话已见过”，AI 后续可直接再次读取。
-        for (const m of formatted.messages || []) {
+        for (const m of messages) {
             for (const fid of m.nestedForwardIds || [])
                 remember(fid);
         }
-        registerForwardedAvNodes(id, formatted.messages || []);
+        registerForwardedAvNodes(id, messages);
         // 递归展开多层嵌套（套娃）合并转发：最多展开 3 层、总计最多 10 个子包，visited 严格防循环
         const MAX_NESTED_DEPTH = 3;
         const MAX_NESTED_FETCH = 10;
         const nestedPreviews = [];
         const visitedNested = new Set([id]);
         let frontier = [];
-        for (const m of formatted.messages || []) {
+        for (const m of messages) {
             for (const fid of m.nestedForwardIds || []) {
                 if (!visitedNested.has(fid) && frontier.length < MAX_NESTED_FETCH) {
                     visitedNested.add(fid);
@@ -173,7 +174,8 @@ export async function getSocialV2ForwardMessage({ ctx, req, url, sendJson }) {
             for (const item of fetchedNested) {
                 if (item.ok) {
                     const { fid, parentId, depth, nfmt } = item;
-                    for (const nm of nfmt.messages || []) {
+                    const nestedMessages = nfmt.messages || [];
+                    for (const nm of nestedMessages) {
                         for (const nfid of nm.nestedForwardIds || []) {
                             remember(nfid);
                             if (depth < MAX_NESTED_DEPTH && !visitedNested.has(nfid) && fetchedCount + nextFrontier.length < MAX_NESTED_FETCH) {
@@ -182,8 +184,8 @@ export async function getSocialV2ForwardMessage({ ctx, req, url, sendJson }) {
                             }
                         }
                     }
-                    registerForwardedAvNodes(fid, nfmt.messages || []);
-                    rememberForwardMediaAcrossScopes(nfmt.messages || []);
+                    registerForwardedAvNodes(fid, nestedMessages);
+                    rememberForwardMediaAcrossScopes(nestedMessages);
                     nestedPreviews.push({ id: fid, parentId, depth, ...nfmt });
                 }
                 else {
@@ -199,7 +201,7 @@ export async function getSocialV2ForwardMessage({ ctx, req, url, sendJson }) {
             frontier = nextFrontier;
         }
         // 把本层出现的媒体登记为「本会话确实见过」，供 forward-media 取图/取视频。
-        rememberForwardMediaAcrossScopes(formatted.messages || []);
+        rememberForwardMediaAcrossScopes(messages);
         sendJson({ ok: true, key, id, ...formatted, nestedPreviews });
     }
     catch (errorValue) {

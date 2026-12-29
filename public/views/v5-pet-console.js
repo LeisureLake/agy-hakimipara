@@ -11,12 +11,13 @@ function renderPetFloatStatus(fl) {
     const pauseBtn = companionNode('petFloatPauseBtn');
     const scBadge = companionNode('petShortcutBadge');
     const artInstalled = renderPetArtwork(fl);
+    const shortcutHint = fl.shortcutHint || 'Ctrl+Alt+H';
     if (scBadge && fl.shortcutHint)
         scBadge.textContent = fl.shortcutHint;
     const desk = fl.sidecar?.desktop || {};
     const installed = Boolean(fl.electronInstalled || desk.installed);
     const installing = Boolean(desk.installing);
-    const floating = Boolean(desk.running && fl.sidecar?.where === 'desktop') || Boolean(desk.running);
+    const floating = Boolean(desk.running);
     const curSize = fl.sidecar?.settings?.size || 'm';
     document.querySelectorAll('#petFloatSizeGroup [data-pet-size]').forEach((b) => {
         const on = b.dataset.petSize === curSize;
@@ -84,7 +85,7 @@ function renderPetFloatStatus(fl) {
             pill.className = 'pill g';
         }
         if (head)
-            setPetElTextKeepSvg(head, `哈基米正在桌面上飘着陪你（按 ${fl.shortcutHint || 'Ctrl+Alt+H'} 一键隐藏/唤出）`);
+            setPetElTextKeepSvg(head, `哈基米正在桌面上飘着陪你（按 ${shortcutHint} 一键隐藏/唤出）`);
         if (desc)
             desc.textContent =
                 '鼠标穿过空白区域直达下层窗口；拖她会飘、甩她会反弹、塞到屏幕边缘会探头；右键她或点右侧按钮即可和她聊天或打开设置分页。';
@@ -104,7 +105,7 @@ function renderPetFloatStatus(fl) {
             setPetElTextKeepSvg(head, '桌面透明置顶悬浮运行时已就绪');
         if (desc) {
             desc.textContent = artInstalled
-                ? `点击右侧「让她飘到桌面上」即可跳出窗口浮在所有应用之上，支持 ${fl.shortcutHint || 'Ctrl+Alt+H'} 一键隐藏与截图看屏幕。`
+                ? `点击右侧「让她飘到桌面上」即可跳出窗口浮在所有应用之上，支持 ${shortcutHint} 一键隐藏与截图看屏幕。`
                 : 'Electron 悬浮引擎已就绪；点击右侧「下载立绘并飘到桌面上」自动补齐 6.4MB 立绘包即可跳到桌面！';
         }
         if (primaryBtn)

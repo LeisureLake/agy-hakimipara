@@ -139,15 +139,16 @@ export function computeBridgeCodeFingerprint(codeRoot) {
         for (const segs of trackedRelPaths) {
             const fp = path.join(codeRoot, ...segs);
             try {
-                if (fs.existsSync(fp)) {
-                    hash.update(segs.join('/'));
-                    hash.update('\0');
-                    hash.update(fs.readFileSync(fp));
-                    hash.update('\0');
-                    hitCount += 1;
-                }
+                const contents = fs.readFileSync(fp);
+                hash.update(segs.join('/'));
+                hash.update('\0');
+                hash.update(contents);
+                hash.update('\0');
+                hitCount += 1;
             }
             catch (cause) {
+                if (cause.code === 'ENOENT')
+                    continue;
                 fallbackChannel.publish('bridge-lifecycle:write:computeBridgeCodeFingerprint.update', cause);
             }
         }

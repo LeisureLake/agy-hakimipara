@@ -258,22 +258,32 @@ export async function getMemoryV2MemberDetail({ url, sqliteMemory, getMemContact
     });
     return true;
 }
+function allowListEntries(values) {
+    return Array.isArray(values) ? values : [];
+}
 function collectStarContacts({ cfg, contacts, cleanNameFn, sqliteMemory, ctx, }) {
     const ownerSet = new Set([
         cfg.ownerQQ,
         cfg.ownerQq,
         cfg.allow?.owner,
-        ...(Array.isArray(cfg.allow?.owners) ? cfg.allow.owners : []),
+        ...allowListEntries(cfg.allow?.owners),
     ]
         .flatMap((v) => String(v ?? '').split(/[,\s]+/))
         .map((s) => cleanQqAccountRef(s) || s.trim())
         .filter(Boolean));
     const privContactMap = new Map();
+    const addPrivateContact = (uid, nickname) => {
+        const friend = memoryFriend(contacts, 'private', uid, true);
+        if (friend && isVirtualSystemFriend(friend))
+            return;
+        const label = cleanNameFn(friend?.remark || nickname || friend?.nickname || uid, 28);
+        privContactMap.set(uid, label || uid);
+    };
     const pendingWxAllowIds = [];
     const allowPrivCandidates = [
-        ...(Array.isArray(cfg.allow?.users) ? cfg.allow.users : []),
-        ...(Array.isArray(cfg.allow?.private) ? cfg.allow.private : []),
-        ...(Array.isArray(cfg.allow?.privates) ? cfg.allow.privates : []),
+        ...allowListEntries(cfg.allow?.users),
+        ...allowListEntries(cfg.allow?.private),
+        ...allowListEntries(cfg.allow?.privates),
     ];
     for (const rawU of allowPrivCandidates) {
         const rawStr = String(rawU ?? '').trim();
@@ -288,10 +298,7 @@ function collectStarContacts({ cfg, contacts, cleanNameFn, sqliteMemory, ctx, })
         const u = rawStr.replace(/^(?:qq:)?(?:private:)?/i, '').replace(/\D/g, '');
         if (!u)
             continue;
-        const fInfo = memoryFriend(contacts, 'private', u, true);
-        if (fInfo && isVirtualSystemFriend(fInfo))
-            continue;
-        privContactMap.set(u, cleanNameFn(fInfo?.remark || fInfo?.nickname || u, 28) || u);
+        addPrivateContact(u);
     }
     for (const u of ownerSet) {
         if (/^\d{5,12}$/.test(u) && !privContactMap.has(u)) {
@@ -304,11 +311,7 @@ function collectStarContacts({ cfg, contacts, cleanNameFn, sqliteMemory, ctx, })
             const u = String(p?.userId || '').trim();
             if (!u || u.startsWith('name:'))
                 continue;
-            const fInfo = memoryFriend(contacts, 'private', u, true);
-            if (fInfo && isVirtualSystemFriend(fInfo))
-                continue;
-            const lbl = cleanNameFn(fInfo?.remark || p.nickname || fInfo?.nickname || u, 28) || u;
-            privContactMap.set(u, lbl);
+            addPrivateContact(u, p.nickname);
         }
     }
     const resolvedOwnerWx = (typeof ctx.resolveOwnerWechatUid === 'function'

@@ -1,46 +1,36 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { detectRefImageMime, MAX_REF_IMAGE_BYTES } from '../ref-image-lib.js';
-import { sendImageFile, sendChunkableImageJson } from '../routes/image-response.js';
+import { sendImageFile, sendChunkableImageJson } from './image-response.js';
 import { detectStickerMime } from './media-request.js';
 function detectMarketImageMime(buf) {
     return detectStickerMime(buf) === 'image/gif' ? 'image/gif' : detectRefImageMime(buf);
 }
+const marketHandlers = new Map([
+    ['GET /api/extensions/market/list', listExtensions],
+    ['GET /api/extensions/market/preview-image', previewImage],
+    ['GET /api/extensions/market/progress', getProgress],
+    ['GET /api/extensions/market/config', getConfig],
+    ['POST /api/extensions/market/config', setConfig],
+    ['POST /api/extensions/market/install', installExtension],
+    ['POST /api/extensions/market/update-all', updateAll],
+    ['POST /api/extensions/market/remove', removeExtension],
+    ['POST /api/extensions/market/install-local', installLocal],
+    ['GET /api/extensions/market/publish-config', getPublishConfig],
+    ['POST /api/extensions/market/publish-config', setPublishConfig],
+    ['POST /api/extensions/market/publish-verify', verifyPublisher],
+    ['POST /api/extensions/market/publish-inspect', inspectPackage],
+    ['POST /api/extensions/market/export', exportPackage],
+    ['POST /api/extensions/market/publish-github', publishToGitHub],
+]);
 export async function handleExtensionMarket(request) {
     const { extensionMarket, sendJson, req, url } = request;
     if (!extensionMarket) {
         sendJson({ ok: false, error: '插件市场未启用' }, 503);
         return true;
     }
-    if (req.method === 'GET' && url.pathname === '/api/extensions/market/list')
-        return listExtensions(request);
-    if (req.method === 'GET' && url.pathname === '/api/extensions/market/preview-image')
-        return previewImage(request);
-    if (req.method === 'GET' && url.pathname === '/api/extensions/market/progress')
-        return getProgress(request);
-    if (req.method === 'GET' && url.pathname === '/api/extensions/market/config')
-        return getConfig(request);
-    if (req.method === 'POST' && url.pathname === '/api/extensions/market/config')
-        return setConfig(request);
-    if (req.method === 'POST' && url.pathname === '/api/extensions/market/install')
-        return installExtension(request);
-    if (req.method === 'POST' && url.pathname === '/api/extensions/market/update-all')
-        return updateAll(request);
-    if (req.method === 'POST' && url.pathname === '/api/extensions/market/remove')
-        return removeExtension(request);
-    if (req.method === 'POST' && url.pathname === '/api/extensions/market/install-local')
-        return installLocal(request);
-    if (req.method === 'GET' && url.pathname === '/api/extensions/market/publish-config')
-        return getPublishConfig(request);
-    if (req.method === 'POST' && url.pathname === '/api/extensions/market/publish-config')
-        return setPublishConfig(request);
-    if (req.method === 'POST' && url.pathname === '/api/extensions/market/publish-verify')
-        return verifyPublisher(request);
-    if (req.method === 'POST' && url.pathname === '/api/extensions/market/publish-inspect')
-        return inspectPackage(request);
-    if (req.method === 'POST' && url.pathname === '/api/extensions/market/export')
-        return exportPackage(request);
-    if (req.method === 'POST' && url.pathname === '/api/extensions/market/publish-github')
-        return publishToGitHub(request);
+    const handler = marketHandlers.get(req.method + ' ' + url.pathname);
+    if (handler)
+        return handler(request);
     sendJson({ ok: false, error: 'not found' }, 404);
     return true;
 }

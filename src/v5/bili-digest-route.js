@@ -35,8 +35,8 @@ export function pruneBiliDigestTasks(now = Date.now()) {
 }
 async function verifyDigestReferences(input) {
     const { body, platform, sendJson, kind, ctx, id, canonicalKey, stPre } = input;
-    let verifiedAtUserId = '';
-    if (body?.atUserId !== undefined && body?.atUserId !== null && String(body.atUserId).trim() !== '') {
+    const verifiedAtUserId = String(body?.atUserId ?? '').trim();
+    if (verifiedAtUserId) {
         if (platform === 'wechat') {
             sendJson({ ok: false, error: '微信省流通道不支持 QQ atUserId 参数' }, 400);
             return true;
@@ -45,7 +45,6 @@ async function verifyDigestReferences(input) {
             sendJson({ ok: false, error: '私聊不支持 atUserId 点名' }, 400);
             return true;
         }
-        verifiedAtUserId = String(body.atUserId).trim();
         if (!/^[1-9]\d{3,19}$/.test(verifiedAtUserId)) {
             sendJson({ ok: false, error: 'atUserId 必须是有效的正整数 QQ 号，且不能为 all' }, 400);
             return true;
@@ -72,15 +71,12 @@ async function verifyDigestReferences(input) {
             }
         }
     }
-    let verifiedReplyId = '';
-    if (body?.replyToMessageId !== undefined &&
-        body?.replyToMessageId !== null &&
-        String(body.replyToMessageId).trim() !== '') {
+    let verifiedReplyId = String(body?.replyToMessageId ?? '').trim();
+    if (verifiedReplyId) {
         if (platform === 'wechat') {
             sendJson({ ok: false, error: '微信省流通道不支持 QQ replyToMessageId 引用参数' }, 400);
             return true;
         }
-        verifiedReplyId = String(body.replyToMessageId).trim();
         if (!/^-?[1-9]\d*$/.test(verifiedReplyId)) {
             sendJson({ ok: false, error: 'replyToMessageId 必须是非零整数（消息 id 可能为负数）' }, 400);
             return true;

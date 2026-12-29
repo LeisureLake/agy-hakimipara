@@ -355,8 +355,9 @@ async function handleMarketAction(body, target) {
         }
         return;
     }
-    const quickPathBtn = (target.id === 'mktQuickLocalInstallBtn' ? target : target.closest?.('#mktQuickLocalInstallBtn'));
-    if (quickPathBtn && !quickPathBtn.disabled) {
+    const actionBtn = target.closest?.('#mktQuickLocalInstallBtn,#mktSaveSourceBtn,#mktCreateScaffoldBtn')
+        ?? target;
+    if (actionBtn.id === 'mktQuickLocalInstallBtn' && !actionBtn.disabled) {
         const localPath = document.getElementById('mktQuickLocalPath')?.value?.trim() || '';
         if (!localPath) {
             openLocalInstallModal();
@@ -365,8 +366,7 @@ async function handleMarketAction(body, target) {
         await installLocalExtension({ localPath });
         return;
     }
-    const saveSourceBtn = (target.id === 'mktSaveSourceBtn' ? target : target.closest?.('#mktSaveSourceBtn'));
-    if (saveSourceBtn && !saveSourceBtn.disabled) {
+    if (actionBtn.id === 'mktSaveSourceBtn' && !actionBtn.disabled) {
         const sourceMode = document.getElementById('mktSourceMode')?.value || 'auto';
         const registryUrl = document.getElementById('mktRegistryUrl')?.value || '';
         const allowRemoteImages = document.getElementById('mktAllowRemoteImages')
@@ -386,8 +386,7 @@ async function handleMarketAction(body, target) {
         showConsoleToast('已切换插件市场索引源');
         return;
     }
-    const scaffoldBtn = (target.id === 'mktCreateScaffoldBtn' ? target : target.closest?.('#mktCreateScaffoldBtn'));
-    if (scaffoldBtn && !scaffoldBtn.disabled) {
+    if (actionBtn.id === 'mktCreateScaffoldBtn' && !actionBtn.disabled) {
         const id = document.getElementById('mktNewId')?.value?.trim() || '';
         const name = document.getElementById('mktNewName')?.value?.trim() || '';
         const module = document.getElementById('mktNewModule')?.value || 'ops';

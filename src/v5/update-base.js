@@ -13,7 +13,6 @@ export const DEFAULT_BETA_BRANCH = 'beta';
 export const UPDATE_CHANNELS = ['stable', 'beta'];
 export const INSTALL_META_FILE = '.install-meta.json';
 export const SELF_UPDATE_LOCK_FILE = '.self-update.lock';
-const SELF_UPDATE_LOCK_STALE_MS = 5 * 60_000;
 function isPidAliveBestEffort(pid) {
     const n = Number(pid);
     if (!Number.isInteger(n) || n <= 0)
@@ -24,7 +23,7 @@ function isPidAliveBestEffort(pid) {
     }
     catch (errValue) {
         const err = errValue;
-        return err?.code === 'EPERM';
+        return err?.code !== 'ESRCH';
     }
 }
 function isValidGithubRepoSlug(slug = '') {
@@ -69,21 +68,22 @@ export function acquireSelfUpdateLock(dstDir, meta = {}) {
             if (err?.code !== 'EEXIST') {
                 throw new Error(`无法创建热更新排他锁 (${lockPath}): ${err?.message ?? err}`);
             }
+            // A partial lock may be another process still writing. Reclaim only a
+            // well-formed lock whose owner is verifiably gone, regardless of age.
+            let prev;
             try {
-                const prev = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-                const ageMs = Date.now() - Number(prev?.startedAt || 0);
-                if (ageMs < SELF_UPDATE_LOCK_STALE_MS &&
-                    prev?.pid &&
-                    prev.pid !== process.pid &&
-                    isPidAliveBestEffort(prev.pid)) {
-                    throw new Error(`检测到另一进程 (PID ${prev.pid}) 正在执行热更新，请稍后再试。`);
-                }
+                prev = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
             }
-            catch (parseOrBusyErrValue) {
-                const parseOrBusyErr = parseOrBusyErrValue;
-                if (/正在执行热更新/.test(String(parseOrBusyErr?.message || '')))
-                    throw parseOrBusyErr;
+            catch {
+                throw Error('热更新锁尚未写完或不可读取，已停止本次更新');
             }
+            const pid = Number(prev?.pid);
+            if (!Number.isSafeInteger(pid) || pid < 1 || pid > 2147483647)
+                throw Error('热更新锁内容异常');
+            if (isPidAliveBestEffort(pid))
+                throw Error(`检测到另一进程 (PID ${pid}) 正在执行热更新，请稍后再试。`);
+            if (attempt !== 0)
+                break;
             try {
                 fs.rmSync(lockPath, { force: true });
             }
@@ -100,14 +100,14 @@ export function releaseSelfUpdateLock(dstDir) {
         return;
     const lockPath = path.join(dstDir, SELF_UPDATE_LOCK_FILE);
     try {
-        if (fs.existsSync(lockPath)) {
-            const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-            if (cur?.pid && Number(cur.pid) !== process.pid)
-                return;
-        }
+        const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+        if (Number(cur?.pid) !== process.pid)
+            return;
     }
     catch (cause) {
-        fallbackChannel.publish('self-updater:lookup:releaseSelfUpdateLock.parse', cause);
+        if (cause.code !== 'ENOENT')
+            fallbackChannel.publish('self-updater:lookup:releaseSelfUpdateLock.parse', cause);
+        return;
     }
     try {
         fs.rmSync(lockPath, { force: true });
@@ -329,16 +329,20 @@ export function resolveRepoSlug(codeRoot = CODE_ROOT, explicitRepo = '') {
         return cleanExplicit;
     try {
         const pkg = JSON.parse(fs.readFileSync(path.join(codeRoot, 'package.json'), 'utf8'));
-        const rawUrl = typeof pkg?.repository === 'string'
-            ? pkg.repository
-            : String(pkg?.repository?.url || pkg?.homepage || '');
-        const m = rawUrl.match(/github\.com[/:]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git|\/|$)/i);
-        if (m && m[1])
-            return m[1];
+        return packageRepoSlug(pkg);
     }
     catch (cause) {
         fallbackChannel.publish('self-updater:lookup:resolveRepoSlug.parse', cause);
     }
+    return DEFAULT_GITHUB_REPO;
+}
+function packageRepoSlug(pkg) {
+    const rawUrl = typeof pkg?.repository === 'string'
+        ? pkg.repository
+        : String(pkg?.repository?.url || pkg?.homepage || '');
+    const m = rawUrl.match(/github\.com[/:]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git|\/|$)/i);
+    if (m && m[1])
+        return m[1];
     return DEFAULT_GITHUB_REPO;
 }
 /** 读取某个源码仓库的当前 Git HEAD 元数据（用于 install-local 写入指纹或开发态检测） */
@@ -412,16 +416,17 @@ export function getLocalVersionInfo(codeRoot = CODE_ROOT, { force = false } = {}
             return { ...cached.value };
         }
     }
+    let repo = DEFAULT_GITHUB_REPO;
     let version = '2.0.0';
     try {
         const pkg = JSON.parse(fs.readFileSync(path.join(rootKey, 'package.json'), 'utf8'));
         if (pkg?.version)
             version = String(pkg.version);
+        repo = packageRepoSlug(pkg);
     }
     catch (cause) {
         fallbackChannel.publish('self-updater:lookup:getLocalVersionInfo.parse', cause);
     }
-    const repo = resolveRepoSlug(rootKey);
     const metaPath = path.join(rootKey, INSTALL_META_FILE);
     let result = null;
     if (fs.existsSync(metaPath)) {
@@ -496,10 +501,15 @@ export function getLocalVersionInfo(codeRoot = CODE_ROOT, { force = false } = {}
 const standaloneVersion = /^5\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 export function isStandalonePackage(root) {
     const file = path.join(root, 'package.json');
-    if (!fs.existsSync(file))
-        return false;
-    const pkg = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-    return pkg?.name === 'agy-hakimipara' && standaloneVersion.test(String(pkg.version));
+    try {
+        const pkg = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+        return pkg?.name === 'agy-hakimipara' && standaloneVersion.test(String(pkg.version));
+    }
+    catch (error) {
+        if (error.code === 'ENOENT')
+            return false;
+        throw error;
+    }
 }
 // Use package identity, not channel metadata left by a previous installation.
 export function requireUpdateChannel(codeRoot, destination, repo) {

@@ -100,3 +100,43 @@ export function validateRouteSessionTarget(raw, request, ctx) {
         parsed,
     };
 }
+// An invalid non-empty allowlist must not silently become unrestricted.
+export function parseAllowedGroupIds(val) {
+    const arr = Array.isArray(val)
+        ? val
+        : typeof val === 'string'
+            ? val.split(/[\s,，、;；]+/).filter(Boolean)
+            : [];
+    const parsed = [
+        ...new Set(arr
+            .map((x) => String(x || '')
+            .trim()
+            .replace(/^(?:(?:qq|wechat):)?group:/i, ''))
+            .filter((x) => /^\d{4,20}$/.test(x))),
+    ].slice(0, 100);
+    if (arr.length > 0 && parsed.length === 0)
+        return ['__invalid_none__'];
+    return parsed;
+}
+/**
+ * 解析合法的存档会话归属：
+ * - `group:<id>` / `qq:group:<id>` / `private:<id>` / `qq:private:<id>` -> `group:<id>` / `private:<id>`
+ * - `wechat:group:<id>` / `wechat:private:<id>` -> `wechat:<kind>:<id>`（与 QQ 数字 ID 严格隔离）
+ */
+export function parseStoredSessionScope(raw) {
+    const s = String(raw ?? '').trim();
+    const qqMatch = /^(?:qq:)?(group|private):(\d{1,20})$/.exec(s);
+    if (qqMatch) {
+        const id = Number(qqMatch[2]);
+        if (Number.isSafeInteger(id) && id > 0)
+            return `${qqMatch[1]}:${id}`;
+        return '';
+    }
+    const wxMatch = /^wechat:(group|private):(\d{1,20})$/.exec(s);
+    if (wxMatch) {
+        const id = Number(wxMatch[2]);
+        if (Number.isSafeInteger(id) && id > 0)
+            return `wechat:${wxMatch[1]}:${id}`;
+    }
+    return '';
+}

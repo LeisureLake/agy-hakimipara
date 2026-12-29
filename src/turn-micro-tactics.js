@@ -26,6 +26,12 @@ const PULLS_ASSISTANT_RE = /(?:你是(?:不是)?(?:个|一个)?(?:AI|人工智�
 /**
  * 0-Token 单轮接话微策略评估：普通日常返回空串，特殊语境返回 1 行 <= 75 字的心里分寸提示。
  */
+const helpTactic = Object.freeze({
+    mode: 'help', line: '【接话分寸】对方在认真问事：收起过度卖萌，保留人设口吻的同时简明直接说清重点，拿不准的不硬编。',
+});
+function isSeriousQuestion(text) {
+    return text.length >= 6 && SERIOUS_HELP_RE.test(text);
+}
 export function evaluateTurnMicroTactic({ latestText = '', recentHumanTexts = [], isGroup = false, affectionScore = 20, } = {}) {
     const raw = String(latestText ?? '').trim();
     if (!raw || raw.startsWith('/'))
@@ -48,6 +54,8 @@ export function evaluateTurnMicroTactic({ latestText = '', recentHumanTexts = []
                 : '【接话分寸】对方流露孤独依赖：先稳稳接住他的情绪，认真听他说，不说教、不生硬劝他去找别人，也别制造离别焦虑。',
         };
     }
+    if (/(?:怎么|如何)(?:打|修|配装|过关|解决|设置|安装|操作|使用)/.test(compact))
+        return helpTactic;
     // 3) ESConv 分阶段情绪支持（难过/崩溃/焦虑）
     if (SAD_OR_STRESSED_RE.test(compact)) {
         const askedAdvice = ASKS_ADVICE_RE.test(compact);
@@ -93,13 +101,8 @@ export function evaluateTurnMicroTactic({ latestText = '', recentHumanTexts = []
             line: `【接话分寸】对方回得很简短敷衍：${isGroup ? '没话接可直接 <cat-silent/> 潜水，或' : ''}回 10 字以内轻巧收住/顺手换个小话题，别追问。`,
         };
     }
-    // 7) 认真求助正事
-    if (SERIOUS_HELP_RE.test(compact) && compact.length >= 6) {
-        return {
-            mode: 'help',
-            line: '【接话分寸】对方在认真问事：收起过度卖萌，保留人设口吻的同时简明直接说清重点，拿不准的不硬编。',
-        };
-    }
+    if (isSeriousQuestion(compact))
+        return helpTactic;
     return { mode: 'chat', line: '' };
 }
 // ─────────────────────────────── 2. 黑话接梗冷场反馈闭环

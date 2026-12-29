@@ -15,7 +15,8 @@ function loadConfig() {
         let text = fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8');
         if (text.charCodeAt(0) === 0xfeff)
             text = text.slice(1);
-        return JSON.parse(text);
+        const parsed = JSON.parse(text);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
     }
     catch {
         return {};
@@ -37,6 +38,10 @@ function readConsoleToken(cfg) {
         return '';
     }
 }
+function hasAccount(data) {
+    const id = data?.user_id;
+    return (typeof id === 'string' || typeof id === 'number') && /^[1-9]\d*$/.test(String(id).trim());
+}
 async function queryViaBridge(cfg) {
     const port = Number(cfg?.consolePort) || 3120;
     const token = readConsoleToken(cfg);
@@ -53,7 +58,7 @@ async function queryViaBridge(cfg) {
             signal: AbortSignal.timeout(5000),
         });
         const body = await res.json().catch(() => null);
-        if (res.ok && body?.ok) {
+        if (res.ok && body?.ok === true && hasAccount(body.data)) {
             return {
                 reachable: true,
                 online: true,
@@ -77,7 +82,7 @@ async function gatewayInfo() {
     const viaBridge = await queryViaBridge(cfg);
     if (viaBridge)
         return viaBridge;
-    const ob = cfg.onebot ?? {};
+    const ob = cfg?.onebot ?? {};
     const httpUrl = String(ob.httpUrl ?? '')
         .trim()
         .replace(/\/+$/, '');
@@ -102,7 +107,7 @@ async function gatewayInfo() {
             return { reachable: false, httpStatus: res.status };
         }
         const body = await res.json();
-        if (body?.status === 'ok' && body?.retcode === 0) {
+        if (body?.status === 'ok' && (body.retcode === 0 || body.retcode === '0') && hasAccount(body.data)) {
             return {
                 reachable: true,
                 online: true,

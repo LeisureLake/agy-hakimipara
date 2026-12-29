@@ -300,6 +300,7 @@ async function openModPublishModal(preferredId = '') {
     }
     const ov = document.getElementById('modPublishModalOverlay');
     if (ov) {
+        addSubmissionGuide();
         upgradeMarketDynamicControls(ov);
         ov.classList.add('open');
     }
@@ -323,6 +324,18 @@ async function openModPublishModal(preferredId = '') {
             globalThis.noteFallback?.('market-publish:write:openModPublishModal.updateModPublishAuthUi');
         }
     }
+}
+function addSubmissionGuide() {
+    const title = document.getElementById('modPublishModalTitle');
+    if (!title || document.getElementById('modDeveloperLink'))
+        return;
+    const link = document.createElement('button');
+    link.id = 'modDeveloperLink';
+    link.type = 'button';
+    link.className = 'small';
+    link.textContent = '投稿清单与自检';
+    link.onclick = () => void openDeveloperCenter(true);
+    title.after(link);
 }
 function closeModPublishModal() {
     document.getElementById('modPublishModalOverlay')?.classList?.remove('open');
@@ -520,11 +533,12 @@ async function submitModToGithub({ allowVersionBumpPrompt = true } = {}) {
                 ` · <button type="button" class="small primary" data-mod-pub-refresh-mkt="1" style="margin-left:6px">立即回商店查看</button>`);
         }
         else {
+            const escapedPrNumber = esc(r.prNumber);
             const trialHint = r.prNumber
-                ? `（其他用户可在本地安装输入 <code>pr:${esc(r.prNumber)}</code> 抢先一键试装）`
+                ? `（其他用户可在本地安装输入 <code>pr:${escapedPrNumber}</code> 抢先一键试装）`
                 : '';
             showModPublishResultBanner(`<strong>${esc(r.message || '已发起零冲突纯源码 MOD 投稿 Pull Request！')}</strong>${trialHint}<br>` +
-                `PR 地址：<a href="${esc(r.prUrl)}" target="_blank" rel="noopener noreferrer" style="font-weight:600">点击在 GitHub 查看 PR #${esc(r.prNumber)} ↗</a>`);
+                `PR 地址：<a href="${esc(r.prUrl)}" target="_blank" rel="noopener noreferrer" style="font-weight:600">点击在 GitHub 查看 PR #${escapedPrNumber} ↗</a>`);
         }
         showConsoleToast(r.message || `已提交 ${finalId} 到 GitHub MOD 仓库`);
         return r;

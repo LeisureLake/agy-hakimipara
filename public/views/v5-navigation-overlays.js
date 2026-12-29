@@ -96,9 +96,10 @@ document.addEventListener('click', (ev) => {
         return;
     ev.preventDefault();
     const prev = __detailsState.get(det);
-    const wasInFlight = Boolean(prev && prev.timer);
-    if (prev && prev.timer)
-        clearTimeout(prev.timer);
+    const timer = prev?.timer;
+    const wasInFlight = Boolean(timer);
+    if (timer)
+        clearTimeout(timer);
     const isClosing = det.open && !det.classList.contains('is-closing');
     const clearInline = () => {
         content.style.transition = '';

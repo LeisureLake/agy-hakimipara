@@ -63,7 +63,7 @@ function renderWechatDualPanel(data, { fillForm = false } = {}) {
             logBox.textContent = '暂无微信 3.9 通道日志（点击「一键启动 3.9 通道」即可在后台接管输出）。';
         }
     }
-    if (fillForm || !wxDualFormLoaded) {
+    const loadDualChannelState = () => {
         const firstDualLoad = !wxDualFormLoaded;
         wxDualFormLoaded = true;
         const enabledEl = wechatFormControl('wxDualEnabled');
@@ -119,6 +119,9 @@ function renderWechatDualPanel(data, { fillForm = false } = {}) {
             if (legacyDet)
                 legacyDet.open = true;
         }
+    };
+    if (fillForm || !wxDualFormLoaded) {
+        loadDualChannelState();
     }
     if (whale) {
         renderWhaleWechatPanel(whale, { fillForm });

@@ -340,9 +340,10 @@ function maskGlassItems(rec, visX, visY, visW, visH) {
         let uWpScrim = progWp ? gl.getUniformLocation(progWp, 'uScrim') : null;
         let uWpDark = progWp ? gl.getUniformLocation(progWp, 'uDark') : null;
         function syncCustomWallpaperTexture() {
-          var rootEl = document.documentElement;
+          const rootEl = document.documentElement;
+          const rootData = rootEl?.dataset;
           if (!progWp || !hasCustomBgEnabled() || isGoogleDarkTheme() || isReducedTransparencyActive()) {
-            if (rootEl && rootEl.dataset && rootEl.dataset.lgWebglWp) delete rootEl.dataset.lgWebglWp;
+            if (rootData?.lgWebglWp) delete rootData.lgWebglWp;
             return false;
           }
           var bgVideo = document.getElementById('customBgVideo');
@@ -350,13 +351,13 @@ function maskGlassItems(rec, visX, visY, visW, visH) {
           if ((bgVideo && !bgVideo.hidden) || (bgWeb && !bgWeb.hidden)) {
             wpTexReady = false;
             wpLoadedSrc = '';
-            if (rootEl && rootEl.dataset && rootEl.dataset.lgWebglWp) delete rootEl.dataset.lgWebglWp;
+            if (rootData?.lgWebglWp) delete rootData.lgWebglWp;
             return false;
           }
           var bgImg = document.getElementById('customBgImg');
           var src = bgImg ? String(bgImg.currentSrc || (bgImg.getAttribute && bgImg.getAttribute('src')) || bgImg.src || '') : '';
           if (!bgImg || bgImg.hidden || !src || !bgImg.complete || !(bgImg.naturalWidth > 0) || !(bgImg.naturalHeight > 0)) {
-            if (rootEl && rootEl.dataset && rootEl.dataset.lgWebglWp) delete rootEl.dataset.lgWebglWp;
+            if (rootData?.lgWebglWp) delete rootData.lgWebglWp;
             return false;
           }
           if (src !== wpLoadedSrc || !wpTexReady) {
@@ -376,11 +377,11 @@ function maskGlassItems(rec, visX, visY, visW, visH) {
             } catch (_wpErr) {
               gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
               wpTexReady = false;
-              if (rootEl && rootEl.dataset && rootEl.dataset.lgWebglWp) delete rootEl.dataset.lgWebglWp;
+              if (rootData?.lgWebglWp) delete rootData.lgWebglWp;
               return false;
             }
           }
-          if (rootEl && rootEl.dataset && rootEl.dataset.lgWebglWp !== '1') {
+          if (rootData && rootData.lgWebglWp !== '1') {
             rootEl.dataset.lgWebglWp = '1';
           }
           return true;

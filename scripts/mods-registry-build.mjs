@@ -127,7 +127,8 @@ export function extractZipUrlFromIssueBody(markdown = '') {
 }
 export function auditAndBuildRegistryDir(registryDir, { repo = DEFAULT_MOD_REPO, branch = DEFAULT_MOD_BRANCH, onlyAudit = false, targetIds = [], } = {}) {
     const { extBaseDir, pkgBaseDir, indexPath, readmePath, prevIndex, prevById, allDirs } = readRegistryWorkspace(registryDir, repo, branch);
-    const auditTargets = targetIds.length > 0 ? allDirs.filter((id) => targetIds.includes(id)) : allDirs;
+    const selectedIds = new Set(targetIds);
+    const auditTargets = targetIds.length > 0 ? allDirs.filter((id) => selectedIds.has(id)) : allDirs;
     const reports = [];
     let allOk = true;
     const builtModules = [];
@@ -180,7 +181,7 @@ export function auditAndBuildRegistryDir(registryDir, { repo = DEFAULT_MOD_REPO,
             allOk = false;
         const modNorm = normalizeExtensionModule(manifest.module || prev?.module || 'ops');
         const unchanged = Boolean(prev && prev.version === ver && prev.sha256 === sha256);
-        const entry = unchanged && prev
+        const createRegistryEntry = () => (unchanged && prev
             ? { ...prev }
             : {
                 id: extId,
@@ -203,7 +204,8 @@ export function auditAndBuildRegistryDir(registryDir, { repo = DEFAULT_MOD_REPO,
                 sizeBytes: zipBuf.length,
                 publishedAt: String(prev?.publishedAt || manifest.publishedAt || today),
                 updatedAt: today,
-            };
+            });
+        const entry = createRegistryEntry();
         // 已发布的包也要从现有清单回填展示字段，保留原有发布时间、统计和包校验值。
         for (const key of ['icon', 'menuCommands', 'previewChat', 'screenshots']) {
             if (audit.marketMetadata[key])
@@ -212,7 +214,7 @@ export function auditAndBuildRegistryDir(registryDir, { repo = DEFAULT_MOD_REPO,
                 delete entry[key];
         }
         builtModules.push({ entry, zipBuf, zipFileName });
-        if (!targetIds.length || targetIds.includes(extId)) {
+        if (!targetIds.length || selectedIds.has(extId)) {
             reports.push({ id: extId, entry, audit, fileCount: entries.length });
         }
     }

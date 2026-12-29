@@ -364,7 +364,8 @@ function createReplay({ isClosed, db, writeAudit, addFact, consolidateMemberAsyn
     return async function replayDlqItem(id, { llmConsolidate = null, llmMemberConsolidate = null, nowMs = Date.now() } = {}) {
         if (isClosed())
             return { ok: false, error: 'closed' };
-        const row = db.prepareCached(`SELECT * FROM memory_dlq WHERE id = ?`).get(Number(id));
+        const jobId = Number(id);
+        const row = db.prepareCached(`SELECT * FROM memory_dlq WHERE id = ?`).get(jobId);
         if (!row)
             return { ok: false, error: 'dlq_item_not_found' };
         let payload = {};
@@ -386,11 +387,11 @@ function createReplay({ isClosed, db, writeAudit, addFact, consolidateMemberAsyn
                 // while the model is running. Do not commit a stale model response.
                 const currentJob = db
                     .prepareCached(`SELECT payload_json, status FROM memory_dlq WHERE id = ?`)
-                    .get(Number(id));
+                    .get(jobId);
                 if (!currentJob || currentJob.status === 'discarded')
-                    return { ok: true, id: Number(id), discarded: true, factsAdded: 0 };
+                    return { ok: true, id: jobId, discarded: true, factsAdded: 0 };
                 if (currentJob.payload_json !== row.payload_json)
-                    return { ok: false, id: Number(id), error: 'dlq_source_changed_retry' };
+                    return { ok: false, id: jobId, error: 'dlq_source_changed_retry' };
                 const privM = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(sc);
                 const isPriv = Boolean(privM);
                 const ownerUid = privM ? privM[1] : '';
@@ -443,8 +444,8 @@ function createReplay({ isClosed, db, writeAudit, addFact, consolidateMemberAsyn
                     db.prepareCached(`
             UPDATE memory_dlq SET status = 'discarded', retry_count = retry_count + 1, error_message = ?, updated_at = ?
             WHERE id = ?
-          `).run(String(cr.error || cr.reason).slice(0, 500), nowMs, Number(id));
-                    return { ok: true, id: Number(id), discarded: true, factsAdded: 0 };
+          `).run(String(cr.error || cr.reason).slice(0, 500), nowMs, jobId);
+                    return { ok: true, id: jobId, discarded: true, factsAdded: 0 };
                 }
                 if (cr?.llmFallbackReason)
                     throw new Error(cr.llmFallbackReason);
@@ -456,16 +457,16 @@ function createReplay({ isClosed, db, writeAudit, addFact, consolidateMemberAsyn
             db.prepareCached(`
         UPDATE memory_dlq SET status = 'replayed', retry_count = retry_count + 1, error_message = '', updated_at = ?
         WHERE id = ?
-      `).run(nowMs, Number(id));
-            return { ok: true, id: Number(id), factsAdded };
+      `).run(nowMs, jobId);
+            return { ok: true, id: jobId, factsAdded };
         }
         catch (err) {
             const msg = String(err instanceof Error ? err.message : err).slice(0, 500);
             db.prepareCached(`
         UPDATE memory_dlq SET retry_count = retry_count + 1, error_message = ?, updated_at = ?
         WHERE id = ?
-      `).run(msg, nowMs, Number(id));
-            return { ok: false, id: Number(id), error: msg };
+      `).run(msg, nowMs, jobId);
+            return { ok: false, id: jobId, error: msg };
         }
     };
 }

@@ -466,6 +466,29 @@ document.getElementById('v2IdiomDictUploadBtn')?.addEventListener('click', () =>
         input.click();
     }
 });
+function idiomFields(item) {
+    return [
+        String(item.pinyin ?? item.py ?? '').trim(),
+        String(item.explanation ?? item.def ?? item.meaning ?? item.desc ?? '').trim(),
+        String(item.derivation ?? item.origin ?? item.source ?? '').trim(),
+        String(item.example ?? item.sample ?? item.sentence ?? '').trim(),
+    ];
+}
+async function compactIdiomRows(rows) {
+    const compactMap = Object.create(null);
+    for (let i = 0; i < rows.length; i++) {
+        if (i && i % 4096 === 0)
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        const item = rows[i];
+        if (!item || typeof item !== 'object')
+            continue;
+        const w = String(item.word ?? item.idiom ?? item.term ?? item.name ?? '').trim();
+        if (!w)
+            continue;
+        compactMap[w] = idiomFields(item);
+    }
+    return compactMap;
+}
 document.getElementById('v2IdiomDictFileInput')?.addEventListener('change', async function () {
     const file = this.files?.[0];
     if (!file)
@@ -499,24 +522,7 @@ document.getElementById('v2IdiomDictFileInput')?.addEventListener('change', asyn
             }
             return;
         }
-        let compactData = parsed;
-        if (Array.isArray(parsed)) {
-            const compactMap = Object.create(null);
-            for (const item of parsed) {
-                if (!item || typeof item !== 'object')
-                    continue;
-                const w = String(item.word ?? item.idiom ?? item.term ?? item.name ?? '').trim();
-                if (!w)
-                    continue;
-                compactMap[w] = [
-                    String(item.pinyin ?? item.py ?? '').trim(),
-                    String(item.explanation ?? item.def ?? item.meaning ?? item.desc ?? '').trim(),
-                    String(item.derivation ?? item.origin ?? item.source ?? '').trim(),
-                    String(item.example ?? item.sample ?? item.sentence ?? '').trim(),
-                ];
-            }
-            compactData = compactMap;
-        }
+        const compactData = Array.isArray(parsed) ? await compactIdiomRows(parsed) : parsed;
         const mode = document.getElementById('v2IdiomDictMode')?.value === 'replace'
             ? 'replace'
             : 'merge';

@@ -316,8 +316,9 @@ function createAccount({ loadStoredCred, now, apiGetJson, metaCache, cursorFile,
     navCache = { at: 0, mid: '', data: null };
     metaCache.clear();
     try {
-      if (fs.existsSync(cursorFile())) fs.unlinkSync(cursorFile());
+      fs.unlinkSync(cursorFile());
     } catch (cause) {
+      if (cause.code === 'ENOENT') return;
       fallbackChannel.publish('bili-client:cleanup:clearStateCacheOnAccountChange.unlinkSync', cause);
     }
   }
@@ -555,9 +556,11 @@ function createLogin(network, account) {
     qrCancel();
     clearStateCacheOnAccountChange();
     try {
-      if (fs.existsSync(credFile())) fs.unlinkSync(credFile());
+      fs.unlinkSync(credFile());
     } catch (cause) {
-      fallbackChannel.publish('bili-client:cleanup:logout.unlinkSync', cause);
+      if (cause.code !== 'ENOENT') {
+        fallbackChannel.publish('bili-client:cleanup:logout.unlinkSync', cause);
+      }
     }
     return { ok: true };
   }

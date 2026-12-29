@@ -170,6 +170,8 @@ export function ensureClientLsSlimMcpConfigSynced({ homeDir = os.homedir(), plug
         }
     }
     const patchedPaths = [];
+    const shimScript = path.join(CODE_ROOT, 'src', 'mcp-qq-file-bridge-shim.mjs');
+    let shimExists;
     let checkedCount = 0;
     for (const cfgFile of candidates) {
         try {
@@ -187,13 +189,14 @@ export function ensureClientLsSlimMcpConfigSynced({ homeDir = os.homedir(), plug
             for (const [srvKey, srvVal] of Object.entries(servers)) {
                 if (!isFields(srvVal))
                     continue;
-                const isOnebotKey = srvKey === 'onebot' || /(?:^|[_:/-])onebot$/i.test(srvKey);
+                const isOnebotKey = /(?:^|[_:/-])onebot$/i.test(srvKey);
+                const isFileBridgeKey = /(?:^|[_:/-])qq-file-bridge$/i.test(srvKey);
+                if (!isOnebotKey && !isFileBridgeKey)
+                    continue;
                 const argsArr = Array.isArray(srvVal.args) ? srvVal.args.map(String) : [];
-                const isFileBridgeKey = srvKey === 'qq-file-bridge' || /(?:^|[_:/-])qq-file-bridge$/i.test(srvKey);
                 if (isFileBridgeKey) {
                     const targetsRawBridge = argsArr.some((a) => /qq-file-bridge[\\/]mcp[\\/]mcp-server\.mjs$/i.test(a));
-                    const shimScript = path.join(CODE_ROOT, 'src', 'mcp-qq-file-bridge-shim.mjs');
-                    if (targetsRawBridge && fs.existsSync(shimScript)) {
+                    if (targetsRawBridge && (shimExists ??= fs.existsSync(shimScript))) {
                         srvVal.args = [shimScript];
                         const curFbEnv = isFields(srvVal.env) ? srvVal.env : {};
                         if (!String(curFbEnv.QQ_CAT_DATA_DIR || '').trim()) {
@@ -204,7 +207,7 @@ export function ensureClientLsSlimMcpConfigSynced({ homeDir = os.homedir(), plug
                     continue;
                 }
                 const targetsOnebotSafe = argsArr.some((a) => /(?:^|[\\/])mcp-onebot-safe\.js$/i.test(a));
-                if (!isOnebotKey || !targetsOnebotSafe)
+                if (!targetsOnebotSafe)
                     continue;
                 const curEnv = isFields(srvVal.env) ? srvVal.env : {};
                 if (!String(curEnv.QQ_MCP_HOST || '').trim()) {

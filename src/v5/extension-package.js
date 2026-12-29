@@ -14,46 +14,13 @@ export function fileBytes(files, key) {
 }
 export const DEFAULT_MOD_REPO = 'LeisureLake/agy-hakimipara';
 export const DEFAULT_MOD_BRANCH = 'mods-registry';
-export const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+import { SEMVER_RE, CAPABILITY_SCAN_RULES, SECRET_LEAK_RULES } from './developer-check.js';
+export { SEMVER_RE };
 const MAX_LOCAL_ZIP_BYTES = 20 * 1024 * 1024;
 const MAX_LOCAL_UNPACKED_BYTES = 50 * 1024 * 1024;
 const MAX_LOCAL_FILES = 500;
 const SKIP_DIR_SEGMENTS = new Set(['node_modules', '.git', '.hakimi-cache', '.trash', '__MACOSX']);
 const SKIP_FILE_NAMES = new Set(['.DS_Store', 'Thumbs.db', MARKET_SOURCE_FILE, '.hakimi-local.json']);
-const CAPABILITY_SCAN_RULES = [
-    {
-        cap: 'network',
-        patterns: [/\bfetch\s*\(/, /['"](?:node:)?https?['"]/, /['"](?:node:)?net['"]/],
-        hint: '检测到网络请求 API (fetch / http / net)',
-    },
-    {
-        cap: 'filesystem',
-        patterns: [/['"](?:node:)?fs(?:\/promises)?['"]/],
-        hint: '检测到文件系统 API (node:fs)',
-    },
-    {
-        cap: 'process',
-        patterns: [/['"](?:node:)?child_process['"]/],
-        hint: '检测到进程启动 API (node:child_process)',
-    },
-    {
-        cap: 'dynamic-code',
-        patterns: [/\beval\s*\(/, /\bnew\s+Function\b/, /['"](?:node:)?vm['"]/],
-        hint: '检测到动态代码执行 API (eval / Function / vm)',
-    },
-];
-const SECRET_LEAK_RULES = [
-    {
-        label: 'GitHub 个人访问令牌 (ghp_ / github_pat_)',
-        re: /\b(?:ghp_[A-Za-z0-9]{24,}|github_pat_[A-Za-z0-9_]{24,})\b/,
-    },
-    { label: 'OpenAI / 兼容平台密钥 (sk-)', re: /\bsk-[A-Za-z0-9_-]{28,}\b/ },
-    {
-        label: 'Bilibili 登录凭据 (SESSDATA / bili_jct)',
-        re: /\b(?:SESSDATA=[A-Za-z0-9%._-]{16,}|bili_jct=[0-9a-f]{32})\b/i,
-    },
-    { label: '私钥区块 (PRIVATE KEY)', re: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
-];
 export function isPlainObject(v) {
     return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 }
@@ -216,28 +183,30 @@ function collectLocalDiskFiles(targetPath) {
     if (!expanded)
         throw new Error('本地路径不能为空');
     const resolved = path.resolve(expanded);
-    if (!fs.existsSync(resolved)) {
+    const st = fs.lstatSync(resolved, { throwIfNoEntry: false });
+    if (!st)
         throw new Error(`找不到本地路径：${resolved}`);
-    }
-    const st = fs.lstatSync(resolved);
     if (st.isSymbolicLink()) {
         throw new Error('安全限制：不允许直接导入符号链接路径');
     }
     if (st.isFile()) {
         const ext = path.extname(resolved).toLowerCase();
+        const isZip = ext === '.zip';
+        if (!isZip && ext !== '.mjs' && ext !== '.js') {
+            throw new Error('仅支持导入 .zip 插件包、.mjs/.js 单文件脚本或包含插件源码的文件夹');
+        }
+        const limit = isZip ? MAX_LOCAL_ZIP_BYTES : MAX_LOCAL_UNPACKED_BYTES;
+        const checkSize = (bytes) => {
+            if (bytes > limit)
+                throw new Error(isZip ? '本地 ZIP 安装包体积超过 20MB 上限' : '脚本文件体积超过上限');
+        };
+        checkSize(st.size);
         const buf = fs.readFileSync(resolved);
-        if (ext === '.zip') {
-            if (buf.length > MAX_LOCAL_ZIP_BYTES)
-                throw new Error('本地 ZIP 安装包体积超过 20MB 上限');
-            return { rawZipBuf: buf, stemHint: path.basename(resolved, ext) };
-        }
-        if (ext === '.mjs' || ext === '.js') {
-            if (buf.length > MAX_LOCAL_UNPACKED_BYTES)
-                throw new Error('脚本文件体积超过上限');
-            const map = new Map([[path.basename(resolved), buf]]);
-            return { rawFiles: map, stemHint: path.basename(resolved, ext) };
-        }
-        throw new Error('仅支持导入 .zip 插件包、.mjs/.js 单文件脚本或包含插件源码的文件夹');
+        checkSize(buf.length);
+        const stemHint = path.basename(resolved, ext);
+        if (isZip)
+            return { rawZipBuf: buf, stemHint };
+        return { rawFiles: new Map([[path.basename(resolved), buf]]), stemHint };
     }
     if (!st.isDirectory()) {
         throw new Error('不支持的本地文件系统对象');
@@ -511,6 +480,131 @@ export function normalizeLocalExtensionInput(input = {}) {
         autoWrapped: !rawManifest,
     };
 }
+async function fileStat(file) {
+    return fs.promises.lstat(file).catch((error) => {
+        if (error.code === 'ENOENT')
+            return null;
+        throw error;
+    });
+}
+async function assertSource(file, expected) {
+    const stat = await fileStat(file);
+    if (expected === undefined && !stat)
+        return;
+    if (!expected || !stat?.isFile() || !(await fs.promises.readFile(file)).equals(expected)) {
+        throw new Error('插件文件已变更，请重新检查后再保存');
+    }
+    return stat.mode;
+}
+async function prepareChanges(pub, stage, target, creating) {
+    const next = path.join(stage, 'next');
+    await fs.promises.mkdir(next);
+    const changes = [];
+    for (const [name, bytes] of pub.after) {
+        const previous = pub.before.get(name);
+        if (!creating && previous?.equals(bytes))
+            continue;
+        if (!safeZipPath(name))
+            throw new Error('插件包含无效相对路径');
+        const prepared = path.join(next, name);
+        const file = path.join(target, name);
+        const edit = { name, target: file, prepared };
+        await fs.promises.mkdir(path.dirname(prepared), { recursive: true });
+        const mode = creating ? undefined : await assertSource(file, previous);
+        if (!creating && previous) {
+            edit.backup = path.join(stage, 'old-' + changes.length);
+            await fs.promises.writeFile(edit.backup, previous, { flag: 'wx', mode });
+        }
+        await fs.promises.writeFile(prepared, bytes, { flag: 'wx', mode });
+        changes.push(edit);
+    }
+    // Expose the new manifest only once its entry, documentation and license exist.
+    changes.sort((a, b) => Number(a.name === 'extension.json') - Number(b.name === 'extension.json'));
+    return { changes, next };
+}
+export async function persistExtensionChanges(pub) {
+    const target = path.join(pub.root, pub.id);
+    const { located, before } = pub;
+    const creating = !located.dirPath || path.resolve(target) !== path.resolve(located.dirPath);
+    const stage = await fs.promises.mkdtemp(path.join(pub.root, '.publish-'));
+    const undo = [];
+    let keep = false;
+    try {
+        const { changes, next } = await prepareChanges(pub, stage, target, creating);
+        if (!changes.length)
+            return;
+        pub.pause();
+        try {
+            const current = await fileStat(target);
+            if (creating) {
+                if (current)
+                    throw new Error('目标插件目录已存在，请重新检查');
+                await fs.promises.rename(next, target);
+                if (located.singleFilePath) {
+                    undo.push(() => fs.promises.rename(target, next));
+                    await assertSource(located.singleFilePath, before.get('index.mjs'));
+                    await fs.promises.unlink(located.singleFilePath);
+                }
+            }
+            else {
+                if (!current?.isDirectory())
+                    throw new Error('插件目录已变更，请重新检查');
+                for (const change of changes) {
+                    const { target: file, prepared, backup } = change;
+                    await assertSource(file, before.get(change.name));
+                    await fs.promises.rename(prepared, file);
+                    undo.push(backup ? () => fs.promises.rename(backup, file) : () => fs.promises.unlink(file));
+                }
+            }
+        }
+        catch (error) {
+            const failures = [];
+            for (const revert of undo.reverse()) {
+                try {
+                    await revert();
+                }
+                catch (recovery) {
+                    failures.push(recovery);
+                }
+            }
+            if (failures.length) {
+                keep = true;
+                throw new AggregateError([error, ...failures], '插件发布回滚未完成，已保留恢复目录 ' + path.basename(stage));
+            }
+            throw error;
+        }
+        finally {
+            pub.resume();
+        }
+    }
+    finally {
+        if (!keep)
+            await fs.promises.rm(stage, { recursive: true, force: true, maxRetries: 2 });
+    }
+}
+export async function collectInstalledFiles(extRootDir) {
+    const files = [];
+    async function visit(dir) {
+        const names = (await fs.promises.readdir(dir)).sort();
+        for (const name of names) {
+            const file = path.join(dir, name);
+            const stat = await fs.promises.lstat(file);
+            if (stat.isSymbolicLink())
+                throw new Error('插件目录不允许包含符号链接：' + name);
+            if (stat.isDirectory()) {
+                if (!SKIP_DIR_SEGMENTS.has(name) && !name.startsWith('.'))
+                    await visit(file);
+            }
+            else if (stat.isFile()) {
+                const rel = path.relative(extRootDir, file).split(path.sep).join('/');
+                if (!shouldIgnoreEntryPath(rel))
+                    files.push([rel, await fs.promises.readFile(file)]);
+            }
+        }
+    }
+    await visit(extRootDir);
+    return files;
+}
 export function collectDeterministicExtensionFiles(extRootDir) {
     const out = [];
     function walk(curDir) {
@@ -570,31 +664,31 @@ export function auditExtensionFileEntries(extId, fileEntries, { rejectTestPlaceh
     }
     let modNorm = normalizeExtensionModule(manifest?.module || '');
     const declaredCaps = [];
-    if (manifest && typeof manifest === 'object') {
-        if (!ID_RE.test(String(manifest.id || ''))) {
-            errors.push(`extension.json id 无效（要求小写字母开头，仅含小写字母/数字/-，2~40 字符）：${manifest.id}`);
+    const validatePackageManifest = (activeManifest) => {
+        if (!ID_RE.test(String(activeManifest.id || ''))) {
+            errors.push(`extension.json id 无效（要求小写字母开头，仅含小写字母/数字/-，2~40 字符）：${activeManifest.id}`);
         }
-        else if (extId && manifest.id !== extId) {
-            errors.push(`extension.json id (${manifest.id}) 必须与插件目录名 (${extId}) 一致`);
+        else if (extId && activeManifest.id !== extId) {
+            errors.push(`extension.json id (${activeManifest.id}) 必须与插件目录名 (${extId}) 一致`);
         }
-        if (rejectTestPlaceholder && isTestPlaceholderExtension(manifest.id || extId, manifest)) {
-            errors.push(`测试占位插件 (${manifest.id || extId}) 禁止提交到官方 MOD 仓库`);
+        if (rejectTestPlaceholder && isTestPlaceholderExtension(activeManifest.id || extId, activeManifest)) {
+            errors.push(`测试占位插件 (${activeManifest.id || extId}) 禁止提交到官方 MOD 仓库`);
         }
-        if (!String(manifest.name || '').trim())
+        if (!String(activeManifest.name || '').trim())
             errors.push('extension.json 缺少 name');
-        if (!SEMVER_RE.test(String(manifest.version || ''))) {
-            errors.push(`extension.json version 须为 x.y.z 语义化版本格式：${manifest.version}`);
+        if (!SEMVER_RE.test(String(activeManifest.version || ''))) {
+            errors.push(`extension.json version 须为 x.y.z 语义化版本格式：${activeManifest.version}`);
         }
-        if (!String(manifest.description || '').trim())
+        if (!String(activeManifest.description || '').trim())
             errors.push('extension.json 缺少 description');
-        if (!String(manifest.author || '').trim())
+        if (!String(activeManifest.author || '').trim())
             errors.push('extension.json 缺少 author');
-        if (!String(manifest.license || '').trim())
+        if (!String(activeManifest.license || '').trim())
             errors.push('extension.json 缺少 license');
-        if (!Number.isInteger(Number(manifest.api)) || Number(manifest.api) < 1) {
-            errors.push(`extension.json api 须为正整数：${manifest.api}`);
+        if (!Number.isInteger(Number(activeManifest.api)) || Number(activeManifest.api) < 1) {
+            errors.push(`extension.json api 须为正整数：${activeManifest.api}`);
         }
-        const rawMod = String(manifest.module || '').trim();
+        const rawMod = String(activeManifest.module || '').trim();
         if (!rawMod) {
             errors.push('extension.json 缺少必填字段 module（daily / behavior / channels / ops）');
         }
@@ -604,11 +698,11 @@ export function auditExtensionFileEntries(extId, fileEntries, { rejectTestPlaceh
                 warnings.push(`module="${rawMod}" 将自动归入「${modNorm.moduleLabel} (${modNorm.module})」`);
             }
         }
-        if (!Array.isArray(manifest.capabilities)) {
+        if (!Array.isArray(activeManifest.capabilities)) {
             errors.push('extension.json 缺少 capabilities 数组（无额外权限请填 []）');
         }
         else {
-            for (const cap of manifest.capabilities) {
+            for (const cap of activeManifest.capabilities) {
                 const clean = String(cap || '').trim();
                 if (!Object.hasOwn(EXTENSION_CAPABILITIES, clean)) {
                     errors.push(`未知能力声明 capabilities: "${clean}"`);
@@ -618,6 +712,9 @@ export function auditExtensionFileEntries(extId, fileEntries, { rejectTestPlaceh
                 }
             }
         }
+    };
+    if (manifest && typeof manifest === 'object') {
+        validatePackageManifest(manifest);
     }
     const scan = detectCapabilitiesInFiles(fileMap);
     const declaredSet = new Set(declaredCaps);

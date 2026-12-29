@@ -175,13 +175,20 @@ export function isStandaloneTokenMatch(textLower, tokenLower) {
 /**
  * 规范化 AGY 生图工作室配置。
  */
-export function normalizeStudioConfig(raw = {}, prev = DEFAULT_STUDIO_CONFIG) {
-    const src = record(raw) ? raw : {};
-    const base = record(prev) ? prev : DEFAULT_STUDIO_CONFIG;
+function studioProviders(src, base) {
     const rawProv = String(src.provider !== undefined ? src.provider : base.provider || 'agy-native').trim();
     const provider = ['agy-native', 'codex', 'openai-compat', 'comfyui'].includes(rawProv)
         ? rawProv
         : 'agy-native';
+    return {
+        provider,
+        ...((src.fallbackCli ?? base.fallbackCli) === true ? { fallbackCli: true } : {}),
+        ...((src.fallbackApi ?? base.fallbackApi) === true ? { fallbackApi: true } : {}),
+    };
+}
+export function normalizeStudioConfig(raw = {}, prev = DEFAULT_STUDIO_CONFIG) {
+    const src = record(raw) ? raw : {};
+    const base = record(prev) ? prev : DEFAULT_STUDIO_CONFIG;
     const apiBaseUrl = sanitizeRefText(src.apiBaseUrl !== undefined ? src.apiBaseUrl : base.apiBaseUrl, 300).replace(/\/+$/, '');
     const model = sanitizeRefText(src.model !== undefined ? src.model : base.model || DEFAULT_STUDIO_CONFIG.model, 120) ||
         DEFAULT_STUDIO_CONFIG.model;
@@ -202,7 +209,8 @@ export function normalizeStudioConfig(raw = {}, prev = DEFAULT_STUDIO_CONFIG) {
     const comfyuiCfg = Number.isFinite(cfgRaw)
         ? Math.round(Math.min(20, Math.max(1, cfgRaw)) * 10) / 10
         : DEFAULT_STUDIO_CONFIG.comfyuiCfg;
-    let comfyuiWorkflowJson = String(src.comfyuiWorkflowJson !== undefined ? src.comfyuiWorkflowJson : base.comfyuiWorkflowJson || '')
+    const defaultWorkflow = String(base.comfyuiWorkflowJson || '');
+    let comfyuiWorkflowJson = String(src.comfyuiWorkflowJson !== undefined ? src.comfyuiWorkflowJson : defaultWorkflow)
         .replace(/\0/g, '')
         .trim()
         .slice(0, 120_000);
@@ -210,11 +218,11 @@ export function normalizeStudioConfig(raw = {}, prev = DEFAULT_STUDIO_CONFIG) {
         try {
             const parsedWf = JSON.parse(comfyuiWorkflowJson);
             if (!parsedWf || typeof parsedWf !== 'object' || Array.isArray(parsedWf)) {
-                comfyuiWorkflowJson = String(base.comfyuiWorkflowJson || '');
+                comfyuiWorkflowJson = defaultWorkflow;
             }
         }
         catch {
-            comfyuiWorkflowJson = String(base.comfyuiWorkflowJson || '');
+            comfyuiWorkflowJson = defaultWorkflow;
         }
     }
     const strategyRaw = String(src.proactiveStrategy !== undefined ? src.proactiveStrategy : base.proactiveStrategy || 'on_request').trim();
@@ -247,7 +255,7 @@ export function normalizeStudioConfig(raw = {}, prev = DEFAULT_STUDIO_CONFIG) {
     ].some((k) => src[k] !== undefined);
     const imagegenGuard = normalizeImagegenGuardConfig(src.imagegenGuard !== undefined ? src.imagegenGuard : hasInlineGuardField ? src : {}, base.imagegenGuard || DEFAULT_IMAGEGEN_GUARD_CONFIG);
     return {
-        provider,
+        ...studioProviders(src, base),
         apiBaseUrl,
         apiKey,
         model,

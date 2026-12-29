@@ -47,76 +47,79 @@ export async function postEngineModel({ readBody, sendJson, isAgyBackend, api, c
         });
         return true;
     }
-    let nextModel = String((isAgyBackend ? cfg.agy?.model : cfg.dsh?.model) || cfg.dsh?.model || AGY_DEFAULT_MODEL);
-    if (hasModel) {
-        const m = String(body.model ?? '').trim();
-        if (!m || m.length > 160 || /\p{Cc}/u.test(m)) {
-            sendJson({ ok: false, error: 'model 不能为空、过长或包含控制字符' }, 400);
-            return true;
-        }
-        nextModel = m;
-    }
-    let nextEffort = String((isAgyBackend ? cfg.agy?.effort : cfg.dsh?.reasoningEffort) ||
-        (isAgyBackend ? AGY_DEFAULT_EFFORT : REASONING_EFFORT_DEFAULT));
-    if (hasEffort) {
-        try {
-            nextEffort = ctx.normalizeReasoningEffort(rawEffort);
-        }
-        catch (failure) {
-            const error = failure;
-            sendJson({ ok: false, error: error?.message ?? '思考强度无效' }, 400);
-            return true;
-        }
-        if (isAgyBackend) {
-            const allowedEfforts = [...ctx.agyEffortOptions(), REASONING_EFFORT_NONE];
-            if (!allowedEfforts.includes(nextEffort)) {
-                sendJson({ ok: false, error: `AGY CLI 思考强度必须是 ${allowedEfforts.join(' / ')}` }, 400);
+    const applyModelSelection = () => {
+        let nextModel = String((isAgyBackend ? cfg.agy?.model : cfg.dsh?.model) || cfg.dsh?.model || AGY_DEFAULT_MODEL);
+        if (hasModel) {
+            const m = String(body.model ?? '').trim();
+            if (!m || m.length > 160 || /\p{Cc}/u.test(m)) {
+                sendJson({ ok: false, error: 'model 不能为空、过长或包含控制字符' }, 400);
                 return true;
             }
+            nextModel = m;
         }
-    }
-    const configFile = path.join(ROOT, 'config.json');
-    const file = readConfigObject(configFile);
-    const nextProvider = isAgyBackend
-        ? 'antigravity'
-        : String(cfg.dsh?.provider || file.dsh?.provider || 'deepseek-official');
-    file.dsh = {
-        ...(file.dsh ?? {}),
-        provider: nextProvider,
-        model: nextModel,
-        reasoningEffort: nextEffort,
-    };
-    if (isAgyBackend) {
-        file.agy = { ...(file.agy ?? {}), model: nextModel, effort: nextEffort };
-    }
-    atomicWriteJson(configFile, file);
-    cfg.dsh = {
-        ...(cfg.dsh ?? {}),
-        provider: nextProvider,
-        model: nextModel,
-        reasoningEffort: nextEffort,
-    };
-    let rotatedSessions = 0;
-    const skipSessionIds = collectOverriddenSessionIds();
-    if (isAgyBackend) {
-        cfg.agy = { ...(cfg.agy ?? {}), model: nextModel, effort: nextEffort };
-        if (typeof api.setDefaultModel === 'function') {
-            const modelRes = api.setDefaultModel({ model: nextModel, effort: nextEffort, skipSessionIds });
-            rotatedSessions = Number(modelRes?.rotatedCount) || 0;
+        let nextEffort = String((isAgyBackend ? cfg.agy?.effort : cfg.dsh?.reasoningEffort) ||
+            (isAgyBackend ? AGY_DEFAULT_EFFORT : REASONING_EFFORT_DEFAULT));
+        if (hasEffort) {
+            try {
+                nextEffort = ctx.normalizeReasoningEffort(rawEffort);
+            }
+            catch (failure) {
+                const error = failure;
+                sendJson({ ok: false, error: error?.message ?? '思考强度无效' }, 400);
+                return true;
+            }
+            if (isAgyBackend) {
+                const allowedEfforts = [...ctx.agyEffortOptions(), REASONING_EFFORT_NONE];
+                if (!allowedEfforts.includes(nextEffort)) {
+                    sendJson({ ok: false, error: `AGY CLI 思考强度必须是 ${allowedEfforts.join(' / ')}` }, 400);
+                    return true;
+                }
+            }
         }
-    }
-    ctx.modelSelectionEpoch += 1;
-    log(`控制台：模型配置已更新（backend=${cfg.backend}, model=${nextModel}, reasoningEffort=${nextEffort}${rotatedSessions > 0 ? `, 已自动解绑 ${rotatedSessions} 个旧模型会话将在下轮新建` : '，对已有会话于下一轮生效'}）`);
-    sendJson({
-        ok: true,
-        backend: cfg.backend,
-        provider: nextProvider,
-        model: nextModel,
-        reasoningEffort: nextEffort,
-        rotatedSessions,
-        sessionModelOverrides: cfg.agy?.sessionModelOverrides || {},
-    });
-    return true;
+        const configFile = path.join(ROOT, 'config.json');
+        const file = readConfigObject(configFile);
+        const nextProvider = isAgyBackend
+            ? 'antigravity'
+            : String(cfg.dsh?.provider || file.dsh?.provider || 'deepseek-official');
+        file.dsh = {
+            ...(file.dsh ?? {}),
+            provider: nextProvider,
+            model: nextModel,
+            reasoningEffort: nextEffort,
+        };
+        if (isAgyBackend) {
+            file.agy = { ...(file.agy ?? {}), model: nextModel, effort: nextEffort };
+        }
+        atomicWriteJson(configFile, file);
+        cfg.dsh = {
+            ...(cfg.dsh ?? {}),
+            provider: nextProvider,
+            model: nextModel,
+            reasoningEffort: nextEffort,
+        };
+        let rotatedSessions = 0;
+        const skipSessionIds = collectOverriddenSessionIds();
+        if (isAgyBackend) {
+            cfg.agy = { ...(cfg.agy ?? {}), model: nextModel, effort: nextEffort };
+            if (typeof api.setDefaultModel === 'function') {
+                const modelRes = api.setDefaultModel({ model: nextModel, effort: nextEffort, skipSessionIds });
+                rotatedSessions = Number(modelRes?.rotatedCount) || 0;
+            }
+        }
+        ctx.modelSelectionEpoch += 1;
+        log(`控制台：模型配置已更新（backend=${cfg.backend}, model=${nextModel}, reasoningEffort=${nextEffort}${rotatedSessions > 0 ? `, 已自动解绑 ${rotatedSessions} 个旧模型会话将在下轮新建` : '，对已有会话于下一轮生效'}）`);
+        sendJson({
+            ok: true,
+            backend: cfg.backend,
+            provider: nextProvider,
+            model: nextModel,
+            reasoningEffort: nextEffort,
+            rotatedSessions,
+            sessionModelOverrides: cfg.agy?.sessionModelOverrides || {},
+        });
+        return true;
+    };
+    return applyModelSelection();
 }
 export async function postEngineEffort({ readBody, ctx, sendJson, isAgyBackend, ROOT, readConfigObject, atomicWriteJson, cfg, collectOverriddenSessionIds, api, log, }) {
     const body = await readBody();
@@ -212,13 +215,18 @@ export async function saveSessionModel(request) {
     if (!cfg.agy.sessionModelOverrides || typeof cfg.agy.sessionModelOverrides !== 'object') {
         cfg.agy.sessionModelOverrides = {};
     }
-    if (inherit) {
-        delete file.agy.sessionModelOverrides[canonicalKey];
-        delete cfg.agy.sessionModelOverrides[canonicalKey];
+    const persisted = file.agy.sessionModelOverrides;
+    const active = cfg.agy.sessionModelOverrides;
+    const removeLegacyOverride = () => {
         if (bareKey && bareKey !== canonicalKey) {
-            delete file.agy.sessionModelOverrides[bareKey];
-            delete cfg.agy.sessionModelOverrides[bareKey];
+            delete persisted[bareKey];
+            delete active[bareKey];
         }
+    };
+    if (inherit) {
+        delete persisted[canonicalKey];
+        delete active[canonicalKey];
+        removeLegacyOverride();
         atomicWriteJson(configFile, file);
         const sessionId = findLiveSessionIdForKey(canonicalKey);
         if (sessionId) {
@@ -276,12 +284,9 @@ export async function saveSessionModel(request) {
         }
     }
     const nextEntry = { model: nextModel, effort: nextEffort };
-    if (bareKey && bareKey !== canonicalKey) {
-        delete file.agy.sessionModelOverrides[bareKey];
-        delete cfg.agy.sessionModelOverrides[bareKey];
-    }
-    file.agy.sessionModelOverrides[canonicalKey] = nextEntry;
-    cfg.agy.sessionModelOverrides[canonicalKey] = { ...nextEntry };
+    removeLegacyOverride();
+    persisted[canonicalKey] = nextEntry;
+    active[canonicalKey] = { ...nextEntry };
     atomicWriteJson(configFile, file);
     const sessionId = findLiveSessionIdForKey(canonicalKey);
     if (sessionId) {

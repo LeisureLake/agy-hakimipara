@@ -1,8 +1,9 @@
+import { allowsBackground } from './v5/lite-runtime-mode.js';
 import { fallbackChannel } from './runtime-error-telemetry.js';
 import { botConversation, channelMessage } from './channel-message.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { proxyAwareFetch } from './system-proxy.js';
-import { botDownload, botImage, telegramImage } from './bot-images.js';
+import { botDownload, botImage, telegramImage, telegramPhoto, telegramAlbums } from './bot-images.js';
 export const platforms = ['discord', 'telegram'];
 export function botRates(input = {}) {
     const rates = {};
@@ -92,13 +93,17 @@ export async function probe(platform, config) {
         throw Error('认证失败');
     return (await r.json()).username;
 }
-export function telegramMessage(m, bot, images = false, voice = false) {
+function telegramContent(m, images, voice) {
     const audio = voice ? m?.voice : undefined;
     if (m && audio && audio.duration <= 120 && !(audio.file_size > 8388608))
         m = { ...m, text: '[语音]' };
-    const photo = images ? m?.photo?.filter((p) => !p.file_size || p.file_size <= 4194304).at(-1) : undefined;
-    if (m && photo)
+    const photo = images && m ? telegramPhoto(m) : undefined;
+    if (images && m && (photo || (m.caption && (m.photo || m.sticker || m.document))))
         m = { ...m, text: m.caption || '', entities: m.caption_entities };
+    return { m, audio, photo };
+}
+export function telegramMessage(message, bot, images = false, voice = false) {
+    const { m, audio, photo } = telegramContent(message, images, voice);
     if (!m ||
         (!m.text && !photo) ||
         !m.from ||
@@ -134,39 +139,46 @@ async function telegram(config, signal, receive, status, cursor) {
         return;
     }
     status('已认证 · 等待首轮轮询');
-    while (!signal.aborted) {
-        const updates = await api.getUpdates({ offset: cursor.offset, timeout: 20, allowed_updates: ['message'] }, signal);
-        status('在线 · @' + bot.username);
-        for (const update of updates) {
-            const m = telegramMessage(update.message, bot, config.images, config.voice);
-            if (m?.audio)
-                m.loadVoice = async (abort) => {
-                    const file = await api.getFile(m.audio, abort);
-                    if (!file.file_path || file.file_size > 8388608)
-                        throw Error('语音不可用');
-                    return botDownload('https://api.telegram.org/file/bot' + config.token + '/' + file.file_path, config, abort, 8388608);
-                };
-            if (m?.photo)
-                m.loadImage = (abort) => telegramImage(api, config, abort, m.photo);
-            if (m)
-                m.avatar = async (id, abort) => {
-                    const photos = await api.getUserProfilePhotos(Number(id), { limit: 1 }, abort);
-                    const file = photos.photos[0]?.[0];
-                    return file ? telegramImage(api, config, abort, file.file_id, true) : '';
-                };
-            if (m)
-                receive(m, async (text, quote, media) => {
-                    const opts = { message_thread_id: m.thread };
-                    if (quote)
-                        opts.reply_parameters = { message_id: m.id, allow_sending_without_reply: true };
-                    if (!media)
-                        return api.sendMessage(m.chat, text, opts, signal);
-                    const { InputFile } = await import('grammy');
-                    const file = new InputFile(media.buffer, media.name);
-                    return api[media.method](m.chat, file, opts, signal);
-                });
-            cursor.offset = update.update_id + 1;
+    const albums = telegramAlbums(signal, receive);
+    try {
+        while (!signal.aborted) {
+            const updates = await api.getUpdates({ offset: cursor.offset, timeout: 20, allowed_updates: ['message'] }, signal);
+            status('在线 · @' + bot.username);
+            for (const update of updates) {
+                const m = telegramMessage(update.message, bot, config.images, config.voice);
+                if (m?.audio)
+                    m.loadVoice = async (abort) => {
+                        const file = await api.getFile(m.audio, abort);
+                        if (!file.file_path || file.file_size > 8388608)
+                            throw Error('语音不可用');
+                        return botDownload('https://api.telegram.org/file/bot' + config.token + '/' + file.file_path, config, abort, 8388608);
+                    };
+                if (m?.photo)
+                    m.loadImage = (abort) => telegramImage(api, config, abort, m.photo);
+                if (m)
+                    m.avatar = async (id, abort) => {
+                        const photos = await api.getUserProfilePhotos(Number(id), { limit: 1 }, abort);
+                        const file = photos.photos[0]?.[0];
+                        return file ? telegramImage(api, config, abort, file.file_id, true) : '';
+                    };
+                if (m)
+                    albums.collect(m, async (text, quote, media) => {
+                        const opts = { message_thread_id: m.thread };
+                        if (quote)
+                            opts.reply_parameters = { message_id: m.id, allow_sending_without_reply: true };
+                        if (!media)
+                            return api.sendMessage(m.chat, text, opts, signal);
+                        const { InputFile } = await import('grammy');
+                        const file = new InputFile(media.buffer, media.name);
+                        return api[media.method](m.chat, file, opts, signal);
+                    }, update.message?.media_group_id);
+                cursor.offset = update.update_id + 1;
+            }
         }
+    }
+    finally {
+        albums.drain();
+        albums.close();
     }
 }
 export function discordMessage(m, bot, images = false, voice = false) {
@@ -543,27 +555,34 @@ function recordInbound({ avatars, config, state, senders, dirty }, { redact }, {
     }
     return { row, recentMessages, clean };
 }
+async function decodeVoice(voice, text, { signal, config }, { transcribe }, { row, clean }) {
+    try {
+        const audio = await voice(AbortSignal.any([signal, AbortSignal.timeout(15000)]));
+        if (signal.aborted || !config.voice || audio.toString('ascii', 0, 4) !== 'OggS')
+            throw Error();
+        const transcript = await transcribe(audio);
+        if (!transcript?.trim())
+            throw Error();
+        text = text.replace('[语音]', '[语音] ' + transcript).slice(0, 8000);
+        row.text = clean(text);
+        return text;
+    }
+    catch {
+        row.prediction = row.status = '语音识别失败，请检查 ASR 配置';
+        return;
+    }
+}
 async function processReply({ state, config, signal, active, dirty }, services, { m, sessionKey, send, owner, id, channelId, proactive }, { row, recentMessages, clean }) {
-    const { transcribe, predict, reply, currentOwner, synthesize, stickers } = services;
+    const { predict, reply, currentOwner, synthesize, stickers } = services;
     if (signal.aborted)
         return;
     let text = proactive ? '' : m.text.slice(0, 8000);
     const voice = !proactive && config.voice && m.loadVoice;
     if (voice) {
-        try {
-            const audio = await voice(AbortSignal.any([signal, AbortSignal.timeout(15000)]));
-            if (signal.aborted || !config.voice || audio.toString('ascii', 0, 4) !== 'OggS')
-                throw Error();
-            const transcript = await transcribe(audio);
-            if (!transcript?.trim())
-                throw Error();
-            text = text.replace('[语音]', '[语音] ' + transcript).slice(0, 8000);
-            row.text = clean(text);
-        }
-        catch {
-            row.prediction = row.status = '语音识别失败，请检查 ASR 配置';
+        const decoded = await decodeVoice(voice, text, { signal, config }, services, { row, clean, recentMessages });
+        if (decoded === undefined)
             return;
-        }
+        text = decoded;
     }
     if (signal.aborted || (proactive && active.get(sessionKey) !== id))
         return;
@@ -584,7 +603,7 @@ async function processReply({ state, config, signal, active, dirty }, services, 
         })
             .finally(dirty);
     }
-    const result = await reply({
+    const buildReplyContext = () => ({
         channelMessage: proactive ? null : channelMessage(sessionKey, row.text),
         channelId,
         threadId: m.thread,
@@ -599,7 +618,8 @@ async function processReply({ state, config, signal, active, dirty }, services, 
         senderId: String(m.user),
         senderName: m.name,
         text,
-    }, { token: config.token, injectSharedMemoryPublic: false });
+    });
+    const result = await reply(buildReplyContext(), { token: config.token, injectSharedMemoryPublic: false });
     if (!result.ok) {
         row.status = state.error = 'AI 未就绪或回复被拦截';
         return;
@@ -611,7 +631,8 @@ async function processReply({ state, config, signal, active, dirty }, services, 
         (String(currentOwner()) !== owner || (proactive && services.owner.last?.sessionKey !== sessionKey)))
         return;
     const chars = Array.from(result.replyText);
-    if (voice && config.speak && !signal.aborted && chars.length <= 300) {
+    const canSpeak = () => voice && config.speak && !signal.aborted;
+    if (chars.length <= 300 && canSpeak()) {
         let media;
         try {
             media = await synthesize(result.replyText, signal);
@@ -619,7 +640,7 @@ async function processReply({ state, config, signal, active, dirty }, services, 
         catch (cause) {
             fallbackChannel.publish('chat-bots:fallback:receive.synthesize', cause);
         }
-        if (media && config.speak && !signal.aborted) {
+        if (media && canSpeak()) {
             await send('', config.quote && m.group, media);
             row.answer = result.replyText;
             row.status = '已发送语音';
@@ -632,7 +653,7 @@ async function processReply({ state, config, signal, active, dirty }, services, 
             if (active.get(sessionKey) !== id || hour < 9 || hour >= 22)
                 return;
         }
-        const part = chars.slice(i, i + 1000).join('');
+        const part = chars.length <= 1000 ? result.replyText : chars.slice(i, i + 1000).join('');
         if (part.trim()) {
             await send(part, config.quote && m.group && !proactive && !row.answer);
             row.answer += part;
@@ -703,6 +724,8 @@ export function createChatBots(options) {
     const services = createBotServices(options);
     const { running, archive, stop, history, stickers } = services;
     function apply(key, config) {
+        if (!allowsBackground())
+            return stop(key);
         const current = running.get(key);
         if (current && !current.finished) {
             const { images, quote, preview, persist, voice, speak } = config;

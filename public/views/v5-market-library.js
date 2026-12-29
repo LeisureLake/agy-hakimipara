@@ -16,7 +16,11 @@ function renderMarketSourcePanel(sc) {
         return;
     sc.panelSource.__mktSourceSig = sig;
     const modOpts = mods.map((m) => `<option value="${esc(m.id)}">${esc(m.label)} (${esc(m.id)})</option>`).join('');
-    sc.panelSource.innerHTML = `<div class="market-dev-grid">
+    sc.panelSource.innerHTML = `<div class="market-dev-card" style="margin-bottom:14px">
+    <h4>插件开发者中心</h4>
+    <p class="meta">5.0 开发规范 · API 1 · 离线模板、AI 开发包与浏览器自检</p>
+    <button type="button" class="small primary" id="sourceDeveloper">开发我的插件</button>
+  </div><div class="market-dev-grid">
     <div class="market-dev-card">
       <h4 class="u-m-0">${MKT_ICO.upload}本地安装自有插件</h4>
       <div class="meta">支持拖拽上传 <code>.zip</code> 压缩包、单个 <code>.mjs / .js</code> 脚本或整个插件目录，也可直接粘贴本机路径安装；自动扫描敏感权限并热加载挂载胶囊。</div>
@@ -77,9 +81,21 @@ function renderMarketSourcePanel(sc) {
       </div>
     </div>
   </div>`;
+    sc.panelSource.querySelector?.('#sourceDeveloper')?.addEventListener?.('click', () => void openDeveloperCenter());
     upgradeMarketDynamicControls(sc.panelSource);
 }
 ensureMarketTabsMounted();
+function restoreDeveloperPage() {
+    try {
+        if (location.hash === '#market' && sessionStorage.getItem('market.developer') === '1')
+            void openDeveloperCenter();
+    }
+    catch {
+        globalThis.noteFallback?.('market:developer:restore');
+    }
+}
+if (typeof window.addEventListener === 'function')
+    window.addEventListener('load', restoreDeveloperPage, { once: true });
 document.getElementById('extOpenMarketBtn')?.addEventListener?.('click', () => {
     void openExtensionMarket({ tab: 'browse' });
 });

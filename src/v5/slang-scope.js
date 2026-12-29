@@ -1,3 +1,4 @@
+import { parseStoredSessionScope } from '../platform-key.js';
 export const SLANG_STATUS = Object.freeze({
     CANDIDATE: 'candidate',
     CONFIRMED: 'confirmed',
@@ -21,28 +22,6 @@ export function escapeLearnerText(s) {
 // normalizeSlangEntry 会再次归一化，如果第二次又退回 'global'，隔离就形同虚设。
 export const SCOPE_QUARANTINE = 'invalid:';
 const QUARANTINED_SCOPE_MAX = SCOPE_QUARANTINE.length + 40;
-/**
- * 解析合法的黑话会话归属：
- * - `group:<id>` / `qq:group:<id>` / `private:<id>` / `qq:private:<id>` -> `group:<id>` / `private:<id>`
- * - `wechat:group:<id>` / `wechat:private:<id>` -> `wechat:<kind>:<id>`（与 QQ 数字 ID 严格隔离）
- */
-function parseValidSlangScope(raw) {
-    const s = String(raw ?? '').trim();
-    const qqMatch = /^(?:qq:)?(group|private):(\d{1,20})$/.exec(s);
-    if (qqMatch) {
-        const id = Number(qqMatch[2]);
-        if (Number.isSafeInteger(id) && id > 0)
-            return `${qqMatch[1]}:${id}`;
-        return '';
-    }
-    const wxMatch = /^wechat:(group|private):(\d{1,20})$/.exec(s);
-    if (wxMatch) {
-        const id = Number(wxMatch[2]);
-        if (Number.isSafeInteger(id) && id > 0)
-            return `wechat:${wxMatch[1]}:${id}`;
-    }
-    return '';
-}
 /** 归一化黑话条目的会话归属：`'global'`、`'group:<id>'`/`'private:<id>'` 或 `'wechat:<kind>:<id>'`；无法识别时隔离，并自动修复历史 `invalid:qq:`/`invalid:wechat:` 误隔离条目。 */
 export function normalizeSlangScope(value) {
     const s = String(value ?? '').trim();
@@ -51,13 +30,13 @@ export function normalizeSlangScope(value) {
     if (s.startsWith(SCOPE_QUARANTINE)) {
         const inner = s.slice(SCOPE_QUARANTINE.length);
         if (/^(?:qq|wechat):/.test(inner)) {
-            const recovered = parseValidSlangScope(inner);
+            const recovered = parseStoredSessionScope(inner);
             if (recovered)
                 return recovered;
         }
         return s.slice(0, QUARANTINED_SCOPE_MAX);
     }
-    const parsed = parseValidSlangScope(s);
+    const parsed = parseStoredSessionScope(s);
     if (parsed)
         return parsed;
     return `${SCOPE_QUARANTINE}${s.slice(0, 40)}`;

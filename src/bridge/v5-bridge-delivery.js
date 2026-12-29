@@ -79,7 +79,8 @@ export function wireCompanion(ctx) {
         wakeSessions,
         companionSafety,
     });
-    agyDailySchedule.startAutoScheduler();
+    if (!cfg.liteRuntime)
+        agyDailySchedule.startAutoScheduler();
     globalThis.__qqCatStopAgySchedule = () => {
         stopQzoneAutoScheduler?.();
         return agyDailySchedule.stopAutoScheduler();
@@ -227,6 +228,7 @@ export function wireOutbound(ctx) {
         getOwnerInteropContext,
     };
     const conversationFlow = {
+        groupStateDir: ctx.files.STATE_DIR,
         rememberSelfSentMessageId: (k, id) => ctx.media.rememberSelfSentMessageId(k, id),
         markGroupMuted: (...a) => ctx.notices.markGroupMuted(...a), sessionPolicy, isSessionAllowedInCurrentMode, readRoleState, resolveSessionRole,
         isDirectedAtAi: (...a) => ctx.notices.isDirectedAtAi(...a), saveSocialV2State: (...a) => ctx.notices.saveSocialV2State(...a),
@@ -234,6 +236,7 @@ export function wireOutbound(ctx) {
     };
     const wakeContext = {
         getSocialV2State: (k) => getSocialV2State(k), extractContextQueryV2: (st, ...a) => ctx.social.extractContextQueryV2(live(st), ...a),
+        prepareWakePromptV2: (...a) => ctx.wake.prepareWakePromptV2(...a),
         buildWakePromptV2: (...a) => ctx.wake.buildWakePromptV2(...a), buildWakeSnapshotV2: (...a) => ctx.notices.buildWakeSnapshotV2(...a),
         preCacheWakeSnapshotImages: (...a) => ctx.notices.preCacheWakeSnapshotImages(...a), wakeReasonSeq: (...a) => ctx.notices.wakeReasonSeq(...a) ?? 0,
         currentRoleHint: (...a) => ctx.social.currentRoleHint(...a), buildContextBlock: (...a) => ctx.notices.buildContextBlock(...a),
@@ -436,7 +439,7 @@ export function wireMedia(ctx) {
     function maybeQueueSlangResearch(candidates) {
         if (!Array.isArray(candidates) || candidates.length === 0)
             return;
-        if (cfg.slang?.enabled !== true || cfg.slang?.autoResearch !== true)
+        if (cfg.liteRuntime || cfg.slang?.enabled !== true || cfg.slang?.autoResearch !== true)
             return;
         const now = Date.now();
         if (now - ctx.stores.slangResearchCooldownAt < SLANG_RESEARCH_COOLDOWN_MS)

@@ -258,8 +258,9 @@ export function assembleCoCreatedCardMarkdown(rawModelOutput, { roleName = '', e
         : Array.isArray(prevMeta.tags)
             ? prevMeta.tags
             : ['AI共创'];
-    const innerParsed = parseRoleFrontmatter(String(spec.body || '').trim());
-    const cleanBody = (innerParsed.hasFrontmatter ? innerParsed.body : String(spec.body || '')).trim();
+    const body = String(spec.body || '').trim();
+    const innerParsed = parseRoleFrontmatter(body);
+    const cleanBody = innerParsed.hasFrontmatter ? innerParsed.body.trim() : body;
     const mergedMeta = {
         ...prevMeta,
         schemaVersion: 1,
@@ -272,11 +273,11 @@ export function assembleCoCreatedCardMarkdown(rawModelOutput, { roleName = '', e
             .replace(/\s+/g, ' ')
             .trim()
             .slice(0, 140),
-        ...(avatarFile || prevMeta.avatar ? { avatar: avatarFile || prevMeta.avatar } : {}),
-        ...(avatarCredit || prevMeta.avatarCredit ? { avatarCredit: avatarCredit || prevMeta.avatarCredit } : {}),
-        ...(prevMeta.avatarCreditNote ? { avatarCreditNote: prevMeta.avatarCreditNote } : {}),
-        ...(author || prevMeta.author ? { author: author || prevMeta.author } : {}),
-        ...(license || prevMeta.license ? { license: license || prevMeta.license } : {}),
+        // Missing overrides already inherit the original fields via prevMeta.
+        ...(avatarFile ? { avatar: avatarFile } : {}),
+        ...(avatarCredit ? { avatarCredit } : {}),
+        ...(author ? { author } : {}),
+        ...(license ? { license } : {}),
         defaultMode: String(spec.defaultMode || prevMeta.defaultMode || 'companion').trim(),
         anchor: String(spec.anchor ?? prevMeta.anchor ?? '')
             .replace(/\s+/g, ' ')

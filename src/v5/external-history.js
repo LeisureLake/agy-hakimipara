@@ -1,7 +1,8 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseV2FastEnvelope, isDefaultInternalSummaryOutput } from '../v2-hybrid-speedup.js';
+import { parseV2FastEnvelope } from './fast-envelope.js';
+import { isDefaultInternalSummaryOutput } from './reply-output-guard.js';
 const MAX_EXTERNAL_CONVERSATIONS = 64;
 const MAX_EXTERNAL_MESSAGES_PER_CONV = 36;
 const MAX_EXTERNAL_CONV_CHARS = 96_000;
@@ -309,12 +310,10 @@ function isPathInsideDir(childPath, parentDir) {
     const rel = path.relative(path.resolve(parentDir), path.resolve(childPath));
     return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
 }
-/**
- * 从唤醒提示词的【本次消息快照】中安全提取宿主预缓存的本轮图片（仅限 state/v2-media-cache 目录内真实图片，<= 5MB，最多 4 张），
- * 让 OpenAI 兼容多模态模型与 Gemini API 无需 MCP 工具即可直接看图聊天。
- */
-export function extractPreCachedImagesFromPrompt(promptText, { stateDir = '', workspaceDir = '', maxImages = 4, maxBytes = 12 * 1024 * 1024 } = {}) {
+function* mediaCandidates(promptText, { stateDir = '', workspaceDir = '', sessionKey = '' }) {
     const snap = parseSnapshotFromWakePrompt(promptText);
+    if (sessionKey && [snap?.sessionKey, snap?.key].some(k => k && k !== sessionKey))
+        return;
     const mediaCacheDir = stateDir ? path.join(path.resolve(stateDir), 'media-cache') : '';
     const rawList = Array.isArray(snap?.preCachedImages) ? [...snap.preCachedImages] : [];
     if (rawList.length === 0 && mediaCacheDir) {
@@ -324,43 +323,86 @@ export function extractPreCachedImagesFromPrompt(promptText, { stateDir = '', wo
         }
     }
     if (rawList.length === 0)
-        return [];
+        return;
     const allowedDirs = [
         stateDir ? path.join(path.resolve(stateDir), 'v2-media-cache') : '',
         mediaCacheDir,
         workspaceDir ? path.resolve(workspaceDir) : '',
     ].filter(Boolean);
     if (allowedDirs.length === 0)
-        return [];
-    const images = [];
+        return;
     const seenPaths = new Set();
     for (const item of rawList) {
-        if (images.length >= maxImages)
-            break;
         const fp = String(item?.filePath || item?.path || '').trim();
         if (!fp || seenPaths.has(fp))
             continue;
         if (!allowedDirs.some((dir) => isPathInsideDir(fp, dir)))
             continue;
+        seenPaths.add(fp);
+        yield { fp, messageId: String(item?.messageId || ''), allowedDirs };
+    }
+}
+function imageBlock(buf, messageId) {
+    const mimeType = sniffImageMime(buf);
+    return mimeType ? { mimeType, base64: buf.toString('base64'), messageId } : null;
+}
+// Keep the synchronous public API for callers that require an immediate result.
+export function extractPreCachedImagesFromPrompt(promptText, options = {}) {
+    const { maxImages = 4, maxBytes = 12 * 1024 * 1024 } = options;
+    const images = [];
+    for (const { fp, messageId } of mediaCandidates(promptText, options)) {
+        if (images.length >= maxImages)
+            break;
         try {
             const st = fs.lstatSync(fp);
-            if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > maxBytes)
+            if (!st.isFile() || st.size <= 0 || st.size > maxBytes)
                 continue;
-            const buf = fs.readFileSync(fp);
-            const mimeType = sniffImageMime(buf);
-            if (!mimeType)
-                continue;
-            seenPaths.add(fp);
-            images.push({
-                mimeType,
-                base64: buf.toString('base64'),
-                messageId: item?.messageId ? String(item.messageId) : '',
-            });
+            const block = imageBlock(fs.readFileSync(fp), messageId);
+            if (block)
+                images.push(block);
         }
         catch (cause) {
             fallbackChannel.publish('external-chat-backend:lookup:extractPreCachedImagesFromPrompt.lstatSync', cause);
         }
     }
+    return images;
+}
+export async function loadTurnImages(promptText, options) {
+    const { signal, maxImages = 4, maxBytes = 12 * 1024 * 1024 } = options;
+    const images = [];
+    for (const { fp, messageId, allowedDirs } of mediaCandidates(promptText, options)) {
+        if (images.length >= maxImages)
+            break;
+        signal?.throwIfAborted();
+        try {
+            const st = await fs.promises.lstat(fp);
+            if (!st.isFile() || st.size <= 0 || st.size > maxBytes)
+                continue;
+            const resolved = await fs.promises.realpath(fp);
+            if (!allowedDirs.some(dir => isPathInsideDir(resolved, dir)))
+                continue;
+            const handle = await fs.promises.open(resolved, 'r');
+            try {
+                const current = await handle.stat();
+                if (current.dev !== st.dev || current.ino !== st.ino || current.size !== st.size)
+                    continue;
+                const bytes = await handle.readFile({ signal });
+                if (bytes.length !== current.size)
+                    continue;
+                const block = imageBlock(bytes, messageId);
+                if (block)
+                    images.push(block);
+            }
+            finally {
+                await handle.close();
+            }
+        }
+        catch (cause) {
+            signal?.throwIfAborted();
+            fallbackChannel.publish('external-chat-backend:lookup:loadTurnImages', cause);
+        }
+    }
+    signal?.throwIfAborted();
     return images;
 }
 /**

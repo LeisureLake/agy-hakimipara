@@ -13,7 +13,7 @@ export const DAEMON_PRODUCT_DIRS = ['antigravity', 'antigravity-ide'];
  * 兼顾插件在 `~/.gemini/users/<profile>` 子账号 HOME 下向上回溯共享守护目录，
  * 以及在外层真实 HOME 下向下扫描子账号插件配置与日志目录；单测临时目录绝不越界。
  */
-export function resolveGeminiRootDirs(homeDir = os.homedir(), opts = {}) {
+function primaryRoots(homeDir, opts = {}) {
     const roots = [];
     const seen = new Set();
     const dotGemini = ['.', 'ge', 'mini'].join('');
@@ -40,21 +40,40 @@ export function resolveGeminiRootDirs(homeDir = os.homedir(), opts = {}) {
         if (path.basename(parent1) === 'users' && path.basename(parent2) === dotGemini) {
             pushRoot(parent2);
         }
-        const usersDir = path.join(primary, 'users');
-        try {
-            if (fs.existsSync(usersDir)) {
-                for (const ent of fs.readdirSync(usersDir, { withFileTypes: true })) {
-                    if (!ent.isDirectory() || ent.name.startsWith('.'))
-                        continue;
-                    pushRoot(path.join(usersDir, ent.name, dotGemini));
-                }
-            }
-        }
-        catch (cause) {
-            fallbackChannel.publish('client-ls.transcript-and-trajectory:lookup:resolveGeminiRootDirs.readdirSync', cause);
+        return { roots, usersDir: path.join(primary, 'users'), pushRoot, dotGemini };
+    }
+    return { roots, usersDir: '', pushRoot, dotGemini };
+}
+function addProfiles(source, entries) {
+    for (const ent of entries) {
+        if (ent.isDirectory() && !ent.name.startsWith('.')) {
+            source.pushRoot(path.join(source.usersDir, ent.name, source.dotGemini));
         }
     }
-    return roots;
+}
+function noteProfileFailure(cause) {
+    if (cause?.code !== 'ENOENT') {
+        fallbackChannel.publish('client-ls.transcript-and-trajectory:lookup:resolveGeminiRootDirs.readdir', cause);
+    }
+}
+export function resolveGeminiRootDirs(homeDir = os.homedir(), opts = {}) {
+    const source = primaryRoots(homeDir, opts);
+    if (opts.existingPrimaryOnly) {
+        const present = [];
+        for (const root of source.roots)
+            if (fs.existsSync(root))
+                present.push(root);
+        return present;
+    }
+    if (source.usersDir) {
+        try {
+            addProfiles(source, fs.readdirSync(source.usersDir, { withFileTypes: true }));
+        }
+        catch (cause) {
+            noteProfileFailure(cause);
+        }
+    }
+    return source.roots;
 }
 const RESOLVED_TRANSCRIPT_PATHS = new Map(); // `${homeDir}::${conversationId}` -> absFullFilePath
 export const UNSUPPORTED_CONV_SERVICE_ADDRS = new Set(); // endpoint.address without ConversationService
@@ -65,6 +84,14 @@ export function isUnsupportedConvServiceError(error) {
     const msg = String(err?.message || '');
     return code === 501 || /unimplemented|unknown service|unknown method/i.test(msg);
 }
+function rememberFull(key, file) {
+    RESOLVED_TRANSCRIPT_PATHS.set(key, file);
+    if (RESOLVED_TRANSCRIPT_PATHS.size > 96) {
+        const oldest = RESOLVED_TRANSCRIPT_PATHS.keys().next().value;
+        if (oldest)
+            RESOLVED_TRANSCRIPT_PATHS.delete(oldest);
+    }
+}
 export function resolveTranscriptFile(conversationId, homeDir = os.homedir()) {
     const cacheKey = `${homeDir}::${conversationId}`;
     const cachedFull = RESOLVED_TRANSCRIPT_PATHS.get(cacheKey);
@@ -72,25 +99,21 @@ export function resolveTranscriptFile(conversationId, homeDir = os.homedir()) {
         return cachedFull;
     for (const geminiRoot of resolveGeminiRootDirs(homeDir)) {
         for (const prod of DAEMON_PRODUCT_DIRS) {
-            const full = path.join(geminiRoot, prod, 'brain', conversationId, '.system_generated', 'logs', 'transcript_full.jsonl');
-            if (fs.existsSync(full)) {
-                RESOLVED_TRANSCRIPT_PATHS.set(cacheKey, full);
-                if (RESOLVED_TRANSCRIPT_PATHS.size > 96) {
-                    const oldest = RESOLVED_TRANSCRIPT_PATHS.keys().next().value;
-                    if (oldest)
-                        RESOLVED_TRANSCRIPT_PATHS.delete(oldest);
-                }
-                return full;
+            const dir = path.join(geminiRoot, prod, 'brain', conversationId, '.system_generated', 'logs');
+            for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) {
+                const file = path.join(dir, name);
+                if (!fs.existsSync(file))
+                    continue;
+                if (name === 'transcript_full.jsonl')
+                    rememberFull(cacheKey, file);
+                return file;
             }
-            const compact = path.join(geminiRoot, prod, 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl');
-            if (fs.existsSync(compact))
-                return compact;
         }
     }
     return '';
 }
 const TRANSCRIPT_TAIL_CACHE = new Map();
-const TRANSCRIPT_COLD_READS = new Map(); // 同一文件的续聊基线最多一个异步读
+const TRANSCRIPT_READS = new Map();
 const TRANSCRIPT_CHUNK_BYTES = 128 * 1024;
 function rememberTranscript(file, state) {
     TRANSCRIPT_TAIL_CACHE.set(file, state);
@@ -134,8 +157,9 @@ function appendTranscriptChunk(state, bytes, final) {
 // identity for rotation checks while keeping the public numeric metadata.
 function transcriptStat(file) {
     const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
-    if (!stat)
-        return undefined;
+    return stat ? metadata(stat) : undefined;
+}
+function metadata(stat) {
     return {
         dev: Number(stat.dev),
         ino: Number(stat.ino),
@@ -148,51 +172,189 @@ function transcriptStat(file) {
 function sameTranscript(state, stat) {
     return state.fileIdentity === stat.fileIdentity;
 }
-// 仅冷续聊（含截断或文件轮换）走异步分片，避免一次性在主线程读、解码、解析整份历史。
-// 同步观察器和轮询仍读取原数组；未读完、取消或过期的快照一律不发布。
-async function loadColdTranscript(file, state, size, previous, cancelled) {
-    let handle;
+async function asyncStamp(file) {
     try {
-        handle = await fs.promises.open(file, 'r');
-        const buf = Buffer.allocUnsafe(TRANSCRIPT_CHUNK_BYTES);
-        while (state.byteOffset < size) {
+        return metadata(await fs.promises.stat(file, { bigint: true }));
+    }
+    catch (cause) {
+        const code = cause?.code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+            fallbackChannel.publish('client-ls.transcript-and-trajectory:lookup:asyncStamp', cause);
+        }
+        return undefined;
+    }
+}
+// 同步和异步入口遵循相同的根目录、产品和文件优先级。未找到路径时不能负缓存。
+async function findInRoots(roots, id, key, cancelled) {
+    for (const root of roots) {
+        for (const product of DAEMON_PRODUCT_DIRS) {
+            const dir = path.join(root, product, 'brain', id, '.system_generated', 'logs');
+            const full = path.join(dir, 'transcript_full.jsonl');
+            const compact = path.join(dir, 'transcript.jsonl');
+            const [preferred, fallback] = await Promise.all([asyncStamp(full), asyncStamp(compact)]);
             if (cancelled())
-                return null;
-            const length = Math.min(buf.length, size - state.byteOffset);
-            const { bytesRead } = await handle.read(buf, 0, length, state.byteOffset);
-            if (cancelled())
-                return null;
-            if (!bytesRead)
-                return false;
-            appendTranscriptChunk(state, buf.subarray(0, bytesRead), state.byteOffset + bytesRead === size);
+                return;
+            if (preferred) {
+                rememberFull(key, full);
+                return { file: full, stamp: preferred };
+            }
+            if (fallback)
+                return { file: compact, stamp: fallback };
         }
     }
-    catch {
+}
+async function locateTurnLog(id, home, cancelled) {
+    const key = home + '::' + id;
+    const cached = RESOLVED_TRANSCRIPT_PATHS.get(key);
+    if (cached) {
+        const stamp = await asyncStamp(cached);
+        if (cancelled())
+            return;
+        if (stamp)
+            return { file: cached, stamp };
+        if (RESOLVED_TRANSCRIPT_PATHS.get(key) === cached)
+            RESOLVED_TRANSCRIPT_PATHS.delete(key);
+    }
+    const source = primaryRoots(home);
+    const hit = await findInRoots(source.roots, id, key, cancelled);
+    if (hit || cancelled() || !source.usersDir)
+        return hit;
+    const start = source.roots.length;
+    await loadProfiles(source);
+    if (!cancelled())
+        return findInRoots(source.roots.slice(start), id, key, cancelled);
+}
+function newTranscript(stamp) {
+    const { dev, ino, fileIdentity, mtimeMs, ctimeMs } = stamp;
+    return {
+        dev, ino, fileIdentity, mtimeMs, ctimeMs, byteOffset: 0,
+        decoder: new StringDecoder('utf8'), fragments: [], entries: [], maxStep: -1,
+    };
+}
+function unchanged(state, stamp) {
+    return sameTranscript(state, stamp) && stamp.size === state.byteOffset &&
+        state.mtimeMs === stamp.mtimeMs && state.ctimeMs === stamp.ctimeMs;
+}
+function validSnapshot(stamp, latest, polling) {
+    if (!latest || stamp.fileIdentity !== latest.fileIdentity)
+        return false;
+    // 运行中允许同文件继续追加，下一拍从快照边界续读。发送前的历史基线必须完全一致。
+    if (polling && latest.size > stamp.size)
+        return true;
+    return latest.size === stamp.size && latest.mtimeMs === stamp.mtimeMs && latest.ctimeMs === stamp.ctimeMs;
+}
+// 热读只订阅这一段新增字节，流关闭后才允许提交，避免持续追加时追赶文件尾。
+async function readTailRange(file, initial, size, cancelled) {
+    const stream = fs.createReadStream(file, { start: initial, end: size - 1, highWaterMark: TRANSCRIPT_CHUNK_BYTES });
+    const chunks = [];
+    let offset = initial;
+    try {
+        for await (const chunk of stream) {
+            if (cancelled())
+                return null;
+            chunks.push(chunk);
+            offset += chunk.length;
+        }
+        return offset === size ? chunks : false;
+    }
+    finally {
+        stream.destroy();
+    }
+}
+// 冷读使用独立解码器。增量字节待身份、代际和取消状态复核后再提交给共享解码器。
+async function loadTurnLog(file, stamp, previous, cancelled, polling) {
+    const state = previous && sameTranscript(previous, stamp) && previous.byteOffset < stamp.size
+        ? previous : newTranscript(stamp);
+    const initial = state.byteOffset;
+    let offset = initial;
+    let chunks = [];
+    let handle;
+    try {
+        if (state === previous) {
+            const tail = await readTailRange(file, initial, stamp.size, cancelled);
+            if (!tail)
+                return tail;
+            chunks = tail;
+        }
+        else {
+            handle = await fs.promises.open(file, 'r');
+            while (offset < stamp.size) {
+                if (cancelled())
+                    return null;
+                const length = Math.min(TRANSCRIPT_CHUNK_BYTES, stamp.size - offset);
+                const buf = Buffer.allocUnsafe(length);
+                const { bytesRead } = await handle.read(buf, 0, length, offset);
+                if (cancelled())
+                    return null;
+                if (!bytesRead)
+                    return false;
+                offset += bytesRead;
+                const bytes = buf.subarray(0, bytesRead);
+                appendTranscriptChunk(state, bytes, offset === stamp.size);
+            }
+        }
+    }
+    catch (cause) {
+        if (cause?.code !== 'ENOENT') {
+            fallbackChannel.publish('client-ls.transcript-and-trajectory:lookup:loadTurnLog.read', cause);
+        }
         return null;
     }
     finally {
         if (handle)
-            await handle.close().catch((cause) => fallbackChannel.publish('client-ls.transcript-and-trajectory:cleanup:loadColdTranscript.close', cause));
+            await handle.close().catch((cause) => fallbackChannel.publish('client-ls.transcript-and-trajectory:cleanup:loadTurnLog.close', cause));
     }
     if (cancelled())
         return null;
-    let latest;
-    try {
-        latest = transcriptStat(file);
-    }
-    catch (cause) {
-        fallbackChannel.publish('client-ls.transcript-and-trajectory:lookup:loadColdTranscript.statSync', cause);
-    }
-    if (!latest ||
-        !sameTranscript(state, latest) ||
-        latest.size !== size ||
-        latest.mtimeMs !== state.mtimeMs ||
-        latest.ctimeMs !== state.ctimeMs ||
-        TRANSCRIPT_TAIL_CACHE.get(file) !== previous)
+    const latest = await asyncStamp(file);
+    if (cancelled())
+        return null;
+    if (!validSnapshot(stamp, latest, polling) ||
+        TRANSCRIPT_TAIL_CACHE.get(file) !== previous || (state === previous && state.byteOffset !== initial))
         return false;
+    chunks.forEach((bytes, i) => appendTranscriptChunk(state, bytes, i === chunks.length - 1));
+    state.mtimeMs = stamp.mtimeMs;
+    state.ctimeMs = stamp.ctimeMs;
     return rememberTranscript(file, state);
 }
+async function readTurnLog(id, home, cancelled, retry, polling = false) {
+    if (cancelled())
+        return null;
+    const located = await locateTurnLog(id, home, cancelled);
+    if (!located || cancelled())
+        return null;
+    const { file, stamp } = located;
+    const pending = TRANSCRIPT_READS.get(file);
+    if (pending) {
+        await pending;
+        return readTurnLog(id, home, cancelled, retry, polling);
+    }
+    const previous = TRANSCRIPT_TAIL_CACHE.get(file);
+    if (previous && unchanged(previous, stamp))
+        return previous;
+    const task = loadTurnLog(file, stamp, previous, cancelled, polling);
+    TRANSCRIPT_READS.set(file, task);
+    let result;
+    try {
+        result = await task;
+    }
+    finally {
+        TRANSCRIPT_READS.delete(file);
+    }
+    if (cancelled())
+        return null;
+    if (result !== false)
+        return result;
+    if (!retry)
+        throw new Error('客户端会话日志正在变化，请稍后重试');
+    return readTurnLog(id, home, cancelled, false, polling);
+}
+export function readPollingTranscript(id, home, cancelled) {
+    return readTurnLog(id, home, cancelled, true, true);
+}
 export function readTranscriptState(conversationId, homeDir, cancelled = null, retry = true) {
+    if (cancelled)
+        return readTurnLog(conversationId, homeDir, cancelled, retry);
     const file = resolveTranscriptFile(conversationId, homeDir);
     // 无磁盘客户端每拍都会探测一次，缺文件是正常结果，无需创建异常栈。
     if (!file)
@@ -209,31 +371,11 @@ export function readTranscriptState(conversationId, homeDir, cancelled = null, r
         RESOLVED_TRANSCRIPT_PATHS.delete(`${homeDir}::${conversationId}`);
         return null;
     }
-    const { size, mtimeMs, ctimeMs, dev, ino, fileIdentity } = stat;
+    const { size, mtimeMs, ctimeMs } = stat;
     const previous = TRANSCRIPT_TAIL_CACHE.get(file);
-    let state = previous;
-    if (state && sameTranscript(state, stat) && size === state.byteOffset && state.mtimeMs === mtimeMs && state.ctimeMs === ctimeMs)
-        return state;
-    if (!state || !sameTranscript(state, stat) || size <= state.byteOffset) {
-        state = { dev, ino, fileIdentity, mtimeMs, ctimeMs, byteOffset: 0, decoder: new StringDecoder('utf8'), fragments: [], entries: [], maxStep: -1 };
-        if (cancelled && size >= TRANSCRIPT_CHUNK_BYTES * 2) {
-            const pending = TRANSCRIPT_COLD_READS.get(file);
-            if (pending) {
-                // 不继承另一回合的取消；等待后重新核对最新文件与缓存。
-                return pending.then(() => (cancelled() ? null : readTranscriptState(conversationId, homeDir, cancelled, retry)));
-            }
-            const load = loadColdTranscript(file, state, size, previous, cancelled).finally(() => TRANSCRIPT_COLD_READS.delete(file));
-            TRANSCRIPT_COLD_READS.set(file, load);
-            return load.then((result) => {
-                if (result !== false || cancelled())
-                    return result || null;
-                // 异步读取期间文件被替换，至多重取一次；不能把旧历史当本轮回复。
-                if (!retry)
-                    throw new Error('客户端会话日志正在变化，请稍后重试');
-                return readTranscriptState(conversationId, homeDir, cancelled, false);
-            });
-        }
-    }
+    if (previous && unchanged(previous, stat))
+        return previous;
+    const state = previous && sameTranscript(previous, stat) && size > previous.byteOffset ? previous : newTranscript(stat);
     const delta = size - state.byteOffset;
     if (delta > 0) {
         let fd = -1;
@@ -275,51 +417,23 @@ export function readTranscriptEntries(conversationId, homeDir = os.homedir()) {
  * 将磁盘 transcript_full.jsonl 的增量捕获延迟从固定 130ms 轮询压至 5ms 以内。
  */
 function createTranscriptEvents() {
-    let closed = false;
-    let dirty = false;
-    let wakeResolver = null;
-    let errors = 0;
-    const notifyChange = () => {
-        if (closed)
-            return;
-        if (wakeResolver) {
-            const fn = wakeResolver;
-            wakeResolver = null;
-            fn('fs_event');
-        }
-        else {
-            dirty = true;
-        }
-    };
-    return {
-        notifyChange,
-        get closed() {
-            return closed;
-        },
-        shutdown() {
-            closed = true;
-        },
-        get dirty() {
-            return dirty;
-        },
-        clear() {
-            dirty = false;
-        },
-        get wakeResolver() {
-            return wakeResolver;
-        },
-        set wakeResolver(fn) {
-            wakeResolver = fn;
-        },
-        get errors() {
-            return errors;
-        },
-        noteError() {
-            errors++;
+    const state = {
+        closed: false, dirty: false, errors: 0,
+        wakeResolver: null,
+        notifyChange() {
+            if (state.closed)
+                return;
+            const wake = state.wakeResolver;
+            state.wakeResolver = null;
+            if (wake)
+                wake('fs_event');
+            else
+                state.dirty = true;
         },
     };
+    return state;
 }
-function createFallbackProbe(events, cid, logDirs, watched, watchTarget) {
+function createFallbackProbe(events, cid, logDirs, watched, watchTarget, refresh) {
     let darwinDirWatchUnavailable = false;
     let probeTimer = null;
     const stopFallbackProbe = () => {
@@ -331,6 +445,10 @@ function createFallbackProbe(events, cid, logDirs, watched, watchTarget) {
     const probeNewTranscriptFiles = () => {
         if (events.closed || !cid) {
             stopFallbackProbe();
+            return false;
+        }
+        if (refresh) {
+            refresh();
             return false;
         }
         let newlyAttached = false;
@@ -381,7 +499,7 @@ function waitForTranscript(events, probe, tryAttachWatchers, timeoutMs) {
         return Promise.resolve('closed');
     tryAttachWatchers(true);
     if (events.dirty) {
-        events.clear();
+        events.dirty = false;
         return Promise.resolve('fs_event');
     }
     return new Promise((resolve) => {
@@ -402,12 +520,37 @@ function waitForTranscript(events, probe, tryAttachWatchers, timeoutMs) {
         timer = setTimeout(() => done('timeout'), ms);
     });
 }
-export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir()) {
-    const cid = String(conversationId || '').trim();
+// Share only in-flight directory listings. Each turn resolves its own ordered
+// roots and transcript paths. A completed lookup never hides a later profile.
+const profileReads = new Map();
+async function loadProfiles(source) {
+    const dir = source.usersDir;
+    if (!dir)
+        return;
+    const listing = profileReads.get(dir) ?? fs.promises.readdir(dir, { withFileTypes: true });
+    profileReads.set(dir, listing);
+    try {
+        addProfiles(source, await listing);
+    }
+    catch (cause) {
+        noteProfileFailure(cause);
+    }
+    finally {
+        if (profileReads.get(dir) === listing)
+            profileReads.delete(dir);
+    }
+}
+export async function transcriptWatchDirs(cid, home) {
+    const source = primaryRoots(home);
+    await loadProfiles(source);
+    return logDirectories(source.roots, cid);
+}
+function logDirectories(roots, cid) {
+    return roots.flatMap(root => DAEMON_PRODUCT_DIRS.map(prod => path.join(root, prod, 'brain', cid, '.system_generated', 'logs')));
+}
+const transcriptName = (name) => /^(?:transcript_full|transcript)\.jsonl$/i.test(name);
+function watchHandles(events, cid, logDirs, refresh, deferred) {
     const watched = new Map();
-    const events = createTranscriptEvents();
-    const logDirs = resolveGeminiRootDirs(homeDir).flatMap((geminiRoot) => DAEMON_PRODUCT_DIRS.map((prod) => path.join(geminiRoot, prod, 'brain', cid, '.system_generated', 'logs')));
-    const transcriptName = (name) => /^(?:transcript_full|transcript)\.jsonl$/i.test(name);
     const drop = (target, w) => {
         if (watched.get(target) !== w)
             return;
@@ -419,10 +562,10 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
             fallbackChannel.publish('client-ls.transcript-and-trajectory:cleanup:drop.close', cause);
         }
     };
-    const watchTarget = (target, filter = null, isDir = false) => {
+    const watchTarget = (target, filter = null, isDir = false, knownPresent = false) => {
         if (events.closed || (isDir && probe.darwinDirWatchUnavailable) || watched.has(target))
             return watched.has(target);
-        if (!fs.existsSync(target))
+        if (!knownPresent && !fs.existsSync(target))
             return false;
         try {
             const w = fs.watch(target, { persistent: false }, (eventType, filename) => {
@@ -432,8 +575,11 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
                     return;
                 if (eventType === 'rename' && !filter)
                     drop(target, w);
-                if (filter || eventType === 'rename')
-                    tryAttachWatchers();
+                // Paired file and directory watchers both report appends. Revisit
+                // sibling paths only on rotation or when a new child first appears.
+                const newChild = filter && !watched.has(path.join(target, String(filename)));
+                if (newChild || eventType === 'rename')
+                    refresh();
                 events.notifyChange();
             });
             w.on('error', (err) => {
@@ -446,7 +592,7 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
                     ensureFallbackProbe();
                     return;
                 }
-                events.noteError();
+                events.errors++;
                 // On Windows the OS can invalidate a directory handle. Clear the entry so
                 // the next bounded attach pass can watch the new directory at the same path.
                 drop(target, w);
@@ -465,30 +611,53 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
                 ensureFallbackProbe();
                 return false;
             }
-            events.noteError();
+            events.errors++;
             return false;
         }
     };
-    const probe = createFallbackProbe(events, cid, logDirs, watched, watchTarget);
-    const { ensureFallbackProbe, stopFallbackProbe } = probe;
+    const probe = createFallbackProbe(events, cid, logDirs, watched, watchTarget, deferred ? refresh : undefined);
+    const { ensureFallbackProbe } = probe;
+    return { watched, watchTarget, probe, drop };
+}
+export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir(), discover) {
+    const cid = String(conversationId || '').trim();
+    const events = createTranscriptEvents();
+    const logDirs = discover ? [] : logDirectories(resolveGeminiRootDirs(homeDir), cid);
+    const { watched, watchTarget, probe, drop } = watchHandles(events, cid, logDirs, scheduleAttachment, !!discover);
+    const { stopFallbackProbe } = probe;
     let nextAttachAt = 0;
     let missingDirBackoff = 40;
-    const tryAttachWatchers = (fromTimer = false) => {
-        if (events.closed || !cid || (fromTimer && Date.now() < nextAttachAt))
+    let scanning = false;
+    function scheduleAttachment(fromTimer = false) {
+        if (events.closed || !cid || scanning || (fromTimer && Date.now() < nextAttachAt))
             return;
-        const wasDetached = !watched.size;
-        for (const dir of logDirs) {
-            if (watchTarget(dir, transcriptName, true) || fs.existsSync(dir)) {
+        if (!discover)
+            return tryAttachWatchers(logDirs, fromTimer);
+        scanning = true;
+        void discover(() => events.closed).then(({ dirs, present }) => {
+            if (!events.closed)
+                tryAttachWatchers(dirs, true, present);
+        }).catch(cause => {
+            events.errors++;
+            noteProfileFailure(cause);
+        }).finally(() => { scanning = false; });
+    }
+    function tryAttachWatchers(dirs, signal, present) {
+        const observe = (target, filter, isDir) => present && !present.has(target) ? false : watchTarget(target, filter, isDir, !!present);
+        const previous = new Set(watched.keys());
+        for (const dir of dirs) {
+            if (watched.has(dir) || (present ? present.has(dir) : fs.existsSync(dir))) {
+                watchTarget(dir, transcriptName, true, true);
                 for (const name of ['transcript_full.jsonl', 'transcript.jsonl'])
-                    watchTarget(path.join(dir, name), null, false);
+                    observe(path.join(dir, name), null, false);
                 continue;
             }
             // During the first reply the log directory may not exist yet. Watch only
             // this conversation's own parent and only its expected next component.
             // Do not monitor the brain directory or another conversation.
             const generated = path.dirname(dir);
-            if (!watchTarget(generated, (name) => /^logs$/i.test(name), true)) {
-                watchTarget(path.dirname(generated), (name) => /^\.system_generated$/i.test(name), true);
+            if (!observe(generated, (name) => /^logs$/i.test(name), true)) {
+                observe(path.dirname(generated), (name) => /^\.system_generated$/i.test(name), true);
             }
         }
         if (watched.size) {
@@ -496,7 +665,7 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
             missingDirBackoff = 40;
             // The first write can precede attachment when the conversation tree
             // is created between polls. Read once without waiting for another event.
-            if (fromTimer && wasDetached && [...watched.keys()].some((file) => transcriptName(path.basename(file)))) {
+            if (signal && [...watched.keys()].some((file) => !previous.has(file) && transcriptName(path.basename(file)))) {
                 events.notifyChange();
             }
         }
@@ -504,8 +673,8 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
             nextAttachAt = Date.now() + missingDirBackoff;
             missingDirBackoff = Math.min(500, missingDirBackoff * 2);
         }
-    };
-    tryAttachWatchers();
+    }
+    scheduleAttachment();
     return {
         // RPC 完成时仅打断当前等待，不污染下一拍文件变更标记。
         wakeForRpc() {
@@ -515,12 +684,12 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
             return events.errors;
         },
         wait(timeoutMs = 55) {
-            return waitForTranscript(events, probe, tryAttachWatchers, timeoutMs);
+            return waitForTranscript(events, probe, scheduleAttachment, timeoutMs);
         },
         close() {
             if (events.closed)
                 return;
-            events.shutdown();
+            events.closed = true;
             stopFallbackProbe();
             if (events.wakeResolver) {
                 const fn = events.wakeResolver;

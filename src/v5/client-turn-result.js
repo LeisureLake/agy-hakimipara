@@ -1,7 +1,42 @@
 import { cleanupSemanticTurn } from '../client-ls-maintenance.js';
 import { rememberTrajectoryBaseline } from '../client-ls/transcript-and-trajectory.js';
+async function settleTurnArchive(input) {
+    const { archive, session, output, metrics, turnState, shouldArchive, convTitle, effectiveTags, fetchImpl, log, perf, hasForegroundWaiter, shouldRegisterSandbox, rawEnvelope, sessionKey } = input;
+    const settle = async () => {
+        const result = session.pendingArchivePromise ? await session.pendingArchivePromise : null;
+        if (!archive.current() || result?.superseded || (turnState?.aborted && session.unarchivedForApproval))
+            return;
+        if (session.deferMidTurnArchive || session.unarchivedForApproval || !result?.ok) {
+            await archive.update(session.endpoint, session.convId, shouldArchive, {
+                title: session.freshTitle || convTitle,
+                tags: effectiveTags,
+                fetchImpl,
+                log,
+            }, true);
+        }
+    };
+    const background = perf.backgroundArchive === true || (perf.backgroundArchive === 'auto' && hasForegroundWaiter?.() === true);
+    if (background &&
+        shouldArchive &&
+        shouldRegisterSandbox &&
+        !rawEnvelope &&
+        !session.wasCreatedFresh &&
+        !session.usedStandbyCascade &&
+        !session.unarchivedForApproval &&
+        !turnState?.aborted &&
+        !metrics.toolSteps &&
+        output.sawPlannerSuccess &&
+        !output.lastSystemError &&
+        !output.retriedDefaultModel &&
+        /^(?:qq:)?(?:group|private):\d+$/.test(sessionKey)) {
+        archive.background = settle();
+    }
+    else {
+        await settle();
+    }
+}
 export async function finalizeTurn(input) {
-    const { timeline, session, output, metrics, turnState, pendingToolBatch, onToolResult, archive, shouldArchive, convTitle, effectiveTags, fetchImpl, log, perf, hasForegroundWaiter, shouldRegisterSandbox, rawEnvelope, sessionKey, stateDir, deleteCompletedSemanticTurn, callClientLsRpc, turnStartedAt, } = input;
+    const { timeline, session, output, metrics, turnState, pendingToolBatch, onToolResult, archive, shouldArchive, fetchImpl, shouldRegisterSandbox, rawEnvelope, sessionKey, stateDir, deleteCompletedSemanticTurn, callClientLsRpc, turnStartedAt, } = input;
     timeline.fresh = session.wasCreatedFresh || session.usedStandbyCascade;
     timeline.model = output.actualModel;
     timeline.tools = metrics.toolSteps > 0;
@@ -10,45 +45,15 @@ export async function finalizeTurn(input) {
     if (!turnState?.aborted && output.sawPlannerSuccess)
         timeline.completedAt = Date.now();
     const incompleteAsError = Boolean(turnState?.aborted || (!output.sawPlannerSuccess && output.lastSystemError));
+    let toolOutput;
     while (input.lifecycle.current() && pendingToolBatch.length > 0) {
         const item = pendingToolBatch.shift();
         onToolResult?.(item.syntheticStep, item.rawName, {
-            output: incompleteAsError ? JSON.stringify({ ok: false, error: output.lastSystemError || 'turn aborted' }) : '{"ok":true}',
+            output: toolOutput ??= incompleteAsError ? JSON.stringify({ ok: false, error: output.lastSystemError || 'turn aborted' }) : '{"ok":true}',
         }, incompleteAsError);
     }
     if (session.convId && (session.deferMidTurnArchive || session.unarchivedForApproval || session.pendingArchivePromise)) {
-        const settle = async () => {
-            const result = session.pendingArchivePromise ? await session.pendingArchivePromise : null;
-            if (!archive.current() || result?.superseded || (turnState?.aborted && session.unarchivedForApproval))
-                return;
-            if (session.deferMidTurnArchive || session.unarchivedForApproval || !result?.ok) {
-                await archive.update(session.endpoint, session.convId, shouldArchive, {
-                    title: session.freshTitle || convTitle,
-                    tags: effectiveTags,
-                    fetchImpl,
-                    log,
-                }, true);
-            }
-        };
-        const background = perf.backgroundArchive === true || (perf.backgroundArchive === 'auto' && hasForegroundWaiter?.() === true);
-        if (background &&
-            shouldArchive &&
-            shouldRegisterSandbox &&
-            !rawEnvelope &&
-            !session.wasCreatedFresh &&
-            !session.usedStandbyCascade &&
-            !session.unarchivedForApproval &&
-            !turnState?.aborted &&
-            !metrics.toolSteps &&
-            output.sawPlannerSuccess &&
-            !output.lastSystemError &&
-            !output.retriedDefaultModel &&
-            /^(?:qq:)?(?:group|private):\d+$/.test(sessionKey)) {
-            archive.background = settle();
-        }
-        else {
-            await settle();
-        }
+        await settleTurnArchive(input);
     }
     if (input.lifecycle.active()) {
         rememberTrajectoryBaseline(session.endpoint.address, session.convId, session.lastObservedTrajLength, stateDir || '');

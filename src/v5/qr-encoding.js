@@ -209,11 +209,14 @@ QRUtil.getLengthInBits = function (mode, type) {
 QRUtil.getLostPoint = function (qrcode) {
     const moduleCount = qrcode.getModuleCount();
     let lostPoint = 0;
+    let darkCount = 0;
     // LEVEL1
     for (let row = 0; row < moduleCount; row += 1) {
         for (let col = 0; col < moduleCount; col += 1) {
             let sameCount = 0;
             const dark = qrcode.isDark(row, col);
+            if (dark)
+                darkCount++;
             for (let r = -1; r <= 1; r += 1) {
                 if (row + r < 0 || moduleCount <= row + r) {
                     continue;
@@ -280,14 +283,6 @@ QRUtil.getLostPoint = function (qrcode) {
         }
     }
     // LEVEL4
-    let darkCount = 0;
-    for (let col = 0; col < moduleCount; col += 1) {
-        for (let row = 0; row < moduleCount; row += 1) {
-            if (qrcode.isDark(row, col)) {
-                darkCount += 1;
-            }
-        }
-    }
     const ratio = Math.abs((100 * darkCount) / moduleCount / moduleCount - 50) / 5;
     lostPoint += ratio * 10;
     return lostPoint;

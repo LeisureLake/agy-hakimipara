@@ -317,6 +317,8 @@ async function runHook({ params, plugins, measure, attachWorkerGroupHelpers, rep
     const results = [];
     const errors = [];
     const hits = [];
+    const timeout = Number(params?.perPluginTimeoutMs);
+    const perPluginTimeoutMs = timeout > 0 ? timeout : 0;
     for (const [pid, item] of plugins.entries()) {
         if (disabled.has(pid) || (params.only && !Object.hasOwn(configs, pid)))
             continue;
@@ -331,7 +333,6 @@ async function runHook({ params, plugins, measure, attachWorkerGroupHelpers, rep
         if (hookName === 'onMessage' || hookName === 'onBeforeWake')
             delete item.replyDelivery;
         const cfg = configs[pid] || {};
-        const perPluginTimeoutMs = Number(params?.perPluginTimeoutMs) > 0 ? Number(params.perPluginTimeoutMs) : 0;
         try {
             const remaining = Math.max(1, cancelAt - Date.now());
             const out = await measure(pid, () => runHookWithDeadline((signal) => fn({

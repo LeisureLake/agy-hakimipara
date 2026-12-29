@@ -25,7 +25,7 @@ export function forwardIdFromData(data) {
 export function extractForwardIds(segments) {
     if (!Array.isArray(segments))
         return [];
-    const out = [];
+    const out = new Set();
     for (const seg of segments) {
         if (!seg || typeof seg !== 'object')
             continue;
@@ -43,10 +43,10 @@ export function extractForwardIds(segments) {
             if (parsed.isMultiMsg && parsed.forwardId)
                 id = sanitizeForwardId(parsed.forwardId);
         }
-        if (id && !out.includes(id))
-            out.push(id);
+        if (id)
+            out.add(id);
     }
-    return out;
+    return [...out];
 }
 function segmentText(seg) {
     if (typeof seg === 'string')
@@ -234,99 +234,64 @@ function nodeContent(node) {
     }
     return [];
 }
+function visualMedia(d, sticker) {
+    const file = String(d.file ?? d.file_id ?? d.filename ?? '').trim();
+    const url = String(d.url ?? d.src ?? '').trim();
+    const emojiId = sticker ? String(d.emoji_id ?? d.emojiId ?? '').trim() : '';
+    const summary = cleanMediaSummary(d.summary);
+    if (!file && !url && !emojiId)
+        return null;
+    return {
+        kind: sticker ? 'sticker' : 'image',
+        ...(file ? { file } : {}),
+        ...(url ? { url } : {}),
+        ...(emojiId ? { emojiId } : {}),
+        ...(summary ? { summary } : {}),
+    };
+}
+function playableMedia(d, type) {
+    const fname = type === 'file' ? String(d.name ?? d.file_name ?? d.filename ?? d.file ?? '').trim() : '';
+    const file = String(d.file ?? (type === 'file' ? fname : d.filename ?? d.name ?? '')).trim();
+    const url = String(d.url ?? d.src ?? '').trim();
+    const fileId = String(d.file_id ?? d.fileId ?? '').trim();
+    if (!file && !url && !fileId)
+        return null;
+    let kind = type === 'record' ? 'audio' : 'video';
+    if (type === 'file') {
+        if (/\.(?:mp3|wav|ogg|flac|m4a|aac|amr)$/i.test(fname))
+            kind = 'audio';
+        else if (!/\.(?:mp4|webm|mov|mkv|avi)$/i.test(fname))
+            return null;
+    }
+    const summary = cleanMediaSummary(type === 'file' ? fname :
+        d.summary ?? (type === 'record' ? d.text : d.file_name ?? d.name) ?? '');
+    return {
+        kind,
+        ...(file ? { file } : {}),
+        ...(url ? { url } : {}),
+        ...(fileId ? { fileId } : {}),
+        ...(summary ? { summary } : {}),
+    };
+}
 function segmentMedia(seg) {
     if (!seg || typeof seg !== 'object')
         return null;
     const d = seg.data ?? {};
-    if (seg.type === 'image') {
-        const file = String(d.file ?? d.file_id ?? d.filename ?? '').trim();
-        const url = String(d.url ?? d.src ?? '').trim();
-        const summary = cleanMediaSummary(d.summary);
-        if (file || url) {
-            return {
-                kind: 'image',
-                ...(file ? { file } : {}),
-                ...(url ? { url } : {}),
-                ...(summary ? { summary } : {}),
-            };
+    switch (seg.type) {
+        case 'image':
+        case 'mface':
+            return visualMedia(d, seg.type === 'mface');
+        case 'face': {
+            const faceId = String(d.id ?? d.face_id ?? '').trim();
+            return faceId ? { kind: 'face', faceId } : null;
         }
+        case 'video':
+        case 'record':
+        case 'file':
+            return playableMedia(d, seg.type);
+        default:
+            return null;
     }
-    if (seg.type === 'mface') {
-        const file = String(d.file ?? d.file_id ?? d.filename ?? '').trim();
-        const url = String(d.url ?? d.src ?? '').trim();
-        const emojiId = String(d.emoji_id ?? d.emojiId ?? '').trim();
-        const summary = cleanMediaSummary(d.summary);
-        if (file || url || emojiId) {
-            return {
-                kind: 'sticker',
-                ...(file ? { file } : {}),
-                ...(url ? { url } : {}),
-                ...(emojiId ? { emojiId } : {}),
-                ...(summary ? { summary } : {}),
-            };
-        }
-    }
-    if (seg.type === 'face') {
-        const faceId = String(d.id ?? d.face_id ?? '').trim();
-        if (faceId)
-            return { kind: 'face', faceId };
-    }
-    if (seg.type === 'video') {
-        const file = String(d.file ?? d.filename ?? d.name ?? '').trim();
-        const url = String(d.url ?? d.src ?? '').trim();
-        const fileId = String(d.file_id ?? d.fileId ?? '').trim();
-        const summary = cleanMediaSummary(d.summary ?? d.file_name ?? d.name ?? '');
-        if (file || url || fileId) {
-            return {
-                kind: 'video',
-                ...(file ? { file } : {}),
-                ...(url ? { url } : {}),
-                ...(fileId ? { fileId } : {}),
-                ...(summary ? { summary } : {}),
-            };
-        }
-    }
-    if (seg.type === 'record') {
-        const file = String(d.file ?? d.filename ?? d.name ?? '').trim();
-        const url = String(d.url ?? d.src ?? '').trim();
-        const fileId = String(d.file_id ?? d.fileId ?? '').trim();
-        const summary = cleanMediaSummary(d.summary ?? d.text ?? '');
-        if (file || url || fileId) {
-            return {
-                kind: 'audio',
-                ...(file ? { file } : {}),
-                ...(url ? { url } : {}),
-                ...(fileId ? { fileId } : {}),
-                ...(summary ? { summary } : {}),
-            };
-        }
-    }
-    if (seg.type === 'file') {
-        const fname = String(d.name ?? d.file_name ?? d.filename ?? d.file ?? '').trim();
-        const file = String(d.file ?? fname).trim();
-        const url = String(d.url ?? d.src ?? '').trim();
-        const fileId = String(d.file_id ?? d.fileId ?? '').trim();
-        const summary = cleanMediaSummary(fname);
-        if (/\.(?:mp4|webm|mov|mkv|avi)$/i.test(fname) && (file || url || fileId)) {
-            return {
-                kind: 'video',
-                ...(file ? { file } : {}),
-                ...(url ? { url } : {}),
-                ...(fileId ? { fileId } : {}),
-                ...(summary ? { summary } : {}),
-            };
-        }
-        if (/\.(?:mp3|wav|ogg|flac|m4a|aac|amr)$/i.test(fname) && (file || url || fileId)) {
-            return {
-                kind: 'audio',
-                ...(file ? { file } : {}),
-                ...(url ? { url } : {}),
-                ...(fileId ? { fileId } : {}),
-                ...(summary ? { summary } : {}),
-            };
-        }
-    }
-    return null;
 }
 function segmentNestedForwardId(seg) {
     if (!seg || typeof seg !== 'object')

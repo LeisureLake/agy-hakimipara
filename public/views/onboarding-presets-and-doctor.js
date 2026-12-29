@@ -271,6 +271,24 @@ function ensureV2WakeToolbarBound() {
         void renderV2WakeMonitor({ useCache: true });
     });
 }
+function syncWakeModelControls(r) {
+    if (r.globalModel && typeof msGlobalModelState === 'object') {
+        if (r.globalModel.model)
+            msGlobalModelState.model = String(r.globalModel.model);
+        if (r.globalModel.effort)
+            msGlobalModelState.effort = String(r.globalModel.effort);
+    }
+    if (r.sessionModelOverrides &&
+        typeof r.sessionModelOverrides === 'object' &&
+        typeof msSessionModelOverrides !== 'undefined') {
+        msSessionModelOverrides = r.sessionModelOverrides;
+        if (typeof renderModelScopeSidebar === 'function')
+            renderModelScopeSidebar();
+        if (typeof selectModelStudioScope === 'function' && typeof msSelectedScopeKey === 'string') {
+            selectModelStudioScope(msSelectedScopeKey, { animate: false });
+        }
+    }
+}
 async function renderV2WakeMonitor({ useCache = false } = {}) {
     const listEl = presetNode('v2WakeMonitorList');
     const sumEl = presetNode('v2WakeMonitorSummary');
@@ -296,22 +314,7 @@ async function renderV2WakeMonitor({ useCache = false } = {}) {
             return;
         }
         __v2WakeLastStatesResp = r;
-        if (r.globalModel && typeof msGlobalModelState === 'object') {
-            if (r.globalModel.model)
-                msGlobalModelState.model = String(r.globalModel.model);
-            if (r.globalModel.effort)
-                msGlobalModelState.effort = String(r.globalModel.effort);
-        }
-        if (r.sessionModelOverrides &&
-            typeof r.sessionModelOverrides === 'object' &&
-            typeof msSessionModelOverrides !== 'undefined') {
-            msSessionModelOverrides = r.sessionModelOverrides;
-            if (typeof renderModelScopeSidebar === 'function')
-                renderModelScopeSidebar();
-            if (typeof selectModelStudioScope === 'function' && typeof msSelectedScopeKey === 'string') {
-                selectModelStudioScope(msSelectedScopeKey, { animate: false });
-            }
-        }
+        syncWakeModelControls(r);
         const allConvs = Array.isArray(r.conversations) ? r.conversations : [];
         const lim = r.limits || {};
         const maxHour = Number(lim.maxWakePerHour) || 0;
@@ -329,11 +332,9 @@ async function renderV2WakeMonitor({ useCache = false } = {}) {
             .trim()
             .toLowerCase();
         const convs = allConvs.filter((c) => {
-            const isGrp = isGroupWakeKey(c.key);
-            const permitted = c.isAllowed !== false;
-            if (scopeVal === 'allowed_groups' && (!isGrp || !permitted))
+            if (scopeVal === 'allowed_groups' && (c.isAllowed === false || !isGroupWakeKey(c.key)))
                 return false;
-            if (scopeVal === 'allowed_all' && !permitted)
+            if (scopeVal === 'allowed_all' && c.isAllowed === false)
                 return false;
             return !searchQ || `${getName(c.key, c)} ${c.rawId || ''} ${c.key}`.toLowerCase().includes(searchQ);
         });
@@ -524,61 +525,64 @@ function renderWakeCard(c, page, isGroupWakeKey, getName, maxHour, recProb) {
         triggers.push('@/引用');
     if (tr.nameMention)
         triggers.push('名字');
-    if (tr.poke)
-        triggers.push('拍一拍');
-    if (Array.isArray(tr.keywords) && tr.keywords.length)
-        triggers.push(`词×${tr.keywords.length}`);
-    if (Number(tr.probability) > 0)
-        triggers.push(`随机 ${Math.round(Number(tr.probability) * 100)}%`);
-    if (tr.anyMessage)
-        triggers.push('全部消息');
-    const probPct = Math.min(30, Math.max(0, Math.round((Number(tr.probability) || 0) * 100)));
-    const probZeroHint = isGroup
-        ? `接话概率: ${Math.round((Number(tr.probability) || 0) * 100)}%`
-        : '私聊每条必醒';
-    const wakePresetBarHtml = isGroup
-        ? `<div class="wake-group-tune" style="margin-top:8px">` +
-            `<div class="wake-group-tune-row" style="gap:8px;align-items:center">` +
-            `<label style="margin:0;flex:0 0 auto;font-weight:600">🎚️ 本群活跃度：</label>` +
-            `<select data-group-wake-preset="${esc(c.key)}" data-prev-preset="${esc(wakePreset || 'inherit')}" style="flex:1;min-width:165px;padding:4px 8px;font-size:12px" aria-label="本群活跃度">` +
-            `<option value="inherit"${!wakePreset ? ' selected' : ''}>跟随全局档位</option>` +
-            `<option value="at_only"${wakePreset === 'at_only' ? ' selected' : ''}>🔕 仅 @ 唤醒（不随机插话、不主动冒泡）</option>` +
-            `<option value="eco"${wakePreset === 'eco' ? ' selected' : ''}>🌱 省流潜水（约 3% · 10 次/时）</option>` +
-            `<option value="balanced"${wakePreset === 'balanced' ? ' selected' : ''}>⚖️ 均衡默认（约 5% · 15 次/时）</option>` +
-            `<option value="lively"${wakePreset === 'lively' ? ' selected' : ''}>🔥 活跃互动（约 12% · 25 次/时）</option>` +
-            `</select></div>` +
-            (wakePreset === 'at_only'
-                ? `<div class="meta" style="margin-top:4px">已锁定为「仅 @ 唤醒」：仅在被直接 @ 或引用回复时触发，已关闭随机插话与主动冒泡。</div>`
+    const buildWakeCardDetails = () => {
+        if (tr.poke)
+            triggers.push('拍一拍');
+        if (Array.isArray(tr.keywords) && tr.keywords.length)
+            triggers.push(`词×${tr.keywords.length}`);
+        if (Number(tr.probability) > 0)
+            triggers.push(`随机 ${Math.round(Number(tr.probability) * 100)}%`);
+        if (tr.anyMessage)
+            triggers.push('全部消息');
+        const probPct = Math.min(30, Math.max(0, Math.round((Number(tr.probability) || 0) * 100)));
+        const probZeroHint = isGroup
+            ? `接话概率: ${Math.round((Number(tr.probability) || 0) * 100)}%`
+            : '私聊每条必醒';
+        const wakePresetBarHtml = isGroup
+            ? `<div class="wake-group-tune" style="margin-top:8px">` +
+                `<div class="wake-group-tune-row" style="gap:8px;align-items:center">` +
+                `<label style="margin:0;flex:0 0 auto;font-weight:600">🎚️ 本群活跃度：</label>` +
+                `<select data-group-wake-preset="${esc(c.key)}" data-prev-preset="${esc(wakePreset || 'inherit')}" style="flex:1;min-width:165px;padding:4px 8px;font-size:12px" aria-label="本群活跃度">` +
+                `<option value="inherit"${!wakePreset ? ' selected' : ''}>跟随全局档位</option>` +
+                `<option value="at_only"${wakePreset === 'at_only' ? ' selected' : ''}>🔕 仅 @ 唤醒（不随机插话、不主动冒泡）</option>` +
+                `<option value="eco"${wakePreset === 'eco' ? ' selected' : ''}>🌱 省流潜水（约 3% · 10 次/时）</option>` +
+                `<option value="balanced"${wakePreset === 'balanced' ? ' selected' : ''}>⚖️ 均衡默认（约 5% · 15 次/时）</option>` +
+                `<option value="lively"${wakePreset === 'lively' ? ' selected' : ''}>🔥 活跃互动（约 12% · 25 次/时）</option>` +
+                `</select></div>` +
+                (wakePreset === 'at_only'
+                    ? `<div class="meta" style="margin-top:4px">已锁定为「仅 @ 唤醒」：仅在被直接 @ 或引用回复时触发，已关闭随机插话与主动冒泡。</div>`
+                    : '') +
+                `</div>`
+            : '';
+        const customTuneHtml = isGroup && wakePreset !== 'at_only'
+            ? `<div class="wake-group-tune">` +
+                `<div class="wake-group-tune-row"><span style="flex:1">本群随机概率：<b data-group-prob-label="${esc(c.key)}" style="color:var(--accent)">${probPct}%</b></span><span class="meta">0%=仅@与叫名字 · 自动保存</span></div>` +
+                `<input type="range" class="lg-slider" data-group-prob-slider="${esc(c.key)}" min="0" max="30" step="1" value="${probPct}" style="--pct:${((probPct / 30) * 100).toFixed(1)}%">` +
+                `<div class="wake-group-tune-row"><label style="margin:0;flex:0 0 auto">本群小时上限</label><input type="number" data-group-hour-input="${esc(c.key)}" min="0" max="200" value="${customGroupHour || ''}" placeholder="跟随全局(${maxHour || '不限'})" style="width:118px;padding:4px 8px;font-size:12px"><span class="meta" data-group-save-status="${esc(c.key)}">已热生效</span><button type="button" class="small" data-group-save-wake="${esc(c.key)}" hidden>保存</button></div>` +
+                `</div>`
+            : '';
+        const dn = getName(c.key, c);
+        const accessPill = c.isAllowed === false ? '<span class="pill" style="opacity:.72">未准入</span>' : '';
+        return (`<div class="wake-monitor-item" data-wake-card-key="${esc(c.key)}">` +
+            `<div class="wake-monitor-top" data-wake-toggle-fold="${esc(c.key)}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}" style="cursor:pointer;user-select:none" title="点击展开或收起单群配置">` +
+            `<div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1"><span data-wake-fold-arrow style="font-size:12px;opacity:.75;width:12px;display:inline-block">${isOpen ? '▾' : '▸'}</span><strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(dn || c.key)}${dn ? `<span class="wm-key">${esc(c.key)}</span>` : ''}</strong><span class="meta" style="font-size:11px;white-space:nowrap">${esc(probZeroHint)}</span></div>` +
+            `<div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">${accessPill}${modePill}${presetPill}${quotaPill}${modelPill}</div></div>` +
+            `<div class="wake-monitor-detail" data-wake-detail-body${isOpen ? '' : ' hidden'} style="margin-top:6px">` +
+            `<div class="meta">触发：${esc(triggers.join(' / ') || '无')} · 上次唤醒：${esc(c.lastWakeReason || '无')}</div>` +
+            wakeModelBarHtml +
+            wakePresetBarHtml +
+            customTuneHtml +
+            `<div class="wake-monitor-actions">` +
+            (isGroup && wakePreset !== 'at_only'
+                ? `<button type="button" class="small" data-wake-reset-diving="${esc(c.key)}" data-wake-prob="${recProb}">切回潜水</button>`
                 : '') +
-            `</div>`
-        : '';
-    const customTuneHtml = isGroup && wakePreset !== 'at_only'
-        ? `<div class="wake-group-tune">` +
-            `<div class="wake-group-tune-row"><span style="flex:1">本群随机概率：<b data-group-prob-label="${esc(c.key)}" style="color:var(--accent)">${probPct}%</b></span><span class="meta">0%=仅@与叫名字 · 自动保存</span></div>` +
-            `<input type="range" class="lg-slider" data-group-prob-slider="${esc(c.key)}" min="0" max="30" step="1" value="${probPct}" style="--pct:${((probPct / 30) * 100).toFixed(1)}%">` +
-            `<div class="wake-group-tune-row"><label style="margin:0;flex:0 0 auto">本群小时上限</label><input type="number" data-group-hour-input="${esc(c.key)}" min="0" max="200" value="${customGroupHour || ''}" placeholder="跟随全局(${maxHour || '不限'})" style="width:118px;padding:4px 8px;font-size:12px"><span class="meta" data-group-save-status="${esc(c.key)}">已热生效</span><button type="button" class="small" data-group-save-wake="${esc(c.key)}" hidden>保存</button></div>` +
-            `</div>`
-        : '';
-    const dn = getName(c.key, c);
-    const accessPill = c.isAllowed === false ? '<span class="pill" style="opacity:.72">未准入</span>' : '';
-    return (`<div class="wake-monitor-item" data-wake-card-key="${esc(c.key)}">` +
-        `<div class="wake-monitor-top" data-wake-toggle-fold="${esc(c.key)}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}" style="cursor:pointer;user-select:none" title="点击展开或收起单群配置">` +
-        `<div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1"><span data-wake-fold-arrow style="font-size:12px;opacity:.75;width:12px;display:inline-block">${isOpen ? '▾' : '▸'}</span><strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(dn || c.key)}${dn ? `<span class="wm-key">${esc(c.key)}</span>` : ''}</strong><span class="meta" style="font-size:11px;white-space:nowrap">${esc(probZeroHint)}</span></div>` +
-        `<div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">${accessPill}${modePill}${presetPill}${quotaPill}${modelPill}</div></div>` +
-        `<div class="wake-monitor-detail" data-wake-detail-body${isOpen ? '' : ' hidden'} style="margin-top:6px">` +
-        `<div class="meta">触发：${esc(triggers.join(' / ') || '无')} · 上次唤醒：${esc(c.lastWakeReason || '无')}</div>` +
-        wakeModelBarHtml +
-        wakePresetBarHtml +
-        customTuneHtml +
-        `<div class="wake-monitor-actions">` +
-        (isGroup && wakePreset !== 'at_only'
-            ? `<button type="button" class="small" data-wake-reset-diving="${esc(c.key)}" data-wake-prob="${recProb}">切回潜水</button>`
-            : '') +
-        (isGroup
-            ? `<button type="button" class="small" data-wake-open-detail="${esc(c.key)}">⚙️ 群详情</button>`
-            : '') +
-        `<button type="button" class="small" data-wake-reset-quota="${esc(c.key)}">清零计数</button>` +
-        `</div></div></div>`);
+            (isGroup
+                ? `<button type="button" class="small" data-wake-open-detail="${esc(c.key)}">⚙️ 群详情</button>`
+                : '') +
+            `<button type="button" class="small" data-wake-reset-quota="${esc(c.key)}">清零计数</button>` +
+            `</div></div></div>`);
+    };
+    return buildWakeCardDetails();
 }
 let lastDoctorReportCache = null;
 function redactDoctorText(raw) {

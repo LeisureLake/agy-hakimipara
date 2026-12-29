@@ -161,16 +161,14 @@ function createDayStore({ daysDir, atomicWriteJson }, { fileStatSig }) {
         return finalObj;
     }
     function listRecentDays(limit = 7) {
-        if (!fs.existsSync(daysDir))
-            return [];
         const maxN = Math.min(30, Math.max(1, Number(limit) || 7));
         try {
             return fs
                 .readdirSync(daysDir)
                 .filter((f) => /^\d{4}-\d{2}-\d{2}\.json$/.test(f))
                 .sort()
+                .slice(-maxN)
                 .reverse()
-                .slice(0, maxN)
                 .map((f) => getDay(f.replace(/\.json$/, '')))
                 .filter((day) => day !== null);
         }
@@ -295,6 +293,7 @@ function createDayGenerator({ getRoleName, getRoleText, chatJsonFn, log }, { rea
             const systemPrompt = [
                 `你是陪伴角色「${roleName}」的日程规划引擎。请严格以她的口吻与真实人设，为 ${cleanDate}（${dateInfo.weekdayLabel}）生成一份自然生活化的全天日程。`,
                 '返回严格 JSON 对象，格式：{"slots":[{"start":"00:00","end":"08:00","activity":"...","scene":"...","outfit":"...","outfitNote":"...","props":"...","withWhom":"","mood":"..."}]}。',
+                'activity 建议 16 字以内，outfitNote 建议 12 字以内，props、scene 各 10 字以内，mood 6 字以内。省去铺垫和重复修饰，已有素材名称必须完整保留，不受字数建议限制。',
                 '要求：6~8 段连续覆盖 00:00 到 23:59；尽量贴合她的人设、近几天不重复；如果有可选服饰/场景/道具，优先直接复用其中的精确名字；不要写空泛口号。',
             ].join('\n');
             const userPrompt = [

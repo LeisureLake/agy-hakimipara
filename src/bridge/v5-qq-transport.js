@@ -290,11 +290,27 @@ function recordReceipt(remember, key, id, onSent) {
   remember(key, id);
   if (typeof onSent === 'function') notifySent(onSent, id);
 }
+// Reply references are not an ordinary user-supplied segment. Only accept a
+// guarded owner operation targeting the same QQ group at the head of its queue.
+function insertOwnerReply(key, id, guard, segments) {
+  if (id === undefined) return true;
+  if (!/^qq:group:[1-9]\d*$/.test(key) || !/^-?[1-9]\d{0,19}$/.test(id) || !guard?.()) return false;
+  if (segments.length !== 1 || segments[0]?.type !== 'text') return false;
+  segments.unshift({ type: 'reply', data: { id } });
+  return true;
+}
+function outgoingQqGroup(kind, platform, key) {
+  return kind === 'group' && (!platform || platform === 'qq') && !String(key).startsWith('wechat:');
+}
 function createSender(base, channel, chains, encoder) {
   const { getBot, bot, getBotForKey, cfg, log, beforeAiTextSend } = base;
   const { sendChainFor, rememberSendChain, sendChainKey, activeSendChainStore } = chains;
   const { encode, redactKnownTokensOnly } = encoder;
-  function enqueueMessage(key, msg, { ai = false, segments = null, checkCurrentTarget = null, forwardMode = 'auto', onSentMessageId = null } = {}) {
+  function enqueueMessage(
+    key,
+    msg,
+    { ai = false, segments = null, checkCurrentTarget = null, ownerReplyId, forwardMode = 'auto', onSentMessageId = null } = {},
+  ) {
     const safeMsg = redactKnownTokensOnly(msg);
     const parsedTarget = typeof parsePlatformKey === 'function' ? parsePlatformKey(key) : null;
     const kind = parsedTarget ? parsedTarget.kind : key.split(':')[0];
@@ -314,7 +330,10 @@ function createSender(base, channel, chains, encoder) {
     }
     const sendChain = sendChainFor(key);
     const { safeSegments, plainFallback, buildPartSegments } = encode(key, segments);
-    const isQqGroup = kind === 'group' && (!parsedTarget?.platform || parsedTarget.platform === 'qq') && !String(key).startsWith('wechat:');
+    if (!insertOwnerReply(key, ownerReplyId, checkCurrentTarget, safeSegments)) {
+      return Promise.resolve(false);
+    }
+    const isQqGroup = outgoingQqGroup(kind, parsedTarget?.platform, key);
     const fwdMode = String(forwardMode || 'auto')
       .trim()
       .toLowerCase();

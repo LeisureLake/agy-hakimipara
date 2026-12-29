@@ -177,9 +177,10 @@ function buildUnifiedTargetRows() {
         const s = row.session;
         const g = row.groupMeta;
         const f = row.friendMeta;
-        const isPrimaryOwner = (row.kind === 'private' && row.platform !== 'wechat' && Boolean(draftOwner) && row.rawId === draftOwner) ||
+        const isQqPrivate = row.kind === 'private' && row.platform !== 'wechat';
+        const isPrimaryOwner = (isQqPrivate && Boolean(draftOwner) && row.rawId === draftOwner) ||
             Boolean(s?.owner);
-        const isSecondaryAdmin = row.kind === 'private' && row.platform !== 'wechat' && !isPrimaryOwner && draftAdmins.has(row.rawId);
+        const isSecondaryAdmin = isQqPrivate && !isPrimaryOwner && draftAdmins.has(row.rawId);
         const isOwner = isPrimaryOwner;
         const isDenied = !row.isBili &&
             draftSetHasSessionTarget(row.kind === 'group' ? draftDenyGroups : draftDenyPrivate, row.platform, row.kind, row.rawId);

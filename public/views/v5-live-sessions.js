@@ -239,7 +239,8 @@ function applyLiveStatusSnapshot(status) {
         if (!activeSessionKeys.has(existingKey))
             liveSessionsMap.delete(existingKey);
     }
-    const activeTurns = Number.isFinite(Number(status.activeTurns)) ? Number(status.activeTurns) : runningCount;
+    const reportedTurns = Number(status.activeTurns);
+    const activeTurns = Number.isFinite(reportedTurns) ? reportedTurns : runningCount;
     updateLiveActiveBadge(activeTurns);
     syncLiveSessionSelects();
     renderLiveSessionChips();

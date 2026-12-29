@@ -64,9 +64,9 @@ document.getElementById('refreshConsole').addEventListener('click', async functi
         catch {
             globalThis.noteFallback?.('router:fallback:api');
         }
-        await new Promise((r) => setTimeout(r, 750));
         let restarted = false;
         for (let i = 0; i < 20; i += 1) {
+            await new Promise((r) => setTimeout(r, i === 0 ? 750 : 700));
             try {
                 const [st, ver] = await Promise.all([
                     api('/api/status'),
@@ -81,7 +81,6 @@ document.getElementById('refreshConsole').addEventListener('click', async functi
             catch {
                 globalThis.noteFallback?.('router:fallback:all');
             }
-            await new Promise((r) => setTimeout(r, 700));
         }
         if (restarted) {
             if (typeof window.triggerPageCardCascade === 'function') {

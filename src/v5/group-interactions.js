@@ -37,9 +37,8 @@ export function normalizeLongForwardConfig(raw = {}) {
  * 含占位符（如 [表情317] / [文件...]）、敏感文本或非 text/face 段一律拒绝返回 null。
  */
 export function extractRepeatablePayload(plainText, rawSegments = null, maxChars = DEFAULT_REPEAT_CHAIN_CONFIG.maxChars) {
-    const limit = Number.isFinite(Number(maxChars))
-        ? Math.max(2, Math.round(Number(maxChars)))
-        : DEFAULT_REPEAT_CHAIN_CONFIG.maxChars;
+    const requested = Number(maxChars);
+    const limit = Number.isFinite(requested) ? Math.max(2, Math.round(requested)) : DEFAULT_REPEAT_CHAIN_CONFIG.maxChars;
     if (Array.isArray(rawSegments)) {
         if (rawSegments.length === 0)
             return null;

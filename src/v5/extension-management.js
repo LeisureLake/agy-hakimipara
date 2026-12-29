@@ -1,10 +1,11 @@
+import { allowsBackground } from './lite-runtime-mode.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeExtensionModule } from '../extension-modules.js';
 import { buildExtensionScaffoldFiles } from '../extension-scaffold-templates.js';
 import { EXT_ID_RE, coerceSettingValue, createDirPollFallbackWatcher, isPlainObject, reloadExtensionsInProcess, reloadExtensionsSandboxed, snapshotExtensionDirEntries, withTimeout, } from '../extensions/loader-helpers.js';
 import { hostForEntry } from '../plugin-hosts.js';
-import { HOOK_TIMEOUT_MS, codeOf, fallbackChannel, reason } from './extension-common.js';
+import { HOOK_TIMEOUT_MS, codeOf, fallbackChannel, reason, extensionTargets, mutateExtensionRoot } from './extension-common.js';
 export function createReloadQueue(runtime) {
     const { log, extDir, useSandbox, sandboxHost, disabledIds, registry, subscriptions, pendingReloads, lifecycle, loadDisabledState, loadConfigStore, ensureDirAndTemplate, list, } = runtime;
     const { discardObservations } = runtime.observations;
@@ -50,6 +51,8 @@ export function createReloadQueue(runtime) {
                 disabledIds,
                 log,
             });
+        if (lifecycle.closed)
+            return list();
         for (const [id, rec] of registry) {
             if (nextMap.get(id) === rec)
                 continue;
@@ -69,10 +72,14 @@ export function createReloadQueue(runtime) {
     }
     let initialized = false;
     async function reload({ changedEntry, warm = true, validate } = {}) {
+        if (lifecycle.closed)
+            return list();
         subscriptions.reset();
         const scope = useSandbox && initialized && changedEntry ? hostForEntry(changedEntry) : null;
         const rolling = Boolean(scope && warm);
         const run = async () => {
+            if (!allowsBackground() || lifecycle.closed)
+                return list();
             const result = await doReload(scope, rolling, validate);
             initialized = true;
             return result;
@@ -203,7 +210,7 @@ export function createExtensionWatch(base, reload) {
         },
     });
     function startWatch() {
-        if (lifecycle.closed)
+        if (!allowsBackground() || lifecycle.closed)
             return;
         watchDesired = true;
         if (watcher || watchRetryTimer)
@@ -324,22 +331,35 @@ function createWatcherBinding(base, state) {
     return attachWatcher;
 }
 export function createExtensionAdmin(runtime, reload, watch, getStats) {
-    const { extDir, useSandbox, disabledIds, configsById, registry, subscriptions, saveDisabledState, saveConfigStore, } = runtime;
+    const { extDir, useSandbox, disabledIds, configsById, registry, subscriptions, saveDisabledState, } = runtime;
     const { discardObservations } = runtime.observations;
     const { pauseWatch, resumeWatch } = watch;
+    function persistEnabled(clean, enabled) {
+        const wasDisabled = disabledIds.has(clean);
+        if (enabled)
+            disabledIds.delete(clean);
+        else
+            disabledIds.add(clean);
+        if (saveDisabledState())
+            return true;
+        if (wasDisabled)
+            disabledIds.add(clean);
+        else
+            disabledIds.delete(clean);
+        return false;
+    }
     function purgeState(id) {
         const clean = String(id || '').trim();
         if (!clean)
             return false;
         let changed = false;
-        if (disabledIds.delete(clean)) {
-            saveDisabledState();
+        if (configsById.has(clean)) {
+            if (!commitExtensionConfig(runtime, clean))
+                return false;
             changed = true;
         }
-        if (configsById.delete(clean)) {
-            saveConfigStore();
-            changed = true;
-        }
+        if (disabledIds.has(clean))
+            return persistEnabled(clean, true);
         return changed;
     }
     async function createScaffold({ id = '', name = '', description = '', module = 'ops', author = 'Local Developer', } = {}) {
@@ -352,11 +372,6 @@ export function createExtensionAdmin(runtime, reload, watch, getStats) {
             };
         }
         const targetDir = path.join(extDir, cleanId);
-        if (fs.existsSync(targetDir) ||
-            fs.existsSync(path.join(extDir, `${cleanId}.mjs`)) ||
-            fs.existsSync(path.join(extDir, `${cleanId}.js`))) {
-            return { ok: false, status: 409, error: `扩展 ${cleanId} 已存在，请更换 ID` };
-        }
         const cleanName = String(name || cleanId)
             .trim()
             .slice(0, 60) || cleanId;
@@ -374,27 +389,56 @@ export function createExtensionAdmin(runtime, reload, watch, getStats) {
             cleanAuthor,
             modNorm,
         });
-        pauseWatch(cleanId);
+        await fs.promises.mkdir(extDir, { recursive: true });
+        const stage = await fs.promises.mkdtemp(path.join(extDir, '.scaffold-'));
+        let committed = false;
         try {
-            fs.mkdirSync(targetDir, { recursive: true });
-            fs.writeFileSync(path.join(targetDir, 'extension.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-            fs.writeFileSync(path.join(targetDir, 'index.mjs'), indexSource, 'utf8');
-            fs.writeFileSync(path.join(targetDir, 'README.md'), readmeSource, 'utf8');
-            fs.writeFileSync(path.join(targetDir, 'LICENSE'), mitLicense, 'utf8');
+            const files = {
+                'extension.json': JSON.stringify(manifest, null, 2) + '\n',
+                'index.mjs': indexSource,
+                'README.md': readmeSource,
+                LICENSE: mitLicense,
+            };
+            // Settle all four independent writes before publishing or removing the
+            // staging directory, including when another write already failed.
+            const writes = await Promise.allSettled(Object.entries(files).map(([file, text]) => fs.promises.writeFile(path.join(stage, file), text, { encoding: 'utf8', flag: 'wx' })));
+            const failure = writes.find(result => result.status === 'rejected');
+            if (failure)
+                throw failure.reason;
+            return await mutateExtensionRoot(extDir, async () => {
+                const conflict = { ok: false, status: 409, error: `扩展 ${cleanId} 已存在，请更换 ID` };
+                if ((await extensionTargets(extDir, cleanId)).length)
+                    return conflict;
+                pauseWatch(cleanId);
+                try {
+                    await fs.promises.rename(stage, targetDir);
+                    committed = true;
+                }
+                catch (cause) {
+                    // A concurrent process can publish between the probe and rename.
+                    if ((await extensionTargets(extDir, cleanId)).length)
+                        return conflict;
+                    throw cause;
+                }
+                finally {
+                    resumeWatch();
+                }
+                const nextList = await reload({ changedEntry: cleanId });
+                return {
+                    ok: true,
+                    id: cleanId,
+                    dir: targetDir,
+                    module: modNorm.module,
+                    moduleLabel: modNorm.moduleLabel,
+                    extensions: nextList,
+                    stats: getStats(),
+                };
+            });
         }
         finally {
-            resumeWatch();
+            if (!committed)
+                await fs.promises.rm(stage, { recursive: true, force: true });
         }
-        const nextList = await reload({ changedEntry: cleanId });
-        return {
-            ok: true,
-            id: cleanId,
-            dir: targetDir,
-            module: modNorm.module,
-            moduleLabel: modNorm.moduleLabel,
-            extensions: nextList,
-            stats: getStats(),
-        };
     }
     function setEnabled(id, enabled) {
         subscriptions.reset();
@@ -402,15 +446,13 @@ export function createExtensionAdmin(runtime, reload, watch, getStats) {
         const rec = registry.get(clean);
         if (!rec)
             return { ok: false, error: '扩展不存在' };
-        if (enabled)
-            disabledIds.delete(clean);
-        else {
-            disabledIds.add(clean);
-            discardObservations(clean);
+        if (!persistEnabled(clean, enabled)) {
+            return { ok: false, error: '扩展启停状态保存失败，请检查文件或权限' };
         }
+        if (!enabled)
+            discardObservations(clean);
         const wasEnabled = rec.enabled;
         rec.enabled = Boolean(enabled) && !rec.loadFailed;
-        saveDisabledState();
         if ((enabled && rec.skippedDisabled) ||
             (wasEnabled !== rec.enabled && useSandbox && hostForEntry(rec.fileName) !== 'shared')) {
             void reload({ changedEntry: rec.fileName, warm: false }).catch((cause) => fallbackChannel.publish('v5.extension-management:fallback:setEnabled.reload', cause));
@@ -419,8 +461,23 @@ export function createExtensionAdmin(runtime, reload, watch, getStats) {
     }
     return { purgeState, createScaffold, setEnabled, updateConfig: createConfigUpdater(runtime) };
 }
+function commitExtensionConfig(runtime, id, next) {
+    const { configsById, saveConfigStore } = runtime;
+    const previous = configsById.get(id);
+    if (next)
+        configsById.set(id, next);
+    else
+        configsById.delete(id);
+    if (saveConfigStore())
+        return true;
+    if (previous)
+        configsById.set(id, previous);
+    else
+        configsById.delete(id);
+    return false;
+}
 function createConfigUpdater(runtime) {
-    const { log, useSandbox, sandboxHost, disabledIds, configsById, registry, subscriptions, waitForPlugin, saveConfigStore, getConfig, getSecretConfiguredMap, } = runtime;
+    const { log, useSandbox, sandboxHost, disabledIds, registry, subscriptions, waitForPlugin, getConfig, getSecretConfiguredMap, } = runtime;
     async function updateConfig(id, patch = {}, { clearSecrets = [], replaceAll = false } = {}) {
         subscriptions.reset();
         await waitForPlugin(id);
@@ -431,22 +488,18 @@ function createConfigUpdater(runtime) {
         if (!isPlainObject(patch))
             return { ok: false, status: 400, error: 'config 必须是 JSON 对象' };
         const prevFull = getConfig(clean, { maskSecrets: false });
-        const clearSet = new Set(Array.isArray(clearSecrets) ? clearSecrets.map((x) => String(x || '').trim()) : []);
-        let nextFull;
+        let nextFull = replaceAll ? {} : { ...prevFull };
         if (Array.isArray(rec.settings) && rec.settings.length > 0) {
-            nextFull = replaceAll ? {} : { ...prevFull };
+            const clearSet = new Set(Array.isArray(clearSecrets) ? clearSecrets.map((x) => String(x || '').trim()) : []);
             for (const s of rec.settings) {
                 const hasVal = Object.hasOwn(patch, s.key);
                 if (s.secret) {
                     if (clearSet.has(s.key)) {
                         nextFull[s.key] = '';
+                        continue;
                     }
-                    else if (hasVal && String(patch[s.key] ?? '').trim() !== '') {
-                        nextFull[s.key] = String(patch[s.key]).trim().slice(0, 4000);
-                    }
-                    else {
-                        nextFull[s.key] = prevFull[s.key] ?? '';
-                    }
+                    const value = hasVal ? String(patch[s.key] ?? '').trim() : '';
+                    nextFull[s.key] = value ? value.slice(0, 4000) : prevFull[s.key] ?? '';
                 }
                 else {
                     nextFull[s.key] = coerceSettingValue(s, hasVal ? patch[s.key] : undefined, prevFull[s.key]);
@@ -454,10 +507,11 @@ function createConfigUpdater(runtime) {
             }
         }
         else {
-            nextFull = replaceAll ? { ...patch } : { ...prevFull, ...patch };
+            nextFull = { ...nextFull, ...patch };
         }
-        configsById.set(clean, nextFull);
-        saveConfigStore();
+        if (!commitExtensionConfig(runtime, clean, nextFull)) {
+            return { ok: false, status: 500, error: '扩展配置保存失败，请检查文件或权限' };
+        }
         let hookError = '';
         if (sandboxHost && rec.hasOnConfigChange && !disabledIds.has(clean) && !rec.loadFailed) {
             try {

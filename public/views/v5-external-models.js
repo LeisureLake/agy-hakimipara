@@ -254,6 +254,10 @@ function collectExternalApiFormPayload({ modelsOnly = false } = {}) {
         visionEnabled: obVisionInput.disabled ? obVisionInput.dataset.preferred === 'true' : obVisionInput.checked,
     };
 }
+function normalizedQuotaThreshold(raw) {
+    const value = Number(raw);
+    return Number.isFinite(value) ? Math.min(99, Math.max(0, Math.round(value))) : 0;
+}
 function renderExternalApiPanel(agyInfo) {
     const ext = agyInfo?.externalApi || {};
     const fbChk = document.getElementById('obAutoFallbackOnQuota');
@@ -264,9 +268,7 @@ function renderExternalApiPanel(agyInfo) {
         fbChk.checked = Boolean(ext.autoFallbackOnQuota);
     if (fbSel)
         fbSel.value = ext.fallbackProvider === 'gemini-api' ? 'gemini-api' : 'openai-compat';
-    const thVal = Number.isFinite(Number(ext.quotaThresholdPercent))
-        ? Math.min(99, Math.max(0, Math.round(Number(ext.quotaThresholdPercent))))
-        : 0;
+    const thVal = normalizedQuotaThreshold(ext.quotaThresholdPercent);
     if (thInput)
         thInput.value = String(thVal);
     if (thHint) {
@@ -336,9 +338,7 @@ function renderAgyEngineBadge(agyInfo) {
     const mode = agyInfo.backendMode || 'auto';
     const ext = agyInfo.externalApi || {};
     const isoSuffix = agyInfo.botAgyHomeEnabled || agyInfo.botAgyHome ? ' · 🛡️ CLI 独立目录已隔离' : '';
-    const thVal = Number.isFinite(Number(ext.quotaThresholdPercent))
-        ? Math.min(99, Math.max(0, Math.round(Number(ext.quotaThresholdPercent))))
-        : 0;
+    const thVal = normalizedQuotaThreshold(ext.quotaThresholdPercent);
     const qPctText = typeof agyInfo.quotaPercent === 'number' && Number.isFinite(agyInfo.quotaPercent)
         ? ` · 当前额度 ${agyInfo.quotaPercent}%`
         : '';

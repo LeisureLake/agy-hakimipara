@@ -1,5 +1,5 @@
-import { notifySessionUnreadAdvancement } from '../routes/http-abort-and-error-helpers.js';
-import { detectModelRefusalOutput } from '../v2-hybrid-speedup.js';
+import { notifySessionUnreadAdvancement } from '../v5/session-activity.js';
+import { detectModelRefusalOutput } from '../v5/reply-output-guard.js';
 import { formatOwnerLabel } from './config-and-token-guard.js';
 import { normalizeLongMessageFoldConfig } from '../qq-model-view.js';
 import { createMessageHistory } from './v5-snapshot-history.js';
@@ -314,6 +314,7 @@ function createSelfIdentity(deps) {
         if (!name && !id && !groupCard)
             return '';
         const idText = id ? `（QQ ${id}）` : '';
+        const mentionTarget = id ? ` ${id} ` : '你的 QQ 号';
         const hasDistinctCard = Boolean(groupCard && (!name || groupCard.toLowerCase() !== name.toLowerCase()));
         const groupPrefix = groupName ? `当前群「${groupName}」中，` : '';
         if (hasDistinctCard) {
@@ -321,7 +322,7 @@ function createSelfIdentity(deps) {
             const callNames = name
                 ? `「@${groupCard}」「@${name}」、有人叫「${groupCard}」或「${name}」`
                 : `「@${groupCard}」或有人叫「${groupCard}」`;
-            return `【你的身份】${groupPrefix}你的群名片是「${groupCard}」${nickPart}${idText}。消息里出现${callNames}、或引用你的消息，指的都是你 —— 不要当成别人；at/引用段里带${id ? ` ${id} ` : '你的 QQ 号'}就是在叫你。\n\n`;
+            return `【你的身份】${groupPrefix}你的群名片是「${groupCard}」${nickPart}${idText}。消息里出现${callNames}、或引用你的消息，指的都是你 —— 不要当成别人；at/引用段里带${mentionTarget}就是在叫你。\n\n`;
         }
         const displayName = groupCard || name;
         const label = displayName ? `「${displayName}」` : '（昵称未取到）';
@@ -329,7 +330,7 @@ function createSelfIdentity(deps) {
             ? `消息里出现「@${displayName}」、有人叫「${displayName}」、或引用你的消息，指的都是你 —— 不要当成别人`
             : '被 @、被叫到你的昵称、或引用你的消息，指的都是你 —— 不要当成别人';
         const whereText = groupName ? `你在当前群「${groupName}」的群名片/昵称是` : '你在 QQ 上的昵称是';
-        return `【你的身份】${whereText}${label}${idText}。${callBits}；at/引用段里带${id ? ` ${id} ` : '你的 QQ 号'}就是在叫你。\n\n`;
+        return `【你的身份】${whereText}${label}${idText}。${callBits}；at/引用段里带${mentionTarget}就是在叫你。\n\n`;
     }
     return { replyTimingV2, selfIdentityTextV2 };
 }
@@ -390,7 +391,7 @@ function createWakeWindow(deps, key, opts) {
         const item = compactModelMessage(msg, modelMsgOpts);
         const count = packet.messages.length + (field === 'messages' ? 1 : 0);
         const through = cursor.preview(item?.seq);
-        const partial = count < st.unread.length;
+        const partial = field === 'recent' ? packet.partial : count < st.unread.length;
         const size = chars +
             JSON.stringify([item]).length -
             2 +
@@ -494,45 +495,41 @@ function resolveWakeTriggerIdx({ st, opts, maxUnread, deps }) {
 function fillAnchoredUnreadWindow(window, targetTriggerIdx) {
     const { st, maxUnread, packet, cursor, modelMsgOpts, maxChars, deps } = window;
     const { compactModelMessage, createReadCursor } = deps;
-    const endExclusive = st.unread.length - targetTriggerIdx <= maxUnread
-        ? st.unread.length
-        : Math.min(st.unread.length, targetTriggerIdx + maxUnread);
-    const minStart = Math.max(0, endExclusive - maxUnread);
-    const pickedRev = [];
-    for (let i = endExclusive - 1; i >= minStart; i -= 1) {
-        const item = compactModelMessage(st.unread[i], modelMsgOpts);
-        const nextMsgs = [item, ...pickedRev.slice().reverse()];
-        const actualStart = i;
-        const nextPartial = endExclusive < st.unread.length;
-        const probeCursor = createReadCursor(st);
-        for (let k = 0; k < actualStart; k += 1)
-            probeCursor.add(st.unread[k]?.seq);
-        for (const m of nextMsgs)
-            probeCursor.add(m?.seq);
-        const probePacket = {
-            ...packet,
-            messages: nextMsgs,
-            includedUnreadCount: nextMsgs.length,
-            readThroughSeq: probeCursor.through,
-            partial: nextPartial,
-            ...(actualStart > 0 ? { skippedOlderUnreadCount: actualStart } : {}),
-        };
-        if (JSON.stringify(probePacket).length > maxChars) {
-            if (pickedRev.length === 0) {
-                // 至少尝试保留触发消息本身（若单条仍超限则放弃聚焦回退原逻辑）
-                break;
-            }
+    // Reserve the question first. Grow a contiguous window right, then left.
+    const end = Math.min(st.unread.length, targetTriggerIdx + maxUnread);
+    const first = Math.max(0, end - maxUnread);
+    const picked = [];
+    let actualStart = targetTriggerIdx;
+    let endExclusive = targetTriggerIdx;
+    const fits = (from, to, messages) => {
+        const preview = createReadCursor(st);
+        for (let i = 0; i < to; i++)
+            preview.add(st.unread[i]?.seq);
+        return JSON.stringify({
+            ...packet, messages, includedUnreadCount: messages.length, readThroughSeq: preview.through,
+            partial: to < st.unread.length, ...(from ? { skippedOlderUnreadCount: from } : {}),
+        }).length <= maxChars;
+    };
+    while (endExclusive < end) {
+        const item = compactModelMessage(st.unread[endExclusive], modelMsgOpts);
+        if (!fits(actualStart, endExclusive + 1, [...picked, item]))
             break;
-        }
-        pickedRev.push(item);
+        picked.push(item);
+        endExclusive++;
     }
-    if (!pickedRev.length)
+    if (!picked.length)
         return false;
-    const actualStart = endExclusive - pickedRev.length;
+    while (actualStart > first) {
+        const item = compactModelMessage(st.unread[actualStart - 1], modelMsgOpts);
+        if (!fits(actualStart - 1, endExclusive, [item, ...picked]))
+            break;
+        picked.unshift(item);
+        actualStart--;
+    }
     const skippedOlder = actualStart > 0 ? st.unread.slice(0, actualStart) : [];
     for (const sm of skippedOlder)
         cursor.add(sm?.seq);
-    const chronMsgs = pickedRev.reverse();
+    const chronMsgs = picked;
     for (const m of chronMsgs)
         cursor.add(m?.seq);
     packet.messages = chronMsgs;

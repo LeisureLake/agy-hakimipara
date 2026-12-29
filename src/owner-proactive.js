@@ -473,17 +473,19 @@ function addPersonalEvents({ nowTs, op, companionSnapshot, dailyScheduleSlot, me
         pushCandidate('life_share', unanswered >= 1 ? 85 : 74, `你此刻正在「${dailyAct}」${sceneSuffix}，适合低压力分享生活切片`, `以你自己此刻正在做的「${dailyAct}」${sceneSuffix}为切入点，随手给主人发一条零压力的日常小动态或小吐槽（不用每次都用疑问句收尾）。`, '自然流露一点此刻的心情或偷懒小细节，禁止说“根据我的日程”。');
     }
     // 5) 记忆回响与沉睡记忆拾起 (memory_echo)
-    const dormantContent = dormantFact?.content ? String(dormantFact.content).trim() : '';
-    const cleanMem = String(memoryHint || dormantContent || '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 110);
-    if (cleanMem && elapsedMin >= 110) {
-        const isDormant = !memoryHint && Boolean(dormantContent);
-        pushCandidate('memory_echo', isDormant ? 80 : 77, `结合${isDormant ? '沉睡记忆拾起' : '记忆线索'}「${cleanMem}」触发自然惦记`, `突然想起和主人有关的这件旧事/喜好（参考：${cleanMem}），顺嘴提一句或问个近况，像平时脑子里装着他的事一样自然。`, '只挑其中一个小切口随口一提，不要把整条记忆背诵出来。');
+    if (elapsedMin >= 110) {
+        const dormantContent = dormantFact?.content ? String(dormantFact.content).trim() : '';
+        const cleanMem = String(memoryHint || dormantContent || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 110);
+        if (cleanMem) {
+            const isDormant = !memoryHint && Boolean(dormantContent);
+            pushCandidate('memory_echo', isDormant ? 80 : 77, `结合${isDormant ? '沉睡记忆拾起' : '记忆线索'}「${cleanMem}」触发自然惦记`, `突然想起和主人有关的这件旧事/喜好（参考：${cleanMem}），顺嘴提一句或问个近况，像平时脑子里装着他的事一样自然。`, '只挑其中一个小切口随口一提，不要把整条记忆背诵出来。');
+        }
     }
-    const activeTransient = getActiveTransientUserState(transientUserState || op?.transientUserState, nowTs);
-    if (activeTransient && elapsedMin >= 35 && !candidates.some((c) => c.category === 'follow_up')) {
+    const activeTransient = elapsedMin >= 35 && getActiveTransientUserState(transientUserState || op?.transientUserState, nowTs);
+    if (activeTransient && !candidates.some((c) => c.category === 'follow_up')) {
         pushCandidate('follow_up', 83, `近 2 小时主人瞬时状态镜像为【${activeTransient.tag}】（「${activeTransient.snippet}」）`, `结合主人刚才【${activeTransient.tag}】的状态自然轻声问候半句（1句话即可，零压力）。`, '保持松弛体贴，不查户口。');
     }
     // 6) 久别想念与粘人撒娇 (long_absence_miss —— 留给真正隔了挺久或晚间高好感时段，好钢用在刀刃上)

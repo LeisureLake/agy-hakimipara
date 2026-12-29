@@ -4,10 +4,32 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { CODE_ROOT } from '../runtime-paths.js';
 import { applySystemProxyToEnv } from '../system-proxy.js';
+function childProfile(home, env) {
+    const profile = typeof home === 'string' ? home : home?.enabled ? home.effectiveHome : '';
+    return (profile || env.BOT_AGY_HOME || '').trim();
+}
+// Windows resolves environment names case-insensitively. Keep inherited
+// per-user configuration directories inside the same isolated bot profile.
+function isolateWindowsProfile(env, root) {
+    const paths = {
+        APPDATA: join(root, 'AppData', 'Roaming'),
+        LOCALAPPDATA: join(root, 'AppData', 'Local'),
+        HOME: root, USERPROFILE: root, AGY_HOME: root, BOT_AGY_HOME: root,
+        XDG_CONFIG_HOME: join(root, '.config'), XDG_DATA_HOME: join(root, '.local', 'share'),
+    };
+    for (const name of Object.keys(env)) {
+        const key = name.toUpperCase();
+        if (!Object.hasOwn(paths, key))
+            continue;
+        delete env[name];
+        env[key] = paths[key];
+    }
+}
 /** Create a new process environment. Never modify the running bridge's environment. */
 export function buildAgyCliEnv(options = {}) {
     const env = { ...(options.baseEnv ?? process.env) };
-    if ((options.platform ?? process.platform) === 'win32') {
+    const windows = (options.platform ?? process.platform) === 'win32';
+    if (windows) {
         const disable = 'AGY_CLI_DISABLE_AUTO_UPDATE';
         for (const key of Object.keys(env)) {
             if (key.toUpperCase() === disable && key !== disable)
@@ -18,9 +40,7 @@ export function buildAgyCliEnv(options = {}) {
     if (options.dataDir)
         env.QQ_CAT_DATA_DIR ||= resolve(options.dataDir);
     env.QQ_CAT_CODE_DIR ||= CODE_ROOT;
-    const home = options.botAgyHome;
-    const profile = typeof home === 'string' ? home : home?.enabled ? home.effectiveHome : '';
-    const target = (profile || env.BOT_AGY_HOME || '').trim();
+    const target = childProfile(options.botAgyHome, env);
     if (target) {
         const root = resolve(target);
         const desktop = (env.HOME || env.USERPROFILE || homedir()).trim();
@@ -33,6 +53,8 @@ export function buildAgyCliEnv(options = {}) {
             // Keep the isolated paths even if creation fails. The CLI must not use the desktop home.
             fallbackChannel.publish('v5.agy-home-runtime:write:buildAgyCliEnv.mkdirSync', cause);
         }
+        if (windows)
+            isolateWindowsProfile(env, root);
         Object.assign(env, {
             HOME: root,
             USERPROFILE: root,

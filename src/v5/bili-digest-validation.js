@@ -1,7 +1,8 @@
 import { stripHiddenProactiveTags } from '../owner-proactive.js';
 import { validateRouteSessionTarget } from '../platform-key.js';
 import { normalizeBiliConfig } from '../bili-client.js';
-import { evaluateReplyGuard, hasExplicitBiliDigestIntent } from '../v2-hybrid-speedup.js';
+import { evaluateReplyGuard } from './reply-output-guard.js';
+import { hasExplicitBiliDigestIntent } from './wake-intents.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 const BILI_DIGEST_BV_RE = /\b(BV[0-9A-Za-z]{10})\b/;
 const BILI_DIGEST_AV_RE = /(?:\/av|\bav|[?&]aid=)(\d{1,16})\b/i;
@@ -158,15 +159,17 @@ export function checkDigestIntent(input) {
         }
         else {
             const isExternalTurn = String(req.headers?.['x-hakimi-external-turn'] || '') === '1';
-            const hasTurnMessages = Boolean((stPre?.unread?.length || 0) + (stPre?.recentMessages?.length || 0) > 0);
+            const unreadMessages = stPre?.unread;
+            const recentMessages = stPre?.recentMessages;
+            const hasTurnMessages = (unreadMessages?.length || 0) + (recentMessages?.length || 0) > 0;
             if (isExternalTurn || ctx.enforceDigestTurnIntent === true || (leaseMap && hasTurnMessages)) {
                 const selfNames = [
                     typeof ctx.getSelfDisplayName === 'function' ? ctx.getSelfDisplayName() : '',
                     ctx.cfg?.workspaceTitle || '',
                 ].filter(Boolean);
                 const hasDigestIntent = hasExplicitBiliDigestIntent({
-                    unreadMessages: stPre?.unread || [],
-                    recentMessages: stPre?.recentMessages || [],
+                    unreadMessages: unreadMessages || [],
+                    recentMessages: recentMessages || [],
                     isPrivate: kind === 'private',
                     isOwner: false,
                     directedWake: true,

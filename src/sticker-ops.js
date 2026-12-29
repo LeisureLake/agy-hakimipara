@@ -88,7 +88,7 @@ function tryDecodeWithFfmpeg(buf, ffmpegPath) {
             outFile,
         ]);
         const res = spawnSync(spec.command, spec.args, { ...spec.options, timeout: 8000 });
-        if (res.status === 0 && fs.existsSync(outFile)) {
+        if (res.status === 0) {
             const raw = fs.readFileSync(outFile);
             if (raw.length >= 72)
                 return raw.subarray(0, 72);

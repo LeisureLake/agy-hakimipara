@@ -4,7 +4,6 @@ import http from 'node:http';
 import { normalizeQqFaceConfig, downgradeQqFacesForPlain } from './qq-faces.js';
 import { fallbackChannel } from './runtime-error-telemetry.js';
 import { DESKTOP_PET_SESSION_KEY, resolveOwnerChannelPersonaSignature, buildOwnerRecentCrossChannelDialog, } from './v5/pet-context.js';
-import { isGroupSessionKey, parsePlatformKey } from './platform-key.js';
 import { buildPrivateCrossGroupMemory } from './bm25-search.js';
 import { normalizeTtsConfig, synthesizeSpeech } from './v5/tts-core.js';
 export { DESKTOP_PET_SESSION_KEY, resolveOwnerChannelPersonaSignature, buildOwnerRecentCrossChannelDialog, } from './v5/pet-context.js';
@@ -542,7 +541,7 @@ function beginPetTurn(services, rawUserText) {
     return { cfg, api, socialV2, userText, petSt, recentLimit };
 }
 function buildPetChatPrompt(services, { cfg, socialV2, userText, petSt }) {
-    const { sqliteMemory, sharedMemory, companionState, agyDailySchedule, currentRoleHintV2, resolveSessionRole, readRoleState, ownerContext = null, allowed, isOwnerPrivateSessionKey, getOwnerInteropContext, sanitizeUntrustedText, } = services;
+    const { sqliteMemory, sharedMemory, companionState, agyDailySchedule, currentRoleHintV2, resolveSessionRole, readRoleState, ownerContext = null, isOwnerPrivateSessionKey, getOwnerInteropContext, sanitizeUntrustedText, } = services;
     const interopCtx = cfg.desktopPet?.syncMemoryWithChat !== false ? getOwnerInteropContext() : null;
     const roleHint = currentRoleHintV2(DESKTOP_PET_SESSION_KEY);
     const resolveChannelPersona = (chKey) => resolveOwnerChannelPersonaSignature(chKey, {
@@ -563,18 +562,12 @@ function buildPetChatPrompt(services, { cfg, socialV2, userText, petSt }) {
             recordTrace: true,
         })
         : '';
-    const groupEntries = [];
     const privateEntries = [];
     if (interopCtx) {
         for (const [gKey, gState] of socialV2.conversations.entries()) {
             if (!gState || gKey === DESKTOP_PET_SESSION_KEY)
                 continue;
-            if (isGroupSessionKey(gKey)) {
-                const gp = parsePlatformKey(gKey);
-                if (gp && allowed('group', gp.id, cfg, gp.platform))
-                    groupEntries.push({ key: gKey, state: gState });
-            }
-            else if (isOwnerPrivateSessionKey(gKey)) {
+            if (isOwnerPrivateSessionKey(gKey)) {
                 if (!petPersonaSig || resolveChannelPersona(gKey) === petPersonaSig) {
                     privateEntries.push({ key: gKey, state: gState, isOwner: true });
                 }
@@ -587,7 +580,8 @@ function buildPetChatPrompt(services, { cfg, socialV2, userText, petSt }) {
             isOwner: true,
             ownerQQ: interopCtx.ownerQq ?? '',
             ownerWechatId: interopCtx.ownerWechatId ?? '',
-            groupEntries,
+            neutralHeading: true,
+            groupEntries: [],
             privateEntries,
             allowCrossPlatformForOwner: true,
             contextQuery: userText,
@@ -707,7 +701,7 @@ async function sendPetPrompt(services, { cfg, api, userText, petSt, recentLimit 
                     cacheDir: path.join(stateDir, 'voice-cache'),
                     log,
                 });
-                const buf = fs.readFileSync(synth.filePath);
+                const buf = await fs.promises.readFile(synth.filePath);
                 audioBase64 = buf.toString('base64');
                 audioMimeType = synth.mimeType || 'audio/mpeg';
                 voiceEngine = synth.engineUsed || '';

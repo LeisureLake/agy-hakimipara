@@ -8,9 +8,10 @@ export async function handleStickerAdmin(ctx, req, url, { readBody, sendJson }) 
         const count = Math.min(500, Math.max(1, Math.min(Number(rawCount) || 30, maxCount)));
         try {
             const synced = await ctx.syncStickerLibrary(false);
+            const entries = synced?.entries ?? ctx.stickerEntries;
             const visible = typeof ctx.getVisibleStickerEntries === 'function'
-                ? ctx.getVisibleStickerEntries(synced?.entries ?? ctx.stickerEntries)
-                : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, {
+                ? ctx.getVisibleStickerEntries(entries)
+                : filterStickerEntries(entries, {
                     includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false,
                 });
             const list = formatStickerList(visible, query, count, '', { pack });
@@ -50,8 +51,7 @@ export async function handleStickerAdmin(ctx, req, url, { readBody, sendJson }) 
         const tags = body.tags !== undefined && body.tags !== null
             ? Array.isArray(body.tags)
                 ? body.tags
-                    .map(String)
-                    .map((s) => s.trim())
+                    .map((tag) => String(tag).trim())
                     .filter(Boolean)
                     .slice(0, 20)
                 : []

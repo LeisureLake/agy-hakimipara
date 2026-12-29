@@ -188,15 +188,18 @@ function createTurnReader({ isSendToolName }, { eventSeq }) {
                 }
             }
             else if (event.type === 'tool/result') {
-                const callId = event.data?.message?.source?.callId;
-                const toolName = callId != null ? (callNames.get(String(callId)) ?? '') : '';
-                const resultBlock = event.data?.message?.content?.[0];
-                const isError = event.data?.message?.isError === true || resultBlock?.isError === true;
+                const message = event.data?.message;
+                const callId = message?.source?.callId;
+                if (callId == null)
+                    continue;
+                const toolId = String(callId);
+                const toolName = callNames.get(toolId) ?? '';
+                callNames.delete(toolId);
+                const resultBlock = message?.content?.[0];
+                const isError = message?.isError === true || resultBlock?.isError === true;
                 if (!isError && isSendToolName(toolName) && !isSuppressedSendToolResult(resultBlock?.text, toolName)) {
                     current.sendToolSucceeded = true;
                 }
-                if (callId != null)
-                    callNames.delete(String(callId));
             }
             else if (event.type === 'turn/end') {
                 if (String(event.data?.turn ?? '') !== current.turn)

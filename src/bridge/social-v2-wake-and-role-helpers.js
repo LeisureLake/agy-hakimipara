@@ -464,6 +464,7 @@ function createMemoryFormat({ getCfg, selectHybridMemories, sanitizeUntrustedTex
         const lines = [];
         // 先沿用原来的筛选、排序和净化；仅裁掉排序靠后的非置顶历史，保留整行。
         const omit = shortHistory ? new Set() : null;
+        const topicNow = Date.now();
         const topics = Array.isArray(st.activeTopics) ? st.activeTopics.filter((t) => t && t.text) : [];
         if (topics.length) {
             const pickedTopics = selectHybridMemories(topics, {
@@ -477,15 +478,16 @@ function createMemoryFormat({ getCfg, selectHybridMemories, sanitizeUntrustedTex
             lines.push('【进行中的话题】');
             let staleCount = 0;
             for (const t of pickedTopics) {
-                const ago = t.lastMentionAt ? Math.round((Date.now() - t.lastMentionAt) / 60000) : 0;
-                const stale = t.lastMentionAt && Date.now() - Number(t.lastMentionAt) > 2 * 60 * 60 * 1000 ? '（已搁置）' : '';
+                const elapsed = t.lastMentionAt ? topicNow - Number(t.lastMentionAt) : 0;
+                const ago = Math.round(elapsed / 60000);
+                const stale = elapsed > 2 * 60 * 60 * 1000 ? '（已搁置）' : '';
                 if (omit && stale && !t.pendingQuestion && !t.pinned && ++staleCount > 1)
                     omit.add(lines.length);
                 lines.push(`- ${sanitizeUntrustedText(t.text)}${stale}（${ago > 0 ? ago + '分钟前' : '刚刚'}）${t.pendingQuestion ? `；待追问：${sanitizeUntrustedText(t.pendingQuestion)}` : ''}`);
             }
         }
         const thoughts = Array.isArray(st.pendingThoughts)
-            ? st.pendingThoughts.filter((t) => t && t.text && (!t.expiresAt || Date.now() < t.expiresAt))
+            ? st.pendingThoughts.filter((t) => t && t.text && (!t.expiresAt || topicNow < t.expiresAt))
             : [];
         if (thoughts.length) {
             const pickedThoughts = selectHybridMemories(thoughts, {
@@ -547,8 +549,13 @@ function createMemoryFormat({ getCfg, selectHybridMemories, sanitizeUntrustedTex
     }
     return { extractContextQueryV2, formatMemoryV2 };
 }
-function createRoleHints({ readRoleState, sanitizeRoleName, ROLES_DIR, ROLE_STATE_FILE, getCfg, selectRoleText, getRoleInjectMaxChars, truncateText, resolveSessionRole, }, { findSocialV2StateReadOnly }) {
-    let roleHintCache = { key: '', raw: '' };
+function ownerPrivateAddress(key, id) {
+    const owner = String(id ?? '').trim();
+    return /^\d+$/.test(owner) && key === 'qq:private:' + owner;
+}
+function createRoleHints({ readRoleState, sanitizeRoleName, ROLES_DIR, getCfg, selectRoleText, getRoleInjectMaxChars, truncateText, resolveSessionRole, }, { findSocialV2StateReadOnly }) {
+    // Cache only the card text. Role selection and per-session macros must stay live.
+    const roleHintCache = new Map();
     function roleRawContent(roleNameOverride = undefined) {
         try {
             const targetRole = roleNameOverride !== undefined ? roleNameOverride : readRoleState().role;
@@ -561,15 +568,23 @@ function createRoleHints({ readRoleState, sanitizeRoleName, ROLES_DIR, ROLE_STAT
             const resolved = path.resolve(roleFile);
             if (!resolved.startsWith(path.resolve(ROLES_DIR) + path.sep))
                 return '';
-            if (!fs.existsSync(resolved))
+            const stat = fs.statSync(resolved, { bigint: true, throwIfNoEntry: false });
+            const cached = roleHintCache.get(resolved);
+            roleHintCache.delete(resolved);
+            if (!stat?.isFile())
                 return '';
-            const stateStat = fs.existsSync(ROLE_STATE_FILE) ? fs.statSync(ROLE_STATE_FILE) : { mtimeMs: 0, size: 0 };
-            const roleStat = fs.statSync(roleFile);
-            const cacheKey = `${safeName}:${stateStat.mtimeMs}:${stateStat.size}:${roleStat.mtimeMs}:${roleStat.size}`;
-            if (roleHintCache.key === cacheKey)
-                return roleHintCache.raw;
-            const raw = fs.readFileSync(roleFile, 'utf8');
-            roleHintCache = { key: cacheKey, raw };
+            const signature = `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}`;
+            if (cached?.signature === signature) {
+                roleHintCache.set(resolved, cached);
+                return cached.raw;
+            }
+            const raw = fs.readFileSync(resolved, 'utf8');
+            if (raw.length <= 256 * 1024) {
+                const oldest = roleHintCache.keys().next();
+                if (roleHintCache.size >= 8 && !oldest.done)
+                    roleHintCache.delete(oldest.value);
+                roleHintCache.set(resolved, { signature, raw });
+            }
             return raw;
         }
         catch {
@@ -578,11 +593,12 @@ function createRoleHints({ readRoleState, sanitizeRoleName, ROLES_DIR, ROLE_STAT
     }
     function resolveRoleMacroVars(sessionKey = null, targetRole = '', rawContent = '') {
         const meta = extractRoleMetadata(rawContent, targetRole);
-        const charName = meta.name || targetRole || '猫猫';
+        const charName = meta.name || targetRole || '当前角色';
         const cfgObj = typeof getCfg === 'function' ? getCfg() : {};
         const explicitUser = String(cfgObj?.role?.userName || '').trim();
         if (explicitUser)
             return { charName, userName: explicitUser, meta };
+        const ownerChat = ownerPrivateAddress(sessionKey, cfgObj.ownerQQ);
         let userName = '';
         if (sessionKey) {
             const st = findSocialV2StateReadOnly(sessionKey);
@@ -592,23 +608,17 @@ function createRoleHints({ readRoleState, sanitizeRoleName, ROLES_DIR, ROLE_STAT
                 if (!m || m.isSelf)
                     continue;
                 const sName = String(m.sender || '').trim();
-                if (sName && !/^\d{4,}$/.test(sName)) {
+                if (sName && !/^(?:\d+|主人)$/.test(sName)) {
                     userName = sName;
                     break;
                 }
             }
-            if (!userName) {
-                userName = String(sessionKey).includes('private:') ? '主人' : '你';
-            }
         }
-        else {
-            userName = '主人';
-        }
-        return { charName, userName, meta };
+        return { charName, userName: userName || (ownerChat ? '主人' : '你'), meta };
     }
     function roleHintForMode(mode, roleNameOverride = undefined, sessionKey = null) {
         const targetRole = roleNameOverride !== undefined ? roleNameOverride : readRoleState().role;
-        const raw = roleRawContent(roleNameOverride);
+        const raw = roleRawContent(targetRole ?? null);
         if (!raw)
             return '';
         const { charName, userName } = resolveRoleMacroVars(sessionKey, String(targetRole || ''), raw);
@@ -620,7 +630,7 @@ function createRoleHints({ readRoleState, sanitizeRoleName, ROLES_DIR, ROLE_STAT
     }
     function resolveRoleAnchorText(roleNameOverride = undefined, sessionKey = null) {
         const targetRole = roleNameOverride !== undefined ? roleNameOverride : readRoleState().role;
-        const raw = roleRawContent(roleNameOverride);
+        const raw = roleRawContent(targetRole ?? null);
         if (!raw)
             return '';
         const { charName, userName, meta } = resolveRoleMacroVars(sessionKey, String(targetRole || ''), raw);

@@ -1,3 +1,4 @@
+import { groupContext } from './shared-group-context.js';
 export function createQueueBase(parts) {
     const bot = null;
     const state = { sessions: {} };
@@ -48,6 +49,7 @@ export function createQueueBase(parts) {
         sessionPolicy: parts.conversationFlow.sessionPolicy,
         isSessionAllowedInCurrentMode: parts.conversationFlow.isSessionAllowedInCurrentMode,
         readRoleState: parts.conversationFlow.readRoleState,
+        groupContext: (key, row) => groupContext(parts.conversationFlow.groupStateDir ?? '', key, String(parts.botIdentity.getSelfUserId() ?? ''), parts.conversationFlow.resolveSessionRole(key) ?? '', row),
         resolveSessionRole: parts.conversationFlow.resolveSessionRole,
         isDirectedAtAi: parts.conversationFlow.isDirectedAtAi,
         saveSocialV2State: parts.conversationFlow.saveSocialV2State,
@@ -57,6 +59,7 @@ export function createQueueBase(parts) {
         enqueueForRetry: parts.conversationFlow.enqueueForRetry,
         getSocialV2State: parts.wakeContext.getSocialV2State,
         extractContextQueryV2: parts.wakeContext.extractContextQueryV2,
+        prepareWakePromptV2: parts.wakeContext.prepareWakePromptV2,
         buildWakePromptV2: parts.wakeContext.buildWakePromptV2,
         buildWakeSnapshotV2: parts.wakeContext.buildWakeSnapshotV2,
         preCacheWakeSnapshotImages: parts.wakeContext.preCacheWakeSnapshotImages,

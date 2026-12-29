@@ -694,34 +694,21 @@ export async function proxyAwareFetch(inputUrl, init = {}, { proxyUrl: explicitP
         }
         if (redirectMode === 'manual')
             return res;
-        if (redirectMode === 'error') {
-            try {
-                await res.body?.cancel();
-            }
-            catch (cause) {
-                fallbackChannel.publish('system-proxy:cleanup:proxyAwareFetch.cancel', cause);
-            }
-            throw new TypeError(`Unexpected redirect (${res.status}) for ${currentUrl.toString()}`);
-        }
-        const location = res.headers.get('location');
-        if (!location)
+        const failOnRedirect = redirectMode === 'error';
+        const location = failOnRedirect ? null : res.headers.get('location');
+        if (!failOnRedirect && !location)
             return res;
-        if (hops >= 5) {
-            try {
-                await res.body?.cancel();
-            }
-            catch (cause) {
-                fallbackChannel.publish('system-proxy:cleanup:proxyAwareFetch.cancel', cause);
-            }
-            throw new TypeError('redirect count exceeded');
-        }
-        hops += 1;
         try {
             await res.body?.cancel();
         }
         catch (cause) {
             fallbackChannel.publish('system-proxy:cleanup:proxyAwareFetch.cancel', cause);
         }
+        if (failOnRedirect)
+            throw new TypeError(`Unexpected redirect (${res.status}) for ${currentUrl.toString()}`);
+        if (hops >= 5)
+            throw new TypeError('redirect count exceeded');
+        hops += 1;
         const nextUrl = new URL(location, currentUrl);
         if (nextUrl.origin !== currentUrl.origin) {
             curInit = {

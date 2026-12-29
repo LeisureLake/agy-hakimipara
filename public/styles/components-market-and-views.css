@@ -937,6 +937,12 @@
   @media (max-width: 820px) {
     .market-preview-gallery { grid-template-columns: 1fr; }
   }
+  [data-mkt-expand] { padding: 0; cursor: zoom-in; }
+  .market-pv-msg [data-mkt-expand] { display:block; max-width:100%; border:0; background:transparent; }
+  .market-lightbox { padding: 0; max-width: 96vw; max-height: 95vh; border: none; border-radius: 12px; }
+  .market-lightbox::backdrop { background: rgb(0 0 0 / 75%); }
+  .market-lightbox img { display: block; max-width: 96vw; max-height: 95vh; object-fit: contain; }
+  .market-lightbox button { position: absolute; top: 8px; right: 8px; color: white; background: #222; padding: 8px 14px; }
   .market-preview-shot {
     display: grid;
     place-items: center;

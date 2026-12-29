@@ -98,10 +98,73 @@ function applyPromptBudget(base, turn, promptText, slangContextQuery, auditSecti
     }
     return { finalPromptWithSlang, suffix };
 }
+function nextSkipStreak(skipped, previous) {
+    return skipped ? (Number(previous) || 0) + 1 : 0;
+}
+function advanceDietCursor(turn, snapshot, dietCursor, snapMaxSeq, injected) {
+    const { sessionId, dietMeta } = turn;
+    const { curRotCount, activeConvId } = snapshot;
+    return {
+        sessionId,
+        rotationCount: curRotCount,
+        convId: activeConvId,
+        awaitingBind: false,
+        turnsSinceFull: (Number(dietCursor.turnsSinceFull) || 0) + 1,
+        lastDeliveredSeq: Math.max(Number(dietCursor.lastDeliveredSeq) || 0, snapMaxSeq),
+        lastEpisode: injected ? injected.block : dietCursor.lastEpisode,
+        lastSqliteMemSig: dietMeta.sqliteSkipped
+            ? dietCursor.lastSqliteMemSig
+            : dietMeta.sqliteMemSig || '',
+        lastSharedMemSig: dietMeta.sharedSkipped
+            ? dietCursor.lastSharedMemSig
+            : dietMeta.sharedMemSig || '',
+        lastAmbientContextSig: dietMeta.ambientSkipped
+            ? dietCursor.lastAmbientContextSig
+            : dietMeta.ambientContextSig || '',
+        lastCrossGroupSig: dietMeta.crossGroupSkipped
+            ? dietCursor.lastCrossGroupSig
+            : dietMeta.crossGroupSig || '',
+        lastLoreSig: dietMeta.loreSkipped ? dietCursor.lastLoreSig : dietMeta.loreSig || '',
+        sqliteSkipStreak: nextSkipStreak(dietMeta.sqliteSkipped, dietCursor.sqliteSkipStreak),
+        sharedSkipStreak: nextSkipStreak(dietMeta.sharedSkipped, dietCursor.sharedSkipStreak),
+        ambientSkipStreak: nextSkipStreak(dietMeta.ambientSkipped, dietCursor.ambientSkipStreak),
+        crossGroupSkipStreak: nextSkipStreak(dietMeta.crossGroupSkipped, dietCursor.crossGroupSkipStreak),
+        loreSkipStreak: nextSkipStreak(dietMeta.loreSkipped, dietCursor.loreSkipStreak),
+    };
+}
+function bindFullPromptCursor(api, turn, snapshot, snapMaxSeq, injected) {
+    const { sessionId, dietMeta, activeSessionStats } = turn;
+    const { curRotCount, activeConvId } = snapshot;
+    const postStats = typeof api.getSessionContextStats === 'function'
+        ? api.getSessionContextStats(sessionId)
+        : activeSessionStats;
+    const boundConvId = postStats?.conversationId && Number(postStats?.convTurns) > 0
+        ? String(postStats.conversationId).trim()
+        : activeConvId;
+    return {
+        sessionId,
+        rotationCount: Number(postStats?.rotationCount ?? curRotCount) || 0,
+        convId: boundConvId || '',
+        awaitingBind: !boundConvId,
+        turnsSinceFull: 0,
+        lastDeliveredSeq: snapMaxSeq,
+        lastEpisode: injected ? injected.block : '',
+        lastSqliteMemSig: dietMeta.sqliteMemSig || '',
+        lastSharedMemSig: dietMeta.sharedMemSig || '',
+        lastAmbientContextSig: dietMeta.ambientContextSig || '',
+        lastCrossGroupSig: dietMeta.crossGroupSig || '',
+        lastLoreSig: dietMeta.loreSig || '',
+        sqliteSkipStreak: 0,
+        sharedSkipStreak: 0,
+        ambientSkipStreak: 0,
+        crossGroupSkipStreak: 0,
+        loreSkipStreak: 0,
+    };
+}
 function confirmDelivery(base, turn, snapshot, finalPromptWithSlang) {
     const { isCurrentSession, socialV2, canonicalV2Key, sqliteMemory, noteModelMessagesV2, isAgyBackend, cfg, api, } = base;
-    const { key, opts, sessionId, dietMeta, activeSessionStats } = turn;
-    const { wakeState, auditSections, wakeSnapshot, wakeToken, dietCursor, dietEligible, curRotCount, activeConvId, } = snapshot;
+    const { key, opts, sessionId, dietMeta } = turn;
+    const { wakeState, auditSections, wakeSnapshot, wakeToken, dietCursor, dietEligible, } = snapshot;
     if (opts.wakeReason &&
         wakeState &&
         auditSections &&
@@ -120,11 +183,10 @@ function confirmDelivery(base, turn, snapshot, finalPromptWithSlang) {
             : null;
         if (injected)
             sqliteMemory.episodes.track(injected);
-        const skippedUnreadMsgs = snapshotIntactInPrompt && Array.isArray(wakeSnapshot._skippedUnreadMsgs)
-            ? wakeSnapshot._skippedUnreadMsgs
-            : [];
-        if (snapshotIntactInPrompt)
-            noteModelMessagesV2(wakeState, [...skippedUnreadMsgs, ...deliveredUnreadMsgs, ...deliveredRecentMsgs]);
+        if (snapshotIntactInPrompt) {
+            const skipped = Array.isArray(wakeSnapshot._skippedUnreadMsgs) ? wakeSnapshot._skippedUnreadMsgs : [];
+            noteModelMessagesV2(wakeState, [...skipped, ...deliveredUnreadMsgs, ...deliveredRecentMsgs]);
+        }
         if (isAgyBackend && cfg.socialV2?.fastPath?.promptDiet !== false) {
             let snapMaxSeq = snapshotIntactInPrompt
                 ? Number(wakeSnapshot?.readThroughSeq) || 0
@@ -135,65 +197,9 @@ function confirmDelivery(base, turn, snapshot, finalPromptWithSlang) {
                         snapMaxSeq = m.seq;
                 }
             }
-            let nextCursor;
-            if (dietEligible && dietCursor) {
-                nextCursor = {
-                    sessionId,
-                    rotationCount: curRotCount,
-                    convId: activeConvId,
-                    awaitingBind: false,
-                    turnsSinceFull: (Number(dietCursor.turnsSinceFull) || 0) + 1,
-                    lastDeliveredSeq: Math.max(Number(dietCursor.lastDeliveredSeq) || 0, snapMaxSeq),
-                    lastEpisode: injected ? injected.block : dietCursor.lastEpisode,
-                    lastSqliteMemSig: dietMeta.sqliteSkipped
-                        ? dietCursor.lastSqliteMemSig
-                        : dietMeta.sqliteMemSig || '',
-                    lastSharedMemSig: dietMeta.sharedSkipped
-                        ? dietCursor.lastSharedMemSig
-                        : dietMeta.sharedMemSig || '',
-                    lastAmbientContextSig: dietMeta.ambientSkipped
-                        ? dietCursor.lastAmbientContextSig
-                        : dietMeta.ambientContextSig || '',
-                    lastCrossGroupSig: dietMeta.crossGroupSkipped
-                        ? dietCursor.lastCrossGroupSig
-                        : dietMeta.crossGroupSig || '',
-                    lastLoreSig: dietMeta.loreSkipped ? dietCursor.lastLoreSig : dietMeta.loreSig || '',
-                    sqliteSkipStreak: dietMeta.sqliteSkipped ? (Number(dietCursor.sqliteSkipStreak) || 0) + 1 : 0,
-                    sharedSkipStreak: dietMeta.sharedSkipped ? (Number(dietCursor.sharedSkipStreak) || 0) + 1 : 0,
-                    ambientSkipStreak: dietMeta.ambientSkipped ? (Number(dietCursor.ambientSkipStreak) || 0) + 1 : 0,
-                    crossGroupSkipStreak: dietMeta.crossGroupSkipped
-                        ? (Number(dietCursor.crossGroupSkipStreak) || 0) + 1
-                        : 0,
-                    loreSkipStreak: dietMeta.loreSkipped ? (Number(dietCursor.loreSkipStreak) || 0) + 1 : 0,
-                };
-            }
-            else {
-                const postStats = typeof api.getSessionContextStats === 'function'
-                    ? api.getSessionContextStats(sessionId)
-                    : activeSessionStats;
-                const boundConvId = postStats?.conversationId && Number(postStats?.convTurns) > 0
-                    ? String(postStats.conversationId).trim()
-                    : activeConvId;
-                nextCursor = {
-                    sessionId,
-                    rotationCount: Number(postStats?.rotationCount ?? curRotCount) || 0,
-                    convId: boundConvId || '',
-                    awaitingBind: !boundConvId,
-                    turnsSinceFull: 0,
-                    lastDeliveredSeq: snapMaxSeq,
-                    lastEpisode: injected ? injected.block : '',
-                    lastSqliteMemSig: dietMeta.sqliteMemSig || '',
-                    lastSharedMemSig: dietMeta.sharedMemSig || '',
-                    lastAmbientContextSig: dietMeta.ambientContextSig || '',
-                    lastCrossGroupSig: dietMeta.crossGroupSig || '',
-                    lastLoreSig: dietMeta.loreSig || '',
-                    sqliteSkipStreak: 0,
-                    sharedSkipStreak: 0,
-                    ambientSkipStreak: 0,
-                    crossGroupSkipStreak: 0,
-                    loreSkipStreak: 0,
-                };
-            }
+            const nextCursor = dietEligible && dietCursor
+                ? advanceDietCursor(turn, snapshot, dietCursor, snapMaxSeq, injected)
+                : bindFullPromptCursor(api, turn, snapshot, snapMaxSeq, injected);
             nextCursor.lastLegacySig = dietMeta.legacySig || '';
             nextCursor.legacySkips = dietMeta.legacySkipped ? (dietCursor?.legacySkips || 0) + 1 : 0;
             Object.defineProperty(wakeState, '_promptDietCursor', {

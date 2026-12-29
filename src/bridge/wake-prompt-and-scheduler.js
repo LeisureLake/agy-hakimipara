@@ -5,10 +5,10 @@ import { isExternalChatBackendMode } from '../external-chat-backend.js';
 import { truncateText } from '../md-to-plain.js';
 import { buildOwnerProactiveToolGuide, containsGoodnightKeyword } from '../owner-proactive.js';
 import { parsePlatformKey, isGroupSessionKey, isPrivateSessionKey } from '../platform-key.js';
-import { buildLocalVideoTurnPromptLine, hasExplicitBiliDigestIntent, hasExplicitBiliWatchIntent } from '../v2-hybrid-speedup.js';
+import { buildLocalVideoTurnPromptLine, hasExplicitBiliDigestIntent, hasExplicitBiliWatchIntent } from '../v5/wake-intents.js';
 import { filterExtensionExtraPromptOnDemand } from '../prompt-profile.js';
 import { describeAge, sanitizeUntrustedText } from '../qq-model-view.js';
-import { detectModelRefusalOutput } from '../v2-hybrid-speedup.js';
+import { detectModelRefusalOutput } from '../v5/reply-output-guard.js';
 import { findBiliMemberBindingByGroupUser } from '../bili-client.js';
 import { isDirectedWakeReason } from './wake-scheduler-runtime.js';
 import { resolveWakePorts, createWakeServices, initWakeRuntime, wakeApi } from './v5-wake-services.js';
@@ -21,18 +21,23 @@ import {
   selectWakeMemories,
   describeWakeStatus,
 } from './v5-wake-context.js';
-import { renderWakeReason, applyChatStyle, finalizeWakePrompt } from './v5-wake-reason.js';
+import { wakeTone, renderWakeReason, applyChatStyle, finalizeWakePrompt } from './v5-wake-reason.js';
 export function createWakePromptAndScheduler(deps) {
-  return assembleWakePromptAndScheduler({
-    wakeServices: deps,
-    wakeTurnState: deps,
-    wakeIdentity: deps,
-    wakeIntake: deps,
-    promptFormatting: deps,
-    wakeDispatch: deps,
-  });
+  // Keep the internal async preparation port out of the public scheduler API.
+  const { prepareWakePromptV2: _prepare, ...api } = assembleWakePromptAndScheduler(
+    {
+      wakeServices: deps,
+      wakeTurnState: deps,
+      wakeIdentity: deps,
+      wakeIntake: deps,
+      promptFormatting: deps,
+      wakeDispatch: deps,
+    },
+    true,
+  );
+  return api;
 }
-export function assembleWakePromptAndScheduler(parts) {
+export function assembleWakePromptAndScheduler(parts, legacyGroupContext = false) {
   const ports = resolveWakePorts(parts);
   const { cfg, isCliProcessIdentityBound } = ports;
   let schedulerRuntime;
@@ -65,7 +70,9 @@ export function assembleWakePromptAndScheduler(parts) {
   }
   const started = startWakeRuntime(parts, services, runtime);
   schedulerRuntime = started.schedulerRuntime;
-  return wakeApi(services, started, buildWakePromptV2, appendSocialV2Message, createPokeHandler(services));
+  const prepareWakePromptV2 = createWakePreparer(services, buildWakePromptV2);
+  const api = wakeApi(services, started, buildWakePromptV2, appendSocialV2Message, createPokeHandler(services));
+  return { ...api, prepareWakePromptV2 };
   function buildV2TargetTokenHeader(key, agentToken) {
     const option = arguments[2];
     const opts = option && typeof option === 'object' && 'readOnlyFastTurn' in option ? option : { readOnlyFastTurn: false };
@@ -91,12 +98,13 @@ export function assembleWakePromptAndScheduler(parts) {
       const included = new Map((snapshotRecent || []).filter((m) => Number.isSafeInteger(m?.seq)).map((m) => [m.seq, m]));
       const lines = [],
         selfToneSamples = [];
+      const ownerTag = (typeof cfg !== 'undefined' ? String(cfg?.ownerTitle || '').trim() : '') || '管理员';
       for (const m of slice) {
         const rawBody = String(m.plain || m.text || '');
         if (m.isSelf && typeof detectModelRefusalOutput === 'function' && detectModelRefusalOutput(rawBody)) continue;
-        const ownerTag = (typeof cfg !== 'undefined' ? String(cfg?.ownerTitle || '').trim() : '') || '管理员';
+        const cleanBody = sanitizeUntrustedText(rawBody);
         const who = m.isSelf ? '【你】' : `${m.isOwner ? `[${ownerTag}]` : ''}${sanitizeUntrustedText(m.sender || '群友')}`;
-        const body = truncateText(sanitizeUntrustedText(rawBody), 140);
+        const body = truncateText(cleanBody, 140);
         if (m.isSelf && body) selfToneSamples.push(truncateText(body, 90));
         const shown = included.get(m.seq);
         if (
@@ -105,7 +113,7 @@ export function assembleWakePromptAndScheduler(parts) {
           Boolean(shown.isSelf) === Boolean(m.isSelf) &&
           Boolean(shown.isOwner) === Boolean(m.isOwner) &&
           shown.sender === sanitizeUntrustedText(m.sender || '群友') &&
-          (shown.plain || shown.text || '') === sanitizeUntrustedText(String(m.plain || m.text || ''))
+          (shown.plain || shown.text || '') === cleanBody
         )
           continue;
         if (body) lines.push(`- ${who}：${body}`);
@@ -124,13 +132,16 @@ export function assembleWakePromptAndScheduler(parts) {
     }
     return sections.length ? `${sections.join('\n\n')}\n\n` : '';
   }
-  function buildWakePromptV2(key, reason, options = {}) {
+  function buildWakePromptV2(key, reason, options = {}, prepared) {
     // Only this request is enriched in place. Keep caller-owned options and the scheduler separate.
     const request = createWakeRequest(key, reason, options);
+    request.triggerSeq ||= services.wakeReasonSeq(reason);
     const wakeIdentity = resolveWakeIdentity(services, request);
-    const wakeHistory = collectWakeHistory(services, wakeIdentity);
+    const wakeHistory = collectWakeHistory(services, wakeIdentity, legacyGroupContext);
     const wakeMemories = selectWakeMemories(services, wakeHistory);
-    const wakeHints = composeWakeHints(services, wakeMemories);
+    // A role switch while recall is pending invalidates the prepared snapshot.
+    const render = prepared?.role === wakeMemories.activeRole ? prepared?.render : undefined;
+    const wakeHints = composeWakeHints(services, wakeMemories, render);
     const mediaHints = composeMediaHints(services, wakeHints);
     const replyPolicy = resolveReplyPolicy(services, mediaHints);
     const sleepGuidance = composeSleepGuidance(replyPolicy);
@@ -142,7 +153,17 @@ export function assembleWakePromptAndScheduler(parts) {
     return finalizeWakePrompt(services, chatStyle);
   }
 }
-function composeWakeHints(services, turn) {
+function createWakePreparer(services, buildWakePromptV2) {
+  return prepareWakePromptV2;
+  async function prepareWakePromptV2(key, providerActive) {
+    const manager = services.lorebookManager;
+    if (providerActive || !manager?.preparePromptInjection) return buildWakePromptV2;
+    const role = services.resolveSessionRole(key);
+    const render = await manager.preparePromptInjection(role);
+    return (target, reason, options = {}) => buildWakePromptV2(target, reason, options, target === key ? { role, render } : undefined);
+  }
+}
+function composeWakeHints(services, turn, render) {
   const { lorebookManager, checkOwnerChat, cfg, resolveSessionPromptHintsV2, formatParticipationV2, buildWakeMediaHints } = services;
   const {
     providerActive,
@@ -163,7 +184,7 @@ function composeWakeHints(services, turn) {
     !providerActive && lorebookManager
       ? specBundle && typeof specBundle.loreText === 'string'
         ? specBundle.loreText
-        : lorebookManager.buildPromptInjection({
+        : (render ?? lorebookManager.buildPromptInjection.bind(lorebookManager))({
             roleName: activeRole,
             sessionState: st,
             query: contextQuery,
@@ -189,7 +210,7 @@ function composeWakeHints(services, turn) {
     : '';
   const participationText = promptHints.participationHintEnabled ? formatParticipationV2(scopedSt, key) : '';
   const participationLine = !thinShellActive && participationText ? `${participationText}\n\n` : '';
-  const antiAiLine = thinShellActive ? '' : '【反AI味】你不是客服：不用有求必应，可以装傻、已读乱回、拒绝推荐；少用“一绝/真管用/保证/绝对”这类词。\n\n';
+  const antiAiLine = wakeTone(thinShellActive, lastIncomingMsg);
   const hasNativeSearchWeb = !isExternalChatBackendMode(cfg.agy?.backendMode || cfg.agy?.mode);
   const chineseThinkingLine =
     cfg.socialV2?.wake?.chineseThinkingEnabled !== false
@@ -384,25 +405,29 @@ function composeWakeProtocol(services, turn) {
     wakeLine,
     dietCursor,
   } = turn;
-  let ownerProactiveGuideLine = '';
-  if (checkOwnerChat(key) && cfg.socialV2?.proactive?.ownerPrivateEnabled === true) {
-    const schedule = getOwnerProactiveSchedule();
-    const hasCustomGoodnight = (Array.isArray(st.unread) ? st.unread : [])
-      .slice(-4)
-      .some((m) => m && !m.isSelf && containsGoodnightKeyword(m.plain || m.text, schedule?.goodnightKeywords));
-    if (intentSniff.needsOwnerControl || hasCustomGoodnight) {
-      ownerProactiveGuideLine = buildOwnerProactiveToolGuide(schedule, ensureOwnerProactiveState(st));
+  const ownerGuide = () => {
+    let ownerProactiveGuideLine = '';
+    if (checkOwnerChat(key) && cfg.socialV2?.proactive?.ownerPrivateEnabled === true) {
+      const schedule = getOwnerProactiveSchedule();
+      const hasCustomGoodnight = (Array.isArray(st.unread) ? st.unread : [])
+        .slice(-4)
+        .some((m) => m && !m.isSelf && containsGoodnightKeyword(m.plain || m.text, schedule?.goodnightKeywords));
+      if (intentSniff.needsOwnerControl || hasCustomGoodnight) {
+        ownerProactiveGuideLine = buildOwnerProactiveToolGuide(schedule, ensureOwnerProactiveState(st));
+      }
     }
-  }
-  if (checkOwnerChat(key) && isPrivateSessionKey(key) && cfg.remoteTask?.enabled === true && cfg.remoteTask?.allowChatDispatch !== false) {
-    const ownerRemoteCue =
-      /(?:派活|交给\s*agy|让\s*agy|叫\s*agy|远程任务|后台跑|后台改|去工作区|帮我改代码|帮我修|推到|推送到|任务进度|任务跑完|取消.*任务|停掉.*任务|\bT\d+\b)/i.test(
-        contextQuery,
-      );
-    if (ownerRemoteCue) {
-      ownerProactiveGuideLine += `【AGY 远程派活（主人私聊专属）】若主人明确要求将讨论好的任务交给 AGY 后台执行、续派、查状态或中止，可调用 qq_remote_task(key="${key}"${biliTokArg}, action="dispatch"|"status"|"cancel", task="整理后的完整目标与上下文", taskId?, fresh?, model?)；普通闲聊勿主动派活。\n\n`;
+    if (checkOwnerChat(key) && isPrivateSessionKey(key) && cfg.remoteTask?.enabled === true && cfg.remoteTask?.allowChatDispatch !== false) {
+      const ownerRemoteCue =
+        /(?:派活|交给\s*agy|让\s*agy|叫\s*agy|远程任务|后台跑|后台改|去工作区|帮我改代码|帮我修|推到|推送到|任务进度|任务跑完|取消.*任务|停掉.*任务|\bT\d+\b)/i.test(
+          contextQuery,
+        );
+      if (ownerRemoteCue) {
+        ownerProactiveGuideLine += `【AGY 远程派活（主人私聊专属）】若主人明确要求将讨论好的任务交给 AGY 后台执行、续派、查状态或中止，可调用 qq_remote_task(key="${key}"${biliTokArg}, action="dispatch"|"status"|"cancel", task="整理后的完整目标与上下文", taskId?, fresh?, model?)；普通闲聊勿主动派活。\n\n`;
+      }
     }
-  }
+    return ownerProactiveGuideLine;
+  };
+  const ownerProactiveGuideLine = ownerGuide();
   const isReadOnlyFastTurn = Boolean(fastTagEnabled && turnRoPolicy.enforceTextReadOnly && !preSleepEnabled);
   const recallActionUnlocked = Boolean(
     intentSniff.needsReactionOrRecall &&
@@ -460,8 +485,11 @@ function composeWakeProtocol(services, turn) {
     effPreSleepLine,
   });
 }
+function hasLaterSpeaker(turn, seq) {
+  return seq > 0 && turn.lastIncomingMsg?.seq === seq && turn.scopedSt.recentMessages.some((row) => !row.isSelf && Number(row.seq) > seq);
+}
 function assembleWakeContext(services, turn) {
-  const { hashDietTextSig, wakeReasonSeq, findV2MessageBySeq } = services;
+  const { hashDietTextSig, findV2MessageBySeq } = services;
   const {
     companionLine,
     scheduleLine,
@@ -559,15 +587,19 @@ function assembleWakeContext(services, turn) {
   const dynamicTurnBlock = effectiveTokenLine + providerMemLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + extExtraPromptLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + localVideoLine + videoExtractLine + composerLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + qqFaceLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + suspectedMemeLine + timeSenseLine;
   const base = staticPrefixBlock + dynamicTurnBlock;
   const effBase = useDiet ? roleLine + initialPromptLine + effPreSleepLine + dynamicTurnBlock : base;
-  const triggeredSeq = wakeReasonSeq(reason);
+  const triggeredSeq = turn.triggerSeq;
   const triggeredMsg = triggeredSeq ? findV2MessageBySeq(st, triggeredSeq) : null;
   const triggeredAgo = triggeredMsg ? describeAge(triggeredMsg.time, Date.now()) : '';
-  const triggeredLine = triggeredAgo ? `（触发这条是 ${triggeredAgo} 前发的${triggeredMsg?.sender ? `，来自「${triggeredMsg.sender}」` : ''}，不是刚刚）` : '';
+  const triggeredLine = hasLaterSpeaker(turn, triggeredSeq)
+    ? `（优先回应本群触发消息 seq=${triggeredSeq}，后续插话仅作上下文）`
+    : triggeredAgo
+      ? `（触发这条是 ${triggeredAgo} 前发的${triggeredMsg?.sender ? `，来自「${triggeredMsg.sender}」` : ''}，不是刚刚）`
+      : '';
   return Object.assign(turn, { effBase, triggeredLine, loreLine });
 }
 function startWakeRuntime(parts, services, runtime) {
   const { checkOwnerChat, wakeRateLimitV2, log } = services;
-  const deliverWake = createWakeDelivery(wakeDeliveryPorts(parts), runtime, checkOwnerChat, wakeRateLimitV2, (key, reason) => {
+  const deliverWake = createWakeDelivery(wakeDeliveryPorts(parts, isDirectedWakeReason), runtime, checkOwnerChat, wakeRateLimitV2, (key, reason) => {
     log(`[reserved2] 唤醒已入队 ${key}（${reason}），等待推理引擎就绪后补投`);
   });
   async function sendWakePromptV2(key, reason, scheduledAt = 0, retry = null, prepTicket = null, triggerSeqArg = 0) {

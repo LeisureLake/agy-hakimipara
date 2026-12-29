@@ -1,3 +1,4 @@
+import { storedMessageSender } from '../v5/legacy-storage.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 /**
  * 猫的记忆 — 2D 星空人际记忆图谱构建与 social-v2 冷启动回填子模块 (src/memory/star-map-and-backfill.js)
@@ -84,6 +85,16 @@ function backfillPrivateProfiles({ db, recordEvent, getAffCfg, stmtUpsertActivit
     }
     return { skipped: true, eventsAdded: 0, factsAdded: 0, profilesAdded: 0, ranSleep: false };
 }
+function resolveBackfillScope(scope) {
+    const match = /^(?:(qq|wechat):)?(group|private):(\d+)/i.exec(scope);
+    if (!match)
+        return { groupId: '', privateId: '' };
+    const prefix = match[1]?.toLowerCase() === 'wechat' ? 'wechat:' : '';
+    const id = match[3];
+    return match[2]?.toLowerCase() === 'private'
+        ? { groupId: prefix + 'private', privateId: id }
+        : { groupId: prefix + id, privateId: '' };
+}
 function importInitialData({ db, recordEvent, upsertProfile, addFact, runSleepConsolidation }, entries, wasDeleted) {
     let eventsAdded = 0;
     let factsAdded = 0;
@@ -95,19 +106,8 @@ function importInitialData({ db, recordEvent, upsertProfile, addFact, runSleepCo
             const scope = String(rawKey || '').trim();
             if (!scope)
                 continue;
-            const isWcScope = /^wechat:/i.test(scope);
-            const gm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(scope);
-            const pm = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(scope);
-            const groupId = gm
-                ? isWcScope
-                    ? `wechat:${gm[1]}`
-                    : gm[1]
-                : pm
-                    ? isWcScope
-                        ? 'wechat:private'
-                        : 'private'
-                    : '';
-            if (pm && wasDeleted(groupId, pm[1]))
+            const { groupId, privateId } = resolveBackfillScope(scope);
+            if (privateId && wasDeleted(groupId, privateId))
                 continue;
             const nameToUid = new Map();
             const msgs = Array.isArray(st.recentMessages) ? st.recentMessages : [];
@@ -115,7 +115,7 @@ function importInitialData({ db, recordEvent, upsertProfile, addFact, runSleepCo
                 if (!m || typeof m !== 'object')
                     continue;
                 const sender = String(m.sender || '').trim();
-                const rawUid = m.userId != null ? String(m.userId) : m.senderId != null ? String(m.senderId) : '';
+                const rawUid = storedMessageSender(m);
                 const digitsUid = rawUid.replace(/\D/g, '');
                 if (sender && digitsUid)
                     nameToUid.set(sender, digitsUid);
@@ -137,32 +137,36 @@ function importInitialData({ db, recordEvent, upsertProfile, addFact, runSleepCo
                 eventsAdded += 1;
             }
             if (groupId && st.memberImpressions && typeof st.memberImpressions === 'object') {
-                for (const [targetKey, imp] of Object.entries(st.memberImpressions)) {
-                    const targetName = String(targetKey || '').trim();
-                    if (!targetName || !imp || typeof imp !== 'object')
-                        continue;
-                    const resolvedUid = nameToUid.get(targetName) || targetName;
-                    const numericUid = String(resolvedUid).replace(/\D/g, '');
-                    if (wasDeleted(groupId, numericUid || `name:${targetName}`))
-                        continue;
-                    const summary = Array.isArray(imp.traits)
-                        ? imp.traits.filter(Boolean).join('；')
-                        : String(imp.summary || imp.note || '').trim();
-                    const ok = upsertProfile({
-                        groupId,
-                        userId: resolvedUid,
-                        nickname: targetName,
-                        summary,
-                        nowMs: Number(imp.lastSeenAt) || Date.now(),
-                    });
-                    if (ok && Number(imp.interactionCount) > 0) {
-                        const uidResolved = String(resolvedUid).replace(/\D/g, '') ||
-                            prepareFor(db)(`SELECT user_id FROM member_profiles WHERE group_id = ? AND nickname = ? LIMIT 1`).get(groupId, targetName)?.user_id;
-                        if (uidResolved) {
-                            prepareFor(db)(`UPDATE member_profiles SET interaction_count = MAX(interaction_count, ?) WHERE group_id = ? AND user_id = ?`).run(Number(imp.interactionCount) || 0, groupId, uidResolved);
+                const impressions = st.memberImpressions;
+                const importMemberData = () => {
+                    for (const [targetKey, imp] of Object.entries(impressions)) {
+                        const targetName = String(targetKey || '').trim();
+                        if (!targetName || !imp || typeof imp !== 'object')
+                            continue;
+                        const resolvedUid = nameToUid.get(targetName) || targetName;
+                        const numericUid = String(resolvedUid).replace(/\D/g, '');
+                        if (wasDeleted(groupId, numericUid || `name:${targetName}`))
+                            continue;
+                        const summary = Array.isArray(imp.traits)
+                            ? imp.traits.filter(Boolean).join('；')
+                            : String(imp.summary || imp.note || '').trim();
+                        const ok = upsertProfile({
+                            groupId,
+                            userId: resolvedUid,
+                            nickname: targetName,
+                            summary,
+                            nowMs: Number(imp.lastSeenAt) || Date.now(),
+                        });
+                        if (ok && Number(imp.interactionCount) > 0) {
+                            const uidResolved = numericUid ||
+                                prepareFor(db)(`SELECT user_id FROM member_profiles WHERE group_id = ? AND nickname = ? LIMIT 1`).get(groupId, targetName)?.user_id;
+                            if (uidResolved) {
+                                prepareFor(db)(`UPDATE member_profiles SET interaction_count = MAX(interaction_count, ?) WHERE group_id = ? AND user_id = ?`).run(Number(imp.interactionCount) || 0, groupId, uidResolved);
+                            }
                         }
                     }
-                }
+                };
+                importMemberData();
             }
             const topics = Array.isArray(st.activeTopics) ? st.activeTopics : [];
             for (const t of topics) {

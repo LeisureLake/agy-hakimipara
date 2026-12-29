@@ -3,7 +3,8 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { buildEmptyPromiseNudgePrompt, detectEmptyToolPromise } from '../empty-promise-guard.js';
 import { SENSITIVE_RE } from '../sensitive.js';
-import { executeHostLookupAsync, parseV2FastEnvelope } from '../v2-hybrid-speedup.js';
+import { executeHostLookupAsync } from './host-lookup.js';
+import { parseV2FastEnvelope } from './fast-envelope.js';
 import { lookupMemeOnline } from '../web-search.js';
 import { parseWhaleModelReply } from '../whale/id-store-and-config.js';
 import { recordWechatCatchReply, resolveWhaleMentionsToWxids } from '../whale/parity-helpers.js';
@@ -359,10 +360,6 @@ export async function deliverModelReply(services, turn, rawReply) {
         const tokPrefixLeak = Boolean(wCfg.inboundToken && wCfg.inboundToken.length >= 12 && joined.includes(wCfg.inboundToken.slice(0, 12)));
         if (joined && (SENSITIVE_RE.test(joined) || hasKnownTokenFragment(joined) || tokPrefixLeak)) {
             log(`[whale-wechat] 拦截疑似含敏感信息的出站回复 (${sessionKey})`);
-            if (stagedStickerJob?.cleanupOnFinish) {
-                unlinkQuietly(stagedStickerJob.stagedFilePath);
-                stickerJobs.delete(stagedStickerJob.id);
-            }
             return {
                 status: 200,
                 payload: {

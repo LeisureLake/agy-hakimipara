@@ -479,7 +479,7 @@ export function parseVideoIdentifier(input) {
 }
 function atomicWriteBinaryFile(filePath, buffer) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) {
+    if (fs.lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink()) {
         throw new Error('拒绝写入符号链接路径');
     }
     const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
@@ -508,7 +508,7 @@ function isValidMp4Buffer(buf) {
 }
 function atomicWriteSecretJson(filePath, data) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) {
+    if (fs.lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink()) {
         throw new Error('拒绝写入符号链接路径');
     }
     const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
@@ -534,8 +534,6 @@ function atomicWriteSecretJson(filePath, data) {
 }
 function readJsonSafe(filePath, fallback) {
     try {
-        if (!fs.existsSync(filePath))
-            return fallback;
         return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
     }
     catch {
@@ -704,9 +702,9 @@ export function detectFfmpegBinary(explicitPath = '', { extraRoots = [] } = {}) 
     });
     return probed.available ? probed.path : '';
 }
-function runFfmpegArgs(ffmpegBin, args, timeoutMs = 25_000) {
+function runFfmpegArgs(ffmpegBin, args, timeoutMs = 25_000, signal) {
     return new Promise((resolve, reject) => {
-        execFile(ffmpegBin, args, { windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, _stdout, stderr) => {
+        execFile(ffmpegBin, args, { windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, signal, killSignal: 'SIGKILL' }, (err, _stdout, stderr) => {
             if (err) {
                 reject(new Error(String(stderr || err.message || 'ffmpeg execution failed').slice(0, 300)));
                 return;

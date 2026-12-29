@@ -95,7 +95,8 @@ export function isInDndWindow(t, c = {}) {
 function active(s, table, t, n) {
     if (s.hybrid)
         return (s.host?.[table === 'topics' ? 'interests' : 'habits'] || []).filter((k) => !s.blocked.includes(k));
-    return Object.keys(s[table]).filter((k) => !s.blocked.includes(k) && (s[table][k]?.filter((d) => d >= date(t - 29 * DAY)).length ?? 0) >= n);
+    const cutoff = date(t - 29 * DAY);
+    return Object.keys(s[table]).filter((k) => !s.blocked.includes(k) && (s[table][k]?.filter((d) => d >= cutoff).length ?? 0) >= n);
 }
 function interests(s, t) {
     if (s.hybrid)

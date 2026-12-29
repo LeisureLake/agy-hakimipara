@@ -1,5 +1,5 @@
 import { SENSITIVE_RE } from '../sensitive.js';
-import { evaluateReplyGuard, sanitizeInterceptPreview, notifyInterceptedReply } from '../v2-hybrid-speedup.js';
+import { evaluateReplyGuard, sanitizeInterceptPreview, notifyInterceptedReply } from '../v5/reply-output-guard.js';
 import { createContactCache } from './v5-contacts-cache.js';
 import { createContactRefresh, createDismissalControls } from './v5-contacts-refresh.js';
 import { createSessionDisplay } from './v5-contacts-display.js';

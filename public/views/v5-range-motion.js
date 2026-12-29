@@ -210,12 +210,14 @@ class RangeMotion {
                 this.activeSet.delete(wrap);
                 continue;
             }
-            const baseSx = st.hovered && !noMag ? 1.06 : 1;
-            const baseSy = st.hovered && !noMag ? 1.05 : 1;
-            const baseTr = st.hovered && !noMag ? 1.08 : 1;
+            const magneticHover = st.hovered && !noMag;
+            const baseSx = magneticHover ? 1.06 : 1;
+            const baseSy = magneticHover ? 1.05 : 1;
+            const baseTr = magneticHover ? 1.08 : 1;
             for (let i = 0; i < 4; i += 1) {
-                const kPr = st.tPress > st.pressP ? this.K_PRESS_FORM : this.K_PRESS_SUB;
-                const dPr = st.tPress > st.pressP ? this.D_PRESS_FORM : this.D_PRESS_SUB;
+                const pressing = st.tPress > st.pressP;
+                const kPr = pressing ? this.K_PRESS_FORM : this.K_PRESS_SUB;
+                const dPr = pressing ? this.D_PRESS_FORM : this.D_PRESS_SUB;
                 st.vPress += ((st.tPress - st.pressP) * kPr - st.vPress * dPr) * sub;
                 st.pressP += st.vPress * sub;
                 st.vGel += ((st.tGel - st.gel) * this.K_GEL - st.vGel * this.D_GEL) * sub;

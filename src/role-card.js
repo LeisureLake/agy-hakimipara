@@ -637,7 +637,8 @@ export function inspectRoleV2Filter(text, { maxChars = Infinity } = {}) {
     const fm = parseRoleFrontmatter(normalized);
     const fmSkipLines = fm.hasFrontmatter ? fm.frontmatterLineCount : 0;
     const rawLines = normalized.split('\n');
-    const limit = Number.isFinite(Number(maxChars)) && Number(maxChars) > 0 ? Number(maxChars) : Infinity;
+    const budget = Number(maxChars);
+    const limit = budget > 0 ? budget : Infinity;
     let currentMode = 'all';
     let currentHeading = '(开头部分)';
     let inExampleSection = false;
@@ -645,8 +646,7 @@ export function inspectRoleV2Filter(text, { maxChars = Infinity } = {}) {
     const lines = [];
     const filteredLines = [];
     let gen1DirectiveCount = 0;
-    let v1SectionLineCount = 0;
-    let overLimitLineCount = 0;
+    const counts = { v1_section: 0, over_limit: 0 };
     for (let i = 0; i < rawLines.length; i += 1) {
         const line = rawLines[i];
         const lineNumber = i + 1;
@@ -671,76 +671,39 @@ export function inspectRoleV2Filter(text, { maxChars = Infinity } = {}) {
             else if (/^##\s*.*回复示例/.test(`${heading[1]} ${currentHeading}`)) {
                 inExampleSection = true;
             }
-            else if (inExampleSection && /^#{1,2}\s/.test(line)) {
+            else if (/^#{1,2}\s/.test(line)) {
                 inExampleSection = false;
             }
         }
-        if (currentMode === 'v1') {
-            const entry = {
-                lineNumber,
-                line,
-                status: 'v1_section',
-                reason: 'v1_section',
-                matches: [],
-                sectionHeading: currentHeading,
-            };
+        // A legacy section takes precedence over the length cutoff. Neither
+        // consumes the v2 budget, and blank lines are annotated but not counted.
+        if (currentMode === 'v1' || keptChars >= limit) {
+            const status = currentMode === 'v1' ? 'v1_section' : 'over_limit';
+            const entry = { lineNumber, line, status, reason: status, matches: [], sectionHeading: currentHeading };
             lines.push(entry);
             if (line.trim()) {
-                v1SectionLineCount += 1;
+                counts[status] += 1;
                 filteredLines.push(entry);
             }
             continue;
         }
         const effectiveLine = heading ? `${heading[1]} ${currentHeading}` : line;
-        const nextChars = keptChars + effectiveLine.length + (keptChars > 0 ? 1 : 0);
-        if (keptChars >= limit) {
-            const entry = {
-                lineNumber,
-                line,
-                status: 'over_limit',
-                reason: 'over_limit',
-                matches: [],
-                sectionHeading: currentHeading,
-            };
-            lines.push(entry);
-            if (line.trim()) {
-                overLimitLineCount += 1;
-                filteredLines.push(entry);
-            }
-            continue;
-        }
-        const matches = !inExampleSection ? [...line.matchAll(GEN1_ROLE_LINE_MATCH_RE)].map((m) => m[0]) : [];
-        if (matches.length > 0) {
-            const entry = {
-                lineNumber,
-                line,
-                status: 'gen1_directive',
-                reason: 'gen1_directive',
-                matches,
-                sectionHeading: currentHeading,
-            };
-            lines.push(entry);
+        keptChars += effectiveLine.length + (keptChars > 0 ? 1 : 0);
+        const matches = inExampleSection ? [] : [...line.matchAll(GEN1_ROLE_LINE_MATCH_RE)].map((m) => m[0]);
+        const reason = matches.length ? 'gen1_directive' : null;
+        const entry = { lineNumber, line, status: reason ?? 'keep', reason, matches, sectionHeading: currentHeading };
+        lines.push(entry);
+        if (reason) {
             gen1DirectiveCount += 1;
             filteredLines.push(entry);
-            keptChars = nextChars;
-            continue;
         }
-        keptChars = nextChars;
-        lines.push({
-            lineNumber,
-            line,
-            status: 'keep',
-            reason: null,
-            matches: [],
-            sectionHeading: currentHeading,
-        });
     }
     return {
         lines,
         filteredLines,
         gen1DirectiveCount,
-        v1SectionLineCount,
-        overLimitLineCount,
+        v1SectionLineCount: counts.v1_section,
+        overLimitLineCount: counts.over_limit,
         totalFilteredCount: filteredLines.length,
     };
 }
@@ -761,6 +724,36 @@ function roleSnapshotDir(snapshotRoot, roleName) {
         .digest('hex')
         .slice(0, 16);
     return path.join(String(snapshotRoot || ''), `role_${hash}`);
+}
+function snapshotRecord(name, body, reason, nowMs, entropy = 2) {
+    const ts = Math.max(0, Math.round(Number(nowMs) || Date.now()));
+    const rand = randomBytes(entropy).toString('hex');
+    const id = `${ts}_${rand}`;
+    const meta = extractRoleMetadata(body, name);
+    return {
+        id,
+        role: name,
+        savedAt: ts,
+        reason: String(reason || 'update'),
+        chars: body.length,
+        bodyChars: meta.body.length,
+        content: body,
+    };
+}
+function snapshotSummary(obj, name, file) {
+    const meta = extractRoleMetadata(obj.content, name);
+    const preview = String(meta.body || obj.content)
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80);
+    return {
+        id: String(obj.id || file.replace(/\.json$/, '')),
+        role: String(obj.role || name),
+        savedAt: Number(obj.savedAt) || 0,
+        reason: String(obj.reason || 'update'),
+        chars: Number(obj.chars) || obj.content.length,
+        preview,
+    };
 }
 /**
  * 为人设内容保存一份历史快照（保存/删除/回滚前调用）。
@@ -790,25 +783,10 @@ export function saveRoleSnapshot(snapshotRoot, roleName, content, { reason = 'up
             fallbackChannel.publish('role-card:lookup:saveRoleSnapshot.parse', cause);
         }
     }
-    const ts = Math.max(0, Math.round(Number(nowMs) || Date.now()));
-    const rand = randomBytes(2).toString('hex');
-    const id = `${ts}_${rand}`;
-    const meta = extractRoleMetadata(body, name);
-    const record = {
-        id,
-        role: name,
-        savedAt: ts,
-        reason: String(reason || 'update'),
-        chars: body.length,
-        bodyChars: meta.body.length,
-        content: body,
-    };
+    const record = snapshotRecord(name, body, reason, nowMs);
+    const { id, savedAt: ts } = record;
     fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(record, null, 2), 'utf8');
-    const allAfter = fs
-        .readdirSync(dir)
-        .filter((f) => f.endsWith('.json'))
-        .sort()
-        .reverse();
+    const allAfter = Array.from(new Set([...existingFiles, `${id}.json`])).sort().reverse();
     for (let i = cap; i < allAfter.length; i += 1) {
         try {
             fs.rmSync(path.join(dir, allAfter[i]), { force: true });
@@ -840,19 +818,7 @@ export function listRoleSnapshots(snapshotRoot, roleName) {
             const obj = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
             if (!obj || typeof obj.content !== 'string')
                 continue;
-            const meta = extractRoleMetadata(obj.content, name);
-            const preview = String(meta.body || obj.content)
-                .replace(/\s+/g, ' ')
-                .trim()
-                .slice(0, 80);
-            out.push({
-                id: String(obj.id || file.replace(/\.json$/, '')),
-                role: String(obj.role || name),
-                savedAt: Number(obj.savedAt) || 0,
-                reason: String(obj.reason || 'update'),
-                chars: Number(obj.chars) || obj.content.length,
-                preview,
-            });
+            out.push(snapshotSummary(obj, name, file));
         }
         catch (cause) {
             fallbackChannel.publish('role-card:lookup:listRoleSnapshots.parse', cause);
@@ -880,5 +846,94 @@ export function readRoleSnapshot(snapshotRoot, roleName, snapshotId) {
     }
     catch {
         return null;
+    }
+}
+// The CLI keeps its synchronous API. Console calls share the same encoder,
+// summary and validation, but process at most one historical card at a time.
+async function snapshotFiles(dir) {
+    try {
+        return (await fs.promises.readdir(dir)).filter(file => file.endsWith('.json')).sort().reverse();
+    }
+    catch (cause) {
+        if (cause.code === 'ENOENT')
+            return [];
+        throw cause;
+    }
+}
+async function loadSnapshot(file) {
+    try {
+        const obj = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+        return typeof obj?.content === 'string' ? obj : null;
+    }
+    catch (cause) {
+        if (cause.code !== 'ENOENT')
+            fallbackChannel.publish('role-card:lookup:loadSnapshot', cause);
+        return null;
+    }
+}
+export async function listRoleSnapshotsAsync(root, role) {
+    const name = roleFileStem(role);
+    if (!root || !name)
+        return [];
+    const dir = roleSnapshotDir(root, name);
+    const rows = [];
+    for (const file of await snapshotFiles(dir)) {
+        const obj = await loadSnapshot(path.join(dir, file));
+        if (obj)
+            rows.push(snapshotSummary(obj, name, file));
+    }
+    return rows;
+}
+export async function readRoleSnapshotAsync(root, role, id) {
+    const name = roleFileStem(role);
+    if (!root || !name || !SNAPSHOT_ID_RE.test(id))
+        return null;
+    return loadSnapshot(path.join(roleSnapshotDir(root, name), id + '.json'));
+}
+async function publishSnapshot(dir, name, body, reason) {
+    await fs.promises.mkdir(dir, { recursive: true });
+    const files = await snapshotFiles(dir);
+    const head = files[0] && await loadSnapshot(path.join(dir, files[0]));
+    if (head?.content === body)
+        return { saved: false, skipped: 'duplicate', id: head.id };
+    const record = snapshotRecord(name, body, reason, Date.now(), 8);
+    const file = path.join(dir, record.id + '.json');
+    const stage = file + '.tmp';
+    const handle = await fs.promises.open(stage, 'wx');
+    try {
+        try {
+            await handle.writeFile(JSON.stringify(record, null, 2));
+        }
+        finally {
+            await handle.close();
+        }
+        await fs.promises.rename(stage, file);
+    }
+    catch (cause) {
+        await fs.promises.rm(stage, { force: true }).catch(err => fallbackChannel.publish('role-card:cleanup:stage', err));
+        throw cause;
+    }
+    for (const old of files.slice(19)) {
+        await fs.promises.rm(path.join(dir, old), { force: true })
+            .catch(err => fallbackChannel.publish('role-card:cleanup:oldSnapshot', err));
+    }
+    return { saved: true, id: record.id, savedAt: record.savedAt, chars: body.length };
+}
+const pendingSnapshots = new Map();
+export async function saveRoleSnapshotAsync(root, role, body, reason) {
+    const name = roleFileStem(role);
+    if (!root || !name || !body.trim())
+        return { saved: false, reason: 'empty' };
+    const dir = roleSnapshotDir(path.resolve(root), name);
+    const write = () => publishSnapshot(dir, name, body, reason);
+    const previous = pendingSnapshots.get(dir);
+    const current = previous ? previous.then(write, write) : write();
+    pendingSnapshots.set(dir, current);
+    try {
+        return await current;
+    }
+    finally {
+        if (pendingSnapshots.get(dir) === current)
+            pendingSnapshots.delete(dir);
     }
 }

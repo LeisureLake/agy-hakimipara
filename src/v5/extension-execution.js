@@ -2,7 +2,7 @@ import path from 'node:path';
 import { bindExtensionGroupContext, dispatchExtensionHook, input, isPlainObject, sanitizeExtensionHistoryText, sanitizeSetupGuide, wakeInput, withTimeout, } from '../extensions/loader-helpers.js';
 import { replyCommandContext, verifiedOwnerInput } from '../extensions/reply-subscriptions.js';
 import { runObservation } from '../plugin-host.js';
-import { createExtensionVoiceDeliveryTicket } from '../routes/route-guards.js';
+import { createExtensionVoiceDeliveryTicket } from './delivery-guards.js';
 import { ACTION_TIMEOUT_MS, HOOK_TIMEOUT_MS, noSource, reason } from './extension-common.js';
 export function createObservations(base) {
     const { log, useSandbox, groupReaders, sandboxHost, disabledIds, registry, lifecycle, getConfig } = base;
@@ -456,17 +456,40 @@ export function createExecution(runtime, maybeSyncQuotaSense) {
 }
 function createCommandDispatch(runtime, attachVoiceDeliveryOffer) {
     const { log, groupReaders, sandboxHost, disabledIds, registry, pendingReloads, lifecycle, getConfig, getMatchingConfigs, getMenuCatalog, hasMatchingMenuConsumer, } = runtime;
+    function commandReply(res, extensionId) {
+        const recordToHistory = res.recordToHistory === true;
+        const historySummary = recordToHistory ? sanitizeExtensionHistoryText(res.historySummary) : '';
+        return {
+            handled: true,
+            extensionId,
+            reply: typeof res.reply === 'string' ? res.reply : '',
+            ...(recordToHistory
+                ? {
+                    recordToHistory: true,
+                    ...(res.recordUserMessage === false ? { recordUserMessage: false } : {}),
+                }
+                : {}),
+            ...(historySummary ? { historySummary } : {}),
+        };
+    }
     async function dispatchCommand(text, ctx, replySource, targetExtensionId = '') {
         await lifecycle.servingBarrier;
         const raw = String(text ?? '').trim();
         if (!raw.startsWith('/'))
             return { handled: false };
         const cleanTargetId = String(targetExtensionId || '').trim();
-        const [cmdToken = '', ...restParts] = raw.split(/\s+/);
-        const hasActiveCandidate = () => [...registry.values()].some((rec) => !rec.loadFailed &&
-            !disabledIds.has(rec.id) &&
-            (!cleanTargetId || rec.id === cleanTargetId) &&
-            Boolean(rec.commands?.[cmdToken]));
+        const cmdToken = raw.split(/\s+/, 1)[0];
+        const hasActiveCandidate = () => {
+            for (const rec of registry.values()) {
+                if (rec.loadFailed || disabledIds.has(rec.id))
+                    continue;
+                if (cleanTargetId && rec.id !== cleanTargetId)
+                    continue;
+                if (rec.commands?.[cmdToken])
+                    return true;
+            }
+            return false;
+        };
         if (!hasActiveCandidate()) {
             if (!pendingReloads.size)
                 return { handled: false };
@@ -503,20 +526,7 @@ function createCommandDispatch(runtime, attachVoiceDeliveryOffer) {
                     }
                 }
                 if (res?.handled || res?.matched) {
-                    const recordToHistory = res.recordToHistory === true;
-                    const historySummary = recordToHistory ? sanitizeExtensionHistoryText(res.historySummary) : '';
-                    return {
-                        handled: true,
-                        extensionId: res.extensionId || res.pluginId,
-                        reply: typeof res.reply === 'string' ? res.reply : '',
-                        ...(recordToHistory
-                            ? {
-                                recordToHistory: true,
-                                ...(res.recordUserMessage === false ? { recordUserMessage: false } : {}),
-                            }
-                            : {}),
-                        ...(historySummary ? { historySummary } : {}),
-                    };
+                    return commandReply(res, res.extensionId || res.pluginId);
                 }
             }
             catch (err) {
@@ -524,7 +534,7 @@ function createCommandDispatch(runtime, attachVoiceDeliveryOffer) {
             }
             return { handled: false };
         }
-        const argsText = restParts.join(' ');
+        const argsText = raw.slice(cmdToken.length).trim().replace(/\s+/g, ' ');
         for (const rec of registry.values()) {
             if (rec.loadFailed || disabledIds.has(rec.id) || (cleanTargetId && rec.id !== cleanTargetId))
                 continue;
@@ -544,20 +554,7 @@ function createCommandDispatch(runtime, attachVoiceDeliveryOffer) {
                 }), HOOK_TIMEOUT_MS, `ext:${rec.id}:${cmdToken}`);
                 rec.hitCount = (rec.hitCount || 0) + 1;
                 if (isPlainObject(res) && (res.handled || res.reply)) {
-                    const recordToHistory = res.recordToHistory === true;
-                    const historySummary = recordToHistory ? sanitizeExtensionHistoryText(res.historySummary) : '';
-                    return {
-                        handled: true,
-                        extensionId: rec.id,
-                        reply: typeof res.reply === 'string' ? res.reply : '',
-                        ...(recordToHistory
-                            ? {
-                                recordToHistory: true,
-                                ...(res.recordUserMessage === false ? { recordUserMessage: false } : {}),
-                            }
-                            : {}),
-                        ...(historySummary ? { historySummary } : {}),
-                    };
+                    return commandReply(res, rec.id);
                 }
             }
             catch (err) {

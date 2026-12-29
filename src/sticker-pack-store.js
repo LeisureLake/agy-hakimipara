@@ -1,3 +1,4 @@
+import { extractTarGzBuffer } from './v5/update-tar.js';
 function isRecord(value) {
     return !!value && typeof value === 'object';
 }
@@ -14,13 +15,12 @@ function isRecord(value) {
  */
 import { fallbackChannel } from './runtime-error-telemetry.js';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { appendPackFile, compressPack } from './v5/pack-archive.js';
 import crypto from 'node:crypto';
 import { CODE_ROOT } from './runtime-paths.js';
 import { proxyAwareFetch } from './system-proxy.js';
-import { compareVersions, copyTreeSafeSync, DEFAULT_GITHUB_REPO, extractTarGzBufferSync, findReparsePointInPath, isSafeGitBranchName, readResponseBytesWithIdleTimeout, resolveRepoSlug, } from './self-updater.js';
+import { compareVersions, DEFAULT_GITHUB_REPO, findReparsePointInPath, isSafeGitBranchName, readResponseBytesWithIdleTimeout, resolveRepoSlug, } from './self-updater.js';
 export const STICKER_PACKS_BRANCH = 'sticker-packs';
 const SAFE_PACK_ID_RE = /^[a-z0-9][a-z0-9_-]{0,38}$/;
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp)$/i;
@@ -370,25 +370,30 @@ export async function listOfficialStickerPacks({ userStickersDir = '', disabledP
         packs: enriched,
     };
 }
-function validateExtractedStickerPackDirSync(stagePackDir) {
-    const entries = fs.readdirSync(stagePackDir, { withFileTypes: true });
+async function validateExtractedStickerPackDir(stagePackDir) {
+    const entries = await fs.promises.readdir(stagePackDir, { withFileTypes: true });
     let validImages = 0;
+    let installedVersion = '';
+    let bytesOnDisk = 0;
     let hasPackMeta = false;
     for (const d of entries) {
         const fp = path.join(stagePackDir, d.name);
-        const st = fs.lstatSync(fp);
+        const st = await fs.promises.lstat(fp);
         if (st.isSymbolicLink() || st.isDirectory() || !st.isFile()) {
             throw new Error(`扩展表情包内含非法目录或符号链接项: ${d.name}`);
         }
+        bytesOnDisk += st.size;
         if (ALLOWED_META_FILES.has(d.name)) {
             if (d.name === 'pack-meta.json') {
                 if (st.size > 2 * 1024 * 1024) {
                     throw new Error('pack-meta.json 体积异常超限');
                 }
-                const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+                const parsed = JSON.parse(await fs.promises.readFile(fp, 'utf8'));
                 if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
                     throw new Error('pack-meta.json 格式无效');
                 }
+                if (parsed.version)
+                    installedVersion = String(parsed.version).trim();
                 hasPackMeta = true;
             }
             continue;
@@ -399,7 +404,16 @@ function validateExtractedStickerPackDirSync(stagePackDir) {
         if (st.size === 0 || st.size > 15 * 1024 * 1024) {
             throw new Error(`表情图片体积异常: ${d.name}`);
         }
-        const buf = fs.readFileSync(fp);
+        const buf = Buffer.alloc(12);
+        const handle = await fs.promises.open(fp, 'r');
+        try {
+            const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+            if (bytesRead !== buf.length)
+                throw new Error(`表情文件魔数校验未通过: ${d.name}`);
+        }
+        finally {
+            await handle.close();
+        }
         if (!isValidStickerImageMagic(buf)) {
             throw new Error(`表情文件魔数校验未通过: ${d.name}`);
         }
@@ -408,7 +422,24 @@ function validateExtractedStickerPackDirSync(stagePackDir) {
     if (validImages === 0) {
         throw new Error('下载的表情包压缩包内没有有效的表情图片');
     }
-    return { validImages, hasPackMeta };
+    return { validImages, hasPackMeta, bytesOnDisk, installedVersion };
+}
+// Keep the swap and rollback in a single turn. Validation and cleanup may yield.
+function publishStickerPack(root, target, stage, backup) {
+    if (findReparsePointInPath(root, target)) {
+        throw new Error(`拒绝覆盖符号链接或重解析点目录: ${target}`);
+    }
+    const replaced = fs.existsSync(target);
+    if (replaced)
+        fs.renameSync(target, backup);
+    try {
+        fs.renameSync(stage, target);
+    }
+    catch (error) {
+        if (replaced)
+            fs.renameSync(backup, target);
+        throw error;
+    }
 }
 /**
  * 从 GitHub `sticker-packs` 分支按需下载并原子安装指定官方扩展表情包到 `userStickersDir/<packId>`。
@@ -451,7 +482,7 @@ export async function installOfficialStickerPack({ packId = '', userStickersDir 
         throw err;
     }
     const rootAbs = path.resolve(userStickersDir);
-    fs.mkdirSync(rootAbs, { recursive: true });
+    await fs.promises.mkdir(rootAbs, { recursive: true });
     const dstPackDir = path.resolve(rootAbs, cleanId);
     const relCheck = path.relative(rootAbs, dstPackDir);
     if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
@@ -481,59 +512,38 @@ export async function installOfficialStickerPack({ packId = '', userStickersDir 
         if (latestPack)
             targetPack = latestPack;
     }
-    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), `hakimi-sticker-pack-${cleanId}-`));
-    const stageExtractDir = path.join(tmpBase, 'extracted');
-    const backupDir = path.join(rootAbs, `.${cleanId}.bak-${process.pid}-${Date.now()}`);
-    let movedOldToBackup = false;
+    const tmpBase = await fs.promises.mkdtemp(path.join(rootAbs, '.hakimi-install-'));
+    const stage = path.join(tmpBase, 'extracted');
+    const backup = path.join(tmpBase, 'previous');
+    let published = false;
     try {
-        extractTarGzBufferSync(gzBuf, stageExtractDir, { stripComponents: 1 });
-        const verified = validateExtractedStickerPackDirSync(stageExtractDir);
-        if (fs.existsSync(dstPackDir)) {
-            fs.renameSync(dstPackDir, backupDir);
-            movedOldToBackup = true;
-        }
-        fs.mkdirSync(dstPackDir, { recursive: true });
-        copyTreeSafeSync(stageExtractDir, dstPackDir, { guardRoot: rootAbs });
-        if (movedOldToBackup) {
-            try {
-                fs.rmSync(backupDir, { recursive: true, force: true });
-            }
-            catch (cause) {
-                fallbackChannel.publish('sticker-pack-store:cleanup:installOfficialStickerPack.rmSync', cause);
-            }
-        }
-        const diskAfter = inspectInstalledPackOnDisk(rootAbs, cleanId);
+        await extractTarGzBuffer(gzBuf, stage, { stripComponents: 1 });
+        const verified = await validateExtractedStickerPackDir(stage);
+        publishStickerPack(rootAbs, dstPackDir, stage, backup);
+        published = true;
         return {
             ok: true,
             packId: cleanId,
             name: targetPack.name,
-            version: diskAfter.installedVersion || targetPack.version,
-            installedCount: diskAfter.installedCount || verified.validImages,
-            bytesOnDisk: diskAfter.bytesOnDisk,
+            version: verified.installedVersion || targetPack.version,
+            installedCount: verified.validImages,
+            bytesOnDisk: verified.bytesOnDisk,
             hasPackMeta: verified.hasPackMeta,
             sha256: actualSha256,
         };
     }
-    catch (err) {
-        if (movedOldToBackup && fs.existsSync(backupDir)) {
-            try {
-                if (fs.existsSync(dstPackDir)) {
-                    fs.rmSync(dstPackDir, { recursive: true, force: true });
-                }
-                fs.renameSync(backupDir, dstPackDir);
-            }
-            catch (cause) {
-                fallbackChannel.publish('sticker-pack-store:write:installOfficialStickerPack.renameSync', cause);
-            }
-        }
-        throw err;
-    }
     finally {
         try {
-            fs.rmSync(tmpBase, { recursive: true, force: true });
+            // A failed rollback leaves the only copy of the old pack here. Retain it for recovery.
+            if (published || !(await fs.promises.stat(backup).catch((error) => {
+                if (error.code !== 'ENOENT')
+                    throw error;
+                return null;
+            })))
+                await fs.promises.rm(tmpBase, { recursive: true, force: true, maxRetries: 3 });
         }
         catch (cause) {
-            fallbackChannel.publish('sticker-pack-store:cleanup:installOfficialStickerPack.rmSync', cause);
+            fallbackChannel.publish('sticker-pack-store:cleanup:installOfficialStickerPack.rm', cause);
         }
     }
 }

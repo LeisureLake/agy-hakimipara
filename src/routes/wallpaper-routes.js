@@ -1,17 +1,17 @@
-import { fallbackChannel, MCP_CHUNK_RAW_BYTES, createWallpaperStore, } from '../v5/routes-wallpaper-routes-services.js';
+import { fallbackChannel, MCP_CHUNK_RAW_BYTES, readWallpaperChunk, createWallpaperStore, } from '../v5/routes-wallpaper-routes-services.js';
 import fs from 'node:fs';
 import { normalizeWallpaperPrefs, validateCustomWallpaperFolder } from '../wallpaper-engine.js';
 import { createWebWallpaperHandler } from '../v5/wallpaper-web.js';
 // 每块 512KB 二进制（约 683KB Base64）
 const MAX_MCP_CHUNKED_VIDEO_BYTES = 36 * 1024 * 1024; // 内嵌 MCP IPC 直传上限 36MB
-function wallpaperStatus(state, { url, sendJson }) {
+async function wallpaperStatus(state, { url, sendJson }) {
     const { readWallpaperState, buildStatusPayload } = state;
     const wp = readWallpaperState();
     const forceScan = url.searchParams.get('refresh') === '1';
-    sendJson(buildStatusPayload(wp, { forceScan }));
+    sendJson(await buildStatusPayload(wp, { forceScan }));
     return true;
 }
-function listWallpapers(state, { url, sendJson }) {
+async function listWallpapers(state, { url, sendJson }) {
     const { readWallpaperState, catalog } = state;
     const wp = readWallpaperState();
     const forceScan = url.searchParams.get('refresh') === '1';
@@ -22,7 +22,7 @@ function listWallpapers(state, { url, sendJson }) {
         .trim()
         .toLowerCase();
     const limit = Math.max(10, Math.min(600, Number(url.searchParams.get('limit')) || 240));
-    const { items, steam, prism } = catalog.scan({
+    const { items, steam, prism } = await catalog.scanAsync({
         customFolders: wp.customFolders,
         force: forceScan,
     });
@@ -86,14 +86,19 @@ async function applyWallpaper(state, { readBody, sendJson }) {
             sendJson({ ok: false, error: '请选择要应用的壁纸条目' }, 400);
             return true;
         }
-        const hit = catalog.getItemById(merged.itemId, { customFolders: merged.customFolders });
+        const { items } = await catalog.scanAsync({ customFolders: prev.customFolders });
+        if (JSON.stringify(readWallpaperState()) !== JSON.stringify(prev)) {
+            sendJson({ ok: false, error: '壁纸设置已变化，请刷新后重试' }, 409);
+            return true;
+        }
+        const hit = items.find(candidate => candidate.id === merged.itemId);
         if (!hit) {
             sendJson({ ok: false, error: '未找到对应的壁纸条目，请重新扫描壁纸库' }, 404);
             return true;
         }
     }
     const { wallpaper } = writeWallpaperState(merged);
-    const statusOut = buildStatusPayload(wallpaper, { forceScan: false });
+    const statusOut = await buildStatusPayload(wallpaper, { forceScan: false });
     log?.(`控制台：已更新动态壁纸设置 (mode=${wallpaper.mode}${wallpaper.itemId ? `, id=${wallpaper.itemId}` : ''})`);
     sendJson(statusOut);
     return true;
@@ -122,7 +127,7 @@ async function editWallpaperFolders(state, { readBody, sendJson }) {
             nextFolders.push(check.path);
         }
         const { wallpaper } = writeWallpaperState({ ...prev, customFolders: nextFolders });
-        const { items } = catalog.scan({ customFolders: wallpaper.customFolders, force: true });
+        const { items } = await catalog.scanAsync({ customFolders: wallpaper.customFolders, force: true });
         log?.(`控制台：已添加自定义壁纸目录 (${check.path})`);
         sendJson({
             ok: true,
@@ -139,16 +144,16 @@ async function editWallpaperFolders(state, { readBody, sendJson }) {
         }
         let targetNorm = rawFolder;
         try {
-            if (fs.existsSync(rawFolder))
-                targetNorm = fs.realpathSync(rawFolder);
+            targetNorm = await fs.promises.realpath(rawFolder);
         }
         catch (cause) {
             fallbackChannel.publish('routes.wallpaper-routes:lookup:handleWallpaperRoutes.realpathSync', cause);
         }
         const cmp = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
-        const nextFolders = prev.customFolders.filter((f) => cmp(f) !== cmp(rawFolder) && cmp(f) !== cmp(targetNorm));
-        const { wallpaper } = writeWallpaperState({ ...prev, customFolders: nextFolders });
-        const { items } = catalog.scan({ customFolders: wallpaper.customFolders, force: true });
+        const current = readWallpaperState();
+        const nextFolders = current.customFolders.filter((f) => cmp(f) !== cmp(rawFolder) && cmp(f) !== cmp(targetNorm));
+        const { wallpaper } = writeWallpaperState({ ...current, customFolders: nextFolders });
+        const { items } = await catalog.scanAsync({ customFolders: wallpaper.customFolders, force: true });
         sendJson({
             ok: true,
             customFolders: wallpaper.customFolders,
@@ -159,35 +164,29 @@ async function editWallpaperFolders(state, { readBody, sendJson }) {
     sendJson({ ok: false, error: `未知的目录操作: ${action}` }, 400);
     return true;
 }
-function serveWallpaperMedia(state, { url, sendJson, req, res }) {
+async function serveWallpaperMedia(state, { url, sendJson, req, res }) {
     const { readWallpaperState, catalog, resolveEffectiveActiveItem, streamFileWithRange } = state;
     const wp = readWallpaperState();
-    const { prism } = catalog.scan({ customFolders: wp.customFolders });
+    const { prism, items } = await catalog.scanAsync({ customFolders: wp.customFolders });
     const reqId = String(url.searchParams.get('id') || '').trim();
     const slot = String(url.searchParams.get('slot') || 'primary')
         .trim()
         .toLowerCase();
     const slideIndex = Number(url.searchParams.get('index')) || 0;
     const item = reqId
-        ? catalog.getItemById(reqId, { customFolders: wp.customFolders })
-        : resolveEffectiveActiveItem(wp, prism);
+        ? items.find(candidate => candidate.id === reqId)
+        : resolveEffectiveActiveItem(wp, prism, items);
     if (!item) {
         sendJson({ ok: false, error: '未找到请求的壁纸条目' }, 404);
         return true;
     }
     const target = catalog.resolveMediaTarget(item, { slot, slideIndex });
-    if (!target || !target.filePath || !fs.existsSync(target.filePath)) {
+    const st = target?.filePath ? await fs.promises.stat(target.filePath).catch(() => null) : null;
+    if (!target || !st) {
         sendJson({ ok: false, error: '该壁纸没有可用的媒体文件或预览图' }, 404);
         return true;
     }
-    let st;
-    try {
-        st = fs.statSync(target.filePath);
-    }
-    catch {
-        st = null;
-    }
-    if (!st || !st.isFile() || st.size <= 0) {
+    if (!st.isFile() || st.size <= 0) {
         sendJson({ ok: false, error: '壁纸媒体文件不可读' }, 404);
         return true;
     }
@@ -216,19 +215,7 @@ function serveWallpaperMedia(state, { url, sendJson, req, res }) {
             }
             const offset = idx * MCP_CHUNK_RAW_BYTES;
             const len = Math.min(MCP_CHUNK_RAW_BYTES, st.size - offset);
-            const sliceBuf = Buffer.allocUnsafe(len);
-            const fd = fs.openSync(target.filePath, 'r');
-            try {
-                fs.readSync(fd, sliceBuf, 0, len, offset);
-            }
-            finally {
-                try {
-                    fs.closeSync(fd);
-                }
-                catch (cause) {
-                    fallbackChannel.publish('routes.wallpaper-routes:cleanup:handleWallpaperRoutes.closeSync', cause);
-                }
-            }
+            const sliceBuf = await readWallpaperChunk(target.filePath, offset, len);
             sendJson({
                 ok: true,
                 chunk: idx,
@@ -248,17 +235,17 @@ function serveWallpaperMedia(state, { url, sendJson, req, res }) {
             mediaKind: target.mediaKind,
             title: item.title,
             ...(totalChunks === 1 && target.mediaKind === 'image'
-                ? { inlineData: fs.readFileSync(target.filePath).toString('base64') }
+                ? { inlineData: (await fs.promises.readFile(target.filePath)).toString('base64') }
                 : {}),
         });
         return true;
     }
     // 2. 标准 HTTP / Sidecar 二进制流式传输（支持 HTTP 206 Partial Content 视频拖动与循环）
-    streamFileWithRange(req, res, target.filePath, {
+    await streamFileWithRange(req, res, target.filePath, {
         mime: target.mime,
         cacheControl: slot === 'preview' ? 'private, max-age=300' : 'private, no-cache',
         etagPrefix: 'wp',
-    });
+    }, st);
     return true;
 }
 export function createWallpaperRoutes(ctx) {
@@ -282,7 +269,7 @@ export function createWallpaperRoutes(ctx) {
             return editWallpaperFolders(state, request);
         if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/api/ui-prefs/wallpaper/media')
             return serveWallpaperMedia(state, request);
-        if (serveWebWallpaper(request))
+        if (await serveWebWallpaper(request))
             return true;
         sendJson({ ok: false, error: '未知的动态壁纸接口' }, 404);
         return true;

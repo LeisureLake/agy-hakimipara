@@ -82,9 +82,23 @@ export function shouldRefreshMcpOnToolError(outputText = '') {
 function createAnnotationWriter(callClientLsRpc) {
     async function idleForArchive(endpoint, conversationId, fetchImpl) {
         try {
-            const info = await callClientLsRpc(endpoint, 'product.v1.ConversationService/GetConversation', { conversationId }, 3000, fetchImpl);
-            const states = [info.state?.runState, info.conversation?.state?.runState].filter(s => s !== undefined);
-            return states.length > 0 && states.every(s => s === 'RUN_STATE_IDLE');
+            if (!UNSUPPORTED_CONV_SERVICE_ADDRS.has(endpoint.address)) {
+                try {
+                    const info = await callClientLsRpc(endpoint, 'product.v1.ConversationService/GetConversation', { conversationId }, 3000, fetchImpl);
+                    const states = [info.state?.runState, info.conversation?.state?.runState].filter(s => s !== undefined);
+                    return states.length > 0 && states.every(s => s === 'RUN_STATE_IDLE');
+                }
+                catch (cause) {
+                    if (!isUnsupportedConvServiceError(cause))
+                        throw cause;
+                    UNSUPPORTED_CONV_SERVICE_ADDRS.add(endpoint.address);
+                }
+            }
+            // Legacy clients expose only the cascade service. Require an explicit IDLE
+            // there too, even for a post-turn retry or an unconfirmed cancellation.
+            const info = await callClientLsRpc(endpoint, 'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory', { cascadeId: conversationId }, 3000, fetchImpl);
+            const states = [info.status, info.trajectory?.status].filter(s => s !== undefined);
+            return states.length > 0 && states.every(s => s === 'CASCADE_RUN_STATUS_IDLE');
         }
         catch (cause) {
             fallbackChannel.publish('client-ls:archive:idle-check', cause);
@@ -95,7 +109,7 @@ function createAnnotationWriter(callClientLsRpc) {
         const cid = String(conversationId || '').trim();
         if (!cid || !endpoint)
             return { ok: false, method: 'none', error: 'missing endpoint or conversationId' };
-        const guarded = archived && shouldDeferArchiveUntilIdle(endpoint);
+        const guarded = archived && shouldDeferArchiveUntilIdle(endpoint, fetchImpl);
         const blocked = { ok: false, method: 'none', error: 'idle_not_confirmed' };
         if (guarded && !(await idleForArchive(endpoint, cid, fetchImpl)))
             return blocked;
@@ -103,7 +117,8 @@ function createAnnotationWriter(callClientLsRpc) {
             return { ok: false, superseded: true };
         const annotations = buildAnnotations(archived, title, tags);
         let lastErr = '';
-        if (!UNSUPPORTED_CONV_SERVICE_ADDRS.has(endpoint.address)) {
+        const tryConversation = !UNSUPPORTED_CONV_SERVICE_ADDRS.has(endpoint.address);
+        if (tryConversation) {
             try {
                 const updRes = await callClientLsRpc(endpoint, 'product.v1.ConversationService/UpdateConversation', { conversationId: cid, annotations }, 6000, fetchImpl);
                 if (updRes && typeof updRes === 'object' && Object.keys(updRes).length > 0) {
@@ -119,7 +134,7 @@ function createAnnotationWriter(callClientLsRpc) {
             }
         }
         // The first RPC can outlive this turn. Validate state and ownership again before fallback.
-        if (guarded && !(await idleForArchive(endpoint, cid, fetchImpl)))
+        if (tryConversation && guarded && !(await idleForArchive(endpoint, cid, fetchImpl)))
             return blocked;
         if (!valid())
             return { ok: false, superseded: true };

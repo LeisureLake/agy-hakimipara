@@ -262,6 +262,14 @@ export function pruneWallpaperCacheDir(cacheDir, { keepPath = '', maxFiles = 24,
     }
     return { removed, remaining: entries.length - removed, totalBytes };
 }
+function rankBackgroundTexture(baseScore, opacity, layerRank, payloadBytes) {
+    const opacityMult = opacity >= 0.9 ? 1 : opacity >= 0.72 ? 0.55 : opacity >= 0.5 ? 0.22 : 0.06;
+    // 底层优先加权（scene.json 中越靠前的背景图层权重略高）
+    const layerMult = layerRank === 0 ? 1.18 : layerRank <= 2 ? 1.08 : 1.0;
+    // 信息量/体积微权（在同分辨率同不透明度平局时，数 MB 真背景稳定胜过几十 KB 局部遮挡层）
+    const bytesBonus = 1 + Math.min(0.28, Math.log10(Math.max(1, payloadBytes / 1024)) * 0.08);
+    return baseScore * opacityMult * layerMult * bytesBonus;
+}
 function resolveTextureMedia(entries, item, hasPreview, previewAbs, skipRawTexFor3d, writeAndCache) {
     const sceneHints = skipRawTexFor3d ? null : buildSceneTextureHints(entries, item.wireProps || null);
     // 2. 扫描 .tex 纹理：结合真实不透明占比、scene.json 底层顺序与压缩体积（信息熵）综合选出主背景
@@ -299,18 +307,7 @@ function resolveTextureMedia(entries, item, hasPreview, previewAbs, skipRawTexFo
                 }
                 continue;
             }
-            const opacityMult = decoded.opaqueRatio >= 0.9
-                ? 1.0
-                : decoded.opaqueRatio >= 0.72
-                    ? 0.55
-                    : decoded.opaqueRatio >= 0.5
-                        ? 0.22
-                        : 0.06;
-            // 底层优先加权（scene.json 中越靠前的背景图层权重略高）
-            const layerMult = layerRank === 0 ? 1.18 : layerRank <= 2 ? 1.08 : 1.0;
-            // 信息量/体积微权（在同分辨率同不透明度平局时，数 MB 真背景稳定胜过几十 KB 局部遮挡层）
-            const bytesBonus = 1 + Math.min(0.28, Math.log10(Math.max(1, payloadBytes / 1024)) * 0.08);
-            const score = baseScore * opacityMult * layerMult * bytesBonus;
+            const score = rankBackgroundTexture(baseScore, decoded.opaqueRatio, layerRank, payloadBytes);
             if (!bestOpaque) {
                 bestOpaque = { decoded, score, payloadBytes, layerRank };
             }
@@ -342,6 +339,14 @@ function resolveTextureMedia(entries, item, hasPreview, previewAbs, skipRawTexFo
     }
     return undefined;
 }
+function sceneFileStat(file) {
+    try {
+        return fs.statSync(file);
+    }
+    catch {
+        return null;
+    }
+}
 export function resolveScenePrimaryMedia(item, cacheDir) {
     if (!item || !item._fs)
         return null;
@@ -354,25 +359,10 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
             return { filePath: primaryAbs, mime: IMAGE_EXT_MIMES[ext], mediaKind: 'image' };
     }
     let memoKey = '';
-    if (scenePkgAbs && fs.existsSync(scenePkgAbs) && cacheDir) {
-        fs.mkdirSync(cacheDir, { recursive: true });
-        let pkgStat;
-        try {
-            pkgStat = fs.statSync(scenePkgAbs);
-        }
-        catch {
-            pkgStat = null;
-        }
+    if (scenePkgAbs && cacheDir) {
+        const pkgStat = sceneFileStat(scenePkgAbs);
         if (pkgStat && pkgStat.size <= 384 * 1024 * 1024) {
-            let prevStat = null;
-            if (previewAbs && fs.existsSync(previewAbs)) {
-                try {
-                    prevStat = fs.statSync(previewAbs);
-                }
-                catch {
-                    prevStat = null;
-                }
-            }
+            const prevStat = previewAbs ? sceneFileStat(previewAbs) : null;
             // v5 缓存键：支持内嵌 JPEG .tex 多层合成、RG88/R8 纹理、图层旋转/对齐/父子层级与精准遮罩过滤，自动淘汰旧 v4 缺层缓存
             const cacheKey = crypto
                 .createHash('sha1')
@@ -387,6 +377,7 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
                 }
                 sceneResolutionMemo.delete(memoKey);
             }
+            fs.mkdirSync(cacheDir, { recursive: true });
             for (const [ext, mime, mediaKind] of [
                 ['.mp4', 'video/mp4', 'video'],
                 ['.webm', 'video/webm', 'video'],
@@ -589,7 +580,7 @@ export function createWallpaperCatalogManager({ stateDir, explicitSteamRoots = n
     }
     return {
         cacheDir,
-        scan,
+        scan, scanAsync: resolver.scanAsync,
         getItemById,
         resolvePrismActiveItem,
         serializePublicItem,

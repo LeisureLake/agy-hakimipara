@@ -23,7 +23,7 @@ import { createBackupAndRunStartupMigrations, initSqliteMemorySchema } from '../
  * - 夜间 Sleep 整理 (`runSleepConsolidation`)：凌晨离线合并重复事实、清除陈旧低权重噪音并从 L0 提取高频标签充实画像。
  */
 export const MEMORY_SCHEMA_VERSION = 3;
-export function openMemoryDatabase(filename, { stateDir = '', affectionConfig = DEFAULT_AFFECTION_CONFIG, getOwnerQq = null, getOwnerWechatId = null, getIdentityLinks = null, resolveWechatUid = null, lookupFriendRemark = null, lookupGroupCard = null, getMoodState = null, getGrowthMood = null, getRoleText = null, getRoleName = null, querySlangFn = null, log = () => { }, } = {}) {
+export function openMemoryDatabase(filename, { stateDir = '', affectionConfig = DEFAULT_AFFECTION_CONFIG, getOwnerQq = null, getOwnerWechatId = null, getIdentityLinks = null, resolveWechatUid = null, lookupFriendRemark = null, lookupGroupCard = null, getMoodState = null, getGrowthMood = null, getRoleText = null, getRoleName = null, getSelfAccount = null, querySlangFn = null, log = () => { }, } = {}) {
     fs.mkdirSync(stateDir, { recursive: true });
     const dbPath = path.join(stateDir, filename);
     const db = new DatabaseSync(dbPath);
@@ -69,6 +69,7 @@ export function openMemoryDatabase(filename, { stateDir = '', affectionConfig = 
         getRoleText,
         getGrowthMood,
         getRoleName,
+        getSelfAccount,
         getMoodState,
         resolveWechatUid,
         lookupFriendRemark,

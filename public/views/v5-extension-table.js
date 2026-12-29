@@ -20,6 +20,7 @@ function renderExtensionsTable(data) {
     const hiddenSet = typeof window.readHiddenPluginIds === 'function' ? window.readHiddenPluginIds() : new Set();
     let html = '<table><tr><th>扩展名 / ID</th><th>归属模块</th><th>版本</th><th>能力</th><th>状态</th><th>统计 / 错误</th><th>操作</th></tr>';
     for (const ext of list) {
+        const escapedId = esc(ext.id);
         const caps = [
             ...(ext.commands || []).map((c) => `<code>${esc(c)}</code>`),
             ...(ext.hooks || []).map((h) => `<span class="pill b">${esc(h)}</span>`),
@@ -39,22 +40,22 @@ function renderExtensionsTable(data) {
             (ext.lastError ? `<div class="meta err">${esc(ext.lastError)}</div>` : '');
         const isTestPlaceholder = Boolean(ext.placeholder || String(ext.id || '').startsWith('test-'));
         const publishBtn = !isTestPlaceholder
-            ? `<button type="button" class="small" data-ext-publish="${esc(ext.id)}" title="打包并提交到 GitHub MOD 仓库">提交 MOD</button>`
+            ? `<button type="button" class="small" data-ext-publish="${escapedId}" title="打包并提交到 GitHub MOD 仓库">提交 MOD</button>`
             : '';
-        const uninstallBtn = `<button type="button" class="small is-subtle-danger" data-ext-remove="${esc(ext.id)}" data-ext-local="${ext.source === 'market' ? '0' : '1'}">卸载</button>`;
+        const uninstallBtn = `<button type="button" class="small is-subtle-danger" data-ext-remove="${escapedId}" data-ext-local="${ext.source === 'market' ? '0' : '1'}">卸载</button>`;
         html +=
             '<tr>' +
-                `<td><b>${esc(ext.name)}</b> <code class="u-fs-11">${esc(ext.id)}</code> ${sourceBadge}<div class="meta">${esc(ext.description || ext.fileName || '')}</div></td>` +
+                `<td><b>${esc(ext.name)}</b> <code class="u-fs-11">${escapedId}</code> ${sourceBadge}<div class="meta">${esc(ext.description || ext.fileName || '')}</div></td>` +
                 `<td>${modBadge}</td>` +
                 `<td>${esc(ext.version || '1.0.0')}</td>` +
                 `<td>${caps}</td>` +
                 `<td>${stateBadge}</td>` +
                 `<td class="meta">${statLine}</td>` +
                 `<td class="u-nowrap"><div class="row" style="gap:6px;flex-wrap:nowrap">` +
-                `<button type="button" class="small" data-ext-open-cap="${esc(ext.id)}" title="打开专属插件胶囊页进行设置、环境引导与动作调试">设置 / 调试</button>` +
+                `<button type="button" class="small" data-ext-open-cap="${escapedId}" title="打开专属插件胶囊页进行设置、环境引导与动作调试">设置 / 调试</button>` +
                 publishBtn +
-                `<button type="button" class="small" data-ext-hide="${esc(ext.id)}" data-next-hidden="${isManualHidden ? '0' : '1'}" title="${isManualHidden ? '恢复到所属模块显示' : '移入左侧已隐藏插件折叠栏'}">${isManualHidden ? '显示' : '隐藏'}</button>` +
-                `<button type="button" class="small" data-ext-toggle="${esc(ext.id)}" data-ext-next="${ext.enabled ? '0' : '1'}" ${ext.loadFailed ? 'disabled' : ''}>${ext.enabled ? '停用' : '启用'}</button>` +
+                `<button type="button" class="small" data-ext-hide="${escapedId}" data-next-hidden="${isManualHidden ? '0' : '1'}" title="${isManualHidden ? '恢复到所属模块显示' : '移入左侧已隐藏插件折叠栏'}">${isManualHidden ? '显示' : '隐藏'}</button>` +
+                `<button type="button" class="small" data-ext-toggle="${escapedId}" data-ext-next="${ext.enabled ? '0' : '1'}" ${ext.loadFailed ? 'disabled' : ''}>${ext.enabled ? '停用' : '启用'}</button>` +
                 uninstallBtn +
                 `</div></td>` +
                 '</tr>';

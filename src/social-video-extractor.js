@@ -1,6 +1,6 @@
 import { fallbackChannel } from './runtime-error-telemetry.js';
 /** Standalone entry. This binding points straight to the anonymous public media path. */
-export { DEFAULT_MAX_EXTRACT_VIDEO_BYTES, SOCIAL_VIDEO_LINK_RE, parseDirectVideoExtractCommand, extractFirstVideoCandidateUrl, isSsrfBlockedError, validatePublicTargetUrl, ssrfSafeRequest, sniffVideoContainer, extractPublicVideo as extractVideoFromSocialUrl, } from './v5/public-video.js';
+export { DEFAULT_MAX_EXTRACT_VIDEO_BYTES, SOCIAL_VIDEO_LINK_RE, parseDirectVideoExtractCommand, extractFirstVideoCandidateUrl, isSsrfBlockedError, validatePublicTargetUrl, ssrfSafeRequest, sniffVideoContainer, extractPublicVideo as extractVideoFromSocialUrl, } from './v5/public-video-engine.js';
 function readPostLink(source, depth) {
     const empty = { fid: '', statusId: '' };
     if (depth > 4)

@@ -498,12 +498,13 @@ export function resolvePriceTable(override, baseTable = DEFAULT_PRICE_TABLE) {
         holidays: Array.isArray(override.holidays) ? override.holidays : baseRoot.holidays,
     };
     if (override.models && typeof override.models === 'object' && !Array.isArray(override.models)) {
+        const fallbackModel = baseRoot.models[baseRoot.fallbackModel];
         for (const [name, entry] of Object.entries(override.models)) {
             const base = baseRoot.models[name];
             if (!entry || typeof entry !== 'object')
                 continue;
             const given = entry.off ?? {};
-            const off = { ...(base?.off ?? baseRoot.models[baseRoot.fallbackModel].off), ...given };
+            const off = { ...(base?.off ?? fallbackModel.off), ...given };
             // 只有用户/内置条目**自己**没写 cacheWrite 时才跟随 cacheMiss；
             // 否则会从兜底模型继承一个不相干的 cacheWrite 价（静默算错钱）。
             if (!Number.isFinite(Number(given.cacheWrite)))
@@ -530,7 +531,8 @@ export function resolvePriceTable(override, baseTable = DEFAULT_PRICE_TABLE) {
 /** 把任意时间戳换算成北京时间的日历分量（不依赖运行机器的本地时区）。 */
 export function beijingParts(atMs) {
     const d = new Date(Number(atMs) + BEIJING_OFFSET_MINUTES * 60000);
-    const weekday = d.getUTCDay() === 0 ? 7 : d.getUTCDay(); // 1=周一 … 7=周日
+    const dayOfWeek = d.getUTCDay();
+    const weekday = dayOfWeek === 0 ? 7 : dayOfWeek; // 1=周一 … 7=周日
     const month = String(d.getUTCMonth() + 1).padStart(2, '0');
     const day = String(d.getUTCDate()).padStart(2, '0');
     return {
@@ -548,8 +550,8 @@ export function isPeakAt(atMs, table = DEFAULT_PRICE_TABLE) {
     const { weekday, hour, date } = beijingParts(ms);
     if (!table.peakWeekdays.includes(weekday))
         return false;
-    const holidays = table.holidays instanceof Set ? table.holidays : new Set(table.holidays ?? []);
-    if (holidays.has(date))
+    const holidays = table.holidays;
+    if (holidays instanceof Set ? holidays.has(date) : holidays?.includes(date))
         return false;
     return (table.peakWindows ?? []).some(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && hour >= start && hour < end);
 }

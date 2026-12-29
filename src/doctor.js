@@ -14,7 +14,8 @@
  * 10. 第 20 轮预洗白弹性会话轮转 (`K=5` 群池) 与二代仿真省流护栏。
  */
 import { fallbackChannel } from './runtime-error-telemetry.js';
-import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
@@ -109,16 +110,26 @@ function pushCheck(checks, { id, title, status, detail, advice = '', quickAction
         entry.latencyMs = latencyMs;
     checks.push(entry);
 }
-function prepareInspection({ rootDir = process.cwd(), cfg = null, sqliteMemory = null, runtimeDb = null, slowWorkerPool = null, elasticRollover = null, extensionManager = null, botPermissions = null, autoHealStatus = null, onebotConnected = null, onebotHealth = null, selfUserId = '', boundBridgePort = 0, stateWritable = null, agyLiveStatus = null, engineReadyOverride = null, homeDir = os.homedir(), fetchImpl = fetch, ffmpegBin = '', skipNetworkProbes = false, } = {}) {
+async function readBridgeLock(stateDir) {
+    try {
+        return (await fs.readFile(path.join(stateDir, 'bridge.lock'), 'utf8')).trim();
+    }
+    catch (cause) {
+        if (cause?.code === 'ENOENT')
+            return null;
+        throw cause;
+    }
+}
+async function prepareInspection({ rootDir = process.cwd(), cfg = null, sqliteMemory = null, runtimeDb = null, slowWorkerPool = null, elasticRollover = null, extensionManager = null, botPermissions = null, autoHealStatus = null, onebotConnected = null, onebotHealth = null, selfUserId = '', boundBridgePort = 0, stateWritable = null, agyLiveStatus = null, engineReadyOverride = null, homeDir = os.homedir(), fetchImpl = fetch, ffmpegBin = '', skipNetworkProbes = false, } = {}) {
     const startedAt = Date.now();
     const resolvedRoot = path.resolve(String(rootDir || process.cwd()));
     const stateDir = path.join(resolvedRoot, 'state');
     let effectiveCfg = cfg;
     const cfgPath = path.join(resolvedRoot, 'config.json');
-    const hasConfigFile = fs.existsSync(cfgPath);
+    const hasConfigFile = await fs.access(cfgPath).then(() => true, () => false);
     if (!effectiveCfg && hasConfigFile) {
         try {
-            effectiveCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, ''));
+            effectiveCfg = JSON.parse((await fs.readFile(cfgPath, 'utf8')).replace(/^\uFEFF/, ''));
         }
         catch (cause) {
             fallbackChannel.publish('doctor:lookup:runSystemDoctor.parse', cause);
@@ -176,15 +187,20 @@ async function checkEnvironment({ boundBridgePort, stateWritable, stateDir, chec
         let lockConflict = false;
         try {
             if (typeof stateWritable !== 'boolean') {
-                fs.mkdirSync(stateDir, { recursive: true });
-                const probeFile = path.join(stateDir, `.doctor-probe-${process.pid}.tmp`);
-                fs.writeFileSync(probeFile, 'ok', { encoding: 'utf8', mode: 0o600 });
-                fs.unlinkSync(probeFile);
+                await fs.mkdir(stateDir, { recursive: true });
+                const probeFile = path.join(stateDir, `.doctor-probe-${process.pid}-${randomUUID()}.tmp`);
+                const file = await fs.open(probeFile, 'wx', 0o600);
+                try {
+                    await file.writeFile('ok');
+                }
+                finally {
+                    await file.close();
+                    await fs.unlink(probeFile);
+                }
                 rwOk = true;
             }
-            const lockFile = path.join(stateDir, 'bridge.lock');
-            if (fs.existsSync(lockFile)) {
-                const pidStr = fs.readFileSync(lockFile, 'utf8').trim();
+            const pidStr = await readBridgeLock(stateDir);
+            if (pidStr !== null) {
                 const lockPid = Number(pidStr) || 0;
                 if (lockPid === process.pid) {
                     lockDetail = `当前进程持有锁 (PID=${lockPid})`;
@@ -230,12 +246,10 @@ async function checkPorts({ boundBridgePort, skipNetworkProbes, stateDir, effect
             : await probeTcpEndpoint('127.0.0.1', targetPort, 1000);
         let foreignOccupied = false;
         if (!skipNetworkProbes && activePort === 0 && probe.ok) {
-            const lockFile = path.join(stateDir, 'bridge.lock');
             let bridgeAlive = false;
             try {
-                if (fs.existsSync(lockFile)) {
-                    bridgeAlive = isPidAlive(Number(fs.readFileSync(lockFile, 'utf8').trim()));
-                }
+                const pid = await readBridgeLock(stateDir);
+                bridgeAlive = pid !== null && isPidAlive(Number(pid));
             }
             catch (cause) {
                 fallbackChannel.publish('doctor:lookup:runSystemDoctor.readFileSync', cause);
@@ -273,12 +287,7 @@ async function checkOneBot({ onebotConnected, onebotHealth, selfUserId, boundBri
         const hasToken = Boolean(String(ob.token || ob.accessToken || '').trim());
         const revPort = Number(boundBridgePort) || Number(effectiveCfg.consolePort) || 3120;
         const revPath = ob.reversePath || '/onebot/v11/ws';
-        const liveConnected = typeof onebotConnected === 'boolean'
-            ? onebotConnected
-            : typeof onebotHealth?.connected === 'boolean'
-                ? onebotHealth.connected
-                : null;
-        if (typeof liveConnected === 'boolean') {
+        function reportConnection(liveConnected) {
             const acctOnline = onebotHealth?.accountOnline !== false;
             const implName = onebotHealth?.appName
                 ? `${onebotHealth.appName}${onebotHealth.appVersion ? ` ${onebotHealth.appVersion}` : ''}`
@@ -288,11 +297,7 @@ async function checkOneBot({ onebotConnected, onebotHealth, selfUserId, boundBri
                 id: 'onebot_napcat',
                 title: 'NapCat / OneBot 协议端连通性',
                 status: liveConnected
-                    ? acctOnline && hasToken
-                        ? 'ok'
-                        : acctOnline
-                            ? 'ok'
-                            : 'warn'
+                    ? acctOnline ? 'ok' : 'warn'
                     : boundBridgePort > 0
                         ? 'fail'
                         : 'warn',
@@ -310,6 +315,14 @@ async function checkOneBot({ onebotConnected, onebotHealth, selfUserId, boundBri
                     ? { type: 'jump', page: 'onboarding', target: 'section-onboarding-step2', label: '🔌 连接配置' }
                     : null,
             });
+        }
+        const liveConnected = typeof onebotConnected === 'boolean'
+            ? onebotConnected
+            : typeof onebotHealth?.connected === 'boolean'
+                ? onebotHealth.connected
+                : null;
+        if (typeof liveConnected === 'boolean') {
+            reportConnection(liveConnected);
         }
         else if (!skipNetworkProbes && (wsUrl || httpUrl)) {
             let targetHost = '127.0.0.1';
@@ -368,10 +381,12 @@ function checkAccounts({ skipNetworkProbes, effectiveCfg, checks }) {
 async function checkEngine({ boundBridgePort, agyLiveStatus, engineReadyOverride, homeDir, fetchImpl, skipNetworkProbes, resolvedRoot, effectiveCfg, checks, }) {
     // 5. Antigravity 客户端版本兼容性与多推理引擎（含 OpenAI 兼容 / Google Gemini API）
     let discoveredLsEndpoint = null;
+    // Snapshot the configured backend before starting probes.
     const configuredBackendMode = String(agyLiveStatus?.backendMode || effectiveCfg?.agy?.backendMode || 'auto').trim();
     const extInfo = agyLiveStatus?.externalApi || maskExternalApiConfig(effectiveCfg?.agy?.externalApi);
+    const usesExternalChat = isExternalChatBackendMode(configuredBackendMode);
     {
-        if (!skipNetworkProbes && !isExternalChatBackendMode(configuredBackendMode)) {
+        if (!skipNetworkProbes && !usesExternalChat) {
             try {
                 discoveredLsEndpoint = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
             }
@@ -379,15 +394,7 @@ async function checkEngine({ boundBridgePort, agyLiveStatus, engineReadyOverride
                 fallbackChannel.publish('doctor:fallback:runSystemDoctor.discoverClientLanguageServer', cause);
             }
         }
-        const agyBin = resolveAgyBinary(effectiveCfg?.agy?.binaryPath || '', { dataDir: resolvedRoot });
-        let agyBinExists = false;
-        try {
-            agyBinExists = Boolean(agyBin && fs.existsSync(agyBin) && fs.statSync(agyBin).isFile());
-        }
-        catch (cause) {
-            fallbackChannel.publish('doctor:lookup:runSystemDoctor.statSync', cause);
-        }
-        if (isExternalChatBackendMode(configuredBackendMode)) {
+        if (usesExternalChat) {
             const isGem = configuredBackendMode === 'gemini-api';
             const extReady = isGem ? Boolean(extInfo?.geminiReady) : Boolean(extInfo?.openaiReady);
             const engineReady = typeof engineReadyOverride === 'boolean'
@@ -407,6 +414,16 @@ async function checkEngine({ boundBridgePort, agyLiveStatus, engineReadyOverride
             });
         }
         else {
+            const agyBin = resolveAgyBinary(effectiveCfg?.agy?.binaryPath || '', { dataDir: resolvedRoot });
+            let agyBinExists = false;
+            try {
+                agyBinExists = Boolean(agyBin && (await fs.stat(agyBin)).isFile());
+            }
+            catch (cause) {
+                if (cause?.code !== 'ENOENT') {
+                    fallbackChannel.publish('doctor:lookup:runSystemDoctor.stat', cause);
+                }
+            }
             const lsVerRaw = String(discoveredLsEndpoint?.lsVersion || agyLiveStatus?.clientLsVersion || '').trim();
             const lsSemver = lsVerRaw ? parseSemver(lsVerRaw) : null;
             const lsVerCompat = !lsSemver || lsSemver[0] === 0 || compareSemver(lsSemver, [1, 15, 0]) >= 0;
@@ -422,44 +439,47 @@ async function checkEngine({ boundBridgePort, agyLiveStatus, engineReadyOverride
             const engineReady = typeof engineReadyOverride === 'boolean'
                 ? engineReadyOverride
                 : Boolean(discoveredLsEndpoint || agyBinExists || extInfo?.fallbackReady || skipNetworkProbes);
-            pushCheck(checks, {
-                id: 'antigravity_engine',
-                title: 'Antigravity 客户端版本兼容性与推理引擎',
-                status: !engineReady
-                    ? boundBridgePort > 0
-                        ? 'fail'
-                        : 'warn'
-                    : !lsVerCompat || (cbOpen && !quotaFallbackOn) || isoMissingCliAuth
-                        ? 'warn'
-                        : 'ok',
-                detail: [
-                    discoveredLsEndpoint
-                        ? `Client LS 在线 (${discoveredLsEndpoint.address}${lsVerRaw ? ` · v${lsVerRaw}${lsVerCompat ? ' 兼容' : ' 版本偏旧'}` : ''})`
-                        : agyLiveStatus?.backend === 'client-ls' && engineReady
-                            ? 'Client LS 内置通道已连接'
-                            : '桌面 Client LS 未检出',
-                    agyBinExists ? `agy CLI 就绪` : '独立 CLI 免装模式',
-                    isoNow.enabled
-                        ? `目录隔离(${isoCreds?.interactiveOnly ? '交互式登录，状态未知' : isoCreds?.hasCredentials ? '凭据就绪' : '待同步凭据'})`
-                        : '',
-                    extInfo?.autoFallbackOnQuota
-                        ? `429备用API(${extInfo.fallbackReady ? `${extInfo.effectiveFallbackProvider}就绪` : '待配Key'})`
-                        : '',
-                    cbOpen ? (quotaFallbackOn ? '⚡ 429 冷却期间已由备用 API 无感接管' : '⚠️ 429 熔断冷却中') : '',
-                ]
-                    .filter(Boolean)
-                    .join(' · '),
-                advice: !engineReady
-                    ? '请保持 Google Antigravity 桌面客户端开启，或前往「模型与思考」配置独立 agy CLI / OpenAI 兼容与 Gemini API。'
-                    : !lsVerCompat
-                        ? `检测到客户端 LS 版本 v${lsVerRaw} 偏旧，建议更新 Antigravity 客户端以获得稳定的连接池与 MCP 兼容性。`
-                        : isoMissingCliAuth
-                            ? '已开启独立 botAgyHome 隔离目录但缺少 CLI 登录凭据，请点击「同步桌面端登录凭据」。'
-                            : cbOpen && !quotaFallbackOn
-                                ? '上游触发 429 限流保护，可开启「额度耗尽自动切换备用 API」实现零中断续聊。'
-                                : '',
-                quickAction: !engineReady || isoMissingCliAuth ? { type: 'jump', page: 'models', label: '🧠 引擎设置' } : null,
-            });
+            const recordClientHealth = () => {
+                pushCheck(checks, {
+                    id: 'antigravity_engine',
+                    title: 'Antigravity 客户端版本兼容性与推理引擎',
+                    status: !engineReady
+                        ? boundBridgePort > 0
+                            ? 'fail'
+                            : 'warn'
+                        : !lsVerCompat || (cbOpen && !quotaFallbackOn) || isoMissingCliAuth
+                            ? 'warn'
+                            : 'ok',
+                    detail: [
+                        discoveredLsEndpoint
+                            ? `Client LS 在线 (${discoveredLsEndpoint.address}${lsVerRaw ? ` · v${lsVerRaw}${lsVerCompat ? ' 兼容' : ' 版本偏旧'}` : ''})`
+                            : agyLiveStatus?.backend === 'client-ls' && engineReady
+                                ? 'Client LS 内置通道已连接'
+                                : '桌面 Client LS 未检出',
+                        agyBinExists ? `agy CLI 就绪` : '独立 CLI 免装模式',
+                        isoNow.enabled
+                            ? `目录隔离(${isoCreds?.interactiveOnly ? '交互式登录，状态未知' : isoCreds?.hasCredentials ? '凭据就绪' : '待同步凭据'})`
+                            : '',
+                        extInfo?.autoFallbackOnQuota
+                            ? `429备用API(${extInfo.fallbackReady ? `${extInfo.effectiveFallbackProvider}就绪` : '待配Key'})`
+                            : '',
+                        cbOpen ? (quotaFallbackOn ? '⚡ 429 冷却期间已由备用 API 无感接管' : '⚠️ 429 熔断冷却中') : '',
+                    ]
+                        .filter(Boolean)
+                        .join(' · '),
+                    advice: !engineReady
+                        ? '请保持 Google Antigravity 桌面客户端开启，或前往「模型与思考」配置独立 agy CLI / OpenAI 兼容与 Gemini API。'
+                        : !lsVerCompat
+                            ? `检测到客户端 LS 版本 v${lsVerRaw} 偏旧，建议更新 Antigravity 客户端以获得稳定的连接池与 MCP 兼容性。`
+                            : isoMissingCliAuth
+                                ? '已开启独立 botAgyHome 隔离目录但缺少 CLI 登录凭据，请点击「同步桌面端登录凭据」。'
+                                : cbOpen && !quotaFallbackOn
+                                    ? '上游触发 429 限流保护，可开启「额度耗尽自动切换备用 API」实现零中断续聊。'
+                                    : '',
+                    quickAction: !engineReady || isoMissingCliAuth ? { type: 'jump', page: 'models', label: '🧠 引擎设置' } : null,
+                });
+            };
+            recordClientHealth();
         }
     }
     return { discoveredLsEndpoint, configuredBackendMode, extInfo };
@@ -712,7 +732,7 @@ function checkRollover({ elasticRollover, effectiveCfg, checks }) {
     }
 }
 export async function runSystemDoctor(options = {}) {
-    const inspection = prepareInspection(options);
+    const inspection = await prepareInspection(options);
     const { checks, startedAt, resolvedRoot, autoHealStatus } = inspection;
     await checkEnvironment(inspection);
     await checkPorts(inspection);

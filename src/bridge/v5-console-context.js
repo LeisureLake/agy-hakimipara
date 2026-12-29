@@ -3,7 +3,7 @@ import { createDomainContextFacade } from './domain-context-facade.js';
 import { createRoleCoCreateLlmRunner } from '../role-cocreate-and-share.js';
 import { boundPortOf } from './v5-console-response.js';
 import { capture } from './v5-console-bindings.js';
-function memoryContext({ deps, getCfg, ROOT, CODE_ROOT, readConfigObject, atomicWriteJson, botPermissions, silenceJudge, sqliteMemory, semanticAux, resolveSessionRole, readRoleState, genericAdapter, whaleWechatAdapter, ownerContext, biliRuntime, isOwnerAgentToken, canonicalV2Key, socialV2, tokenEq, v2SessionAllowed, isOwnerQqSessionKey, isOwnerWechatSessionKey, isOwnerChatSessionKey, isOwnerPrivateSessionKey, isOwnerUser, resolveWechatUid, resolveOwnerWechatUid, getResolvedIdentityLinks, resolveLinkedPeer, getServer, port, biliClient, resolveAgentTokenIdentity, }) {
+function memoryContext({ deps, getCfg, ROOT, CODE_ROOT, readConfigObject, atomicWriteJson, botPermissions, silenceJudge, sqliteMemory, semanticAux, getSelfDisplayName, resolveSessionRole, readRoleState, genericAdapter, whaleWechatAdapter, ownerContext, biliRuntime, isOwnerAgentToken, canonicalV2Key, socialV2, tokenEq, v2SessionAllowed, isOwnerQqSessionKey, isOwnerWechatSessionKey, isOwnerChatSessionKey, isOwnerPrivateSessionKey, isOwnerUser, resolveWechatUid, resolveOwnerWechatUid, getResolvedIdentityLinks, resolveLinkedPeer, getServer, port, biliClient, resolveAgentTokenIdentity, }) {
     return {
         sessionRegistry: deps.sessionRegistry,
         getCfg,
@@ -29,9 +29,10 @@ function memoryContext({ deps, getCfg, ROOT, CODE_ROOT, readConfigObject, atomic
         dismissFriendProfile: deps.dismissFriendProfile,
         undismissFriendProfile: deps.undismissFriendProfile,
         sanitizeDisplayName: deps.sanitizeDisplayName,
+        getSelfDisplayName,
         getRoleName: (sessionKey) => {
             const r = sessionKey ? resolveSessionRole(sessionKey) : readRoleState()?.role;
-            return String(r || '哈基米').trim() || '哈基米';
+            return r?.trim() || getSelfDisplayName?.()?.trim() || '当前角色';
         },
         sharedMemory: deps.sharedMemory,
         normalizeSharedMemoryConfig: deps.normalizeSharedMemoryConfig,

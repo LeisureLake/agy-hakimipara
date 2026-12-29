@@ -1,3 +1,5 @@
+import { Worker, workerData, parentPort } from 'node:worker_threads';
+import { gunzipSync } from 'node:zlib';
 import path from 'node:path';
 import fs from 'node:fs';
 function parsePaxHeaderRecords(buf) {
@@ -44,9 +46,30 @@ function readTarOctalOrBinarySize(block, start, length) {
     const parsed = parseInt(s, 8);
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
 }
+function targetFor(rootResolved, rawPath, stripComponents) {
+    const normalized = rawPath.replace(/\\/g, '/');
+    if (/^(?:\/|[a-z]:)/i.test(normalized))
+        throw Error('拒绝越界解包路径');
+    const rawSegs = normalized.split('/').filter(Boolean);
+    if (rawSegs.some(seg => seg === '..' || /[\u0000-\u001f:]/.test(seg)))
+        throw Error('更新包内包含不安全路径段');
+    if (rawSegs.length <= stripComponents)
+        return '';
+    const relSegs = rawSegs.slice(stripComponents);
+    if (relSegs.includes('.'))
+        throw Error('更新包内包含不安全路径段');
+    const targetPath = path.resolve(rootResolved, ...relSegs);
+    const relCheck = path.relative(rootResolved, targetPath);
+    if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck))
+        throw Error('拒绝越界解包路径');
+    return targetPath;
+}
 export function extractTarEntriesSync(tarBuf, destDir, stripComponents) {
+    if (!Number.isSafeInteger(stripComponents) || stripComponents < 0)
+        throw Error('无效的 stripComponents');
     const rootResolved = path.resolve(destDir);
     fs.mkdirSync(rootResolved, { recursive: true });
+    let preparedDir = rootResolved;
     let offset = 0;
     let globalPax = {};
     let nextPax = null;
@@ -55,14 +78,7 @@ export function extractTarEntriesSync(tarBuf, destDir, stripComponents) {
     while (offset + 512 <= tarBuf.length) {
         const header = tarBuf.subarray(offset, offset + 512);
         offset += 512;
-        let allZero = true;
-        for (let i = 0; i < 512; i += 1) {
-            if (header[i] !== 0) {
-                allZero = false;
-                break;
-            }
-        }
-        if (allZero)
+        if (header.every(byte => byte === 0))
             continue;
         const typeByte = header[156];
         const typeFlag = typeByte === 0 ? '0' : String.fromCharCode(typeByte);
@@ -100,31 +116,52 @@ export function extractTarEntriesSync(tarBuf, destDir, stripComponents) {
         const rawPath = (nextPax && nextPax.path) || nextGnuLongPath || globalPax.path || baseEntryPath;
         nextPax = null;
         nextGnuLongPath = '';
-        const normalized = String(rawPath || '')
-            .replace(/\\/g, '/')
-            .replace(/^\/+/, '');
-        if (!normalized)
+        const targetPath = targetFor(rootResolved, rawPath, stripComponents);
+        if (!targetPath)
             continue;
-        const rawSegs = normalized.split('/').filter(Boolean);
-        if (rawSegs.length <= stripComponents)
+        const isDirectory = typeFlag === '5';
+        if (!['0', '7', '5'].includes(typeFlag))
             continue;
-        const relSegs = rawSegs.slice(stripComponents);
-        if (relSegs.some((seg) => seg === '.' || seg === '..' || /[\u0000-\u001f]/.test(seg))) {
-            throw new Error(`更新包内包含不安全路径段: ${normalized}`);
+        const directory = isDirectory ? targetPath : path.dirname(targetPath);
+        if (directory !== preparedDir) {
+            fs.mkdirSync(directory, { recursive: true });
+            preparedDir = directory;
         }
-        const targetPath = path.resolve(rootResolved, ...relSegs);
-        const relCheck = path.relative(rootResolved, targetPath);
-        if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
-            throw new Error(`拒绝越界解包路径: ${normalized}`);
-        }
-        if (typeFlag === '5') {
-            fs.mkdirSync(targetPath, { recursive: true });
-        }
-        else if (typeFlag === '0' || typeFlag === '\0' || typeFlag === '7') {
-            fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        if (!isDirectory) {
             fs.writeFileSync(targetPath, body);
             extractedFiles += 1;
         }
     }
+    if (offset !== tarBuf.length || nextPax || nextGnuLongPath)
+        throw Error('更新包归档不完整或已被截断');
     return { extractedFiles };
+}
+export function extractTarGzBuffer(gzBuf, destDir, { stripComponents = 1, signal } = {}) {
+    return new Promise((resolve, reject) => {
+        signal?.throwIfAborted();
+        const workerData = { kind: 'extract-tar-gz', data: gzBuf, destDir, stripComponents };
+        const worker = new Worker(new URL(import.meta.url), { workerData, execArgv: [] });
+        let result;
+        let failure;
+        const abort = () => { void worker.terminate(); };
+        signal?.addEventListener('abort', abort, { once: true });
+        worker.once('message', (value) => { result = value; });
+        worker.once('error', (error) => { failure = error; });
+        worker.once('exit', code => {
+            signal?.removeEventListener('abort', abort);
+            if (signal?.aborted)
+                reject(signal.reason);
+            else if (failure)
+                reject(failure);
+            else if (code !== 0 || !result)
+                reject(new Error('解包任务异常退出 (' + code + ')'));
+            else
+                resolve(result);
+        });
+    });
+}
+if (parentPort && workerData?.kind === 'extract-tar-gz') {
+    const job = workerData;
+    const tar = gunzipSync(job.data, { maxOutputLength: 256 * 1024 * 1024 });
+    parentPort.postMessage(extractTarEntriesSync(tar, job.destDir, job.stripComponents));
 }

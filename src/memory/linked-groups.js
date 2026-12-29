@@ -1,3 +1,4 @@
+import { storedContactId } from '../v5/legacy-storage.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 /**
  * 跨平台联动群记忆共享（Issue #231 & Issue #239）：
@@ -183,28 +184,30 @@ export function resolveLinkedGroupMemberAlias({ pOwner, rule, resolveWechatUid =
     const uid = String(pOwner || '').trim();
     if (!uid || !rule)
         return null;
-    let matched = null;
-    for (const a of Array.isArray(rule.memberAliases) ? rule.memberAliases : []) {
-        const qqUid = String(a.qqUserId || '').trim();
-        const rawWx = String(a.wxUserId || '').trim();
-        const resolvedWx = rawWx
-            ? /^\d+$/.test(rawWx)
-                ? rawWx
-                : typeof resolveWechatUid === 'function'
-                    ? String(resolveWechatUid(rawWx) || '').trim()
-                    : ''
-            : '';
-        if ((qqUid && qqUid === uid) || (rawWx && rawWx === uid) || (resolvedWx && resolvedWx === uid)) {
-            matched = {
-                qqUserId: qqUid,
-                wxUserId: rawWx,
-                resolvedWxUid: resolvedWx || (/^\d+$/.test(rawWx) ? rawWx : ''),
-                manualNote: String(a.note || '').trim(),
-                inherited: false,
-            };
-            break;
+    const matchLinkedAlias = () => {
+        for (const a of Array.isArray(rule.memberAliases) ? rule.memberAliases : []) {
+            const qqUid = String(a.qqUserId || '').trim();
+            const rawWx = String(a.wxUserId || '').trim();
+            const resolvedWx = rawWx
+                ? /^\d+$/.test(rawWx)
+                    ? rawWx
+                    : typeof resolveWechatUid === 'function'
+                        ? String(resolveWechatUid(rawWx) || '').trim()
+                        : ''
+                : '';
+            if ((qqUid && qqUid === uid) || (rawWx && rawWx === uid) || (resolvedWx && resolvedWx === uid)) {
+                return {
+                    qqUserId: qqUid,
+                    wxUserId: rawWx,
+                    resolvedWxUid: resolvedWx || (/^\d+$/.test(rawWx) ? rawWx : ''),
+                    manualNote: String(a.note || '').trim(),
+                    inherited: false,
+                };
+            }
         }
-    }
+        return null;
+    };
+    let matched = matchLinkedAlias();
     if (!matched && rule.inheritIdentityLinks !== false && Array.isArray(identityLinks)) {
         for (const link of identityLinks) {
             if (!link || link.enabled === false)
@@ -325,37 +328,40 @@ export function inspectLinkedGroupDiagnostics({ linkedGroups = [], identityLinks
     const normKey = (s) => String(s || '')
         .trim()
         .toLowerCase();
-    for (const f of Array.isArray(friends) ? friends : []) {
-        if (!f)
-            continue;
-        const uid = String(f.id ?? f.user_id ?? '').trim();
-        if (!uid)
-            continue;
-        const plat = f.platform === 'wechat' ? 'wechat' : 'qq';
-        const rawRemark = String(f.remark || '').trim();
-        const rawNick = String(f.nickname || f.name || '').trim();
-        const remark = plat === 'wechat' ? stripWechatDisplayPrefix(rawRemark) : rawRemark;
-        const nick = plat === 'wechat' ? stripWechatDisplayPrefix(rawNick) : rawNick;
-        if (plat === 'qq') {
-            if (!/^\d{4,20}$/.test(uid) || boundQq.has(uid))
+    const collectLinkDiagnostics = () => {
+        for (const f of Array.isArray(friends) ? friends : []) {
+            if (!f)
                 continue;
-            for (const [tag, kind] of [
-                [remark, 'remark'],
-                [nick, 'nickname'],
-            ]) {
-                const nk = normKey(tag);
-                if (nk.length >= 2 && !qqByName.has(nk)) {
-                    qqByName.set(nk, { qqUserId: uid, displayName: tag, kind });
+            const uid = storedContactId(f).trim();
+            if (!uid)
+                continue;
+            const plat = f.platform === 'wechat' ? 'wechat' : 'qq';
+            const rawRemark = String(f.remark || '').trim();
+            const rawNick = String(f.nickname || f.name || '').trim();
+            const remark = plat === 'wechat' ? stripWechatDisplayPrefix(rawRemark) : rawRemark;
+            const nick = plat === 'wechat' ? stripWechatDisplayPrefix(rawNick) : rawNick;
+            if (plat === 'qq') {
+                if (!/^\d{4,20}$/.test(uid) || boundQq.has(uid))
+                    continue;
+                for (const [tag, kind] of [
+                    [remark, 'remark'],
+                    [nick, 'nickname'],
+                ]) {
+                    const nk = normKey(tag);
+                    if (nk.length >= 2 && !qqByName.has(nk)) {
+                        qqByName.set(nk, { qqUserId: uid, displayName: tag, kind });
+                    }
                 }
             }
+            else {
+                const rawRef = String(f.wechatId || f.alias || f.wxid || f.rawId || uid).trim();
+                if (boundWx.has(uid.toLowerCase()) || (rawRef && boundWx.has(rawRef.toLowerCase())))
+                    continue;
+                wxList.push({ uid, rawRef: rawRef || uid, remark, nick });
+            }
         }
-        else {
-            const rawRef = String(f.wechatId || f.alias || f.wxid || f.rawId || uid).trim();
-            if (boundWx.has(uid.toLowerCase()) || (rawRef && boundWx.has(rawRef.toLowerCase())))
-                continue;
-            wxList.push({ uid, rawRef: rawRef || uid, remark, nick });
-        }
-    }
+    };
+    collectLinkDiagnostics();
     const candidateMatches = [];
     const seenCandPairs = new Set();
     for (const wf of wxList) {
@@ -397,6 +403,10 @@ function rememberPeerCooldown(peerInjectionCooldown, key, nowMs) {
     }
 }
 export const PRIVATE_REMARK_PRIVACY_GUARDRAIL = '- [备注隐私护栏] 括号内私聊好友备注仅供你在群聊中暗知识别熟人身份，严禁在群内直接喊出或泄露主人的私人备注原名。';
+function peerSlang(lookup, scope, query) {
+    const result = typeof lookup === 'function' ? lookup(scope, query) : null;
+    return Array.isArray(result) ? result : [];
+}
 export function appendLinkedGroupInjections({ sc, query, maxChars, lines, renderedFacts, canonTrackScope, linkedGroups, nowMs }, { db, recall, peerInjectionCooldown, expandQqCompatibleScopes, resolveFactOwnerLabel, formatFactByClarity, sanitizeDisplayName, querySlangFn, resolveWechatUid = null, getIdentityLinks = null, lookupFriendRemark = null, lookupGroupCard = null, }) {
     const peerEntries = resolveLinkedGroupPeers(sc, linkedGroups, expandQqCompatibleScopes);
     if (!peerEntries.length)
@@ -423,75 +433,73 @@ export function appendLinkedGroupInjections({ sc, query, maxChars, lines, render
             nowMs,
         });
         const cooldownMs = rule.peerRepeatCooldownMin * 60_000;
-        for (const pf of peerFacts) {
-            const peerCoolKey = `${canonTrackScope}|peer:${peerScope}|id:${pf.id}`;
-            if (cooldownMs > 0) {
-                const lastPeerAt = Number(peerInjectionCooldown.get(peerCoolKey) || 0);
-                if (lastPeerAt > 0 && nowMs - lastPeerAt < cooldownMs)
+        const appendPeerFacts = () => {
+            for (const pf of peerFacts) {
+                const peerCoolKey = `${canonTrackScope}|peer:${peerScope}|id:${pf.id}`;
+                if (cooldownMs > 0) {
+                    const lastPeerAt = Number(peerInjectionCooldown.get(peerCoolKey) || 0);
+                    if (lastPeerAt > 0 && nowMs - lastPeerAt < cooldownMs)
+                        continue;
+                }
+                const pOwner = String(pf.owner_uid || '').trim();
+                const aliasHit = pOwner
+                    ? resolveLinkedGroupMemberAlias({
+                        pOwner,
+                        rule,
+                        resolveWechatUid,
+                        identityLinks: liveIdentityLinks,
+                        lookupFriendRemark,
+                        lookupGroupCard,
+                    })
+                    : null;
+                const baseOwnerNick = pOwner ? resolveFactOwnerLabel(pOwner, pf.scope || peerScope) : '';
+                // #239 硬隐私隔离：私聊好友备注原文绝不进入群聊模型上下文，仅允许公开群名片/手动群内别名或脱敏标记
+                const isTargetGroup = /(?:^|:)group:/i.test(String(sc || ''));
+                let safeAliasNote = '';
+                if (aliasHit?.note) {
+                    if (aliasHit.fromPrivateRemark && isTargetGroup) {
+                        const publicCard = typeof lookupGroupCard === 'function'
+                            ? String(lookupGroupCard(pOwner, aliasHit, rule) || '')
+                                .trim()
+                                .slice(0, 40)
+                            : '';
+                        safeAliasNote = publicCard || '跨群同人';
+                    }
+                    else {
+                        safeAliasNote = aliasHit.note;
+                        if (aliasHit.fromPrivateRemark)
+                            usedPrivateRemark = true;
+                    }
+                }
+                const ownerTag = pOwner
+                    ? safeAliasNote
+                        ? `[${baseOwnerNick}（${safeAliasNote}）] `
+                        : `[${baseOwnerNick}] `
+                    : '';
+                const renderedPeer = formatFactByClarity(pf, nowMs, { dmTag: peerPrefix, ownerTag });
+                if (!renderedPeer)
                     continue;
-            }
-            const pOwner = String(pf.owner_uid || '').trim();
-            const aliasHit = pOwner
-                ? resolveLinkedGroupMemberAlias({
-                    pOwner,
-                    rule,
-                    resolveWechatUid,
-                    identityLinks: liveIdentityLinks,
-                    lookupFriendRemark,
-                    lookupGroupCard,
-                })
-                : null;
-            const baseOwnerNick = pOwner ? resolveFactOwnerLabel(pOwner, pf.scope || peerScope) : '';
-            // #239 硬隐私隔离：私聊好友备注原文绝不进入群聊模型上下文，仅允许公开群名片/手动群内别名或脱敏标记
-            const isTargetGroup = /(?:^|:)group:/i.test(String(sc || ''));
-            let safeAliasNote = '';
-            if (aliasHit?.note) {
-                if (aliasHit.fromPrivateRemark && isTargetGroup) {
-                    const publicCard = typeof lookupGroupCard === 'function'
-                        ? String(lookupGroupCard(pOwner, aliasHit, rule) || '')
-                            .trim()
-                            .slice(0, 40)
-                        : '';
-                    safeAliasNote = publicCard || '跨群同人';
+                if (peerUsed + renderedPeer.length > peerBudget)
+                    break;
+                lines.push(renderedPeer);
+                renderedFacts.push({
+                    line: renderedPeer,
+                    id: pf.id,
+                    updated_at: pf.updated_at,
+                    quoted: !!pf.quote,
+                    peerScope,
+                });
+                if (cooldownMs > 0) {
+                    rememberPeerCooldown(peerInjectionCooldown, peerCoolKey, nowMs);
                 }
-                else {
-                    safeAliasNote = aliasHit.note;
-                    if (aliasHit.fromPrivateRemark)
-                        usedPrivateRemark = true;
-                }
+                peerUsed += renderedPeer.length + 1;
+                remainingGlobal -= renderedPeer.length + 1;
             }
-            const ownerTag = pOwner
-                ? safeAliasNote
-                    ? `[${baseOwnerNick}（${safeAliasNote}）] `
-                    : `[${baseOwnerNick}] `
-                : '';
-            const renderedPeer = formatFactByClarity(pf, nowMs, { dmTag: peerPrefix, ownerTag });
-            if (!renderedPeer)
-                continue;
-            if (peerUsed + renderedPeer.length > peerBudget)
-                break;
-            lines.push(renderedPeer);
-            renderedFacts.push({
-                line: renderedPeer,
-                id: pf.id,
-                updated_at: pf.updated_at,
-                quoted: !!pf.quote,
-                peerScope,
-            });
-            if (cooldownMs > 0) {
-                rememberPeerCooldown(peerInjectionCooldown, peerCoolKey, nowMs);
-            }
-            peerUsed += renderedPeer.length + 1;
-            remainingGlobal -= renderedPeer.length + 1;
-        }
+        };
+        appendPeerFacts();
         if (rule.shareSlang && qLowPeer && remainingGlobal > 20 && peerBudget - peerUsed > 20) {
             try {
-                let candidates = [];
-                if (typeof querySlangFn === 'function') {
-                    const res = querySlangFn(peerScope, query);
-                    if (Array.isArray(res))
-                        candidates = res;
-                }
+                const candidates = peerSlang(querySlangFn, peerScope, query);
                 let slangShown = 0;
                 for (const sl of candidates) {
                     const t = String(sl?.content ?? sl?.term ?? '').trim();
@@ -556,7 +564,7 @@ export function resolveCachedGroupCard({ uid, matched, rule, getCachedGroupMembe
             continue;
         const hit = pool.find((f) => f &&
             (f.platform === 'wechat' ? 'wechat' : 'qq') === plat &&
-            String(f.id ?? f.user_id ?? '').trim() === candId);
+            storedContactId(f).trim() === candId);
         if (hit) {
             const rawNick = String(hit.nickname || hit.name || '').trim();
             const cleanNick = plat === 'wechat' ? rawNick.replace(/^\[微信\]\s*/, '').trim() : rawNick;

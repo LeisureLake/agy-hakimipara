@@ -1,3 +1,49 @@
+function bindMentionGuard(panel) {
+  const fields = panel.querySelector('fieldset');
+  const list = panel.querySelector('[data-blocked]');
+  const status = panel.querySelector('[role=status]');
+  const inputs = Array.from(fields.querySelectorAll('input'));
+  let busy = false;
+  async function request(body) {
+    if (busy) return;
+    busy = true;
+    fields.disabled = true;
+    status.textContent = '处理中…';
+    try {
+      const data = await api('/api/mention-guard', body ? 'POST' : 'GET', body);
+      if (!data?.ok) throw Error('settings');
+      for (const field of inputs) {
+        if (field.type === 'checkbox') field.checked = data.policy[field.name] === true;
+        else field.value = String(data.policy[field.name]);
+      }
+      list.replaceChildren();
+      for (const item of data.blocked) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = '解除 ' + item.key + ' · 到期 ' + new Date(item.until).toLocaleTimeString();
+        button.onclick = () => void request({ release: item.key });
+        list.append(button);
+      }
+      fields.disabled = false;
+      status.textContent = '当前冷却 ' + data.blocked.length + ' 人';
+    } catch {
+      status.textContent = '操作失败，请检查数值、警告内容及权限后刷新。';
+    } finally {
+      busy = false;
+    }
+  }
+  panel.ontoggle = () => {
+    if (panel.open) void request();
+  };
+  panel.querySelector('[data-refresh]').onclick = () => void request();
+  panel.querySelector('[data-save]').onclick = () => {
+    if (inputs.some((field) => !field.reportValidity())) return;
+    const patch = Object.fromEntries(inputs.map((f) => [f.name, f.type === 'checkbox' ? f.checked : f.type === 'number' ? f.valueAsNumber : f.value]));
+    void request(patch);
+  };
+}
+const mentionGuardPanel = document.querySelector?.('#mentionGuard');
+if (mentionGuardPanel) bindMentionGuard(mentionGuardPanel);
 // ── 发言模式（reserved2）配置 ─────────────────────────────────────────
 if (typeof window !== 'undefined') {
   window.__v2UnifiedAutoSaveActive = true;
@@ -56,17 +102,12 @@ function matchesV2CustomPreset(c, customPreset) {
   if (cpV2.smartChime && typeof cpV2.smartChime === 'object' && cpV2.smartChime.chimeProbability !== undefined) {
     if (Math.abs(Number(c.smartChime?.chimeProbability ?? 0.2) - Number(cpV2.smartChime.chimeProbability)) > 0.001) return false;
   }
-  if (cpV2.kaomoji && typeof cpV2.kaomoji === 'object' && cpV2.kaomoji.enabled !== undefined) {
-    if ((c.kaomoji?.enabled === true) !== (cpV2.kaomoji.enabled === true)) return false;
-  }
-  if (cpV2.repeatChain && typeof cpV2.repeatChain === 'object' && cpV2.repeatChain.enabled !== undefined) {
-    if ((c.repeatChain?.enabled !== false) !== (cpV2.repeatChain.enabled !== false)) return false;
-  }
-  if (cpV2.longForward && typeof cpV2.longForward === 'object' && cpV2.longForward.enabled !== undefined) {
-    if ((c.longForward?.enabled !== false) !== (cpV2.longForward.enabled !== false)) return false;
-  }
-  if (cpV2.groupWelcome && typeof cpV2.groupWelcome === 'object' && cpV2.groupWelcome.enabled !== undefined) {
-    if ((c.groupWelcome?.enabled === true) !== (cpV2.groupWelcome.enabled === true)) return false;
+  for (const key of ['kaomoji', 'repeatChain', 'longForward', 'groupWelcome']) {
+    const setting = cpV2[key];
+    if (!setting || typeof setting !== 'object' || setting.enabled === undefined) continue;
+    const defaultOn = key === 'repeatChain' || key === 'longForward';
+    const active = (value) => (defaultOn ? value !== false : value === true);
+    if (active(c[key]?.enabled) !== active(setting.enabled)) return false;
   }
   return true;
 }
@@ -193,7 +234,8 @@ async function loadV2Config(options = {}) {
     if (mmEl) mmEl.checked = w.messageMergeEnabled !== false;
     const mmWaitEl = document.getElementById('v2MessageMergeWaitSec');
     if (mmWaitEl) mmWaitEl.value = String(Math.round(((Number(w.messageMergeWaitMs) || 2000) / 1000) * 10) / 10);
-    const pmSecVal = String(Math.round(((Number.isFinite(Number(w.privateMessageMergeWaitMs)) ? Number(w.privateMessageMergeWaitMs) : 600) / 1000) * 10) / 10);
+    const privateWaitMs = Number(w.privateMessageMergeWaitMs);
+    const pmSecVal = String(Math.round(((Number.isFinite(privateWaitMs) ? privateWaitMs : 600) / 1000) * 10) / 10);
     const pmWaitEl = document.getElementById('v2PrivateMergeWaitSec');
     if (pmWaitEl) pmWaitEl.value = pmSecVal;
     const pmCardEl = document.getElementById('v2PrivateMergeWaitCardSec');
@@ -209,7 +251,8 @@ async function loadV2Config(options = {}) {
     if (hourSlider && !isActivelyDraggingSlider(hourSlider)) hourSlider.value = String(Math.min(60, Math.max(5, Math.round(Number(w.maxWakePerHour ?? 12)))));
     if (concSlider && !isActivelyDraggingSlider(concSlider)) {
       const rawC = r.maxConcurrentTurns;
-      const cVal = rawC === 0 ? 0 : Number.isFinite(Number(rawC)) && Number(rawC) > 0 ? Math.min(16, Math.max(1, Math.round(Number(rawC)))) : 2;
+      const concurrent = Number(rawC);
+      const cVal = rawC === 0 ? 0 : Number.isFinite(concurrent) && concurrent > 0 ? Math.min(16, Math.max(1, Math.round(Number(rawC)))) : 2;
       concSlider.value = String(cVal);
     }
     if (typeof syncWakeSliderLabels === 'function') syncWakeSliderLabels();
@@ -243,42 +286,45 @@ async function loadV2Config(options = {}) {
       }
     }
     syncV2PresetCards(activeEcoPreset);
-    fillStickerAndVoiceFields(c);
-    const rc = c.repeatChain || {};
-    const lf = c.longForward || {};
-    const qf = c.qqFace || {};
-    const lmf = c.context?.longMessageFold || {};
-    const gw = c.groupWelcome || {};
-    const rcEl = document.getElementById('v2RepeatChainEnabled');
-    const rcThreshEl = document.getElementById('v2RepeatChainThreshold');
-    const rcMaxCharsEl = document.getElementById('v2RepeatChainMaxChars');
-    const rcAllowAtOnlyEl = document.getElementById('v2RepeatChainAllowInAtOnly');
-    const lfEl = document.getElementById('v2LongForwardEnabled');
-    const qfEl = document.getElementById('v2QqFaceEnabled');
-    const lmfEl = document.getElementById('v2LongMessageFoldEnabled');
-    const gwEl = document.getElementById('v2GroupWelcomeEnabled');
-    const gwModeEl = document.getElementById('v2GroupWelcomeMode');
-    const gwTplEl = document.getElementById('v2GroupWelcomeTemplate');
-    if (rcEl) rcEl.checked = rc.enabled !== false;
-    if (rcThreshEl) rcThreshEl.value = String(Math.min(10, Math.max(2, Math.round(Number(rc.threshold) || 3))));
-    if (rcMaxCharsEl) rcMaxCharsEl.value = String(Math.min(400, Math.max(10, Math.round(Number(rc.maxChars) || 40))));
-    if (rcAllowAtOnlyEl) rcAllowAtOnlyEl.checked = rc.allowInAtOnly === true;
-    if (lfEl) lfEl.checked = lf.enabled !== false;
-    if (qfEl) qfEl.checked = qf.enabled === true;
-    if (lmfEl) lmfEl.checked = lmf.enabled !== false;
-    if (gwEl) gwEl.checked = gw.enabled === true;
-    if (gwModeEl) gwModeEl.value = gw.mode === 'ai' ? 'ai' : 'template';
-    if (gwTplEl) gwTplEl.value = gw.template || '欢迎 {name} 进群玩呀~';
-    if (typeof window !== 'undefined') window.__v2HydratingForm = false;
-    updateV2PromptOverheadCard();
-    void fetchV2MeasuredPromptAudit();
-    renderV2FeatureHub();
-    void refreshV2HubSlangCfg();
-    if (typeof refreshReminders === 'function') void refreshReminders();
-    v2ConfigLoadedOnce = true;
+    finishSocialFormHydration(c);
   } catch {
     if (typeof window !== 'undefined') window.__v2HydratingForm = false;
   }
+}
+function finishSocialFormHydration(c) {
+  fillStickerAndVoiceFields(c);
+  const rc = c.repeatChain || {};
+  const lf = c.longForward || {};
+  const qf = c.qqFace || {};
+  const lmf = c.context?.longMessageFold || {};
+  const gw = c.groupWelcome || {};
+  const rcEl = document.getElementById('v2RepeatChainEnabled');
+  const rcThreshEl = document.getElementById('v2RepeatChainThreshold');
+  const rcMaxCharsEl = document.getElementById('v2RepeatChainMaxChars');
+  const rcAllowAtOnlyEl = document.getElementById('v2RepeatChainAllowInAtOnly');
+  const lfEl = document.getElementById('v2LongForwardEnabled');
+  const qfEl = document.getElementById('v2QqFaceEnabled');
+  const lmfEl = document.getElementById('v2LongMessageFoldEnabled');
+  const gwEl = document.getElementById('v2GroupWelcomeEnabled');
+  const gwModeEl = document.getElementById('v2GroupWelcomeMode');
+  const gwTplEl = document.getElementById('v2GroupWelcomeTemplate');
+  if (rcEl) rcEl.checked = rc.enabled !== false;
+  if (rcThreshEl) rcThreshEl.value = String(Math.min(10, Math.max(2, Math.round(Number(rc.threshold) || 3))));
+  if (rcMaxCharsEl) rcMaxCharsEl.value = String(Math.min(400, Math.max(10, Math.round(Number(rc.maxChars) || 40))));
+  if (rcAllowAtOnlyEl) rcAllowAtOnlyEl.checked = rc.allowInAtOnly === true;
+  if (lfEl) lfEl.checked = lf.enabled !== false;
+  if (qfEl) qfEl.checked = qf.enabled === true;
+  if (lmfEl) lmfEl.checked = lmf.enabled !== false;
+  if (gwEl) gwEl.checked = gw.enabled === true;
+  if (gwModeEl) gwModeEl.value = gw.mode === 'ai' ? 'ai' : 'template';
+  if (gwTplEl) gwTplEl.value = gw.template || '欢迎 {name} 进群玩呀~';
+  if (typeof window !== 'undefined') window.__v2HydratingForm = false;
+  updateV2PromptOverheadCard();
+  void fetchV2MeasuredPromptAudit();
+  renderV2FeatureHub();
+  void refreshV2HubSlangCfg();
+  if (typeof refreshReminders === 'function') void refreshReminders();
+  v2ConfigLoadedOnce = true;
 }
 function readRepeatSettings() {
   return {
@@ -313,7 +359,7 @@ function summarizeToolArgs(tool, args) {
     parts.push(`${k}=${v}`);
   };
   const t = String(tool || '');
-  if (t.includes('qq_set_wake_config')) {
+  const summarizeConfigChange = () => {
     const cfg = obj.config && typeof obj.config === 'object' ? obj.config : obj;
     push('mode', cfg.mode);
     push('infinite', cfg.infinite);
@@ -333,6 +379,9 @@ function summarizeToolArgs(tool, args) {
     if (tr.anyMessage) trigs.push('anyMessage');
     if (Number(tr.probability) > 0) trigs.push('概率:' + tr.probability);
     if (trigs.length) push('triggers', trigs.join('|'));
+  };
+  if (t.includes('qq_set_wake_config')) {
+    summarizeConfigChange();
   } else if (t.includes('qq_wait_for_messages')) {
     push('timeoutMs', obj.timeoutMs != null ? obj.timeoutMs : '默认30000');
     push('minNewMessages', obj.minNewMessages != null ? obj.minNewMessages : 1);
@@ -668,7 +717,7 @@ const V2_HUB_FEATURES = [
     name: 'AI 语音条合成 (TTS)',
     cost: 'low',
     short: '把回复合成为 QQ 语音条（点齿轮调音色与自动概率）',
-    desc: '默认内置免费 Edge-TTS，开启时同步激活发语音权限，让猫猫把口语念成 QQ 语音条发出（支持豆包 / Fish Audio Drama 3 / Gemini / BreezeBlue / GPT-SoVITS）。',
+    desc: 'Edge-TTS 需要宿主语音服务或 Azure Speech，开启时同步激活发语音权限，让猫猫把口语念成 QQ 语音条发出（支持豆包 / Fish Audio Drama 3 / Gemini / BreezeBlue / GPT-SoVITS）。',
     el: 'v2TtsEnabled',
     body: (on) => (on ? { voice: { enabled: true, tts: { enabled: true } }, tools: { sendVoice: true } } : { voice: { tts: { enabled: false } } }),
   },

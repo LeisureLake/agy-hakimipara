@@ -314,9 +314,14 @@ function createHelpPacks({ docsDir, reload }) {
         }
         const safeName = sanitizeDocFileName(raw);
         const target = path.join(docsDir, safeName);
-        if (!fs.existsSync(target))
-            return false;
-        fs.unlinkSync(target);
+        try {
+            fs.unlinkSync(target);
+        }
+        catch (cause) {
+            if (cause.code === 'ENOENT')
+                return false;
+            throw cause;
+        }
         reload();
         return true;
     }

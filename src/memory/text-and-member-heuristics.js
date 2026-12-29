@@ -12,6 +12,7 @@ function slot(hour) {
 /**
  * 猫的记忆 — 文本分词、防回音壁防火墙、群友兴趣/别名/事实启发式提取与名片清洗 (src/memory/text-and-member-heuristics.js)
  */
+import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { tokenizeMultilingual } from '../bm25-search.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 /**
@@ -780,6 +781,48 @@ export function sanitizeDisplayName(raw = '', maxLen = 40) {
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, maxLen);
+}
+// Consolidation payloads use a storage group id. The profile scope records
+// which platform and (for private profiles) which conversation produced it.
+export function memberRoleScope(input, fallbackGroup, fallbackUser) {
+    const args = input;
+    const scoped = String(args.currentProfile?.scope ?? '').trim() || String(args.scope ?? '').trim();
+    return scoped || legacyProfileSession(args.groupId ?? fallbackGroup, args.userId ?? fallbackUser);
+}
+function legacyProfileSession(groupId, userId) {
+    const group = String(groupId ?? '').trim();
+    if (/^(?:(?:qq|wechat):)?(?:private|group):.+$/.test(group) || group.startsWith('ext:'))
+        return group;
+    if (/^(?:(?:qq|wechat):)?private$/.test(group)) {
+        const user = String(userId ?? '').trim();
+        if (!user)
+            return '';
+        return (group === 'private' ? 'qq:private' : group) + ':' + user;
+    }
+    if (/^wechat:.+/.test(group))
+        return 'wechat:group:' + group.slice(7);
+    if (/^(?:qq:)?\d+$/.test(group))
+        return 'qq:group:' + group.replace(/^qq:/, '');
+    return '';
+}
+export function memoryRoleName(ctx, scope = '') {
+    try {
+        const role = ctx.resolveSessionRole?.(scope)?.trim();
+        if (role)
+            return role;
+    }
+    catch (cause) {
+        fallbackChannel.publish('memory:role:resolveSessionRole', cause);
+    }
+    try {
+        const display = ctx.getSelfDisplayName?.()?.trim() || ctx.selfDisplayName?.trim();
+        if (display)
+            return display;
+    }
+    catch (cause) {
+        fallbackChannel.publish('memory:role:getSelfDisplayName', cause);
+    }
+    return '当前角色';
 }
 export function normalizeProfileGroupId(v) {
     const s = String(v || '').trim();

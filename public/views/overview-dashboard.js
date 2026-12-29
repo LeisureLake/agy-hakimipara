@@ -529,6 +529,8 @@ const runClsBench = async (refreshMcp) => {
                 badgeEl.textContent = `LS RTT ${p.rpcPingMs}ms`;
             }
         }
+        const pingMs = p.rpcPingMs ?? '—';
+        const toolCount = p.mcpToolCount ?? 0;
         const slimHint = p.slimActive
             ? ' [client_ls_slim 极速瘦身生效]'
             : p.mcpToolCount > 75
@@ -536,13 +538,13 @@ const runClsBench = async (refreshMcp) => {
                 : '';
         const refHint = refreshMcp ? ` · 总耗时 ${p.durationMs ?? 0}ms` : '';
         if (resEl) {
-            resEl.textContent = `✅ LS RPC RTT ${p.rpcPingMs ?? '—'}ms · MCP ${p.mcpReady ? 'READY' : p.mcpStatus || '未就绪'} · OneBot 工具数 ${p.mcpToolCount ?? 0}${slimHint}${refHint}`;
+            resEl.textContent = `✅ LS RPC RTT ${pingMs}ms · MCP ${p.mcpReady ? 'READY' : p.mcpStatus || '未就绪'} · OneBot 工具数 ${toolCount}${slimHint}${refHint}`;
         }
         if (refreshMcp) {
-            showConsoleToast(p.refreshed ? `已热刷极速 MCP · RTT ${p.rpcPingMs ?? '—'}ms` : 'LS 已响应，但热刷未确认');
+            showConsoleToast(p.refreshed ? `已热刷极速 MCP · RTT ${pingMs}ms` : 'LS 已响应，但热刷未确认');
         }
         else {
-            showConsoleToast(`LS RPC 测速完成：RTT ${p.rpcPingMs ?? '—'}ms · MCP 工具数 ${p.mcpToolCount ?? 0}`);
+            showConsoleToast(`LS RPC 测速完成：RTT ${pingMs}ms · MCP 工具数 ${toolCount}`);
         }
     }
     catch (err) {

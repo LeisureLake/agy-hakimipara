@@ -122,6 +122,7 @@ export function createPcCards({ cleanCardName, data, normalizeAttrName, sheetKey
     }
     return { createOrUpdatePcCard, getPcCard, bindPcCard, unbindPcCard, listPcCards, deletePcCard };
 }
+const sheetMetadataKeys = new Set(['name', 'userId', 'sessionKey', 'macros', 'buffs', 'spellSlots', 'updatedAt']);
 export function createImporter({ cleanCardName, normalizeAttrName, parseStAssignments }, { getSheet }, { setSheetName, setAttrs, setMacros }, { createOrUpdatePcCard, getPcCard }) {
     function importSheetText(sessionKey, userId, rawContent, { playerName = '', asPcCard = false } = {}) {
         const uid = String(userId || '').trim();
@@ -145,7 +146,7 @@ export function createImporter({ cleanCardName, normalizeAttrName, parseStAssign
                 cardName = cleanCardName(parsed.name);
             const attrSrc = parsed.attrs && typeof parsed.attrs === 'object' ? parsed.attrs : parsed;
             for (const [k, v] of Object.entries(attrSrc)) {
-                if (['name', 'userId', 'sessionKey', 'macros', 'buffs', 'spellSlots', 'updatedAt'].includes(k))
+                if (sheetMetadataKeys.has(k))
                     continue;
                 if (typeof v === 'string' && k.startsWith('&')) {
                     macros[k.slice(1)] = v;

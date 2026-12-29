@@ -76,7 +76,7 @@ function createReadiness(runtime, lifecycle) {
                 runtime.lastError = msg;
                 throw new Error(msg);
             }
-            fs.mkdirSync(profileDir, { recursive: true });
+            await fs.promises.mkdir(profileDir, { recursive: true });
             const port = getDebugPort();
             const args = [
                 `--remote-debugging-port=${port}`,

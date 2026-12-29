@@ -4,23 +4,32 @@ function whitelistField(id) {
 /**
  * 同步服务端白名单快照；若当前没有未保存草稿，则同步刷新输入框。
  */
+function trimmedWhitelistIds(values, exclude = '') {
+    const ids = [];
+    if (!Array.isArray(values))
+        return ids;
+    for (const raw of values) {
+        const id = String(raw).trim();
+        if (id && id !== exclude)
+            ids.push(id);
+    }
+    return ids;
+}
 function applySavedWhitelistSnapshot(w) {
     if (!w || typeof w !== 'object')
         return;
     const ownerStr = w.ownerQQ != null ? String(w.ownerQQ).trim() : '';
-    const admArr = (Array.isArray(w.adminQQs) ? w.adminQQs : [])
-        .map((x) => String(x).trim())
-        .filter((x) => x && x !== ownerStr);
+    const admArr = trimmedWhitelistIds(w.adminQQs, ownerStr);
     const accessMode = w.accessMode === 'blacklist' ? 'blacklist' : 'whitelist';
     const groupAccessMode = (w.groupAccessMode ?? accessMode) === 'blacklist' ? 'blacklist' : 'whitelist';
     const privateAccessMode = (w.privateAccessMode ?? accessMode) === 'blacklist' ? 'blacklist' : 'whitelist';
-    const gArr = (w.allow?.groups || []).map((x) => String(x).trim()).filter(Boolean);
-    const pArr = (w.allow?.private || []).map((x) => String(x).trim()).filter(Boolean);
+    const gArr = trimmedWhitelistIds(w.allow?.groups);
+    const pArr = trimmedWhitelistIds(w.allow?.private);
     const dgArr = Array.isArray(w.deny?.groups ?? wlSavedState.denyGroups ?? [])
-        ? (w.deny?.groups || []).map((x) => String(x).trim()).filter(Boolean)
+        ? trimmedWhitelistIds(w.deny?.groups)
         : [...(wlSavedState.denyGroups || [])];
     const dpArr = Array.isArray(w.deny?.private ?? wlSavedState.denyPrivates ?? [])
-        ? (w.deny?.private || []).map((x) => String(x).trim()).filter(Boolean)
+        ? trimmedWhitelistIds(w.deny?.private)
         : [...(wlSavedState.denyPrivates || [])];
     wlSavedState = {
         ownerQQ: ownerStr,

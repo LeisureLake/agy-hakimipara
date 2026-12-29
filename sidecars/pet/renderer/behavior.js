@@ -505,101 +505,104 @@ function createAnimationUpdate(controls) {
             target.rot += Math.sin(t * 5.5) * S.wobble;
             target.head += Math.sin(t * 7) * S.wobble * 0.6;
         }
-        if (S.shake)
-            target.shiftX = Math.sin(t * 64) * S.shake;
-        // Being low on dried fish sags whatever she is doing, more so at rest.
-        const resting = activeName === 'idle';
-        const sag = anim.mood.quota === 'critical' ? 1 : anim.mood.quota === 'low' ? 0.5 : 0;
-        if (sag && activeName !== 'exhausted' && !S.docked) {
-            const weight = sag * (resting ? 1 : 0.5);
-            target.ahoge += 0.28 * weight;
-            target.earL += 0.1 * weight;
-            target.earR -= 0.1 * weight;
-            target.hairLift *= 1 - 0.8 * weight;
-            target.tailAmp *= 1 - 0.55 * weight;
-            target.tailFreq *= 1 - 0.3 * weight;
-            target.shiftY *= 1 - 0.8 * weight;
-        }
-        const add = { ...zero };
-        anim.gestures = anim.gestures.filter((g) => {
-            const p = (now - g.born) / g.ms;
-            if (p >= 1)
-                return false;
-            g.run(p, add, t);
-            return true;
-        });
-        const rate = 1 - Math.exp(-dt * (activeName === 'dragged' ? 16 : 6));
-        for (const key of Object.keys(P))
-            P[key] = lerp(P[key], target[key], rate);
-        // Follow-through: hair and tail trail the body, the ahoge rings.
-        const vx = clamp(motion.vx, -2600, 2600), vy = clamp(motion.vy, -2600, 2600);
-        const hairL = stepSpring(springs.hairL, -vx * 0.017, 60, 7, dt);
-        const hairR = stepSpring(springs.hairR, -vx * 0.02, 52, 6, dt);
-        const ahoge = stepSpring(springs.ahoge, -vx * 0.00032 + vy * 0.0002, 120, 8, dt);
-        const tail = stepSpring(springs.tail, vx * 0.00048 + vy * 0.00016, 30, 7.5, dt);
-        const skirt = stepSpring(springs.skirt, -vx * 0.006, 80, 7, dt);
-        const output = {};
-        for (const key of Object.keys(P))
-            output[key] = P[key] + add[key];
-        output.hairSwayL = hairL;
-        output.hairSwayR = hairR;
-        output.ahoge += ahoge + Math.sin(t * 2.3) * 0.016;
-        output.tailSpring += tail;
-        anim.tailPhase = (anim.tailPhase + dt * Math.max(0, output.tailFreq) * 6.283) % 6.283;
-        output.tailPhase = anim.tailPhase;
-        output.skirt = skirt + Math.sin(t * 1.15) * 0.9;
-        output.lean = clamp(output.lean + vx * 0.00002, -0.28, 0.28);
-        output.rot += clamp(vx * 0.00004, -0.34, 0.34);
-        output.opacity = clamp(1 + add.opacity, 0, 1);
-        if (anim.talking) {
-            anim.talkClock -= dt;
-            if (anim.talkClock <= 0) {
-                play('talk');
-                anim.talkClock = rand(0.34, 0.6);
+        const updateMotion = () => {
+            if (S.shake)
+                target.shiftX = Math.sin(t * 64) * S.shake;
+            // Being low on dried fish sags whatever she is doing, more so at rest.
+            const resting = activeName === 'idle';
+            const sag = anim.mood.quota === 'critical' ? 1 : anim.mood.quota === 'low' ? 0.5 : 0;
+            if (sag && activeName !== 'exhausted' && !S.docked) {
+                const weight = sag * (resting ? 1 : 0.5);
+                target.ahoge += 0.28 * weight;
+                target.earL += 0.1 * weight;
+                target.earR -= 0.1 * weight;
+                target.hairLift *= 1 - 0.8 * weight;
+                target.tailAmp *= 1 - 0.55 * weight;
+                target.tailFreq *= 1 - 0.3 * weight;
+                target.shiftY *= 1 - 0.8 * weight;
             }
-        }
-        // Blinks: down fast, up slower, sometimes twice.
-        anim.nextBlink -= dt;
-        if (anim.blinkStage === 0 && anim.nextBlink <= 0 && !S.noBlink) {
-            anim.blinkStage = 1;
-            anim.blinkClock = 0;
-            anim.doubleBlink = Math.random() < 0.16;
-            anim.nextBlink = rand(2.2, 6.2);
-        }
-        if (anim.blinkStage === 1) {
-            anim.blinkClock += dt;
-            anim.blink = clamp(anim.blinkClock / 0.06, 0, 1);
-            if (anim.blinkClock >= 0.1) {
-                anim.blinkStage = 2;
+            const add = { ...zero };
+            anim.gestures = anim.gestures.filter((g) => {
+                const p = (now - g.born) / g.ms;
+                if (p >= 1)
+                    return false;
+                g.run(p, add, t);
+                return true;
+            });
+            const rate = 1 - Math.exp(-dt * (activeName === 'dragged' ? 16 : 6));
+            // Follow-through: hair and tail trail the body, the ahoge rings.
+            const vx = clamp(motion.vx, -2600, 2600), vy = clamp(motion.vy, -2600, 2600);
+            const hairL = stepSpring(springs.hairL, -vx * 0.017, 60, 7, dt);
+            const hairR = stepSpring(springs.hairR, -vx * 0.02, 52, 6, dt);
+            const ahoge = stepSpring(springs.ahoge, -vx * 0.00032 + vy * 0.0002, 120, 8, dt);
+            const tail = stepSpring(springs.tail, vx * 0.00048 + vy * 0.00016, 30, 7.5, dt);
+            const skirt = stepSpring(springs.skirt, -vx * 0.006, 80, 7, dt);
+            const output = {};
+            for (const key of Object.keys(P)) {
+                P[key] = lerp(P[key], target[key], rate);
+                output[key] = P[key] + add[key];
+            }
+            output.hairSwayL = hairL;
+            output.hairSwayR = hairR;
+            output.ahoge += ahoge + Math.sin(t * 2.3) * 0.016;
+            output.tailSpring += tail;
+            anim.tailPhase = (anim.tailPhase + dt * Math.max(0, output.tailFreq) * 6.283) % 6.283;
+            output.tailPhase = anim.tailPhase;
+            output.skirt = skirt + Math.sin(t * 1.15) * 0.9;
+            output.lean = clamp(output.lean + vx * 0.00002, -0.28, 0.28);
+            output.rot += clamp(vx * 0.00004, -0.34, 0.34);
+            output.opacity = clamp(1 + add.opacity, 0, 1);
+            if (anim.talking) {
+                anim.talkClock -= dt;
+                if (anim.talkClock <= 0) {
+                    play('talk');
+                    anim.talkClock = rand(0.34, 0.6);
+                }
+            }
+            // Blinks: down fast, up slower, sometimes twice.
+            anim.nextBlink -= dt;
+            if (anim.blinkStage === 0 && anim.nextBlink <= 0 && !S.noBlink) {
+                anim.blinkStage = 1;
                 anim.blinkClock = 0;
+                anim.doubleBlink = Math.random() < 0.16;
+                anim.nextBlink = rand(2.2, 6.2);
             }
-        }
-        else if (anim.blinkStage === 2) {
-            anim.blinkClock += dt;
-            anim.blink = 1 - clamp(anim.blinkClock / 0.1, 0, 1);
-            if (anim.blinkClock >= 0.1) {
-                if (anim.doubleBlink) {
-                    anim.doubleBlink = false;
-                    anim.blinkStage = 1;
+            if (anim.blinkStage === 1) {
+                anim.blinkClock += dt;
+                anim.blink = clamp(anim.blinkClock / 0.06, 0, 1);
+                if (anim.blinkClock >= 0.1) {
+                    anim.blinkStage = 2;
                     anim.blinkClock = 0;
                 }
-                else
-                    anim.blinkStage = 0;
             }
-        }
-        else
-            anim.blink = 0;
-        if (!anim.reducedMotion) {
-            anim.nextFidget -= dt;
-            if (anim.nextFidget <= 0)
-                fidget();
-        }
-        const showStash = (S.stash || anim.mood.showStash || anim.mood.quota === 'low' || anim.mood.quota === 'critical') && !S.docked;
-        fx.setStash(showStash && anim.mood.stashLevel != null
-            ? { level: anim.mood.stashLevel, label: anim.mood.stashLabel }
-            : null);
-        fx.setClones(activeName === 'exhausted' || activeName === 'sleeping' || S.docked ? 0 : anim.mood.subagents);
-        return { P: output, poseName, activeName, blink: anim.blink, sleeping: !!S.sleeping };
+            else if (anim.blinkStage === 2) {
+                anim.blinkClock += dt;
+                anim.blink = 1 - clamp(anim.blinkClock / 0.1, 0, 1);
+                if (anim.blinkClock >= 0.1) {
+                    if (anim.doubleBlink) {
+                        anim.doubleBlink = false;
+                        anim.blinkStage = 1;
+                        anim.blinkClock = 0;
+                    }
+                    else
+                        anim.blinkStage = 0;
+                }
+            }
+            else
+                anim.blink = 0;
+            if (!anim.reducedMotion) {
+                anim.nextFidget -= dt;
+                if (anim.nextFidget <= 0)
+                    fidget();
+            }
+            const showStash = (S.stash || anim.mood.showStash || anim.mood.quota === 'low' || anim.mood.quota === 'critical') && !S.docked;
+            fx.setStash(showStash && anim.mood.stashLevel != null
+                ? { level: anim.mood.stashLevel, label: anim.mood.stashLabel }
+                : null);
+            fx.setClones(activeName === 'exhausted' || activeName === 'sleeping' || S.docked ? 0 : anim.mood.subagents);
+            return { P: output, poseName, activeName, blink: anim.blink, sleeping: !!S.sleeping };
+        };
+        return updateMotion();
     };
 }
 HAGEMI.createAnimator = function createAnimator(fx) {

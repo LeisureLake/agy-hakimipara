@@ -166,8 +166,6 @@ export function parseLenientJson(rawText) {
 }
 export function readJsonFileLenient(filePath) {
     try {
-        if (!fs.existsSync(filePath))
-            return null;
         const st = fs.statSync(filePath);
         if (!st.isFile() || st.size > 8 * 1024 * 1024)
             return null;
@@ -193,8 +191,6 @@ export function resolveFencedPath(baseDir, relPath) {
         const candidate = path.resolve(baseReal, ...parts);
         const relCheck = path.relative(baseReal, candidate);
         if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck))
-            return null;
-        if (!fs.existsSync(candidate))
             return null;
         const targetReal = fs.realpathSync(candidate);
         const realRel = path.relative(baseReal, targetReal);

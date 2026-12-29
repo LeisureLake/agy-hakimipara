@@ -2,9 +2,10 @@ import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { recordReplySuccess } from '../reply-completion.js';
 import { assembleStreamingHandler } from '../v5/mux-streaming.js';
 import { raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs } from './outbound-reply-pipeline.js';
-import { createMuxSessionState } from '../v5/mux-session-state.js';
+import { createMuxSessionState } from './v5-mux-session-state.js';
 import { truncateText } from '../md-to-plain.js';
-import { parseV2FastEnvelope, extractAndStripHakimiScoreBlocks } from '../v2-hybrid-speedup.js';
+import { parseV2FastEnvelope } from '../v5/fast-envelope.js';
+import { extractAndStripHakimiScoreBlocks } from '../v5/turn-rollover.js';
 import { stripHiddenProactiveTags } from '../owner-proactive.js';
 import { shouldConvertReplyToAutoVoice } from '../group-enhancements.js';
 import { reasonIsValid, describeError } from './v5-envelope-context.js';
@@ -555,6 +556,7 @@ async function sendTextTail(input) {
   if (trackTail) ownerContext?.beginTailDelivery(key);
   let firstFastEmitted = false;
   const deferredTailLive = [];
+  const liveContext = { sessionId: frame.sessionId, key, turnId: endedTurnId, streamed: false };
   if (clock && bubbles.length) clock.readyAt ??= Date.now();
   const sentFast = await sendMessagesV2(key, bubbles, delays, actualReplyId, null, {
     forwardMode: isIdiomWakeReply ? (idiomPackForward ? 'force' : 'never') : undefined,
@@ -571,13 +573,7 @@ async function sendTextTail(input) {
       if (!firstFastEmitted) {
         deferredTailLive.push(msg);
       } else {
-        emitFastReplyLive(api, {
-          sessionId: frame.sessionId,
-          key,
-          turnId: endedTurnId,
-          text: msg,
-          streamed: false,
-        });
+        emitFastReplyLive(api, { ...liveContext, text: msg });
       }
     },
     onTailBubbleFailed: () => {
@@ -605,13 +601,7 @@ async function sendTextTail(input) {
   recordSentMessagesV2(key, sentFast);
   firstFastEmitted = true;
   if (sentFast.length > 0 || deferredTailLive.length > 0) {
-    emitFastReplyLive(api, {
-      sessionId: frame.sessionId,
-      key,
-      turnId: endedTurnId,
-      entries: [...sentFast, ...deferredTailLive],
-      streamed: false,
-    });
+    emitFastReplyLive(api, { ...liveContext, entries: [...sentFast, ...deferredTailLive] });
   }
   progress.acceptedTailCnt = sentFast.length + (sentFast?.tailScheduled ? Number(sentFast.queuedTailCount) || 0 : 0);
   if (shouldSendFastSticker && sentFast.length > 0 && !(sentFast?.tailScheduled && useFastRet)) {

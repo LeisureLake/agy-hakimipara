@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parsePlatformKey, isPrivateSessionKey } from '../platform-key.js';
-import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
+import { evaluateReplyGuard } from '../v5/reply-output-guard.js';
 import { safeFetchBuffer } from '../safe-fetch.js';
 import { getImageDimensions, mimeFromBuffer } from './media-pipeline.js';
 import { escapeCqText, sleep } from './bootstrap-fs-and-lock.js';
@@ -115,7 +115,7 @@ export function createImageBudget(ports, { genImageSendTimes }) {
     }
     return { checkImageBudget, getRateLimitStatus, resetRateLimits, sendImageOnChain };
 }
-function resolveGeneratedFile(ports, key, imagePath, options) {
+async function resolveGeneratedFile(ports, key, imagePath, options) {
     const { cfg, ROOT, canonicalV2Key, isAgyBackend, api } = ports;
     let rawPath = String(imagePath ?? '').trim();
     if (!rawPath || rawPath.includes('\0'))
@@ -136,20 +136,14 @@ function resolveGeneratedFile(ports, key, imagePath, options) {
     const activeBotHome = String(cfg.agy?.botAgyHome || process.env.BOT_AGY_HOME || '').trim();
     if (activeBotHome)
         candidateHomes.push(path.resolve(ROOT, activeBotHome));
-    const toRealRoot = (p) => {
-        const abs = path.resolve(p);
-        try {
-            return fs.existsSync(abs) ? fs.realpathSync(abs) : abs;
-        }
-        catch {
-            return abs;
-        }
+    const roots = [...new Set(candidateHomes)].flatMap((home) => ['antigravity', 'antigravity-cli', 'antigravity-ide'].map((dir) => path.resolve(home, '.gemini', dir, 'brain')));
+    const expandRoot = async (raw) => {
+        const real = await fs.promises.realpath(raw).catch(() => raw);
+        return real === raw ? [raw] : [raw, real];
     };
-    const brainRoots = [...new Set(candidateHomes)].flatMap((hDir) => ['antigravity', 'antigravity-cli', 'antigravity-ide'].flatMap((d) => {
-        const raw = path.resolve(hDir, '.gemini', d, 'brain');
-        return [...new Set([raw, toRealRoot(raw)])];
-    }));
-    const catWsRoots = [...new Set([path.resolve(ROOT, 'cat-workspace'), toRealRoot(path.join(ROOT, 'cat-workspace'))])];
+    const brainRoots = (await Promise.all(roots.map(expandRoot))).flat();
+    const catWsRoots = await expandRoot(path.resolve(ROOT, 'cat-workspace'));
+    const exists = (file) => fs.promises.access(file).then(() => true, () => false);
     const isInside = (base, target) => {
         const rel = path.relative(base, target);
         return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
@@ -161,10 +155,10 @@ function resolveGeneratedFile(ports, key, imagePath, options) {
     const ownerConvId = String(ownerSession?.conversationId || '').trim();
     const baseFileName = path.basename(rawPath);
     let resolved = path.resolve(rawPath);
-    if ((!isAllowedPath(resolved) || !fs.existsSync(resolved)) && ownerConvId && /^[A-Za-z0-9_.-]+\.(png|jpe?g|webp|gif)$/i.test(baseFileName)) {
+    if ((!isAllowedPath(resolved) || !await exists(resolved)) && ownerConvId && /^[A-Za-z0-9_.-]+\.(png|jpe?g|webp|gif)$/i.test(baseFileName)) {
         for (const bRoot of brainRoots) {
             const candidate = path.join(bRoot, ownerConvId, baseFileName);
-            if (isAllowedPath(candidate) && fs.existsSync(candidate)) {
+            if (isAllowedPath(candidate) && await exists(candidate)) {
                 resolved = candidate;
                 break;
             }
@@ -176,13 +170,13 @@ function resolveGeneratedFile(ports, key, imagePath, options) {
     if (!isAllowedPath(resolved)) {
         throw new Error('拒绝发送：图片路径不在允许的生图目录内');
     }
-    if (!fs.existsSync(resolved)) {
+    if (!await exists(resolved)) {
         throw new Error(`生成的图片不存在：${path.basename(resolved)}`);
     }
     if (options.previewOnly === true) {
         return { preview: generatedPreview(resolved, normKey, brainRoots, ownerConvId) };
     }
-    const realPath = fs.realpathSync(resolved);
+    const realPath = await fs.promises.realpath(resolved);
     if (!isAllowedPath(realPath)) {
         throw new Error('拒绝发送：图片真实路径超出允许目录');
     }
@@ -216,72 +210,66 @@ export function createGeneratedSender(ports, { rememberSelfSentMessageId, resolv
     const { captureSendGuard, MAX_MEDIA_BYTES, sendChainFor, randInt, rememberSendChain } = ports;
     async function sendGeneratedImageV2(key, imagePath, options = {}) {
         const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
-        const resolved = resolveGeneratedFile(ports, key, imagePath, options);
-        if ('preview' in resolved)
-            return resolved.preview;
-        const { realPath } = resolved;
-        const stat = fs.statSync(realPath);
-        if (!stat.isFile())
-            throw new Error('目标不是普通图片文件');
-        if (stat.size > MAX_MEDIA_BYTES)
-            throw new Error(`生成图片过大（超过 ${Math.round(MAX_MEDIA_BYTES / 1024 / 1024)}MB）`);
-        const headerBuf = Buffer.alloc(Math.min(16, Math.max(0, stat.size)));
-        if (headerBuf.length > 0) {
-            const fd = fs.openSync(realPath, 'r');
+        if (options.previewOnly === true) {
+            const result = await resolveGeneratedFile(ports, key, imagePath, options);
+            return result.preview;
+        }
+        // Reserve the session queue before awaiting file I/O so parallel calls retain their order.
+        const send = sendChainFor(key).then(async () => {
+            const resolved = await resolveGeneratedFile(ports, key, imagePath, options);
+            if ('preview' in resolved)
+                return resolved.preview;
+            const { realPath } = resolved;
+            checkImageBudget(key);
+            const partsGenImg = parsePlatformKey(key);
+            if (!partsGenImg)
+                throw new Error(`无效会话 key: ${key}`);
+            const { kind, id } = partsGenImg;
+            const prefixSegments = [];
+            const rid = String(options.replyToMessageId ?? '').trim();
+            const at = String(options.atUserId ?? '').trim();
+            if (rid) {
+                if (!/^-?[1-9]\d*$/.test(rid))
+                    throw new Error('replyToMessageId 必须是非零整数（消息 id 可能为负数）');
+                prefixSegments.push({ type: 'reply', data: { id: rid } });
+            }
+            if (at) {
+                if (!/^\d+$/.test(at))
+                    throw new Error('atUserId 必须是正整数 QQ 号，且不能为 all');
+                prefixSegments.push({ type: 'at', data: { qq: at } });
+            }
+            const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
+            const handle = await fs.promises.open(realPath, 'r');
+            let buf;
             try {
-                fs.readSync(fd, headerBuf, 0, headerBuf.length, 0);
+                const stat = await handle.stat();
+                if (!stat.isFile())
+                    throw new Error('目标不是普通图片文件');
+                if (stat.size > MAX_MEDIA_BYTES)
+                    throw new Error(`生成图片过大（超过 ${Math.round(MAX_MEDIA_BYTES / 1024 / 1024)}MB）`);
+                buf = await handle.readFile();
             }
             finally {
-                fs.closeSync(fd);
+                await handle.close();
             }
-        }
-        const mimeType = mimeFromBuffer(headerBuf);
-        if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mimeType)) {
-            throw new Error('文件内容不是受支持的图片格式');
-        }
-        checkImageBudget(key);
-        const partsGenImg = parsePlatformKey(key);
-        if (!partsGenImg)
-            throw new Error(`无效会话 key: ${key}`);
-        const { kind, id } = partsGenImg;
-        const prefixSegments = [];
-        const replyToMessageId = options.replyToMessageId;
-        const atUserId = options.atUserId;
-        if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
-            const rid = String(replyToMessageId).trim();
-            if (!/^-?[1-9]\d*$/.test(rid))
-                throw new Error('replyToMessageId 必须是非零整数（消息 id 可能为负数）');
-            prefixSegments.push({ type: 'reply', data: { id: rid } });
-        }
-        if (atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '') {
-            const at = String(atUserId).trim();
-            if (!/^\d+$/.test(at))
-                throw new Error('atUserId 必须是正整数 QQ 号，且不能为 all');
-            prefixSegments.push({ type: 'at', data: { qq: at } });
-        }
-        const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
-        const { promise: sendResult, resolve: sendResolve, reject: sendReject } = Promise.withResolvers();
-        let sendChain = sendChainFor(key).then(async () => {
-            try {
-                checkImageBudget(key);
-                const buf = await fs.promises.readFile(realPath);
-                const segments = [...prefixSegments, { type: 'image', data: { file: 'base64://' + buf.toString('base64') } }];
-                const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
-                const genImgDelayMs = resolveTurnAwareMediaDelayMs(key, randInt(800, 1800));
-                if (genImgDelayMs > 0)
-                    await sleep(genImgDelayMs);
-                assertSendAllowed();
-                const data = await sendImageOnChain(key, action, params);
-                sendResolve(data);
+            if (buf.length > MAX_MEDIA_BYTES)
+                throw new Error('生成图片过大');
+            const mimeType = mimeFromBuffer(buf.subarray(0, 16));
+            if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mimeType)) {
+                throw new Error('文件内容不是受支持的图片格式');
             }
-            catch (error) {
-                sendReject(error);
-            }
+            const segments = [...prefixSegments, { type: 'image', data: { file: 'base64://' + buf.toString('base64') } }];
+            const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
+            const genImgDelayMs = resolveTurnAwareMediaDelayMs(key, randInt(800, 1800));
+            if (genImgDelayMs > 0)
+                await sleep(genImgDelayMs);
+            assertSendAllowed();
+            const data = await sendImageOnChain(key, action, params);
+            rememberSelfSentMessageId(key, data?.message_id);
+            return { messageId: data?.message_id ?? null };
         });
-        rememberSendChain(key, sendChain);
-        const data = await sendResult;
-        rememberSelfSentMessageId(key, data?.message_id);
-        return { messageId: data?.message_id ?? null };
+        rememberSendChain(key, send.then(() => undefined, () => undefined));
+        return send;
     }
     return sendGeneratedImageV2;
 }

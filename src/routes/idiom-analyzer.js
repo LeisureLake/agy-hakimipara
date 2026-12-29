@@ -15,11 +15,14 @@ export function createIdiomAnalyzerRoutes(ctx) {
         return true;
     };
     return async function handleIdiomAnalyzerRoutes(req, _res, url, { readBody, sendJson }) {
+        const sendConfig = (config) => {
+            const dictMeta = getIdiomDictMeta();
+            sendJson({ ok: true, config, dictCount: dictMeta.totalCount, dictMeta });
+        };
         if (req.method === 'GET' && url.pathname === '/api/idiom-analyzer/config') {
             if (!requireAdmin(req, sendJson))
                 return true;
-            const dictMeta = getIdiomDictMeta();
-            sendJson({ ok: true, config: getCfg(), dictCount: dictMeta.totalCount, dictMeta });
+            sendConfig(getCfg());
             return true;
         }
         if (req.method === 'POST' && url.pathname === '/api/idiom-analyzer/config') {
@@ -36,8 +39,7 @@ export function createIdiomAnalyzerRoutes(ctx) {
             ctx.cfg.socialV2 = ctx.cfg.socialV2 && typeof ctx.cfg.socialV2 === 'object' ? ctx.cfg.socialV2 : {};
             ctx.cfg.socialV2.idiomAnalyzer = next;
             ctx.log?.(`控制台：已保存成语解析配置 (enabled=${next.enabled}, keywords=${next.triggerKeywords.length}, whitelist=${next.llmWhitelist.length})`);
-            const dictMeta = getIdiomDictMeta();
-            sendJson({ ok: true, config: next, dictCount: dictMeta.totalCount, dictMeta });
+            sendConfig(next);
             return true;
         }
         if (req.method === 'POST' && url.pathname === '/api/idiom-analyzer/dict/upload') {

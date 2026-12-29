@@ -654,8 +654,9 @@ export class Updater {
         if (!existsSync(join(this.root, 'sidecars', 'pet', 'main.mjs'))) {
             return this.publish({ canInstall: false, reason: 'checkout' });
         }
-        const targetTag = this.state.latestTagName || `v${normalizeVersionTag(this.state.latestVersion)}`;
-        const targetVersion = normalizeVersionTag(this.state.latestVersion) || normalizeVersionTag(targetTag);
+        const normalizedLatest = normalizeVersionTag(this.state.latestVersion);
+        const targetTag = this.state.latestTagName || `v${normalizedLatest}`;
+        const targetVersion = normalizedLatest || normalizeVersionTag(targetTag);
         if (!TAG.test(targetTag)) {
             return this.publish({ phase: 'error', reason: 'install_failed' });
         }
@@ -673,10 +674,11 @@ export class Updater {
             if (backupBase) {
                 try {
                     for (const relPath of wovenFiles.keys()) {
-                        const orig = join(this.root, ...relPath.split('/'));
+                        const segments = relPath.split('/');
+                        const orig = join(this.root, ...segments);
                         if (!existsSync(orig))
                             continue;
-                        const bDst = join(backupBase, ...relPath.split('/'));
+                        const bDst = join(backupBase, ...segments);
                         mkdirSync(dirname(bDst), { recursive: true });
                         cpSync(orig, bDst);
                     }

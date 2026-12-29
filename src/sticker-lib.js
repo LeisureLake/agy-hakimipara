@@ -99,7 +99,6 @@ function matchStickerRecords(existing, fetched) {
         resolvedOldForIdx,
         supersededIds,
         ambiguousFetchedIdx,
-        byId,
         out,
         fetchedIds,
     };
@@ -109,7 +108,10 @@ function matchStickerRecords(existing, fetched) {
 // 只更新 QQ 侧字段（id/resId/url/md5/desc）。
 // 严格执行“一对一”认领：同一本地条目绝不会被多个远端条目同时认领，出现多候选歧义时按 fail-closed 隔离。
 export function mergeStickerLibrary(existing, fetched, { complete = true } = {}) {
-    const { qqEntries, claimedOldIds, fetchedMeta, resolvedOldForIdx, supersededIds, ambiguousFetchedIdx, byId, out, fetchedIds, } = matchStickerRecords(existing, fetched);
+    const { qqEntries, claimedOldIds, fetchedMeta, resolvedOldForIdx, supersededIds, ambiguousFetchedIdx, out, fetchedIds, } = matchStickerRecords(existing, fetched);
+    const firstIndex = new Map();
+    for (let i = out.length - 1; i >= 0; i--)
+        firstIndex.set(out[i].id, i);
     const unmatchedPending = qqEntries.filter((e) => e.pendingSync === true && !claimedOldIds.has(e.id));
     // 只要存在尚未确定归属的私有 pendingSync 占位，任何无法通过唯一映射可靠认领的新图
     // 都不得凭“数量刚好 1 对 1”或存在歧义的二级字段直接归并，也不得作为全局共享图放出，统一先隔离待查。
@@ -158,15 +160,13 @@ export function mergeStickerLibrary(existing, fetched, { complete = true } = {})
         });
         if (!merged)
             continue;
-        if (!byId.has(id)) {
+        const index = firstIndex.get(id);
+        if (index === undefined) {
+            firstIndex.set(id, out.length);
             out.push(merged);
-            byId.set(id, merged);
         }
         else {
-            const existingIdx = out.findIndex((e) => e.id === id);
-            if (existingIdx >= 0)
-                out[existingIdx] = merged;
-            byId.set(id, merged);
+            out[index] = merged;
         }
     }
     // 清理已被 QQ 端删除的收藏表情（保留手动/本地新增的非 qq 来源条目，以及刚上传尚未同步落库的 pendingSync 条目）。

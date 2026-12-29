@@ -1,4 +1,4 @@
-import { createBridgeStateStores, } from '../v5/assembly-state.js';
+import { createBridgeStateStores, } from './v5-assembly-state.js';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -25,7 +25,7 @@ import { loadSlang, } from '../slang-learner.js';
 import { loadStickerStore, } from '../sticker-lib.js';
 import { createRefImageStore, } from '../ref-image-lib.js';
 import { readJsonSafe, readConfigObject, atomicWriteJson, } from './bootstrap-fs-and-lock.js';
-import { createMuxAndNoticeRuntime, } from './mux-and-notice-runtime.js';
+import { activateBridgeMode, allowsBackground } from '../v5/lite-runtime-mode.js';
 import { createJoinRequestManager, } from '../join-requests.js';
 import { createAgySessionResolvers, } from './lifecycle-and-whale-wiring.js';
 import { createOwnerContext, loadOwnerProvider, } from '../owner-context.js';
@@ -55,6 +55,7 @@ export function wireStores(ctx) {
     fs.mkdirSync(STATE_DIR, { recursive: true });
     hardenStateDirAcl();
     acquireLock();
+    activateBridgeMode(cfg.liteRuntime === true);
     if (proxyBoot?.applied && proxyBoot.proxyUrl) {
         log(`[proxy] 已自动继承系统代理 ${proxyBoot.proxyUrl}（来源=${proxyBoot.source}，本地回环与内网直连）`);
     }
@@ -79,7 +80,6 @@ export function wireStores(ctx) {
     const dshPresetIds = [];
     const dshDefaultPreset = '';
     const sessionEpoch = 0;
-    const pending = new Map();
     const selfNickname = '';
     const selfDisplayName = '';
     const selfUserId = '';
@@ -92,7 +92,7 @@ export function wireStores(ctx) {
         slangStoreWritable = false;
         log(`⚠️ 黑话库加载失败，已暂停写入以免覆盖磁盘数据（修好后重启即可恢复）：${error instanceof Error ? error.message : error}`);
     }
-    const { slangWindows, slangExtractionCooldowns, slangSubmitTimes, feedbackTimes, turnNoticeTimes, slangResearchingIds, learnerSessions, learnerCollectors, learnerWaiters, collectors, sendToolSucceededSessions, v2TurnStartAt, toolCallNames, pendingSendToolCalls, pendingWakeKeys, activeTurnReadOnlyLeases, hostLookupUsedKeys, activeWaits, turnLeaseNoted, pendingWakeLeaseTimers, wakeConfigUpdatedKeys, markReadCalledKeys, wakeConfigMissCount, sessionPromises, promptQueues, pendingCarryoverReasons, genericWakeCounter, genericChannelLocks, pendingNcmEventByKey, messageMediaStore, seenForwardIds, seenMessageIds, forwardMediaRefs, sessionTransportMap, qqEntityIds, wechatEntityIds, modelAppliedSessions, social, socialV2, biliRuntime, wechatHealth, onebotHealth, memContactsCache, reverse, pendingFactCheckByKey, pendingIdiomByKey, } = createBridgeStateStores();
+    const { slangWindows, slangExtractionCooldowns, slangSubmitTimes, feedbackTimes, turnNoticeTimes, slangResearchingIds, learnerSessions, learnerCollectors, learnerWaiters, collectors, pending, sendToolSucceededSessions, v2TurnStartAt, toolCallNames, pendingSendToolCalls, pendingWakeKeys, activeTurnReadOnlyLeases, hostLookupUsedKeys, activeWaits, turnLeaseNoted, pendingWakeLeaseTimers, wakeConfigUpdatedKeys, markReadCalledKeys, wakeConfigMissCount, sessionPromises, promptQueues, pendingCarryoverReasons, genericWakeCounter, genericChannelLocks, pendingNcmEventByKey, messageMediaStore, seenForwardIds, seenMessageIds, forwardMediaRefs, sessionTransportMap, qqEntityIds, wechatEntityIds, modelAppliedSessions, social, socialV2, biliRuntime, wechatHealth, onebotHealth, memContactsCache, reverse, pendingFactCheckByKey, pendingIdiomByKey, } = createBridgeStateStores();
     const slangLearnerSessionId = null;
     const slangResearchCooldownAt = 0;
     const SLANG_RESEARCH_COOLDOWN_MS = 10 * 60 * 1000;
@@ -193,9 +193,11 @@ export async function wireBackend(ctx) {
         getGroupMembers: (sKey) => extGroupReaders.list(sKey), getIdentityLinks: () => extGroupReaders.identityLinks(),
         getPublicContacts: (plat) => extGroupReaders.publicContacts(plat),
     });
-    await extensionManager.init();
-    const provider = await loadOwnerProvider(ROOT, STATE_DIR, rememberProtectedCredential, log);
-    extensionManager.startWatch();
+    if (allowsBackground())
+        await extensionManager.init();
+    const provider = allowsBackground() ? await loadOwnerProvider(ROOT, STATE_DIR, rememberProtectedCredential, log) : null;
+    if (allowsBackground())
+        extensionManager.startWatch();
     globalThis.__qqCatStopExtensions = () => {
         void provider?.close();
         try {

@@ -162,12 +162,8 @@ export function evaluateJoinRequestPolicy({ reqKind = 'group_add', groupId = '',
     }
     // 4. QQ 等级门槛（未满足最低等级、等级为 0 或未探测到等级时一律转人工待审，严防 0 级新号/隐藏等级绕过自动秒过）
     if (reqKind !== 'group_invite' && minQqLevel > 0) {
-        const hasValidLevel = qqLevel !== null &&
-            qqLevel !== undefined &&
-            qqLevel !== '' &&
-            Number.isFinite(Number(qqLevel)) &&
-            Number(qqLevel) >= 0;
-        const numericLevel = hasValidLevel ? Number(qqLevel) : null;
+        const level = qqLevel == null || qqLevel === '' ? NaN : Number(qqLevel);
+        const numericLevel = Number.isFinite(level) && level >= 0 ? level : null;
         if (numericLevel === null || numericLevel < minQqLevel) {
             return {
                 decision: 'manual',

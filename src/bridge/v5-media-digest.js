@@ -4,7 +4,7 @@ import path from 'node:path';
 import { stripHiddenProactiveTags } from '../owner-proactive.js';
 import { parsePlatformKey } from '../platform-key.js';
 import { SENSITIVE_RE } from '../sensitive.js';
-import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
+import { evaluateReplyGuard } from '../v5/reply-output-guard.js';
 import { DEFAULT_MAX_EXTRACT_VIDEO_BYTES, sniffVideoContainer } from '../v5/social-video-format.js';
 import { messageOf, errorProperties, } from './v5-media-contracts.js';
 const BILI_NATIVE_CACHE_FILE_RE = /^bili_[0-9a-f]{16}\.mp4$/i;
@@ -406,11 +406,10 @@ export function createDigestSender(ports, session) {
         const { kind, id } = parts;
         const isPrivate = kind === 'private';
         const videoOnly = options.videoOnly === true;
-        let cleanAtUserId = '';
-        if (options.atUserId !== undefined && options.atUserId !== null && String(options.atUserId).trim() !== '') {
+        const cleanAtUserId = String(options.atUserId ?? '').trim();
+        if (cleanAtUserId) {
             if (isPrivate)
                 throw makePreSendError('私聊不支持 atUserId 点名');
-            cleanAtUserId = String(options.atUserId).trim();
             if (!/^[1-9]\d{3,19}$/.test(cleanAtUserId)) {
                 throw makePreSendError('atUserId 必须是有效的正整数 QQ 号，且不能为 all');
             }
@@ -433,9 +432,8 @@ export function createDigestSender(ports, session) {
                 }
             }
         }
-        let cleanReplyId = '';
-        if (options.replyToMessageId !== undefined && options.replyToMessageId !== null && String(options.replyToMessageId).trim() !== '') {
-            cleanReplyId = String(options.replyToMessageId).trim();
+        let cleanReplyId = String(options.replyToMessageId ?? '').trim();
+        if (cleanReplyId) {
             if (!/^-?[1-9]\d*$/.test(cleanReplyId)) {
                 throw makePreSendError('replyToMessageId 必须是非零整数（消息 id 可能为负数）');
             }
@@ -447,9 +445,9 @@ export function createDigestSender(ports, session) {
                     if (!hit) {
                         throw makePreSendError('找不到要引用的当前会话消息（replyToMessageId 不属于当前会话）');
                     }
-                    if (hit.messageId !== undefined && hit.messageId !== null && /^-?[1-9]\d*$/.test(String(hit.messageId).trim())) {
-                        cleanReplyId = String(hit.messageId).trim();
-                    }
+                    const messageId = String(hit.messageId ?? '').trim();
+                    if (/^-?[1-9]\d*$/.test(messageId))
+                        cleanReplyId = messageId;
                 }
             }
         }

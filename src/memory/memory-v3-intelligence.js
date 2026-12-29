@@ -87,19 +87,16 @@ export function buildProactiveMemoryRecallHint({ facts = [], currentScope = '', 
             continue;
         if (!isPrivateSession && factScope && cleanScope && factScope !== cleanScope && vis !== 'global')
             continue;
-        const conf = fact.confidenceLevel
-            ? { level: fact.confidenceLevel }
-            : classifyMemoryConfidence(fact.content, fact.quote || '');
-        if (conf.level === 'joke')
-            continue;
         const lastTouch = Number(fact.lastRecalledAt || fact.updatedAt || fact.createdAt || 0);
         if (lastTouch > 0 && nowMs - lastTouch < minAgeMs)
             continue;
-        const tl = fact.timelinePhase
-            ? { phase: fact.timelinePhase }
-            : classifyTimelinePhase(fact.content, fact.quote || '');
+        const quote = fact.quote || '';
+        const confidence = fact.confidenceLevel || classifyMemoryConfidence(fact.content, quote).level;
+        if (confidence === 'joke')
+            continue;
+        const phase = fact.timelinePhase || classifyTimelinePhase(fact.content, quote).phase;
         const imp = Math.max(1, Number(fact.importance) || 3);
-        if (tl.phase !== 'future_plan' && imp < 4)
+        if (phase !== 'future_plan' && imp < 4)
             continue;
         const factBigrams = extractBigrams(`${fact.content} ${fact.hooks || ''}`);
         let overlap = 0;
@@ -107,12 +104,12 @@ export function buildProactiveMemoryRecallHint({ facts = [], currentScope = '', 
             if (factBigrams.has(bg))
                 overlap += 1;
         }
-        if (queryBigrams.size > 0 && overlap === 0 && tl.phase !== 'future_plan')
+        if (queryBigrams.size > 0 && overlap === 0 && phase !== 'future_plan')
             continue;
-        const score = (tl.phase === 'future_plan' ? 3 : 1) + overlap * 2 + imp * 0.5;
+        const score = (phase === 'future_plan' ? 3 : 1) + overlap * 2 + imp * 0.5;
         if (score > bestScore) {
             bestScore = score;
-            best = { fact, phase: tl.phase, overlap };
+            best = { fact, phase, overlap };
         }
     }
     if (!best)

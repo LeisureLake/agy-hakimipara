@@ -1,3 +1,4 @@
+import { stopBridgeMode } from '../v5/lite-runtime-mode.js';
 import { stopRuntimeTimers } from './v5-resource-scope.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 // Resolve late-bound subsystem handles at shutdown, after bridge initialization.
@@ -33,6 +34,7 @@ export function createGracefulShutdownController({ getStopHooks = () => [], flus
     let fullStopPromise = null;
     let exitPromise = null;
     async function runStopSequence({ closeServers = true } = {}) {
+        stopBridgeMode();
         const pendingAsync = [];
         for (const fn of getStopHooks()) {
             if (typeof fn !== 'function')

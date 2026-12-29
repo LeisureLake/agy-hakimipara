@@ -399,6 +399,37 @@
      * Uses explicit ext.icon when declared, otherwise infers from ID, tags, commands, and title,
      * falling back to 'terminal' for uncategorized local scripts and 'puzzle' generally.
      */
+    const pluginIconRules = [
+        [/(fluidsynth|composer|midi|synth|music|piano|chord|song|ncm|编曲|音乐|曲谱|和弦|合成器)/, 'music'],
+        [/(sing|cover|karaoke|点歌|翻唱|唱歌|k歌)/, 'mic'],
+        [/(call|phone|dial|电话|通话|来电)/, 'phone'],
+        [/(waveform|tts|voice|sound|audio|语音|声纹|音色)/, 'waveform'],
+        [/(farm|plant|garden|农场|种菜|种植)/, 'sprout'],
+        [/(eat|food|meal|dinner|lunch|吃什么|干饭|美食|点餐)/, 'utensils'],
+        [/(heart|mood|emotion|心情|陪伴|手记)/, 'heart'],
+        [/(duel|roulette|轮盘|决斗)/, 'crosshair'],
+        [/(steam|radar|开黑|雷达)/, 'radar'],
+        [/(heybox|game|游戏|小黑盒)/, 'gamepad'],
+        [/(bili|video|视频|解析)/, 'video'],
+        [/(media|stream|流媒体|抖音)/, 'film'],
+        [/(file|bridge|文件桥|传输)/, 'folder'],
+        [/(ban|mute|block|封禁|拉黑|屏蔽)/, 'ban'],
+        [/(owner|quiet|admin|特权|皇冠)/, 'crown'],
+        [/(launch|autostart|starter|启动器|自启)/, 'rocket'],
+        [/(napcat|onebot|connect|连接助手)/, 'plug'],
+        [/(analysis|report|stat|日报|分析|统计)/, 'chart'],
+        [/(quota|usage|budget|额度|用量)/, 'gauge'],
+        [/(scrapbook|album|diary|私藏|相册)/, 'book'],
+        [/(luck|jrrp|人品|签到)/, 'clover'],
+        [/(dice|trpg|coc|dnd|roll|骰|跑团)/, 'dice'],
+        [/(fortune|tarot|horoscope|lucky|divin|运势|占卜|塔罗|求签|抽签|星座)/, 'sparkles'],
+        [/(rss|monitor|watch|feed|stock|tracker|订阅|监控|盯盘|热榜|巡检|哨兵)/, 'eye'],
+        [/(schedul|calendar|outfit|日程|作息|穿搭)/, 'calendar'],
+        [/(remind|timer|cron|pomodoro|alarm|checkin|提醒|定时|番茄|闹钟|打卡)/, 'clock'],
+        [/(guard|secur|audit|moderat|filter|prompt|拦截|风控|安全|审计|防护)/, 'shield'],
+        [/(translat|webhook|weather|wiki|search|翻译|天气|百科|联网)/, 'globe'],
+        [/(terminal|shell|cli|devtools|exec|debug|终端|命令行|调试)/, 'terminal'],
+    ];
     const resolvePluginIconKey = function (ext) {
         if (!ext || typeof ext !== 'object')
             return 'puzzle';
@@ -425,64 +456,9 @@
             }
         }
         var hay = parts.filter(Boolean).join(' ').toLowerCase();
-        if (/(fluidsynth|composer|midi|synth|music|piano|chord|song|ncm|编曲|音乐|曲谱|和弦|合成器)/.test(hay))
-            return 'music';
-        if (/(sing|cover|karaoke|点歌|翻唱|唱歌|k歌)/.test(hay))
-            return 'mic';
-        if (/(call|phone|dial|电话|通话|来电)/.test(hay))
-            return 'phone';
-        if (/(waveform|tts|voice|sound|audio|语音|声纹|音色)/.test(hay))
-            return 'waveform';
-        if (/(farm|plant|garden|农场|种菜|种植)/.test(hay))
-            return 'sprout';
-        if (/(eat|food|meal|dinner|lunch|吃什么|干饭|美食|点餐)/.test(hay))
-            return 'utensils';
-        if (/(heart|mood|emotion|心情|陪伴|手记)/.test(hay))
-            return 'heart';
-        if (/(duel|roulette|轮盘|决斗)/.test(hay))
-            return 'crosshair';
-        if (/(steam|radar|开黑|雷达)/.test(hay))
-            return 'radar';
-        if (/(heybox|game|游戏|小黑盒)/.test(hay))
-            return 'gamepad';
-        if (/(bili|video|视频|解析)/.test(hay))
-            return 'video';
-        if (/(media|stream|流媒体|抖音)/.test(hay))
-            return 'film';
-        if (/(file|bridge|文件桥|传输)/.test(hay))
-            return 'folder';
-        if (/(ban|mute|block|封禁|拉黑|屏蔽)/.test(hay))
-            return 'ban';
-        if (/(owner|quiet|admin|特权|皇冠)/.test(hay))
-            return 'crown';
-        if (/(launch|autostart|starter|启动器|自启)/.test(hay))
-            return 'rocket';
-        if (/(napcat|onebot|connect|连接助手)/.test(hay))
-            return 'plug';
-        if (/(analysis|report|stat|日报|分析|统计)/.test(hay))
-            return 'chart';
-        if (/(quota|usage|budget|额度|用量)/.test(hay))
-            return 'gauge';
-        if (/(scrapbook|album|diary|私藏|相册)/.test(hay))
-            return 'book';
-        if (/(luck|jrrp|人品|签到)/.test(hay))
-            return 'clover';
-        if (/(dice|trpg|coc|dnd|roll|骰|跑团)/.test(hay))
-            return 'dice';
-        if (/(fortune|tarot|horoscope|lucky|divin|运势|占卜|塔罗|求签|抽签|星座)/.test(hay))
-            return 'sparkles';
-        if (/(rss|monitor|watch|feed|stock|tracker|订阅|监控|盯盘|热榜|巡检|哨兵)/.test(hay))
-            return 'eye';
-        if (/(schedul|calendar|outfit|日程|作息|穿搭)/.test(hay))
-            return 'calendar';
-        if (/(remind|timer|cron|pomodoro|alarm|checkin|提醒|定时|番茄|闹钟|打卡)/.test(hay))
-            return 'clock';
-        if (/(guard|secur|audit|moderat|filter|prompt|拦截|风控|安全|审计|防护)/.test(hay))
-            return 'shield';
-        if (/(translat|webhook|weather|wiki|search|翻译|天气|百科|联网)/.test(hay))
-            return 'globe';
-        if (/(terminal|shell|cli|devtools|exec|debug|终端|命令行|调试)/.test(hay))
-            return 'terminal';
+        for (const [pattern, icon] of pluginIconRules)
+            if (pattern.test(hay))
+                return icon;
         if (ext.source === 'local')
             return 'terminal';
         return 'puzzle';

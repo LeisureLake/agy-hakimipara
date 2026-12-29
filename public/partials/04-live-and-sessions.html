@@ -87,6 +87,7 @@
           <div class="meta" id="obAccessModeMetaDesc">默认白名单模式：仅开启准入的群聊或私聊好友可对话；也可切换为黑名单模式放行全部并仅拦截指定对象。</div>
         </div>
         <div class="card-head-actions">
+          <a class="btn" href="#ownerControl">主人私聊总控</a>
           <button type="button" class="small primary" id="obLoadContactsBtn">从机器人拉取群与好友</button>
         </div>
       </div>
@@ -265,3 +266,9 @@
         <button type="button" class="v2-main-tab" role="tab" aria-selected="false" data-persona-tab="pet"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12.5" rx="2.4"/><path d="M8 20h8M12 16.5V20"/><circle cx="12" cy="10.2" r="2.1"/><path d="M9.4 8.2 8.8 6.8l1.5.5M14.6 8.2l.6-1.4-1.5.5"/></svg>GEMINI 桌宠</button>
       </div>
     </div>
+
+<section id="section-owner-control" data-page="ownerControl" class="card span-all">
+  <div class="card-head-unified"><h2>主人私聊总控</h2><a href="#sessions">返回群聊与权限</a></div>
+  <p>授权仅针对当前 QQ 机器人和指定群。撤销后无法追回已发出的消息。开启前请确认群成员知悉本群的查阅范围。</p>
+  <div id="ownerControlHost" aria-live="polite"></div>
+</section>

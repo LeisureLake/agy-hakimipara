@@ -178,7 +178,8 @@ export async function postSessionReset({ readBody, ctx, state, sendJson, withTim
     const rawKey = String(body.key ?? '').trim();
     const key = (typeof ctx.canonicalV2Key === 'function' ? ctx.canonicalV2Key(rawKey) : '') || rawKey;
     const oldSessionId = (key && state.sessions?.[key]) || (rawKey && state.sessions?.[rawKey]) || '';
-    const hasV2ConversationForReset = Boolean((key && ctx.socialV2?.conversations?.has?.(key)) || (rawKey && ctx.socialV2?.conversations?.has?.(rawKey)));
+    const resetKeys = rawKey && rawKey !== key ? [key, rawKey] : [key];
+    const hasV2ConversationForReset = resetKeys.some((candidate) => candidate && ctx.socialV2?.conversations?.has?.(candidate));
     if (!key || (!oldSessionId && !hasV2ConversationForReset)) {
         sendJson({ ok: false, error: '会话不存在' }, 404);
         return true;
@@ -192,7 +193,7 @@ export async function postSessionReset({ readBody, ctx, state, sendJson, withTim
     else {
         ctx.sessionEpoch = (Number(ctx.sessionEpoch) || 0) + 1;
     }
-    for (const candidateKey of new Set([key, rawKey].filter(Boolean))) {
+    for (const candidateKey of resetKeys) {
         delete state.sessions?.[candidateKey];
         if (state.sessionPolicies)
             delete state.sessionPolicies[candidateKey];

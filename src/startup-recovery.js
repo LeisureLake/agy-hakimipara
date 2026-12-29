@@ -19,41 +19,44 @@ export function runStartupRecoveryAudit({ reminderStore = null, remoteTaskRunner
     // 1) 扫描挂起提醒
     if (reminderStore && typeof reminderStore.list === 'function') {
         const items = reminderStore.list() || [];
-        for (const r of items) {
-            if (!r || r.enabled === false || r.completed === true)
-                continue;
-            const fireAt = Number(r.nextFireAt ?? r.fireAt ?? 0);
-            if (!Number.isFinite(fireAt) || fireAt <= 0 || fireAt > nowMs)
-                continue;
-            const overdueMs = nowMs - fireAt;
-            if (overdueMs <= graceMs) {
-                recoveredMissedReminders.push({
-                    id: String(r.id || ''),
-                    key: String(r.key || r.sessionKey || ''),
-                    message: String(r.message || '').slice(0, 80),
-                    overdueSec: Math.round(overdueMs / 1000),
-                });
-            }
-            else if (String(r.scheduleType || r.type || '').toLowerCase() === 'once') {
-                expiredStaleReminders.push(String(r.id || ''));
-                if (typeof reminderStore.remove === 'function') {
-                    try {
-                        reminderStore.remove(r.id);
+        const auditPendingReminders = () => {
+            for (const r of items) {
+                if (!r || r.enabled === false || r.completed === true)
+                    continue;
+                const fireAt = Number(r.nextFireAt ?? r.fireAt ?? 0);
+                if (!Number.isFinite(fireAt) || fireAt <= 0 || fireAt > nowMs)
+                    continue;
+                const overdueMs = nowMs - fireAt;
+                if (overdueMs <= graceMs) {
+                    recoveredMissedReminders.push({
+                        id: String(r.id || ''),
+                        key: String(r.key || r.sessionKey || ''),
+                        message: String(r.message || '').slice(0, 80),
+                        overdueSec: Math.round(overdueMs / 1000),
+                    });
+                }
+                else if (String(r.scheduleType || r.type || '').toLowerCase() === 'once') {
+                    expiredStaleReminders.push(String(r.id || ''));
+                    if (typeof reminderStore.remove === 'function') {
+                        try {
+                            reminderStore.remove(r.id);
+                        }
+                        catch (cause) {
+                            fallbackChannel.publish('startup-recovery:cleanup:runStartupRecoveryAudit.remove', cause);
+                        }
                     }
-                    catch (cause) {
-                        fallbackChannel.publish('startup-recovery:cleanup:runStartupRecoveryAudit.remove', cause);
+                    else if (typeof reminderStore.disable === 'function') {
+                        try {
+                            reminderStore.disable(r.id);
+                        }
+                        catch (cause) {
+                            fallbackChannel.publish('startup-recovery:fallback:runStartupRecoveryAudit.disable', cause);
+                        }
                     }
                 }
-                else if (typeof reminderStore.disable === 'function') {
-                    try {
-                        reminderStore.disable(r.id);
-                    }
-                    catch (cause) {
-                        fallbackChannel.publish('startup-recovery:fallback:runStartupRecoveryAudit.disable', cause);
-                    }
-                }
             }
-        }
+        };
+        auditPendingReminders();
     }
     // 2) 扫描未完成孤儿任务
     if (remoteTaskRunner) {
@@ -67,14 +70,15 @@ export function runStartupRecoveryAudit({ reminderStore = null, remoteTaskRunner
                 continue;
             const st = String(task.status || '').toLowerCase();
             if (st === 'running' || st === 'queued' || st === 'in_progress') {
+                const taskId = task.id || task.taskId;
                 interruptedTasks.push({
-                    id: String(task.id || task.taskId || ''),
+                    id: String(taskId || ''),
                     originKey: String(task.originKey || ''),
                     prevStatus: st,
                 });
                 if (typeof remoteTaskRunner.markInterrupted === 'function') {
                     try {
-                        remoteTaskRunner.markInterrupted(task.id || task.taskId, 'interrupted_on_restart');
+                        remoteTaskRunner.markInterrupted(taskId, 'interrupted_on_restart');
                     }
                     catch (cause) {
                         fallbackChannel.publish('startup-recovery:fallback:runStartupRecoveryAudit.markInterrupted', cause);

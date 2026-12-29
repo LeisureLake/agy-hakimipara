@@ -68,31 +68,33 @@ export function buildOwnerRecentCrossChannelDialog({ socialV2, currentKey = DESK
                 candidateKeys.add(k);
         }
     }
-    const curPersonaSig = typeof resolveChannelPersona === 'function' ? String(resolveChannelPersona(cur) || '') : '';
+    const personaSignature = (key) => typeof resolveChannelPersona === 'function' ? String(resolveChannelPersona(key) || '') : '';
+    const curPersonaSig = personaSignature(cur);
     const items = [];
     const seenDedupe = new Set();
+    const perChannel = Math.trunc(Math.max(1, maxPerChannel));
     for (const k of candidateKeys) {
-        if (curPersonaSig && typeof resolveChannelPersona === 'function') {
-            const candSig = String(resolveChannelPersona(k) || '');
+        if (curPersonaSig) {
+            const candSig = personaSignature(k);
             if (candSig && candSig !== curPersonaSig)
                 continue;
         }
         const st = socialV2.conversations.get(k);
-        const recent = Array.isArray(st?.recentMessages)
-            ? st.recentMessages.slice(-Math.max(1, maxPerChannel))
-            : [];
+        const recent = st?.recentMessages;
+        if (!Array.isArray(recent))
+            continue;
         const channelLabel = resolveOwnerChannelLabel(k);
-        for (let idx = 0; idx < recent.length; idx += 1) {
+        for (let idx = Math.max(0, recent.length - perChannel); idx < recent.length; idx++) {
             const m = recent[idx];
             if (!m)
+                continue;
+            const ts = Number(m.ts ?? m.timestamp) || 0;
+            if (ts > 0 && maxAgeMs > 0 && nowMs - ts > maxAgeMs)
                 continue;
             const rawText = String(m.plain ?? m.text ?? '')
                 .replace(/\s+/g, ' ')
                 .trim();
             if (!rawText)
-                continue;
-            const ts = Number(m.ts ?? m.timestamp) || 0;
-            if (ts > 0 && maxAgeMs > 0 && nowMs - ts > maxAgeMs)
                 continue;
             const who = m.isSelf ? '你' : '主人';
             const clean = sanitize(rawText).replace(/\s+/g, ' ').trim().slice(0, 130);

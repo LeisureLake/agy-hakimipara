@@ -2,7 +2,7 @@ import { createClientSessionApi, ensureClientLsSlimMcpConfigSynced } from './cli
 import { archiveWriter, shouldDeferArchiveUntilIdle } from '../client-ls-maintenance.js';
 import os from 'node:os';
 import { performanceOptions } from '../turn-performance.js';
-import { extractSafeSentencePrefix } from '../v2-hybrid-speedup.js';
+import { extractSafeSentencePrefix } from './fast-envelope.js';
 export const integration = await import('../client-ls/model-catalog-and-bootstrap.js');
 export const hasClientIntegration = typeof integration.setClientLsHost !== 'function';
 export const { callClientLsRpc, discoverClientLanguageServer } = integration;
@@ -39,7 +39,7 @@ export function hasPendingGuidedBubble(text) {
         return false;
     return !extractSafeSentencePrefix(body + tail);
 }
-export { shouldDeferArchiveUntilIdle } from '../client-ls-maintenance.js';
+export { archiveHintForLegacyCaller as shouldDeferArchiveUntilIdle } from '../client-ls-maintenance.js';
 export function normalizeTurnOptions({ perf, timeline, archive, hasForegroundWaiter, workspaceDir = '', stateDir = '', conversationId: existingConvId, sessionKey = '', model = 'flash', promptText = '', guidedWake = false, timeoutMs = 600_000, turnState = {}, onConversationId, onInit, onThinking, onTextDelta, onToolCall, onToolResult, onAssistantStep, fetchImpl = fetch, homeDir = os.homedir(), approvalCheckIntervalMs = 2000, liveThinkingProbeIntervalMs = 550, maxThinkingMs = 75_000, maxThinkingChars = 5500, firstOutputStallTimeoutMs = undefined, reasoningEffort = '', contextPromptTokens = 0, _isFirstOutputRetry = false, toolStallTimeoutMs = 150_000, toolStallSlowTimeoutMs = 300_000, asyncImageGraceMs = 120_000, standbyBootstrap = false, standbyCascadeConfig = null, rawEnvelope = false, registerSandbox = undefined, customTitle = '', customTags = null, archiveConversation = true, deleteCompletedSemanticTurn = false, onWaitingApproval = null, endpointOverride = null, log = () => { }, }, pollIntervalMs) {
     return {
         discoverClientLanguageServer,

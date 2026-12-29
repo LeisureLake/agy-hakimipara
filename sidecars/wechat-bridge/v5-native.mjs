@@ -9,6 +9,19 @@ const WIN_UIA_SCRIPT = path.join(__dirname, 'win-uia.ps1');
 const MAC_AX_SCRIPT = path.join(__dirname, 'mac-ax.applescript');
 const isRecord = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const describe = (err) => (err instanceof Error ? err.message : String(err));
+// A native driver can report a partial send. Carry its receipt through the
+// failure envelope so a caller can distinguish it from a safe-to-retry error.
+export function partialReceipt(error) {
+    if (!isRecord(error) || error.partial !== true)
+        return null;
+    const id = Number(error.message_id);
+    return {
+        partial: true,
+        textSent: error.textSent === true,
+        imageSent: error.imageSent === true,
+        ...(Number.isSafeInteger(id) && id > 0 ? { message_id: id } : {}),
+    };
+}
 class NativeState {
     selfName;
     execFileFn;
@@ -304,6 +317,7 @@ class WinUiaDriver extends NativeState {
         }
     }
     processIncomingRows(rows) {
+        const trimOptionalString = (value) => typeof value === 'string' ? value.trim() : '';
         const incoming = [];
         const discovered = new Map();
         for (let rowIdx = 0; rowIdx < rows.length; rowIdx += 1) {
@@ -316,8 +330,8 @@ class WinUiaDriver extends NativeState {
                 continue;
             const sender = String(item.senderName || item.chatName);
             const resolvedChatKey = String(item.chatKey || item.chatName);
-            const resolvedAcc = typeof item.accountId === 'string' && item.accountId.trim() ? item.accountId.trim() : this.accountName;
-            const resolvedWin = typeof item.windowId === 'string' && item.windowId.trim() ? item.windowId.trim() : '';
+            const resolvedAcc = trimOptionalString(item.accountId) || this.accountName;
+            const resolvedWin = trimOptionalString(item.windowId);
             if ((!this.primed || !this.lastSessionRaw.has(resolvedChatKey)) && this.onDiscoveredChats) {
                 const dk = `${item.isGroup ? 'g' : 'p'}:${resolvedChatKey}`;
                 if (!discovered.has(dk)) {
@@ -330,12 +344,12 @@ class WinUiaDriver extends NativeState {
                     });
                 }
             }
+            const curSummary = String(item.rawSummary || item.text);
             if (item.source === 'session') {
                 if (/你已被移出群聊|你将不再接收此群聊消息/.test(String(item.text))) {
                     this.lastSessionRaw.delete(resolvedChatKey);
                     continue;
                 }
-                const curSummary = String(item.rawSummary || item.text);
                 const prev = this.lastSessionRaw.get(resolvedChatKey);
                 this.lastSessionRaw.set(resolvedChatKey, curSummary);
                 if (!this.primed || prev === curSummary)
@@ -348,12 +362,12 @@ class WinUiaDriver extends NativeState {
                         continue;
                 }
                 else if (this._stripSessionBadge(prev) === this._stripSessionBadge(curSummary) &&
-                    String(curSummary).endsWith('|')) {
+                    curSummary.endsWith('|')) {
                     // 点开会话消除未读角标（群名|正文|1 -> 群名|正文|）时正文未变，跳过防重复入队
                     continue;
                 }
             }
-            const fpSeed = `${item.source}:${resolvedChatKey}:${item.senderName}:${item.rawSummary || item.text}`;
+            const fpSeed = `${item.source}:${resolvedChatKey}:${item.senderName}:${curSummary}`;
             const fp = crypto.createHash('sha1').update(fpSeed).digest('hex');
             if (item.senderName === this.selfName ||
                 this._isSelfSent(resolvedChatKey, item.text, {

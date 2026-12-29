@@ -1,7 +1,7 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import crypto from 'node:crypto';
 import { computeImageDHashDetailedAsync, findDuplicateStickers, importStickerBatchAsync, } from '../sticker-ops.js';
-import { getStickerPack, isBuiltinStickerEntry, normalizeDisabledPacks, normalizeStickerEntry, nowIso, sanitizeStickerText, } from '../sticker-lib.js';
+import { filterStickerEntries, getStickerPrivacyScope, getStickerPack, isBuiltinStickerEntry, normalizeDisabledPacks, normalizeStickerEntry, nowIso, sanitizeStickerText, } from '../sticker-lib.js';
 function requireSticker(input) {
     const record = normalizeStickerEntry(input);
     if (!record)
@@ -216,6 +216,15 @@ export async function postStickersDedupScan({ readBody, syncStickerLibrary, getS
     }
     return true;
 }
+function sessionAvailability(url, all, cfg) {
+    const currentKey = url.searchParams.get('session')?.trim();
+    if (!currentKey || !/^(?:(?:qq|wechat):)?(?:group|private):[^:\s]{1,80}$/.test(currentKey))
+        return {};
+    const settings = cfg?.socialV2?.sticker;
+    const available = filterStickerEntries(all, { currentKey, includeBuiltin: settings?.includeBuiltinStickers !== false,
+        disabledPacks: settings?.disabledPacks ?? [], shareCollectedAcrossGroups: settings?.collect?.shareAcrossGroups === true }).length;
+    return { available };
+}
 export async function getStickersManage({ syncStickerLibrary, getStickerEntries, scanLocalStickerEntries, cfg, url, sendJson, }) {
     try {
         if (typeof syncStickerLibrary === 'function') {
@@ -239,7 +248,7 @@ export async function getStickersManage({ syncStickerLibrary, getStickerEntries,
         const includeBuiltin = cfg?.socialV2?.sticker?.includeBuiltinStickers !== false;
         const disabledPacks = normalizeDisabledPacks(cfg?.socialV2?.sticker?.disabledPacks);
         const disabledPackSet = new Set(disabledPacks);
-        const stats = { total: all.length, enabled: 0, disabled: 0, builtin: 0, user: 0, qq: 0 };
+        const stats = { ...sessionAvailability(url, all, cfg), total: all.length, enabled: 0, disabled: 0, builtin: 0, user: 0, qq: 0 };
         const packMap = new Map();
         for (const e of all) {
             const origin = classifyStickerOrigin(e);
@@ -318,6 +327,7 @@ export async function getStickersManage({ syncStickerLibrary, getStickerEntries,
             const globalDisabled = origin === 'builtin' && !includeBuiltin;
             return {
                 ...e,
+                imageScope: getStickerPrivacyScope(e),
                 origin,
                 pack: packName,
                 packDisabled,
@@ -344,6 +354,11 @@ export async function getStickersManage({ syncStickerLibrary, getStickerEntries,
     }
     return true;
 }
+function publishImage(prev) {
+    // Legacy collections can carry the only audience marker on their image.
+    const noteScope = prev.noteScope && prev.noteScope !== 'global' ? prev.noteScope : getStickerPrivacyScope(prev);
+    return { imagePublic: true, collectedScope: 'global', noteScope };
+}
 export async function postStickersUpdate({ readBody, sendJson, getStickerEntries, scanLocalStickerEntries, persistStickerEntriesStrict, log, }) {
     try {
         const body = await readBody();
@@ -354,8 +369,10 @@ export async function postStickersUpdate({ readBody, sendJson, getStickerEntries
         }
         const cur = typeof getStickerEntries === 'function' ? [...getStickerEntries()] : [];
         let idx = cur.findIndex((e) => e && e.id === id);
+        let scanned;
         if (idx < 0 && typeof scanLocalStickerEntries === 'function') {
-            const fallbackBuiltin = (scanLocalStickerEntries({ forceIncludeBuiltin: true }) || []).find((e) => e && e.id === id);
+            scanned = scanLocalStickerEntries({ forceIncludeBuiltin: true });
+            const fallbackBuiltin = scanned?.find((e) => e && e.id === id);
             if (fallbackBuiltin) {
                 cur.push(requireSticker(fallbackBuiltin));
                 idx = cur.length - 1;
@@ -368,9 +385,7 @@ export async function postStickersUpdate({ readBody, sendJson, getStickerEntries
         const prev = cur[idx];
         let next;
         if (body?.resetBuiltin === true && isBuiltinStickerEntry(prev)) {
-            const freshList = typeof scanLocalStickerEntries === 'function'
-                ? scanLocalStickerEntries({ forceIncludeBuiltin: true })
-                : [];
+            const freshList = scanned ?? scanLocalStickerEntries?.({ forceIncludeBuiltin: true }) ?? [];
             const fresh = freshList.find((x) => x.id === id);
             next = normalizeStickerEntry({
                 ...(fresh || prev),
@@ -417,7 +432,7 @@ export async function postStickersUpdate({ readBody, sendJson, getStickerEntries
                 ...(body?.pack !== undefined
                     ? { pack: sanitizeStickerText(body.pack, 40) || getStickerPack(prev) }
                     : {}),
-                ...(explicitPublic ? { noteScope: 'global', collectedScope: 'global' } : {}),
+                ...(explicitPublic ? publishImage(prev) : {}),
                 updatedAt: nowIso(),
             });
         }

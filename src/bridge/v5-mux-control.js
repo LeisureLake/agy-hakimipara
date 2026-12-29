@@ -152,7 +152,8 @@ export function createToolHandler(ports) {
         }
         if (frame.event.type === 'tool/result') {
             const callId = frame.event.data?.message?.source?.callId;
-            const toolName = callId != null ? (toolCallNames.get(frame.sessionId)?.get(String(callId)) ?? '') : '';
+            const names = toolCallNames.get(frame.sessionId);
+            const toolName = callId != null ? (names?.get(String(callId)) ?? '') : '';
             const resultBlock = frame.event.data?.message?.content?.[0];
             const resultError = frame.event.data?.message?.isError === true || resultBlock?.isError === true;
             const errorText = resultError ? String(resultBlock?.text ?? resultBlock?.error ?? frame.event.data?.message?.error ?? '') : '';
@@ -176,7 +177,7 @@ export function createToolHandler(ports) {
                 error: errorText ? sanitizeToolArgs(errorText) : null,
             });
             if (callId != null) {
-                toolCallNames.get(frame.sessionId)?.delete(String(callId));
+                names?.delete(String(callId));
                 const pendingSet = pendingSendToolCalls.get(frame.sessionId);
                 if (pendingSet?.has(callId)) {
                     pendingSet.delete(callId);

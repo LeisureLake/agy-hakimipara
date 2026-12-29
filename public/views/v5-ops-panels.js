@@ -250,7 +250,53 @@ function bindOpsDrawer(panels) {
     });
     return loadSessionWorkspaceIntoDrawer;
 }
+function showDamagedConfigBackup(node, result) {
+    if (node && result.damagedConfigBackup)
+        node.textContent += '。损坏配置的原始字节已保存在状态目录的 config-snapshots/' + result.damagedConfigBackup +
+            '。此文件可能含私密数据，请妥善保管。';
+}
+function bindLocalArchive(safeApi) {
+    const receipt = opsNode('opsMigReceipt');
+    const status = opsNode('opsArchiveStatus');
+    if (!status || !receipt)
+        return;
+    for (const mode of ['create', 'restore']) {
+        const button = opsNode(`opsArchive-${mode}`);
+        if (!button)
+            continue;
+        button.addEventListener('click', async () => {
+            const restore = mode === 'restore';
+            const prompt = restore ? '确认校验并恢复到独立新目录？不会切换当前运行目录。' :
+                '确认在数据目录旁创建包含私人记忆的明文备份？请先确认目录权限仅限本人。';
+            if (!window.confirm(prompt))
+                return;
+            button.disabled = true;
+            status.textContent = '正在本机处理，请勿重复操作…';
+            try {
+                const result = await safeApi('/api/ops/local-archive', 'POST', {
+                    mode, confirm: true, receipt: restore ? receipt.value.trim() : '',
+                });
+                if (!result?.ok || !result.archiveResult) {
+                    status.textContent = result?.error || '本机操作失败';
+                    return;
+                }
+                if (!restore)
+                    receipt.value = result.archiveResult;
+                status.textContent = restore ?
+                    '已恢复至同级目录 ' + result.archiveResult + '。核对后停桥，补回密钥，再将 QQ_CAT_DATA_DIR 指向新目录。主人互通保持关闭。' :
+                    '备份已校验。请单独保存完整凭据，冒号前为备份目录名。';
+            }
+            catch {
+                status.textContent = '未收到结果，请先检查本机备份目录。';
+            }
+            finally {
+                button.disabled = false;
+            }
+        });
+    }
+}
 function bindSnapshotTools({ escHtml, safeApi, notify }) {
+    bindLocalArchive(safeApi);
     const { loadConfigSnapshots } = createSnapshotList({ escHtml, safeApi });
     opsNode('opsSnapshotRefreshBtn')?.addEventListener('click', () => {
         void loadConfigSnapshots();
@@ -271,6 +317,7 @@ function bindSnapshotTools({ escHtml, safeApi, notify }) {
             if (r?.ok) {
                 if (msgEl)
                     msgEl.textContent = `✅ 已回滚至快照 ${id}，建议刷新相关页面查看最新配置`;
+                showDamagedConfigBackup(msgEl, r);
                 notify('✅ 配置已回滚到历史快照');
                 void loadConfigSnapshots();
             }
@@ -308,6 +355,8 @@ function bindSnapshotTools({ escHtml, safeApi, notify }) {
             const warnings = r.bundle.legacyRoleWarnings;
             if (msgEl && warnings?.length)
                 msgEl.textContent += '。4.9.10 导入或再次导出时可能遗漏以下角色卡，请单独备份：' + warnings.join('、');
+            if (msgEl)
+                msgEl.textContent += '。换机包不含会话。降级前请离线备份 roles 和 state，以保留私聊压缩记录。';
             notify(warnings?.length ? '已导出，请查看旧版兼容提示' : '✅ 迁移包已导出');
         }
         catch (err) {
@@ -331,17 +380,16 @@ function bindSnapshotTools({ escHtml, safeApi, notify }) {
                 delete bundle.slang;
             if (new Blob([JSON.stringify(bundle)]).size > 32 * 1024 * 1024)
                 throw new Error('网页迁移包超过 32 MiB，请取消勾选角色卡或黑话词库后重试，并单独备份未导入的数据，或用离线迁移工具导入');
-            const r = await safeApi('/api/ops/migration/import', 'POST', {
-                bundle,
-                applyConfig: true,
-                applyRoles,
-                applySlang,
-                mergeSecretsFromCurrent: true,
-            });
+            const payload = { bundle, applyConfig: true, applyRoles, applySlang, mergeSecretsFromCurrent: true };
+            let r = await safeApi('/api/ops/migration/import', 'POST', payload);
+            if (r.damagedConfig && window.confirm('当前配置已损坏，无法合并本机密钥与路径。确认保留原始字节后使用迁移包覆盖配置？取消后可先恢复历史快照。')) {
+                r = await safeApi('/api/ops/migration/import', 'POST', { ...payload, recoverDamagedConfig: true });
+            }
             if (!r?.ok)
                 throw new Error(r?.error || '导入失败');
             if (msgEl)
                 msgEl.textContent = `✅ 导入完成（保留本机配置 ${r.retainedFields ?? 0} 项 · ${r.backupId ? '原配置已备份' : '未生成原配置快照'} · 角色卡 ${r.appliedRoles || 0} 份 · 黑话${r.appliedSlang ? '已更新' : '未变'}）`;
+            showDamagedConfigBackup(msgEl, r);
             notify('✅ 迁移包导入成功');
             void loadConfigSnapshots();
         }
@@ -436,11 +484,11 @@ function createWorkspaceDrawer({ escHtml, safeApi, CAT_LABEL, OUTCOME_LABEL, fmt
             if (!r?.ok)
                 return;
             if (modelSel) {
-                modelSel.replaceChildren();
+                const choices = [];
                 const defOpt = document.createElement('option');
                 defOpt.value = '';
                 defOpt.textContent = `跟随全局默认${r.globalModel ? ` (${r.globalModel})` : ''}`;
-                modelSel.appendChild(defOpt);
+                choices.push(defOpt);
                 const catalogSel = opsNode('modelSelect');
                 const seen = new Set();
                 if (catalogSel?.options) {
@@ -451,7 +499,7 @@ function createWorkspaceDrawer({ escHtml, safeApi, CAT_LABEL, OUTCOME_LABEL, fmt
                         const o = document.createElement('option');
                         o.value = opt.value;
                         o.textContent = opt.textContent || opt.value;
-                        modelSel.appendChild(o);
+                        choices.push(o);
                     }
                 }
                 const curModel = r.modelOverride?.model || '';
@@ -459,8 +507,9 @@ function createWorkspaceDrawer({ escHtml, safeApi, CAT_LABEL, OUTCOME_LABEL, fmt
                     const o = document.createElement('option');
                     o.value = curModel;
                     o.textContent = curModel;
-                    modelSel.appendChild(o);
+                    choices.push(o);
                 }
+                modelSel.replaceChildren(...choices);
                 modelSel.value = curModel;
             }
             if (styleEl) {

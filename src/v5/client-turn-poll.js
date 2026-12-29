@@ -1,5 +1,42 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
-import { UNSUPPORTED_CONV_SERVICE_ADDRS, forgetTrajectoryBaseline, createTranscriptFileWatcher, createTrajectoryReader, mapCascadeRunStatus, detectCascadeWaitingApproval, } from '../client-ls/transcript-and-trajectory.js';
+import { UNSUPPORTED_CONV_SERVICE_ADDRS, forgetTrajectoryBaseline, createTranscriptFileWatcher, transcriptWatchDirs, createTrajectoryReader, mapCascadeRunStatus, detectCascadeWaitingApproval, } from '../client-ls/transcript-and-trajectory.js';
+async function presentTarget(target, present) {
+    try {
+        await fs.promises.access(target);
+        present.add(target);
+        return true;
+    }
+    catch (cause) {
+        const code = cause.code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR')
+            fallbackChannel.publish('client-turn-poll:lookup:presentTarget', cause);
+        return false;
+    }
+}
+async function locateWatchTargets(dir, present) {
+    if (await presentTarget(dir, present)) {
+        await Promise.all(['transcript_full.jsonl', 'transcript.jsonl'].map(name => presentTarget(path.join(dir, name), present)));
+    }
+    else {
+        const parent = path.dirname(dir);
+        if (!await presentTarget(parent, present))
+            await presentTarget(path.dirname(parent), present);
+    }
+}
+// Never wait for filesystem discovery before starting the status RPC. Multiple
+// timer wakes share the pending scan, and a closed turn drops its result.
+export function createTurnWatcher(cid, home) {
+    return createTranscriptFileWatcher(cid, home, async (closed) => {
+        const dirs = await transcriptWatchDirs(cid, home);
+        const present = new Set();
+        for (let i = 0; i < dirs.length && !closed(); i += 8) {
+            await Promise.all(dirs.slice(i, i + 8).map(dir => locateWatchTargets(dir, present)));
+        }
+        return { dirs, present };
+    });
+}
 export function createCadence(input, pollLoopStartedAt, lastKnownRunState) {
     const { liveThinkingProbeIntervalMs, output, thinkingStartByStep, onTextDelta, needsFirstBubble, basePollMs, metrics, approvalCheckIntervalMs, session, } = input;
     const nowTs = Date.now();
@@ -9,8 +46,9 @@ export function createCadence(input, pollLoopStartedAt, lastKnownRunState) {
     const mayBeRunning = awaitingStatus || lastKnownRunState === 'RUN_STATE_RUNNING' || !output.sawRunningOrNewStep;
     // Speedup 3: 推理模型正处于思考阶段 (thinkingStartByStep.size > 0) 时自动续期首泡冲刺窗口至 6500ms；
     // 首泡捕获后若已有磁盘 transcript 监听 (usingDiskTranscript)，立即停掉 180ms 高频轨迹采样，交由 fs.watch 零 RPC 驱动。
+    const streaming = typeof onTextDelta === 'function' && mayBeRunning;
     const getSprintWindowMs = () => (thinkingStartByStep.size > 0 ? 6500 : 2500);
-    const wantLiveStreamPre = typeof onTextDelta === 'function' && mayBeRunning && pollElapsed < 8000 && (!output.usingDiskTranscript || needsFirstBubble());
+    const wantLiveStreamPre = streaming && pollElapsed < 8000 && (!output.usingDiskTranscript || needsFirstBubble());
     const inFirstBubbleSprint = wantLiveStreamPre && pollElapsed < getSprintWindowMs() && needsFirstBubble();
     const ultraEarlySprint = inFirstBubbleSprint && pollElapsed < 750;
     const effectivePollMs = basePollMs >= 100 && pollElapsed < 3500
@@ -19,11 +57,11 @@ export function createCadence(input, pollLoopStartedAt, lastKnownRunState) {
     const defaultSprint = inFirstBubbleSprint && configuredProbeMs >= 350;
     const resolveFastProbeMs = () => {
         const curElapsed = Date.now() - pollLoopStartedAt;
-        const activeSprint = typeof onTextDelta === 'function' && mayBeRunning && configuredProbeMs >= 350 && curElapsed < getSprintWindowMs() && needsFirstBubble();
+        const activeSprint = streaming && configuredProbeMs >= 350 && curElapsed < getSprintWindowMs() && needsFirstBubble();
         if (activeSprint) {
             return curElapsed < 750 && output.totalStreamedRespChars < 32 ? 35 : 65;
         }
-        const activeLivePre = typeof onTextDelta === 'function' && mayBeRunning && curElapsed < 8000 && (!output.usingDiskTranscript || needsFirstBubble());
+        const activeLivePre = streaming && curElapsed < 8000 && (!output.usingDiskTranscript || needsFirstBubble());
         return ((!output.usingDiskTranscript && curElapsed < 4000) || activeLivePre) && configuredProbeMs >= 350 ? 180 : Math.max(150, configuredProbeMs);
     };
     const fastProbeMs = resolveFastProbeMs();
@@ -56,7 +94,7 @@ function startProbe(input) {
             .catch((err) => ({ ok: false, err }))
         : Promise.resolve({ ok: false, skipped: true, err: undefined });
     let streamedTrajEarly = false;
-    const processObservedTrajSteps = (steps) => {
+    const processObservedTrajSteps = async (steps) => {
         if (!lifecycle.active() || !Array.isArray(steps))
             return;
         if (steps.length)
@@ -68,7 +106,7 @@ function startProbe(input) {
             output.trajectoryReader = createTrajectoryReader(session.rawTrajBaselineLen);
             output.inFlightMinStepIdx = session.rawTrajBaselineLen;
         }
-        consumeAvailableSteps(steps);
+        await consumeAvailableSteps(steps);
         if (lifecycle.active())
             streamInFlightThinkingFromTrajectory(steps);
     };
@@ -86,7 +124,7 @@ function startProbe(input) {
         const steps = res?.trajectory?.steps;
         if (Array.isArray(steps) && steps.length && lifecycle.active()) {
             try {
-                processObservedTrajSteps(steps);
+                await processObservedTrajSteps(steps);
                 streamedTrajEarly = true;
             }
             catch (error) {
@@ -179,7 +217,7 @@ async function sampleTrajectory(input, probes) {
             if (lifecycle.active() && kind !== 'rpc') {
                 if (kind === 'fs_event')
                     metrics.fsWatchWakes += 1;
-                consumeAvailableSteps();
+                await consumeAvailableSteps(null, kind === 'fs_event');
             }
         }
     }
@@ -269,7 +307,9 @@ export async function readCycle(input) {
     if (!lifecycle.active())
         return null;
     if (latestTrajSteps && !probes.streamedTrajEarly) {
-        processObservedTrajSteps(latestTrajSteps);
+        await processObservedTrajSteps(latestTrajSteps);
+        if (!lifecycle.active())
+            return null;
     }
     return { runState, latestTrajSteps, waitingApproval, convArchivedNow, convOut, trajOut };
 }

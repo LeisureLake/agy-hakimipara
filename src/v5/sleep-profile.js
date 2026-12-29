@@ -215,49 +215,53 @@ function inferProfile(context) {
         if (inferredRelation)
             nextRelationSource = 'rule';
     }
-    const finalRelation = canOverwriteRelation ? inferredRelation || existingRelation : existingRelation;
-    const relationUpdated = Boolean(finalRelation) && finalRelation !== existingRelation;
-    const AUTO_RULE_SUMMARY_RE = /^(?:私聊好友|私聊常联系好友|私聊认识的好友|高频互动活跃群友|熟识群友|群里冒泡群友|群聊成员)(?:（群内常称[^）]*）)?（累计 \d+ 条发言/;
-    const isAutoRuleSummary = AUTO_RULE_SUMMARY_RE.test(existingSummary) || existingSummarySource === 'rule';
-    const llmSummaryText = String(llmResult?.summary || '')
-        .trim()
-        .slice(0, 240);
-    const ruleSummaryNeedsRefresh = isAutoRuleSummary &&
-        (tagsAdded > 0 || aliasesAdded > 0 || dirtyTagsRemoved > 0 || factsAdded > 0 || jokesAdded > 0);
-    const canOverwriteSummary = forceOverwrite ||
-        !existingSummary ||
-        (Boolean(llmSummaryText) && (isAutoRuleSummary || existingSummarySource !== 'manual')) ||
-        ruleSummaryNeedsRefresh;
-    let inferredSummary = canOverwriteSummary ? llmSummaryText : '';
-    let nextSummarySource = existingSummarySource;
-    if (inferredSummary) {
-        nextSummarySource = 'llm';
-    }
-    else if (canOverwriteSummary && (msgs.length > 0 || mergedTags.length > 0 || Number(cur.msg_count) > 0)) {
-        const msgCnt = Math.max(Number(cur.msg_count) || 0, msgs.length);
-        const slot = summarizeActiveTimeSlot(timestamps);
-        const slotPart = slot ? `，多在${slot}活跃` : '';
-        const aliasPart = mergedAliases.length ? `（群内常称「${mergedAliases.slice(0, 2).join(' / ')}」）` : '';
-        const topicPart = mergedTags.length ? `，近期常聊 ${mergedTags.slice(0, 4).join('、')}` : '';
-        const prefix = isPrivate ? '私聊好友' : finalRelation || '群聊成员';
-        inferredSummary = `${prefix}${aliasPart}（累计 ${msgCnt} 条发言${slotPart}）${topicPart}。`.slice(0, 240);
-        if (inferredSummary)
-            nextSummarySource = 'rule';
-    }
-    const finalSummary = canOverwriteSummary ? inferredSummary || existingSummary : existingSummary;
-    const summaryUpdated = Boolean(inferredSummary) && finalSummary !== existingSummary;
-    return {
-        ...context,
-        llmSummaryText,
-        llmRelationText,
-        existingSummarySource,
-        relationUpdated,
-        finalRelation,
-        nextRelationSource,
-        finalSummary,
-        nextSummarySource,
-        summaryUpdated,
+    const applyProfileUpdate = () => {
+        const finalRelation = canOverwriteRelation ? inferredRelation || existingRelation : existingRelation;
+        const relationUpdated = Boolean(finalRelation) && finalRelation !== existingRelation;
+        const AUTO_RULE_SUMMARY_RE = /^(?:私聊好友|私聊常联系好友|私聊认识的好友|高频互动活跃群友|熟识群友|群里冒泡群友|群聊成员)(?:（群内常称[^）]*）)?（累计 \d+ 条发言/;
+        const isAutoRuleSummary = AUTO_RULE_SUMMARY_RE.test(existingSummary) || existingSummarySource === 'rule';
+        const llmSummaryText = String(llmResult?.summary || '')
+            .trim()
+            .slice(0, 240);
+        const ruleSummaryNeedsRefresh = isAutoRuleSummary &&
+            (tagsAdded > 0 || aliasesAdded > 0 || dirtyTagsRemoved > 0 || factsAdded > 0 || jokesAdded > 0);
+        const canOverwriteSummary = forceOverwrite ||
+            !existingSummary ||
+            (Boolean(llmSummaryText) && (isAutoRuleSummary || existingSummarySource !== 'manual')) ||
+            ruleSummaryNeedsRefresh;
+        let inferredSummary = canOverwriteSummary ? llmSummaryText : '';
+        let nextSummarySource = existingSummarySource;
+        const storedMessageCount = Number(cur.msg_count);
+        if (inferredSummary) {
+            nextSummarySource = 'llm';
+        }
+        else if (canOverwriteSummary && (msgs.length > 0 || mergedTags.length > 0 || storedMessageCount > 0)) {
+            const msgCnt = Math.max(storedMessageCount || 0, msgs.length);
+            const slot = summarizeActiveTimeSlot(timestamps);
+            const slotPart = slot ? `，多在${slot}活跃` : '';
+            const aliasPart = mergedAliases.length ? `（群内常称「${mergedAliases.slice(0, 2).join(' / ')}」）` : '';
+            const topicPart = mergedTags.length ? `，近期常聊 ${mergedTags.slice(0, 4).join('、')}` : '';
+            const prefix = isPrivate ? '私聊好友' : finalRelation || '群聊成员';
+            inferredSummary = `${prefix}${aliasPart}（累计 ${msgCnt} 条发言${slotPart}）${topicPart}。`.slice(0, 240);
+            if (inferredSummary)
+                nextSummarySource = 'rule';
+        }
+        const finalSummary = canOverwriteSummary ? inferredSummary || existingSummary : existingSummary;
+        const summaryUpdated = Boolean(inferredSummary) && finalSummary !== existingSummary;
+        return {
+            ...context,
+            llmSummaryText,
+            llmRelationText,
+            existingSummarySource,
+            relationUpdated,
+            finalRelation,
+            nextRelationSource,
+            finalSummary,
+            nextSummarySource,
+            summaryUpdated,
+        };
     };
+    return applyProfileUpdate();
 }
 function connectPeers(ports, context) {
     const { db, upsertRelation } = ports;

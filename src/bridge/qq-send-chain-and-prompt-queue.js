@@ -14,7 +14,7 @@ import { recentSlangQuery, applyPromptBudget, buildDirectText, confirmDelivery }
 import { createSessionTools } from './v5-qq-session.js';
 import { createTransport } from './v5-qq-transport.js';
 import { ownsWake, beginTurn, checkDelivery, isWake, prepareBudget, prepareProvider } from '../v5/qq-turn.js';
-import { buildWakeText, finishRecall, previewWake, selectSnapshot, startRecall } from '../v5/qq-wake.js';
+import { buildWakeText, groupWakeContext, finishRecall, previewWake, selectSnapshot, startRecall } from '../v5/qq-wake.js';
 function buildGuidance(base, turn, opts, snapshot, tasks, recalled) {
   const { isAgyBackend, cfg, api } = base;
   const { checkExtBackend, key } = turn;
@@ -53,9 +53,9 @@ function buildGuidance(base, turn, opts, snapshot, tasks, recalled) {
     !looksLikeUnfinished(String(lastMessage.tail || lastMessage.plain || lastMessage.text || '')),
   );
   let snapBlock = '';
-  if (wakeSnapshot) {
+  const describeCachedInputs = (activeWakeSnapshot) => {
     if (preCachedImages.length) {
-      wakeSnapshot.preCachedImages = preCachedImages;
+      activeWakeSnapshot.preCachedImages = preCachedImages;
     }
     const hasImageInSnapshot = visionRows.some((row) =>
       Array.isArray(row.media) && row.media.length
@@ -67,14 +67,14 @@ function buildGuidance(base, turn, opts, snapshot, tasks, recalled) {
         ? ' 若需看图，请对快照中对应消息调用 qq_get_message_images，传入当前 key 和该消息的 messageId，按本轮只读工具参数说明调用；不要用其他消息或猜测替代。'
         : '';
     const skippedNote =
-      Number(wakeSnapshot.skippedOlderUnreadCount) > 0
-        ? `（已聚焦含触发消息的最新窗口，略过更早 ${wakeSnapshot.skippedOlderUnreadCount} 条潜水期未读；如需翻更早上下文可查最近消息/历史）`
+      Number(activeWakeSnapshot.skippedOlderUnreadCount) > 0
+        ? `（已聚焦含触发消息的最新窗口，略过更早 ${activeWakeSnapshot.skippedOlderUnreadCount} 条潜水期未读；如需翻更早上下文可查最近消息/历史）`
         : '';
     if (guidedWake) {
       const visionDirectNote = externalNativeVisionReady ? '图片已作为原生多模态画面直接附带，无需额外调看图工具，可直接流式回复。' : '';
-      snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n快照已完整${skippedNote}，无需再查未读或等待。${visionDirectNote}仅确认已处理的本地 seq=${wakeSnapshot.readThroughSeq}，新消息留待下轮。`;
+      snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(activeWakeSnapshot)}\n快照已完整${skippedNote}，无需再查未读或等待。${visionDirectNote}仅确认已处理的本地 seq=${activeWakeSnapshot.readThroughSeq}，新消息留待下轮。`;
     } else if (dietEligible && !preCachedImages.length) {
-      snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n（接续本会话：上方为本轮增量消息${skippedNote}，partial=true 可调 qq_get_unread_messages(afterSeq=readThroughSeq)，收尾请用快照 readThroughSeq）${uncachedImageHint}`;
+      snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(activeWakeSnapshot)}\n（接续本会话：上方为本轮增量消息${skippedNote}，partial=true 可调 qq_get_unread_messages(afterSeq=readThroughSeq)，收尾请用快照 readThroughSeq）${uncachedImageHint}`;
     } else {
       const activeAgyMode = String(api?.getEffectiveBackend?.() || api?.backendMode || cfg?.agy?.backendMode || cfg?.agy?.mode || '')
         .trim()
@@ -95,13 +95,16 @@ function buildGuidance(base, turn, opts, snapshot, tasks, recalled) {
           ? ' 消息含图片或动图，请先调 qq_get_message_images(key, messageId, token)；若返回 [Resource offloaded to ...]，该当前会话 media_* 已免弹窗预授权，必须立即调 read_file 读该会话下的 media_* 文件看图（多图也可传 imageIndex=1..N 逐张内联查看；仅禁调 read_file 读 media-cache 本地缓存路径）。'
           : ' 若快照含 preCachedImages，可直接 read_file(Path=filePath) 看图后一步回复，无需再调 qq_get_message_images。'
         : uncachedImageHint;
-      snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供${skippedNote}，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。${waitSnapGuide}${imgHint}收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
+      snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(activeWakeSnapshot)}\n以上消息已提供${skippedNote}，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。${waitSnapGuide}${imgHint}收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
     }
-    const hasFoldedInSnapshot = [...(wakeSnapshot.messages || []), ...(wakeSnapshot.recent || [])].some((m) => m && m.folded === true);
+    const hasFoldedInSnapshot = [...(activeWakeSnapshot.messages || []), ...(activeWakeSnapshot.recent || [])].some((m) => m && m.folded === true);
     if (hasFoldedInSnapshot && cfg.socialV2?.tools?.getMessageDetail !== false) {
       snapBlock += '\n提示：快照中含 folded:true 的长消息已自动折叠预览；若需看完整原文再回应，请调用 qq_get_message_detail(key, messageId) 读取全文。';
     }
     auditSections.snapshot = snapBlock;
+  };
+  if (wakeSnapshot) {
+    describeCachedInputs(wakeSnapshot);
   }
   // Use only the displayed unread slice. A later arrival belongs to the next turn.
   return { guidedWake, snapBlock };
@@ -153,7 +156,8 @@ function createTurnDispatcher(parts) {
       tasks = startRecall(parts.recall, turn, opts, snapshot);
       const { recallTask, preCacheTask, recallSignal } = tasks;
       const { wakeState, wakeToken } = snapshot;
-      const values = await waitForWakeInputs(recallTask, preCacheTask, recallSignal ?? undefined);
+      const prompt = parts.recall.prepareWakePromptV2?.(key, Boolean(providerActive));
+      const values = await waitForWakeInputs(recallTask, preCacheTask, recallSignal ?? undefined, prompt);
       if (opts.ownsLease?.() === false || !ownsWake(wakeState, wakeToken, getSocialV2State(key))) return skipWake();
       if (opts.queueSignal?.aborted || recallSignal?.aborted) {
         if (providerActive && !opts.isProviderContinuation) ownerContext?.clearActiveTurn?.(key);
@@ -161,7 +165,7 @@ function createTurnDispatcher(parts) {
       }
       const recalled = finishRecall(parts.recall, turn, tasks, values);
       const guidance = buildGuidance(parts.recall, turn, opts, snapshot, tasks, recalled);
-      promptText = buildWakeText(parts.recall, turn, opts, snapshot, tasks, recalled, guidance);
+      promptText = buildWakeText(parts.recall, turn, opts, snapshot, tasks, recalled, guidance, values[2]);
       livePromptPreview = previewWake(parts.recall, turn, opts, wakeState, promptText);
       slangContextQuery = tasks.slangContextQuery;
     } else {
@@ -238,57 +242,61 @@ async function submitPrompt(base, turn, gate, text, livePromptPreview, snapshot,
         wakeState.lastUnreadSeq === seq,
     });
   }
-  let accepted;
-  try {
-    accepted = await api.sessions.prompt({
-      sessionId,
-      mode: 'queue',
-      content,
-      silent: Boolean(opts.silent),
-      ...(isAgyBackend && opts.wakeReason ? { priority: wakeSlotPriority(key, opts.wakeReason, checkOwnerChat(key)) } : {}),
-      ...(wakeTiming ? { wakeTiming } : {}),
-      ...(isAgyBackend && opts.lookupContinuation
-        ? {
-            lookupContinuation: true,
-            priority: opts.lookupContinuation.priority,
-            wakeTiming: opts.lookupContinuation.timing,
-          }
-        : {}),
-      ...(dietMeta.guidedWake ? { guidedWake: true } : {}),
-      ...(recallSignal ? { recallSignal } : {}),
-      ...(dietMeta.quickModel ? { quickModel: dietMeta.quickModel, quickProvider: dietMeta.quickProvider } : {}),
-      ...(livePromptPreview ? { promptPreview: livePromptPreview } : {}),
-    });
-    opts.queueSignal?.throwIfAborted();
-  } catch (error) {
-    if (opts.farewell) social.exitingSessions.delete(sessionId);
-    if (providerActive && !opts.isProviderContinuation) ownerContext?.clearActiveTurn?.(key);
-    throw error;
-  }
-  if (!accepted.result.ok) {
-    if (opts.farewell) social.exitingSessions.delete(sessionId);
-    if (providerActive && !opts.isProviderContinuation) ownerContext?.clearActiveTurn?.(key);
-    const errText = `${accepted.result.error.code}: ${accepted.result.error.message}`;
-    const safeErrText = shouldAuditKey(key) && SENSITIVE_RE.test(errText) ? '（含敏感信息，已隐藏）' : errText;
-    await reportTurnFailure(key, 'error', { message: errText }, !opts.silent);
-    return { ok: false, error: safeErrText };
-  }
-  if (snapshot) confirmDelivery(base, turn, snapshot, finalPromptWithSlang);
-  const curModeAfter = typeof getCurrentMode === 'function' ? getCurrentMode() : currentMode;
-  if (accepted.result.value.command?.text && !opts.silent && curModeAfter !== 'reserved2') {
-    if (opts.farewell) social.exitingSessions.delete(sessionId);
-    const plainCmd = mdToPlain(accepted.result.value.command.text);
-    const sentCmd = await auditAndSend(key, plainCmd);
-    if (sentCmd && lastSendSucceeded(key)) {
-      ownerContext?.recordDeliveredText?.(key, [plainCmd]);
-      ownerContext?.markTurnCompleted?.(key);
-    } else {
-      ownerContext?.clearActiveTurn?.(key);
+  const submitAndTrackPrompt = async () => {
+    let accepted;
+    try {
+      accepted = await api.sessions.prompt({
+        ...groupWakeContext(base, turn, snapshot, finalPromptWithSlang.length),
+        sessionId,
+        mode: 'queue',
+        content,
+        silent: Boolean(opts.silent),
+        ...(isAgyBackend && opts.wakeReason ? { priority: wakeSlotPriority(key, opts.wakeReason, checkOwnerChat(key)) } : {}),
+        ...(wakeTiming ? { wakeTiming } : {}),
+        ...(isAgyBackend && opts.lookupContinuation
+          ? {
+              lookupContinuation: true,
+              priority: opts.lookupContinuation.priority,
+              wakeTiming: opts.lookupContinuation.timing,
+            }
+          : {}),
+        ...(dietMeta.guidedWake ? { guidedWake: true } : {}),
+        ...(recallSignal ? { recallSignal } : {}),
+        ...(dietMeta.quickModel ? { quickModel: dietMeta.quickModel, quickProvider: dietMeta.quickProvider } : {}),
+        ...(livePromptPreview ? { promptPreview: livePromptPreview } : {}),
+      });
+      opts.queueSignal?.throwIfAborted();
+    } catch (error) {
+      if (opts.farewell) social.exitingSessions.delete(sessionId);
+      if (providerActive && !opts.isProviderContinuation) ownerContext?.clearActiveTurn?.(key);
+      throw error;
     }
-  } else if (accepted.result.value.command?.text && opts.silent && opts.farewell) {
-    social.exitingSessions.delete(sessionId);
-  }
-  return { ok: true, command: Boolean(accepted.result.value.command) };
+    if (!accepted.result.ok) {
+      if (opts.farewell) social.exitingSessions.delete(sessionId);
+      if (providerActive && !opts.isProviderContinuation) ownerContext?.clearActiveTurn?.(key);
+      const errText = `${accepted.result.error.code}: ${accepted.result.error.message}`;
+      const safeErrText = shouldAuditKey(key) && SENSITIVE_RE.test(errText) ? '（含敏感信息，已隐藏）' : errText;
+      await reportTurnFailure(key, 'error', { message: errText }, !opts.silent);
+      return { ok: false, error: safeErrText };
+    }
+    if (snapshot) confirmDelivery(base, turn, snapshot, finalPromptWithSlang);
+    const curModeAfter = typeof getCurrentMode === 'function' ? getCurrentMode() : currentMode;
+    if (accepted.result.value.command?.text && !opts.silent && curModeAfter !== 'reserved2') {
+      if (opts.farewell) social.exitingSessions.delete(sessionId);
+      const plainCmd = mdToPlain(accepted.result.value.command.text);
+      const sentCmd = await auditAndSend(key, plainCmd);
+      if (sentCmd && lastSendSucceeded(key)) {
+        ownerContext?.recordDeliveredText?.(key, [plainCmd]);
+        ownerContext?.markTurnCompleted?.(key);
+      } else {
+        ownerContext?.clearActiveTurn?.(key);
+      }
+    } else if (accepted.result.value.command?.text && opts.silent && opts.farewell) {
+      social.exitingSessions.delete(sessionId);
+    }
+    return { ok: true, command: Boolean(accepted.result.value.command) };
+  };
+  return await submitAndTrackPrompt();
 }
 // 仅使用桥接层判定的唤醒原因；关键词或消息正文不能自行抬高队列优先级。
 export function wakeSlotPriority(key, reason, isOwner) {
@@ -351,18 +359,21 @@ const transportKeys = {
   ],
   notices: ['log', 'redactSensitiveText', 'appendActivity', 'getCurrentMode', 'currentMode', 'turnNoticeTimes'],
 };
+function queueTransport(base) {
+  return createTransport({
+    policy: pickServices(base, ...transportKeys.policy),
+    encode: pickServices(base, ...transportKeys.encode),
+    delivery: pickServices(base, ...transportKeys.delivery),
+    notices: pickServices(base, ...transportKeys.notices),
+  });
+}
 export function assembleSendChainAndPromptQueue(parts) {
   const base = createQueueBase(parts);
   const { cfg, api } = base;
   function isActiveExternalBackend() {
     return isExternalChatBackendMode(cfg.agy?.backendMode || cfg.agy?.mode || api?.backendMode) || Boolean(api?.isExternalBackendActive?.());
   }
-  const transport = createTransport({
-    policy: pickServices(base, ...transportKeys.policy),
-    encode: pickServices(base, ...transportKeys.encode),
-    delivery: pickServices(base, ...transportKeys.delivery),
-    notices: pickServices(base, ...transportKeys.notices),
-  });
+  const transport = queueTransport(base);
   const tools = createSessionTools(base, transport.redactKnownTokensOnly);
   const inputs = createWakeInputs({
     cfg: base.cfg,
@@ -435,6 +446,7 @@ export function assembleSendChainAndPromptQueue(parts) {
       accessKey: inputs.accessKey,
       wakeAccess: inputs.wakeAccess,
       api: base.api,
+      prepareWakePromptV2: base.prepareWakePromptV2,
       getSelfUserId: base.getSelfUserId,
       buildWakePromptV2: base.buildWakePromptV2,
     },
@@ -471,6 +483,7 @@ export function assembleSendChainAndPromptQueue(parts) {
       shouldAuditKey: transport.shouldAuditKey,
       auditAndSend: base.auditAndSend,
       lastSendSucceeded: transport.lastSendSucceeded,
+      groupContext: base.groupContext,
       noteModelMessagesV2: base.noteModelMessagesV2,
       getSocialV2State: base.getSocialV2State,
     },
@@ -591,7 +604,6 @@ export function createPromptQueue(base, dispatchTurn) {
       let sessionId;
       try {
         sessionId = await ensureSession(key);
-        opts.queueSignal?.throwIfAborted();
       } catch (error) {
         opts.queueSignal?.throwIfAborted();
         if (!String(error instanceof Error ? error.message : error).includes('会话创建期间已重置')) throw error;
@@ -599,6 +611,7 @@ export function createPromptQueue(base, dispatchTurn) {
         base.enqueueForRetry(key, promptText, opts);
         return { ok: true, retried: true };
       }
+      opts.queueSignal?.throwIfAborted();
       if (pendingCarryoverReasons.get(key)) pendingCarryoverReasons.delete(key);
       const preview =
         (typeof opts.promptPreview === 'string' ? opts.promptPreview.trim() : '') ||

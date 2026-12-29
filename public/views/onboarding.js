@@ -28,7 +28,8 @@ function collectObFormPayload() {
 async function loadOnboardingConfig() {
     try {
         const [r, w] = await Promise.all([api('/api/onebot/config'), api('/api/whitelist')]);
-        if (r && r.ok) {
+        const configReady = r?.ok;
+        if (configReady) {
             obBridgePort = Number(r.consolePort) || 3120;
             obPresetsCache = (Array.isArray(r.presets) ? r.presets : []).filter((p) => p && !p.hiddenInOnebotOnboarding && p.id !== 'wechat-4x-local');
             const ob = r.onebot || {};
@@ -90,7 +91,7 @@ async function loadOnboardingConfig() {
             if (typeof renderUnifiedSessionsTable === 'function')
                 renderUnifiedSessionsTable();
         }
-        if (r && r.ok) {
+        if (configReady) {
             renderObStatusCard(r, w);
             renderObChecklist(r, w);
         }

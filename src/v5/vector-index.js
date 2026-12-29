@@ -100,9 +100,10 @@ export function createVectorSync(filePath, index, { getCfg, semanticAux }, { def
             index.reload();
             const existingItems = Object.create(null);
             const existingHashes = Object.create(null);
-            if (index.model() === activeModel && fs.existsSync(filePath)) {
-                try {
-                    const disk = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+            // A read failure must not turn a partial batch into a replacement index.
+            try {
+                const disk = JSON.parse(await fs.promises.readFile(filePath, 'utf8'));
+                if ((disk?.model ?? index.model()) === activeModel) {
                     if (disk?.items && typeof disk.items === 'object' && !Array.isArray(disk.items)) {
                         Object.assign(existingItems, disk.items);
                     }
@@ -110,8 +111,12 @@ export function createVectorSync(filePath, index, { getCfg, semanticAux }, { def
                         Object.assign(existingHashes, disk.hashes);
                     }
                 }
-                catch (cause) {
+            }
+            catch (cause) {
+                if (cause?.code !== 'ENOENT') {
                     fallbackChannel.publish(diagnostic('lookup', 'parse'), cause);
+                    if (!(cause instanceof SyntaxError))
+                        throw cause;
                 }
             }
             const limit = Math.max(1, Math.min(200, Number(maxPerRun) || defaultLimit));
@@ -137,13 +142,14 @@ export function createVectorSync(filePath, index, { getCfg, semanticAux }, { def
             if (toEmbed.length === 0) {
                 return { processed: 0, embedded: 0, skipped, failed: 0 };
             }
+            const perVectorTimeout = Math.max(200, Math.min(8000, Number(timeoutMs) || 2000));
             let embedded = 0;
             let failed = 0;
             for (const [i, item] of toEmbed.entries()) {
                 if (yieldEvery && i > 0 && i % yieldEvery === 0)
                     await new Promise((r) => setImmediate(r));
                 try {
-                    const vec = await requestVector(semanticAux, item.text, Math.max(200, Math.min(8000, Number(timeoutMs) || 2000)));
+                    const vec = await requestVector(semanticAux, item.text, perVectorTimeout);
                     if (Array.isArray(vec) && vec.length > 0) {
                         existingItems[item.id] = vec.map((n) => Number(Number(n).toFixed(6)) || 0);
                         existingHashes[item.id] = item.hash;
@@ -158,21 +164,20 @@ export function createVectorSync(filePath, index, { getCfg, semanticAux }, { def
                 }
             }
             if (embedded > 0) {
-                fs.mkdirSync(path.dirname(filePath), { recursive: true });
+                await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
                 const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
                 try {
-                    fs.writeFileSync(tmp, JSON.stringify({
+                    await fs.promises.writeFile(tmp, JSON.stringify({
                         model: activeModel,
                         updatedAt: Date.now(),
                         items: existingItems,
                         hashes: existingHashes,
                     }), 'utf8');
-                    fs.renameSync(tmp, filePath);
+                    await fs.promises.rename(tmp, filePath);
                 }
                 finally {
                     try {
-                        if (fs.existsSync(tmp))
-                            fs.unlinkSync(tmp);
+                        await fs.promises.rm(tmp, { force: true });
                     }
                     catch (cause) {
                         fallbackChannel.publish(diagnostic('cleanup', 'unlinkSync'), cause);

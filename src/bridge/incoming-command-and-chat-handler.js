@@ -178,6 +178,7 @@ export function createIncomingCommandAndChatHandler(options) {
 }
 export function assembleIncomingCommandAndChatHandler(services) {
   const { receiver, dispatch } = createRuntime(services);
+  const { ownerControl } = receiver;
   const {
     getBot,
     getSelfUserId,
@@ -207,6 +208,7 @@ export function assembleIncomingCommandAndChatHandler(services) {
     try {
       const prep = await preprocessIncomingMessage(kind, id, event, cfg, ticket);
       if (!prep || prep.handled || ticket.recalled) return;
+      if (ownerControl && (await ownerControl(kind, id, event, ticket))) return;
       return await dispatchIncoming(dispatch, kind, id, event, cfg, receivedAt, prep, ticket);
     } finally {
       ticket.release?.();

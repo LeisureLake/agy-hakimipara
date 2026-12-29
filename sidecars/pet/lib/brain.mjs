@@ -115,8 +115,15 @@ export class ModelResolver {
         const exact = this.configs.find((c) => c.label?.toLowerCase() === lower);
         if (exact)
             return exact;
-        const loose = this.configs.filter((c) => c.label?.toLowerCase().includes(lower));
-        return loose.find((c) => /\(low\)/i.test(c.label)) || loose[0] || null;
+        let first = null;
+        for (const config of this.configs) {
+            if (!config.label?.toLowerCase().includes(lower))
+                continue;
+            if (/\(low\)/i.test(config.label))
+                return config;
+            first ??= config;
+        }
+        return first;
     }
     labelOf(id) {
         return this.configs.find((c) => c.id === id)?.label || null;

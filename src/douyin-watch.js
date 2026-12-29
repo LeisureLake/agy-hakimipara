@@ -9,7 +9,7 @@
  */
 import { normalizeMentionInputs } from './douyin-cdp.js';
 import { SENSITIVE_RE } from './sensitive.js';
-import { evaluateReplyGuard } from './v2-hybrid-speedup.js';
+import { evaluateReplyGuard } from './v5/reply-output-guard.js';
 import { DEFAULT_DOUYIN_CONFIG, normalizeDouyinConfig, extractDouyinVideoId, getBeijingDateParts, isWithinBeijingWindow, cleanShortText, } from './v5/douyin-policy.js';
 import { createWatchSession } from './v5/douyin-history.js';
 import { createAudioCapture, createPlayback } from './v5/douyin-playback.js';
@@ -338,8 +338,9 @@ function createReplies({ getConfig, ensureLedgerToday, hasKnownTokenFragment, cd
             extraOpts.targetSecUid = resolved.secUid;
         if (resolved.conversationId)
             extraOpts.conversationId = resolved.conversationId;
-        if (convType || resolved.convType)
-            extraOpts.convType = convType || resolved.convType;
+        const targetConvType = convType || resolved.convType;
+        if (targetConvType)
+            extraOpts.convType = targetConvType;
         const res = Object.keys(extraOpts).length
             ? await cdp.sendDirectMessage(target, cleanText, extraOpts)
             : await cdp.sendDirectMessage(target, cleanText);

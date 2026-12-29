@@ -41,25 +41,25 @@ function extractErrorCauseCode(raw) {
     return String(err?.code || c?.code || c?.errno || err?.name || '').trim();
 }
 export async function downloadOfficialAssetOnHost({ assetId, stagingDir, fetchImpl = globalThis.fetch, connectTimeoutMs = 20_000, chunkIdleTimeoutMs = 30_000, maxRedirects = 5, signal = null, } = {}) {
-    const spec = OFFICIAL_HOST_DOWNLOAD_ASSETS[String(assetId || '').trim()];
+    const requestedId = String(assetId || '');
+    const spec = OFFICIAL_HOST_DOWNLOAD_ASSETS[requestedId.trim()];
     if (!spec) {
-        throw new Error(`未知受控官方资源 ID: ${String(assetId || '')}`);
+        throw new Error(`未知受控官方资源 ID: ${requestedId}`);
     }
     if (typeof fetchImpl !== 'function') {
         throw new Error(`宿主下载不可用 (${spec.label}): fetch 未就绪`);
     }
     if (typeof stagingDir !== 'string')
         throw new TypeError('stagingDir must be a string');
-    fs.mkdirSync(stagingDir, { recursive: true });
+    await fs.promises.mkdir(stagingDir, { recursive: true });
     const tempFilePath = path.join(stagingDir, `${spec.id}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.part`);
     let currentUrl = spec.url;
     const progress = { stage: 'connect', receivedBytes: 0 };
     let resp = null;
-    const failWithMeta = (raw, overrideMsg = '') => {
+    const failWithMeta = async (raw, overrideMsg = '') => {
         const err = errorFields(raw);
         try {
-            if (fs.existsSync(tempFilePath))
-                fs.unlinkSync(tempFilePath);
+            await fs.promises.rm(tempFilePath, { force: true });
         }
         catch (cause) {
             fallbackChannel.publish('plugin-host:cleanup:failWithMeta.unlinkSync', cause);
@@ -148,10 +148,10 @@ export async function downloadOfficialAssetOnHost({ assetId, stagingDir, fetchIm
     }
 }
 async function storeAsset(resp, spec, tempFilePath, clHeader, progress, signal, chunkIdleTimeoutMs) {
-    const outFd = fs.openSync(tempFilePath, 'w');
+    const outFd = await fs.promises.open(tempFilePath, 'w');
     let headBuf = Buffer.alloc(0);
     try {
-        const appendChunk = (buf) => {
+        const appendChunk = async (buf) => {
             if (!buf.length)
                 return;
             progress.receivedBytes += buf.length;
@@ -163,7 +163,7 @@ async function storeAsset(resp, spec, tempFilePath, clHeader, progress, signal, 
                 const need = 16 - headBuf.length;
                 headBuf = Buffer.concat([headBuf, buf.subarray(0, need)]);
             }
-            fs.writeSync(outFd, buf);
+            await outFd.writeFile(buf);
         };
         if (resp.body && typeof resp.body.getReader === 'function') {
             const reader = resp.body.getReader();
@@ -202,7 +202,7 @@ async function storeAsset(resp, spec, tempFilePath, clHeader, progress, signal, 
                 if (chunkRes.done)
                     break;
                 try {
-                    appendChunk(Buffer.from(chunkRes.value));
+                    await appendChunk(Buffer.from(chunkRes.value));
                 }
                 catch (chunkErr) {
                     try {
@@ -216,12 +216,12 @@ async function storeAsset(resp, spec, tempFilePath, clHeader, progress, signal, 
             }
         }
         else {
-            appendChunk(Buffer.from(await resp.arrayBuffer()));
+            await appendChunk(Buffer.from(await resp.arrayBuffer()));
         }
     }
     finally {
         try {
-            fs.closeSync(outFd);
+            await outFd.close();
         }
         catch (cause) {
             fallbackChannel.publish('plugin-host:cleanup:downloadOfficialAssetOnHost.closeSync', cause);

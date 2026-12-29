@@ -1,4 +1,20 @@
 <section id="section-social-v2" data-page="social-v2" class="card span-all">
+      <details class="settings-group" id="mentionGuard">
+        <summary>群聊防刷 · 连续纯 @</summary>
+        <p class="meta">按机器人、群和发送者分别计数。达到阈值后不进入模型，冷却期间拦截该成员的消息。重启后保留设置，清空计数与临时冷却。</p>
+        <fieldset disabled>
+          <label><input type="checkbox" name="enabled"> 启用防刷</label>
+          <label>次数 <input type="number" name="threshold" min="2" max="50"></label>
+          <label>统计秒数 <input type="number" name="windowSec" min="1" max="600"></label>
+          <label>冷却秒数 <input type="number" name="cooldownSec" min="1" max="86400"></label>
+          <label>警告（留空静默） <input name="warning" maxlength="128"></label>
+          <label><input type="checkbox" name="exemptOwner"> 豁免机器人主人</label>
+          <label><input type="checkbox" name="exemptAdmin"> 豁免群主及管理员</label>
+          <button type="button" class="small primary" data-save>保存防刷设置</button>
+        </fieldset>
+        <button type="button" class="small" data-refresh>刷新状态</button>
+        <span role="status"></span><div data-blocked></div>
+      </details>
       <div class="v2-head-bar">
         <h2>发言模式</h2>
         <div class="v2-status-row" style="margin-top:0">
@@ -1585,6 +1601,16 @@
         </div>
       </div>
 
+      <fieldset>
+        <legend>空间素材与模型</legend>
+        <label><input type="checkbox" id="qzPostAgent"> 反重力主模型撰写说说</label>
+        <label><input type="checkbox" id="qzPostNativeImage"> 动态配图只用 AGY 原生生图</label>
+        <label><input type="checkbox" id="qzPostSchedule"> 允许参考今日日程与穿搭</label>
+        <label><input type="checkbox" id="qzPostPublic"> 允许参考已公开的全局记忆</label>
+        <label><input type="checkbox" id="qzBrowseVision"> 巡检附带图片（每条最多 2 张，每张 1 MiB）</label>
+        <label><input type="checkbox" id="qzBrowseMain"> 巡检使用反重力主模型</label>
+        <p class="meta">仅使用已授权的素材。动态配图生成失败时只发文字。主模型需要桌面宿主，识图会向所选模型发送配图，可能额外计费。</p>
+      </fieldset>
       <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap">
         <div style="flex:0 0 175px">
           <label for="qzFriendFilterMode">好友互动过滤</label>

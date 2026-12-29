@@ -19,8 +19,9 @@ function createPetUpdate(pet) {
         const status = make('div', 'panel-note update-status', state.updateCard);
         status.setAttribute('role', 'status');
         status.setAttribute('aria-live', 'polite');
-        status.textContent = state.ui[`update_status_${state.updateState.phase}`] || state.ui.update_status_idle;
-        if (['available', 'manual'].includes(state.updateState.phase) &&
+        const { phase } = state.updateState;
+        status.textContent = state.ui[`update_status_${phase}`] || state.ui.update_status_idle;
+        if (['available', 'manual'].includes(phase) &&
             (state.updateState.latestVersion || state.updateState.latestSha)) {
             status.textContent += ` (${state.updateState.latestVersion ? `v${state.updateState.latestVersion}` : state.updateState.latestSha.slice(0, 7)})`;
         }
@@ -28,7 +29,7 @@ function createPetUpdate(pet) {
             make('div', 'panel-note update-reason', state.updateCard).textContent =
                 state.ui[`update_reason_${state.updateState.reason}`] || '';
         const action = button('update-button', state.updateCard);
-        const install = state.updateState.phase === 'available' && state.updateState.canInstall;
+        const install = phase === 'available' && state.updateState.canInstall;
         const targetVer = state.updateState.latestVersion || state.updateState.latestSha?.slice(0, 7) || '';
         const installLabel = pet.desktop
             .fillIn(state.ui.update_install || '✨ One-click update to v{version}', {
@@ -37,14 +38,14 @@ function createPetUpdate(pet) {
             .replace(/\s+v$/, '');
         action.textContent = install
             ? installLabel
-            : state.updateState.phase === 'checking'
+            : phase === 'checking'
                 ? state.ui.update_checking
-                : state.updateState.phase === 'installing'
+                : phase === 'installing'
                     ? state.ui.update_installing
-                    : state.updateState.phase === 'installed'
+                    : phase === 'installed'
                         ? state.ui.update_installed
                         : state.ui.update_check;
-        action.disabled = ['checking', 'installing', 'installed'].includes(state.updateState.phase);
+        action.disabled = ['checking', 'installing', 'installed'].includes(phase);
         action.addEventListener('click', () => send({ type: install ? 'update_install' : 'update_check' }));
         if (install) {
             button('update-button soft', state.updateCard, state.ui.update_recheck || state.ui.update_check || '🐾 Check again', () => send({ type: 'update_check' }));

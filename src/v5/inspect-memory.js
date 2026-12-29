@@ -44,88 +44,91 @@ export async function postSocialV2MemoryUpdate({ ctx, req, readBody, sendJson })
         sendJson({ ok: false, error: 'agent token 无效' }, 403);
         return true;
     }
-    if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) {
-        sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
+    const applyMemoryPatch = () => {
+        if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) {
+            sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
+            return true;
+        }
+        if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('memory')) {
+            sendJson({ ok: false, error: '工具未启用：qq_memory_*' }, 403);
+            return true;
+        }
+        const st = ctx.getSocialV2State(key);
+        if (category === 'activeTopic' && Array.isArray(st.activeTopics)) {
+            const idx = st.activeTopics.findIndex((t) => String(t?.text ?? '') === oldContent);
+            if (idx < 0) {
+                sendJson({ ok: false, error: '找不到要编辑的 activeTopic' }, 404);
+                return true;
+            }
+            if (newContent !== undefined)
+                st.activeTopics[idx].text = newContent.slice(0, 200);
+            if (cleanNewExtra.pendingQuestion !== undefined)
+                st.activeTopics[idx].pendingQuestion = String(cleanNewExtra.pendingQuestion).slice(0, 200);
+            if (Array.isArray(cleanNewExtra.participants))
+                st.activeTopics[idx].participants = cleanNewExtra.participants.slice(0, 10).map(String);
+        }
+        else if (category === 'pendingThought' && Array.isArray(st.pendingThoughts)) {
+            const idx = st.pendingThoughts.findIndex((t) => String(t?.text ?? '') === oldContent);
+            if (idx < 0) {
+                sendJson({ ok: false, error: '找不到要编辑的 pendingThought' }, 404);
+                return true;
+            }
+            if (newContent !== undefined)
+                st.pendingThoughts[idx].text = newContent.slice(0, 200);
+            if (cleanNewExtra.motivation !== undefined)
+                st.pendingThoughts[idx].motivation = String(cleanNewExtra.motivation).slice(0, 50);
+            if (cleanNewExtra.expiresAtMs !== undefined)
+                st.pendingThoughts[idx].expiresAt = Date.now() + Math.max(0, Number(cleanNewExtra.expiresAtMs) || 0);
+        }
+        else if (category === 'memberImpression' &&
+            st.memberImpressions &&
+            typeof st.memberImpressions === 'object') {
+            const oldTarget = target;
+            if (['__proto__', 'constructor', 'prototype'].includes(oldTarget)) {
+                sendJson({ ok: false, error: '非法的群友名字' }, 400);
+                return true;
+            }
+            // 必须命中**已有**条目（own property）：否则任意 target 都能凭空建一条，
+            // 而 'toString'/'valueOf' 这类名字会从 Object.prototype 上取到继承来的函数，
+            // 往函数对象上写 traits —— JSON.stringify 又会把它整个丢掉（静默数据丢失）。
+            if (!Object.prototype.hasOwnProperty.call(st.memberImpressions, oldTarget)) {
+                sendJson({ ok: false, error: '找不到要编辑的群友印象（新印象请用 qq_memory_append 添加）' }, 404);
+                return true;
+            }
+            const im = st.memberImpressions[oldTarget];
+            const newTarget = String(cleanNewExtra.target || oldTarget)
+                .trim()
+                .slice(0, 64);
+            if (!newTarget || ['__proto__', 'constructor', 'prototype'].includes(newTarget)) {
+                sendJson({ ok: false, error: '非法的群友名字' }, 400);
+                return true;
+            }
+            if (newContent !== undefined) {
+                im.traits = newContent
+                    .split(/[,，、]/)
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                    .slice(0, 20);
+            }
+            if (cleanNewExtra.interactionCount !== undefined)
+                im.interactionCount = Math.max(0, Number(cleanNewExtra.interactionCount) || 0);
+            if (newTarget !== oldTarget)
+                delete st.memberImpressions[oldTarget];
+            st.memberImpressions[newTarget] = im;
+            // 与控制台/AI 的 append 路径保持一致：条目数上限 50，超了按 lastSeenAt 淘汰最旧，
+            // 否则 memory-update 能无限塞名字（每次 1MB 请求 → 状态文件与每轮 prompt 一起膨胀）。
+            const impressionEntries = Object.entries(st.memberImpressions);
+            if (impressionEntries.length > 50) {
+                impressionEntries.sort((a, b) => (Number(a[1]?.lastSeenAt) || 0) - (Number(b[1]?.lastSeenAt) || 0));
+                for (let i = 0; i < impressionEntries.length - 50; i += 1)
+                    delete st.memberImpressions[impressionEntries[i][0]];
+            }
+        }
+        ctx.saveSocialV2State();
+        sendJson({ ok: true, key, category, memory: ctx.formatMemoryV2(st) });
         return true;
-    }
-    if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('memory')) {
-        sendJson({ ok: false, error: '工具未启用：qq_memory_*' }, 403);
-        return true;
-    }
-    const st = ctx.getSocialV2State(key);
-    if (category === 'activeTopic' && Array.isArray(st.activeTopics)) {
-        const idx = st.activeTopics.findIndex((t) => String(t?.text ?? '') === oldContent);
-        if (idx < 0) {
-            sendJson({ ok: false, error: '找不到要编辑的 activeTopic' }, 404);
-            return true;
-        }
-        if (newContent !== undefined)
-            st.activeTopics[idx].text = newContent.slice(0, 200);
-        if (cleanNewExtra.pendingQuestion !== undefined)
-            st.activeTopics[idx].pendingQuestion = String(cleanNewExtra.pendingQuestion).slice(0, 200);
-        if (Array.isArray(cleanNewExtra.participants))
-            st.activeTopics[idx].participants = cleanNewExtra.participants.map(String).slice(0, 10);
-    }
-    else if (category === 'pendingThought' && Array.isArray(st.pendingThoughts)) {
-        const idx = st.pendingThoughts.findIndex((t) => String(t?.text ?? '') === oldContent);
-        if (idx < 0) {
-            sendJson({ ok: false, error: '找不到要编辑的 pendingThought' }, 404);
-            return true;
-        }
-        if (newContent !== undefined)
-            st.pendingThoughts[idx].text = newContent.slice(0, 200);
-        if (cleanNewExtra.motivation !== undefined)
-            st.pendingThoughts[idx].motivation = String(cleanNewExtra.motivation).slice(0, 50);
-        if (cleanNewExtra.expiresAtMs !== undefined)
-            st.pendingThoughts[idx].expiresAt = Date.now() + Math.max(0, Number(cleanNewExtra.expiresAtMs) || 0);
-    }
-    else if (category === 'memberImpression' &&
-        st.memberImpressions &&
-        typeof st.memberImpressions === 'object') {
-        const oldTarget = target;
-        if (['__proto__', 'constructor', 'prototype'].includes(oldTarget)) {
-            sendJson({ ok: false, error: '非法的群友名字' }, 400);
-            return true;
-        }
-        // 必须命中**已有**条目（own property）：否则任意 target 都能凭空建一条，
-        // 而 'toString'/'valueOf' 这类名字会从 Object.prototype 上取到继承来的函数，
-        // 往函数对象上写 traits —— JSON.stringify 又会把它整个丢掉（静默数据丢失）。
-        if (!Object.prototype.hasOwnProperty.call(st.memberImpressions, oldTarget)) {
-            sendJson({ ok: false, error: '找不到要编辑的群友印象（新印象请用 qq_memory_append 添加）' }, 404);
-            return true;
-        }
-        const im = st.memberImpressions[oldTarget];
-        const newTarget = String(cleanNewExtra.target || oldTarget)
-            .trim()
-            .slice(0, 64);
-        if (!newTarget || ['__proto__', 'constructor', 'prototype'].includes(newTarget)) {
-            sendJson({ ok: false, error: '非法的群友名字' }, 400);
-            return true;
-        }
-        if (newContent !== undefined) {
-            im.traits = newContent
-                .split(/[,，、]/)
-                .map((s) => s.trim())
-                .filter(Boolean)
-                .slice(0, 20);
-        }
-        if (cleanNewExtra.interactionCount !== undefined)
-            im.interactionCount = Math.max(0, Number(cleanNewExtra.interactionCount) || 0);
-        if (newTarget !== oldTarget)
-            delete st.memberImpressions[oldTarget];
-        st.memberImpressions[newTarget] = im;
-        // 与控制台/AI 的 append 路径保持一致：条目数上限 50，超了按 lastSeenAt 淘汰最旧，
-        // 否则 memory-update 能无限塞名字（每次 1MB 请求 → 状态文件与每轮 prompt 一起膨胀）。
-        const impressionEntries = Object.entries(st.memberImpressions);
-        if (impressionEntries.length > 50) {
-            impressionEntries.sort((a, b) => (Number(a[1]?.lastSeenAt) || 0) - (Number(b[1]?.lastSeenAt) || 0));
-            for (let i = 0; i < impressionEntries.length - 50; i += 1)
-                delete st.memberImpressions[impressionEntries[i][0]];
-        }
-    }
-    ctx.saveSocialV2State();
-    sendJson({ ok: true, key, category, memory: ctx.formatMemoryV2(st) });
-    return true;
+    };
+    return applyMemoryPatch();
 }
 export async function getSocialV2Memory({ ctx, req, url, sendJson }) {
     const key = String(url.searchParams.get('key') ?? '').trim();

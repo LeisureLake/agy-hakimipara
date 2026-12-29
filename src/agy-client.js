@@ -16,7 +16,7 @@ import { spawn as nodeSpawn, execFile as nodeExecFile } from 'node:child_process
 import { proxyAwareFetch } from './system-proxy.js';
 import { archiveClientConversationQuietly } from './client-ls-runner.js';
 import { ExternalConversationStore, normalizeExternalApiConfig } from './external-chat-backend.js';
-import { createAsyncAtomicJsonWriter } from './v2-hybrid-speedup.js';
+import { createAsyncAtomicJsonWriter } from './v5/atomic-json-writer.js';
 import { AGY_ACCEPTED_EFFORT_OPTIONS, AGY_BACKEND_MODES, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, DEFAULT_CONTEXT_GUARD, FALLBACK_AGY_MODELS, MAX_CLIENT_LS_PROMPT_CHARS, atomicWriteJson, classifyAgyModelGroup, classifyUpstreamError, finishInputSample, fitPromptWithinBudget, mapWakeReasonToPreviewTag, normalizeAgyToolName, normalizeAgyUsage, normalizeContextGuardConfig, normalizeEffortValue, noteFirstInput, parseAgyModelsOutput, pickBestAvailableAgyModel, resolveAgyBinary, resolveEffectiveContextGuard, resolvePinnedAgyBinary, summarizePromptForLivePreview, validateSafeAgyBinaryPath, } from './agy/prompt-budget-and-preview.js';
 import { buildAgyCliEnv, buildIsolatedAgyLoginCommand, buildWindowsDetachedLoginSpawnSpec } from './v5/agy-home-runtime.js';
 import { inspectBotAgyHomeCredentials, syncBotAgyHomeCredentials } from './agy/bot-home-isolation.js';
@@ -221,7 +221,7 @@ export class AgyApiClient {
         if (!this.binaryPath)
             return false;
         try {
-            return fs.existsSync(this.binaryPath) && fs.statSync(this.binaryPath).isFile();
+            return fs.statSync(this.binaryPath, { throwIfNoEntry: false })?.isFile() === true;
         }
         catch {
             return false;

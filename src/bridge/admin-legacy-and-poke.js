@@ -130,7 +130,7 @@ function createAdminHandler(input, reset) {
             }
             else {
                 const roleFile = path.join(ROOT, 'roles', name + '.md');
-                if (!fs.existsSync(roleFile)) {
+                if (!await roleAvailable(roleFile)) {
                     await sendToQQ(key, `角色「${name}」不存在。请将角色文件放入数据目录 roles/ 下。`);
                 }
                 else {
@@ -226,26 +226,25 @@ function createLegacyHandler(input) {
     const { isGroupMutedNow, log, hasAtAllWithoutExplicitSelf, getSelfUserId, isSocialEnabled, appendRecentMessage, socialState, appendSummary, triggerActiveDurationExit, mediaHintFor, scheduleSocialReply, isDirectAddress, enterActive, sanitizeUntrustedText, DIRECTION_HINT, SPACE_SPLIT_HINT, SILENT_MARKER, buildContextBlock, deliverPrompt, getDshReady, sendQueueHintOnce, sendToQQ, } = input;
     async function routeNonV2IncomingMessage(args) {
         const { key, kind, event, cfg, textContent, plainContent, mediaList, messageRef, quoteTargetIsSelf, isOwner, currentMode, roleHint, providerDeliverMeta, senderDisplay, promptText, } = previewLegacyMessage(input, args);
-        if (kind === 'group' && isGroupMutedNow(key)) {
-            log(`[mute-guard] ${key} 处于禁言退避期，跳过非二代模式投递`);
-            return;
-        }
-        if (kind === 'group' && hasAtAllWithoutExplicitSelf(event?.message, event?.self_id ?? getSelfUserId())) {
-            log(`[guard] ${key} 忽略 @全体成员 群公告`);
-            return;
+        if (kind === 'group') {
+            if (isGroupMutedNow(key)) {
+                log(`[mute-guard] ${key} 处于禁言退避期，跳过非二代模式投递`);
+                return;
+            }
+            if (hasAtAllWithoutExplicitSelf(event?.message, event?.self_id ?? getSelfUserId())) {
+                log(`[guard] ${key} 忽略 @全体成员 群公告`);
+                return;
+            }
         }
         if (isSocialEnabled()) {
             const sender = kind === 'group' ? senderDisplay : '私聊';
             appendRecentMessage(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, mediaList, messageRef);
             const st = socialState(key);
-            if (st.phase === 'exiting') {
+            const exitReason = st.phase === 'exiting' ? '退场中'
+                : st.phase === 'active' && triggerActiveDurationExit(key, st, Date.now()) ? '活跃超时退场中' : '';
+            if (exitReason) {
                 appendSummary(key, sender, textContent, plainContent, isOwner, mediaList, messageRef);
-                log(`社交模式：${key} 退场中，新消息转入摘要`);
-                return;
-            }
-            if (st.phase === 'active' && triggerActiveDurationExit(key, st, Date.now())) {
-                appendSummary(key, sender, textContent, plainContent, isOwner, mediaList, messageRef);
-                log(`社交模式：${key} 活跃超时退场中，新消息转入摘要`);
+                log(`社交模式：${key} ${exitReason}，新消息转入摘要`);
                 return;
             }
             if (st.phase === 'active' || st.phase === 'probing') {
@@ -306,17 +305,20 @@ function createLegacyHandler(input) {
 }
 function createPokeHandler(input) {
     const { ignoredSender, convKey, getCurrentMode, modeAllowed, appendActivity, resolveGroupMemberName, isOwnerUser, appendSocialV2Poke, getSocialV2, isPokeBlockedByOverride, getSocialV2State, saveSocialV2State, scheduleWakeV2, } = input;
+    function pokeParticipants(event) {
+        return {
+            groupId: event.group_id ?? event.groupId ?? null,
+            senderId: String(event.sender_id ?? event.user_id ?? event.sender?.user_id ?? ''),
+            targetId: String(event.target_id ?? event.targetId ?? ''),
+        };
+    }
     async function handlePokeNoticeImpl(event, cfg) {
         if (!event || event.sub_type !== 'poke')
             return;
         const selfId = event.self_id;
-        const groupId = event.group_id ?? event.groupId ?? null;
-        const senderIdRaw = event.sender_id ?? event.user_id ?? event.sender?.user_id ?? null;
-        const targetIdRaw = event.target_id ?? event.targetId ?? null;
-        const senderId = senderIdRaw != null ? String(senderIdRaw) : '';
+        const { groupId, senderId, targetId } = pokeParticipants(event);
         if (ignoredSender(senderId, cfg))
             return;
-        const targetId = targetIdRaw != null ? String(targetIdRaw) : '';
         if (senderId && selfId != null && String(senderId) === String(selfId))
             return;
         const pokeChannel = event?._channel === 'wechat' ? 'wechat' : 'qq';
@@ -420,4 +422,14 @@ export function assembleAdminHandlers(groups) {
         routeNonV2IncomingMessage: createLegacyHandler(legacy),
         handlePokeNoticeImpl: createPokeHandler(poke),
     };
+}
+async function roleAvailable(file) {
+    try {
+        return (await fs.promises.stat(file)).isFile();
+    }
+    catch (err) {
+        if (err.code === 'ENOENT')
+            return false;
+        throw err;
+    }
 }

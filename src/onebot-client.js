@@ -81,6 +81,8 @@ export function postOneBotJsonKeepAlive(targetUrl, bodyStr, headers, timeoutMs, 
 import https from 'node:https';
 import crypto from 'node:crypto';
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const ONEBOT_SUFFIXES = new Set(['', '/universal', '/api', '/event']);
+const LEGACY_ONEBOT_ROOTS = new Set(['/onebot', '/qqbot']);
 export { ONEBOT_MODES, ONEBOT_PRESETS };
 export { text, image, sticker, record, reply, at, face, executeOneBotPoke, resolveGroupPokeTargetUid, parseCqCodeToSegments, normalizeMessage, } from './v5/onebot-messages.js';
 export { OneBotApiError } from './v5/onebot-requests.js';
@@ -435,8 +437,9 @@ export class OneBotClient extends OneBotActions {
      */
     handleUpgrade(req, socket, head) {
         const isReverseMode = this.mode === 'ws-reverse';
-        const allowFallback = !isReverseMode && this._forwardConn?.readyState !== 1 && this.allowReverseFallback !== false;
-        if (this._closedByUser || (!isReverseMode && !allowFallback))
+        if (this._closedByUser)
+            return false;
+        if (!isReverseMode && (this._forwardConn?.readyState === 1 || this.allowReverseFallback === false))
             return false;
         let parsedUrl;
         try {
@@ -447,28 +450,12 @@ export class OneBotClient extends OneBotActions {
         }
         const pathname = parsedUrl.pathname.replace(/\/+$/, '') || '/';
         const base = this.reversePath.replace(/\/+$/, '') || '/onebot/v11/ws';
-        if (this.strictReversePath) {
-            const strictAllowedPaths = new Set([base, `${base}/universal`, `${base}/api`, `${base}/event`]);
-            if (!strictAllowedPaths.has(pathname))
+        const configuredPath = pathname.startsWith(base) && ONEBOT_SUFFIXES.has(pathname.slice(base.length));
+        if (!configuredPath) {
+            if (this.strictReversePath)
                 return false;
-        }
-        else {
             const hasOneBotHeaders = isReverseMode && Boolean(req.headers['x-self-id'] || req.headers['x-client-role']);
-            const allowedPaths = new Set([
-                base,
-                `${base}/universal`,
-                `${base}/api`,
-                `${base}/event`,
-                '/onebot/v11/ws',
-                '/onebot/v11/ws/universal',
-                '/onebot/v11/ws/api',
-                '/onebot/v11/ws/event',
-                '/onebot/v11',
-                '/onebot/ws',
-                '/onebot',
-                '/qqbot',
-            ]);
-            const isOneBotPath = allowedPaths.has(pathname) || pathname.startsWith('/onebot/');
+            const isOneBotPath = LEGACY_ONEBOT_ROOTS.has(pathname) || pathname.startsWith('/onebot/');
             if (!isOneBotPath && !hasOneBotHeaders)
                 return false;
         }

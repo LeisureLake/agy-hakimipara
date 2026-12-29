@@ -301,7 +301,8 @@ export function createAffectionTask(chatJson) {
     /**
      * 结合近期聊天上下文、角色设定与当前六级好感关系，动态评估本轮互动的好感度加减值（MaiBot 风格）。
      */
-    async function evaluateAffectionWithLlm({ roleName = '哈基米', nickname = '', userId = '', currentScore = 0, currentTrust = 0, currentIntimacy = 0, currentStage = '正常', dialogueEvents = [], } = {}) {
+    async function evaluateAffectionWithLlm({ roleName: rawRole = '', nickname = '', userId = '', currentScore = 0, currentTrust = 0, currentIntimacy = 0, currentStage = '正常', dialogueEvents = [], } = {}) {
+        const roleName = String(rawRole ?? '').trim() || '当前角色';
         const recent = Array.isArray(dialogueEvents) ? dialogueEvents.slice(-24) : [];
         if (!recent.length) {
             return {

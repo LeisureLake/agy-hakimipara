@@ -1,6 +1,9 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { isPrivateSessionKey } from '../platform-key.js';
 import { cleanSuspectedMemePhrase, detectSuspectedMeme } from '../meme-suspect.js';
+function firstLookupHits(items) {
+    return Array.isArray(items) ? items.slice(0, 6) : [];
+}
 /**
  * 宿主侧 `<lookup type="memory|history|wiki|slang" query="..."/>` 零工具安全代查执行器：
  * 严格将检索作用域锁定在当前会话 `key`，返回脱敏裁剪后的 `<lookup-result>` 续写提示词。
@@ -14,12 +17,13 @@ export function executeHostLookup({ lookupEnv, key, readThroughSeq = null, sqlit
         .trim()
         .slice(0, 80);
     const isPriv = isPrivateSessionKey(cleanKey) || cleanKey === 'desktop:pet';
-    const effectiveNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+    const clock = Number(nowMs);
+    const effectiveNowMs = Number.isFinite(clock) ? clock : Date.now();
     const lines = [];
     if (lType === 'history') {
         if (sqliteMemory && typeof sqliteMemory.searchHistory === 'function') {
             const res = sqliteMemory.searchHistory({ scope: cleanKey, query, limit: 6 });
-            for (const item of (Array.isArray(res?.items) ? res.items : []).slice(0, 6)) {
+            for (const item of firstLookupHits(res?.items)) {
                 const who = sanitize(String(item.nickname || item.userId || '群友')).slice(0, 20);
                 const txt = sanitize(String(item.text || ''))
                     .replace(/\s+/g, ' ')
@@ -39,7 +43,7 @@ export function executeHostLookup({ lookupEnv, key, readThroughSeq = null, sqlit
     else if (lType === 'slang') {
         if (typeof querySlangFn === 'function') {
             const hits = querySlangFn(query, cleanKey);
-            for (const h of (Array.isArray(hits) ? hits : []).slice(0, 6)) {
+            for (const h of firstLookupHits(hits)) {
                 const term = sanitize(String(h?.content || h?.term || h?.word || '')).slice(0, 32);
                 const meaning = sanitize(String(h?.meaning || h?.definition || '')).slice(0, 100);
                 const usage = sanitize(String(h?.usage || '')).slice(0, 60);
@@ -60,7 +64,7 @@ export function executeHostLookup({ lookupEnv, key, readThroughSeq = null, sqlit
                 includeNoInject: true,
                 nowMs: effectiveNowMs,
             });
-            const pickedFacts = (Array.isArray(facts) ? facts : []).slice(0, 6);
+            const pickedFacts = firstLookupHits(facts);
             for (const f of pickedFacts) {
                 const isPerm = Boolean(f?.no_inject || f?.noInject);
                 const cat = sanitize(String(f.category || '事实')).slice(0, 12);
@@ -148,10 +152,10 @@ export async function executeHostLookupAsync({ lookupEnv, key, readThroughSeq = 
     }
     const lines = [];
     let matchedTier = 'none';
-    if (typeof webLookupFn === 'function' && query) {
+    const runWebLookup = async (activeWebLookupFn) => {
         try {
             const webMode = lType === 'slang' || lType === 'meme' || isMemeLikeWeb ? 'slang' : 'web';
-            const webRes = await webLookupFn(query, { mode: webMode, maxResults: 4 });
+            const webRes = await activeWebLookupFn(query, { mode: webMode, maxResults: 4 });
             matchedTier = String(webRes?.matchedTier || (lines.length > 0 ? 'full_meme' : 'none'));
             const items = Array.isArray(webRes) ? webRes : Array.isArray(webRes?.results) ? webRes.results : [];
             for (const item of items.slice(0, 4)) {
@@ -176,6 +180,9 @@ export async function executeHostLookupAsync({ lookupEnv, key, readThroughSeq = 
         catch (cause) {
             fallbackChannel.publish('v2-hybrid-speedup:fallback:executeHostLookupAsync.webLookupFn', cause);
         }
+    };
+    if (typeof webLookupFn === 'function' && query) {
+        await runWebLookup(webLookupFn);
     }
     let bodyText = lines.length > 0
         ? lines.join('\n')

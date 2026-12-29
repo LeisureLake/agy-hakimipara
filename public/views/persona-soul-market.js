@@ -202,17 +202,18 @@ function renderSoulMarketPreviewDrawer(data) {
     const syncLabelText = canSyncSelf
         ? '同步角色头像至生图工作室「本人」主设参考图'
         : '同步头像至生图工作室「本人」参考图（当前卡片无位图头像）';
+    const escapedName = esc(data.name);
     box.innerHTML = `
     <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
       <div class="row" style="gap:12px;align-items:center;min-width:0;flex:1">
         <div class="persona-avatar-wrap is-lg">
           ${data.avatarDataUrl
-        ? `<img class="persona-avatar-thumb" src="${esc(data.avatarDataUrl)}" alt="${esc(data.name)} 头像">`
+        ? `<img class="persona-avatar-thumb" src="${esc(data.avatarDataUrl)}" alt="${escapedName} 头像">`
         : `<span class="persona-avatar-fallback">${esc(roleAvatarInitial(data.name))}</span>`}
         </div>
         <div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:4px">
           <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
-            <strong style="font-size:15px">${esc(data.name)}</strong>
+            <strong style="font-size:15px">${escapedName}</strong>
             <span class="pill ${data.tier === 'official' ? 'b' : ''}">${data.tier === 'official' ? '官方角色卡' : data.sourceType === 'github_url' ? 'GitHub 链接' : '社区角色卡'}</span>
             <span class="pill">v${esc(data.version || '1.0.0')}</span>
             <span class="meta">${esc(data.chars || 0)} 字符 · 约 ${esc(data.estimatedTokens || 0)} tokens</span>

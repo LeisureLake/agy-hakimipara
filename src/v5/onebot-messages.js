@@ -129,14 +129,12 @@ export async function resolveGroupPokeTargetUid(st, rawTarget, { ownerQq = '', t
     ].filter((m) => m && !m.isSelf);
     const isAutoBack = /^(?:auto|back|回拍|拍回去)$/i.test(clean);
     if (!clean || isAutoBack) {
-        const lastPoker = [...pool]
-            .reverse()
-            .find((m) => m.kind === 'poke' && m.poke?.targetIsSelf && /^[1-9]\d*$/.test(String(m.userId || '')));
+        const lastPoker = pool.findLast((m) => m.kind === 'poke' && m.poke?.targetIsSelf && /^[1-9]\d*$/.test(String(m.userId || '')));
         if (lastPoker) {
             return { userId: String(lastPoker.userId), displayName: String(lastPoker.sender || '') };
         }
         if (isAutoBack) {
-            const lastSpeaker = [...pool].reverse().find((m) => /^[1-9]\d*$/.test(String(m.userId || '')));
+            const lastSpeaker = pool.findLast((m) => /^[1-9]\d*$/.test(String(m.userId || '')));
             if (lastSpeaker) {
                 return { userId: String(lastSpeaker.userId), displayName: String(lastSpeaker.sender || '') };
             }
@@ -153,41 +151,9 @@ export async function resolveGroupPokeTargetUid(st, rawTarget, { ownerQq = '', t
             return { userId: cleanOwner, displayName: clean };
         }
     }
-    const lowClean = clean.toLowerCase();
-    for (let i = pool.length - 1; i >= 0; i -= 1) {
-        const m = pool[i];
-        const uid = String(m.userId ?? '').trim();
-        const nick = String(m.sender ?? '').trim();
-        if (/^[1-9]\d*$/.test(uid) && nick && nick === clean) {
-            return { userId: uid, displayName: nick };
-        }
-    }
-    for (let i = pool.length - 1; i >= 0; i -= 1) {
-        const m = pool[i];
-        const uid = String(m.userId ?? '').trim();
-        const nick = String(m.sender ?? '').trim();
-        if (/^[1-9]\d*$/.test(uid) && nick && nick.toLowerCase() === lowClean) {
-            return { userId: uid, displayName: nick };
-        }
-    }
-    if (clean.length >= 2) {
-        const uniqByUid = new Map();
-        for (let i = pool.length - 1; i >= 0; i -= 1) {
-            const m = pool[i];
-            const uid = String(m.userId ?? '').trim();
-            const nick = String(m.sender ?? '').trim();
-            if (/^[1-9]\d*$/.test(uid) && nick && !uniqByUid.has(uid)) {
-                uniqByUid.set(uid, nick);
-            }
-        }
-        const subHits = [...uniqByUid.entries()].filter(([, nick]) => {
-            const lowNick = nick.toLowerCase();
-            return lowNick.includes(lowClean) || (lowNick.length >= 2 && lowClean.includes(lowNick));
-        });
-        if (subHits.length === 1) {
-            return { userId: subHits[0][0], displayName: subHits[0][1] };
-        }
-    }
+    const recent = matchRecentSpeaker(pool, clean);
+    if (recent)
+        return recent;
     if (targetBot && groupId && /^[1-9]\d*$/.test(String(groupId))) {
         try {
             let rawList = null;
@@ -203,7 +169,7 @@ export async function resolveGroupPokeTargetUid(st, rawTarget, { ownerQq = '', t
                 : isMap(rawList) && Array.isArray(rawList.data)
                     ? rawList.data
                     : [];
-            const match = matchGroupMember(members, clean, lowClean);
+            const match = matchGroupMember(members, clean);
             if (match)
                 return match;
         }
@@ -325,56 +291,71 @@ export function normalizeMessage(msg) {
     }
     return String(msg);
 }
-function matchGroupMember(members, clean, lowClean) {
-    if (members.length > 0) {
-        const exactHit = members.find((m) => {
-            const uid = String(m?.user_id ?? '').trim();
-            if (!/^[1-9]\d*$/.test(uid))
-                return false;
-            return String(m?.card ?? '').trim() === clean || String(m?.nickname ?? '').trim() === clean;
-        });
-        if (exactHit) {
-            return {
-                userId: String(exactHit.user_id).trim(),
-                displayName: String(exactHit.card || exactHit.nickname || '').trim(),
-            };
+const validQq = /^[1-9]\d*$/;
+// Newest exact match wins over any case-insensitive or partial match.
+// Older nicknames still count for exact matches, but not for fuzzy matching.
+function matchRecentSpeaker(pool, clean) {
+    const lower = clean.toLowerCase();
+    const seen = new Set();
+    let folded;
+    let partial;
+    let ambiguous = false;
+    for (let i = pool.length - 1; i >= 0; i--) {
+        const row = pool[i];
+        const userId = String(row.userId ?? '').trim();
+        const displayName = String(row.sender ?? '').trim();
+        if (!validQq.test(userId) || !displayName)
+            continue;
+        if (displayName === clean)
+            return { userId, displayName };
+        if (folded)
+            continue;
+        const nick = displayName.toLowerCase();
+        if (nick === lower) {
+            folded = { userId, displayName };
+            continue;
         }
-        const ciHit = members.find((m) => {
-            const uid = String(m?.user_id ?? '').trim();
-            if (!/^[1-9]\d*$/.test(uid))
-                return false;
-            return (String(m?.card ?? '')
-                .trim()
-                .toLowerCase() === lowClean ||
-                String(m?.nickname ?? '')
-                    .trim()
-                    .toLowerCase() === lowClean);
-        });
-        if (ciHit) {
-            return {
-                userId: String(ciHit.user_id).trim(),
-                displayName: String(ciHit.card || ciHit.nickname || '').trim(),
-            };
-        }
-        if (clean.length >= 2) {
-            const subMembers = members.filter((m) => {
-                const uid = String(m?.user_id ?? '').trim();
-                if (!/^[1-9]\d*$/.test(uid))
-                    return false;
-                const c = String(m?.card ?? '')
-                    .trim()
-                    .toLowerCase();
-                const n = String(m?.nickname ?? '')
-                    .trim()
-                    .toLowerCase();
-                return (c && c.includes(lowClean)) || (n && n.includes(lowClean));
-            });
-            if (subMembers.length === 1) {
-                return {
-                    userId: String(subMembers[0].user_id).trim(),
-                    displayName: String(subMembers[0].card || subMembers[0].nickname || '').trim(),
-                };
-            }
+        if (ambiguous || clean.length < 2 || seen.has(userId))
+            continue;
+        seen.add(userId);
+        if (nick.includes(lower) || (nick.length >= 2 && lower.includes(nick))) {
+            ambiguous = Boolean(partial);
+            partial = { userId, displayName };
         }
     }
+    return folded ?? (ambiguous ? undefined : partial);
+}
+// Member lists keep server order and use one-way substring matching. Unlike
+// recent messages, duplicate rows are ambiguous even when they share a QQ ID.
+function matchGroupMember(members, clean) {
+    const lower = clean.toLowerCase();
+    let folded;
+    let partial;
+    let ambiguous = false;
+    for (const member of members) {
+        if (!validQq.test(String(member?.user_id ?? '').trim()))
+            continue;
+        const card = String(member.card ?? '').trim();
+        const nick = String(member.nickname ?? '').trim();
+        if (card === clean || nick === clean)
+            return memberTarget(member);
+        if (folded)
+            continue;
+        const a = card.toLowerCase();
+        const b = nick.toLowerCase();
+        if (a === lower || b === lower)
+            folded = member;
+        else if (clean.length >= 2 && (a.includes(lower) || b.includes(lower))) {
+            ambiguous = Boolean(partial);
+            partial = member;
+        }
+    }
+    const hit = folded ?? (ambiguous ? undefined : partial);
+    return hit && memberTarget(hit);
+}
+function memberTarget(member) {
+    return {
+        userId: String(member.user_id).trim(),
+        displayName: String(member.card || member.nickname || '').trim(),
+    };
 }

@@ -128,7 +128,7 @@ function createPoller(runtime, library, callbacks) {
             let posSec = getCurrentPositionSec();
             let queueIds = Array.isArray(state.room.queueIds) ? state.room.queueIds : [];
             let playMode = String(state.room.playMode || 'ORDER_LOOP');
-            if (roomId) {
+            const applyRoomSync = async (activeRoom) => {
                 try {
                     const syncRes = await weapiPost('/weapi/listen/together/sync/playlist/get', { roomId });
                     const pl = syncRes?.data?.data?.playlist;
@@ -141,9 +141,9 @@ function createPoller(runtime, library, callbacks) {
                             : [];
                     if (rawList.length) {
                         queueIds = rawList.map((x) => String(x)).filter(Boolean);
-                        state.room.queueIds = queueIds;
+                        activeRoom.queueIds = queueIds;
                     }
-                    state.room.playMode = playMode;
+                    activeRoom.playMode = playMode;
                     const cmd = syncRes?.data?.data?.playCommand;
                     if (cmd && typeof cmd === 'object') {
                         if (cmd.targetSongId)
@@ -151,7 +151,7 @@ function createPoller(runtime, library, callbacks) {
                         playing = String(cmd.playStatus || '').toUpperCase() === 'PLAY';
                         const baseMs = Number(cmd.progress) || 0;
                         const seqTs = Number(cmd.serverSeq) || 0;
-                        const elapsedMs = playing && seqTs > 0 && Date.now() > seqTs ? Date.now() - seqTs : 0;
+                        const elapsedMs = playing && seqTs > 0 ? Math.max(0, Date.now() - seqTs) : 0;
                         posSec = Math.max(0, (baseMs + elapsedMs) / 1000);
                     }
                     // 自然播完自动顺延：当 playCommand 尚未更新且推算进度已超过当前曲目时长时，按歌单队列自动推进到下一首
@@ -178,6 +178,9 @@ function createPoller(runtime, library, callbacks) {
                 catch (syncErr) {
                     log(`[ncm] 同步一起听播放指令失败: ${message(syncErr)}`);
                 }
+            };
+            if (roomId) {
+                await applyRoomSync(state.room);
             }
             const prevSongId = state.room.songId;
             state.room.roomId = roomId;

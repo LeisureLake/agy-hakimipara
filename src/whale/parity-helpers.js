@@ -424,12 +424,13 @@ export function syncWhaleContactsBatch({ body = {}, runtimeState, idStore, noteO
     const account = String(body?.account || runtimeState.account || '')
         .trim()
         .slice(0, 80);
-    const items = Array.isArray(body?.items) ? body.items.slice(0, 5000) : [];
+    const items = Array.isArray(body?.items) ? body.items : [];
     let syncedGroups = 0;
     let syncedFriends = 0;
     let syncedGroupMembers = 0;
     let anyDirty = false;
-    for (const item of items) {
+    for (let i = 0, count = Math.min(items.length, 5000); i < count; i++) {
+        const item = items[i];
         if (!item || typeof item !== 'object')
             continue;
         const wxid = String(item.wxid ?? item.username ?? item.id ?? '').trim();
@@ -456,7 +457,8 @@ export function syncWhaleContactsBatch({ body = {}, runtimeState, idStore, noteO
         if (isGroup) {
             syncedGroups += 1;
             if (Array.isArray(item.members) && typeof noteObservedGroupMember === 'function') {
-                for (const mem of item.members.slice(0, 500)) {
+                for (let j = 0, size = Math.min(item.members.length, 500); j < size; j++) {
+                    const mem = item.members[j];
                     if (!mem || typeof mem !== 'object')
                         continue;
                     const mWxid = String(mem.wxid ?? mem.username ?? mem.id ?? '').trim();
@@ -467,9 +469,10 @@ export function syncWhaleContactsBatch({ body = {}, runtimeState, idStore, noteO
                     const mAlias = String(mem.wechatId ?? mem.alias ?? '')
                         .trim()
                         .slice(0, 64);
+                    const displayName = mNick || mCard || mWxid;
                     const memUp = idStore.upsert({
                         wxKey: mWxid,
-                        displayName: mNick || mCard || mWxid,
+                        displayName,
                         wechatId: mAlias,
                         accountId: account,
                         isGroup: false,
@@ -477,7 +480,7 @@ export function syncWhaleContactsBatch({ body = {}, runtimeState, idStore, noteO
                     });
                     if (memUp.dirty)
                         anyDirty = true;
-                    noteObservedGroupMember(resUp.record.id, memUp.record.id, mNick || mCard || mWxid, mCard, mWxid);
+                    noteObservedGroupMember(resUp.record.id, memUp.record.id, displayName, mCard, mWxid);
                     syncedGroupMembers += 1;
                 }
             }
@@ -680,64 +683,67 @@ function readForwardMessages(rawNodes, { sessionKey, whaleForwardStore, seenForw
                 rawParts.push('[图片]');
             }
         }
-        const vidInputs = [
-            ...(Array.isArray(n?.videos) ? n.videos : []),
-            ...(n?.video && typeof n.video === 'object' ? [n.video] : []),
-        ].slice(0, 2);
-        for (const vidEntry of vidInputs) {
-            const buf = stateDir
-                ? readBufferFromMediaInput(vidEntry, { isLoopback, maxBytes: MAX_INBOUND_VIDEO_BYTES })
-                : null;
-            const extUrl = String(vidEntry?.url ?? vidEntry?.src ?? '').trim();
-            if (buf) {
-                const cacheDir = ensureMediaCacheDir(stateDir);
-                const sha = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 20);
-                const ext = inferExtFromMimeOrMagic(buf, vidEntry?.mime || vidEntry?.mimeType || '', '.mp4');
-                const fullPath = atomicWriteBuffer(path.join(cacheDir, `wx_video_${sha}${ext}`), buf);
-                const fileHref = pathToFileURL(fullPath).href;
-                segments.push({ type: 'video', data: { file: fullPath, url: fileHref } });
-                rawParts.push('[视频]');
+        const collectVideoSources = () => {
+            const vidInputs = [
+                ...(Array.isArray(n?.videos) ? n.videos : []),
+                ...(n?.video && typeof n.video === 'object' ? [n.video] : []),
+            ].slice(0, 2);
+            for (const vidEntry of vidInputs) {
+                const buf = stateDir
+                    ? readBufferFromMediaInput(vidEntry, { isLoopback, maxBytes: MAX_INBOUND_VIDEO_BYTES })
+                    : null;
+                const extUrl = String(vidEntry?.url ?? vidEntry?.src ?? '').trim();
+                if (buf) {
+                    const cacheDir = ensureMediaCacheDir(stateDir);
+                    const sha = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 20);
+                    const ext = inferExtFromMimeOrMagic(buf, vidEntry?.mime || vidEntry?.mimeType || '', '.mp4');
+                    const fullPath = atomicWriteBuffer(path.join(cacheDir, `wx_video_${sha}${ext}`), buf);
+                    const fileHref = pathToFileURL(fullPath).href;
+                    segments.push({ type: 'video', data: { file: fullPath, url: fileHref } });
+                    rawParts.push('[视频]');
+                }
+                else if (SAFE_EXTERNAL_HTTP_RE.test(extUrl) || (isLoopback && /^file:\/\//i.test(extUrl))) {
+                    segments.push({ type: 'video', data: { file: extUrl, url: extUrl } });
+                    rawParts.push('[视频]');
+                }
             }
-            else if (SAFE_EXTERNAL_HTTP_RE.test(extUrl) || (isLoopback && /^file:\/\//i.test(extUrl))) {
-                segments.push({ type: 'video', data: { file: extUrl, url: extUrl } });
-                rawParts.push('[视频]');
+            const hasNestedFwd = _depth < 3 &&
+                ((n?.forward &&
+                    typeof n.forward === 'object' &&
+                    ((Array.isArray(n.forward.messages) && n.forward.messages.length > 0) ||
+                        (Array.isArray(n.forward.items) && n.forward.items.length > 0))) ||
+                    (Array.isArray(n?.forward_messages) && n.forward_messages.length > 0));
+            if (hasNestedFwd) {
+                const nestedRes = ingestWhaleInboundForward({
+                    body: {
+                        forward: n.forward,
+                        forward_messages: n.forward_messages,
+                        forward_id: n.forward_id,
+                    },
+                    sessionKey,
+                    whaleForwardStore,
+                    seenForwardIds,
+                    stateDir,
+                    isLoopback,
+                    _depth: _depth + 1,
+                });
+                if (nestedRes?.forwardId) {
+                    segments.push({ type: 'forward', data: { id: nestedRes.forwardId } });
+                    rawParts.push('[转发]');
+                }
             }
-        }
-        const hasNestedFwd = _depth < 3 &&
-            ((n?.forward &&
-                typeof n.forward === 'object' &&
-                ((Array.isArray(n.forward.messages) && n.forward.messages.length > 0) ||
-                    (Array.isArray(n.forward.items) && n.forward.items.length > 0))) ||
-                (Array.isArray(n?.forward_messages) && n.forward_messages.length > 0));
-        if (hasNestedFwd) {
-            const nestedRes = ingestWhaleInboundForward({
-                body: {
-                    forward: n.forward,
-                    forward_messages: n.forward_messages,
-                    forward_id: n.forward_id,
-                },
-                sessionKey,
-                whaleForwardStore,
-                seenForwardIds,
-                stateDir,
-                isLoopback,
-                _depth: _depth + 1,
-            });
-            if (nestedRes?.forwardId) {
-                segments.push({ type: 'forward', data: { id: nestedRes.forwardId } });
-                rawParts.push('[转发]');
+            if (segments.length === 0) {
+                segments.push({ type: 'text', data: { text: '[消息]' } });
+                rawParts.push('[消息]');
             }
-        }
-        if (segments.length === 0) {
-            segments.push({ type: 'text', data: { text: '[消息]' } });
-            rawParts.push('[消息]');
-        }
-        return {
-            sender: { user_id: uid, nickname: nick },
-            time: ts > 1e12 ? Math.floor(ts / 1000) : ts,
-            message: segments,
-            raw_message: rawParts.join(' '),
+            return {
+                sender: { user_id: uid, nickname: nick },
+                time: ts > 1e12 ? Math.floor(ts / 1000) : ts,
+                message: segments,
+                raw_message: rawParts.join(' '),
+            };
         };
+        return collectVideoSources();
     });
     return messages;
 }

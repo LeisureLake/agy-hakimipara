@@ -303,10 +303,10 @@ function encodeVlq(value) {
     const bytes = [v & 0x7f];
     v >>= 7;
     while (v > 0) {
-        bytes.unshift((v & 0x7f) | 0x80);
+        bytes.push((v & 0x7f) | 0x80);
         v >>= 7;
     }
-    return Buffer.from(bytes);
+    return Buffer.from(bytes.reverse());
 }
 function makeChunk(tag, dataBuf) {
     const hdr = Buffer.alloc(8);

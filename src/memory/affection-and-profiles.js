@@ -537,9 +537,9 @@ function createOverview({ isClosed, listProfiles, isWechatGroupId, isPrivateProf
                         if ((!existing.nickname || existing.nickname === '私聊') && p.nickname && p.nickname !== '私聊') {
                             existing.nickname = p.nickname;
                         }
-                        if ((Number(p.streakDays) || 0) > (Number(existing.streakDays) || 0)) {
-                            existing.streakDays = Number(p.streakDays) || 0;
-                        }
+                        const incomingStreak = Number(p.streakDays) || 0;
+                        if (incomingStreak > (Number(existing.streakDays) || 0))
+                            existing.streakDays = incomingStreak;
                         if (!existing.activeImprint && p.activeImprint) {
                             existing.activeImprint = p.activeImprint;
                         }

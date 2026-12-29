@@ -22,17 +22,17 @@ export function previewProactiveTopics({ nowMs, scope, gate, topics = [], eviden
     // A previously denied (or missing) gate is never reopened by topic ranking.
     if (gate?.allowWake !== true)
         return { decision: 'quiet', reason: 'gate_blocked', selected: null, candidates: [] };
-    const rows = (Array.isArray(topics) ? topics : []).slice(0, MAX_ENTRIES);
-    const observations = (Array.isArray(evidence) ? evidence : []).slice(0, MAX_ENTRIES);
-    const corrections = (Array.isArray(boundaries) ? boundaries : []).slice(0, MAX_ENTRIES);
-    const reactions = (Array.isArray(feedback) ? feedback : []).slice(0, MAX_ENTRIES);
-    if (Array.isArray(feedback) && feedback.length > MAX_ENTRIES) {
+    const corrections = Array.isArray(boundaries) ? boundaries : [];
+    const reactions = Array.isArray(feedback) ? feedback : [];
+    if (reactions.length > MAX_ENTRIES) {
         return { decision: 'quiet', reason: 'too_much_feedback', selected: null, candidates: [] };
     }
     // Boundaries are vetoes: do not silently ignore an overlong list.
-    if (Array.isArray(boundaries) && boundaries.length > MAX_ENTRIES) {
+    if (corrections.length > MAX_ENTRIES) {
         return { decision: 'quiet', reason: 'too_many_boundaries', selected: null, candidates: [] };
     }
+    const rows = (Array.isArray(topics) ? topics : []).slice(0, MAX_ENTRIES);
+    const observations = (Array.isArray(evidence) ? evidence : []).slice(0, MAX_ENTRIES);
     const seen = new Set();
     const candidates = [];
     for (const t of rows) {

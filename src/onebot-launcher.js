@@ -87,6 +87,7 @@ function createLaunchState() {
     return {
         child: null,
         startedAt: 0,
+        stopVersion: 0,
         lastExitCode: null,
         lastError: '',
         manualStop: false,
@@ -115,10 +116,11 @@ function createLaunchStatus(state, getConfig) {
     }
     function getStatus() {
         const cfg = normalizeOneBotLauncherConfig(getConfig?.());
+        const running = isRunning();
         return {
-            running: isRunning(),
-            pid: isRunning() ? state.child?.pid || null : null,
-            startedAt: isRunning() ? state.startedAt : 0,
+            running,
+            pid: running ? state.child?.pid || null : null,
+            startedAt: running ? state.startedAt : 0,
             lastExitCode: state.lastExitCode,
             lastError: state.lastError,
             restartStreak: state.restartStreak,
@@ -161,26 +163,23 @@ function createStarter(state, status, { getConfig, log, spawnImpl }) {
             state.lastError = msg;
             throw new Error(msg);
         }
-        let isFile = false;
-        try {
-            isFile = fs.statSync(cfg.executablePath).isFile();
-        }
-        catch (cause) {
-            fallbackChannel.publish('onebot-launcher:lookup:start.statSync', cause);
-        }
-        if (!isFile) {
+        const stopVersion = state.stopVersion;
+        const executable = await fs.promises.stat(cfg.executablePath).catch((cause) => {
+            fallbackChannel.publish('onebot-launcher:lookup:start.stat', cause);
+            return null;
+        });
+        if (!executable?.isFile()) {
             const msg = `协议端可执行文件不存在：${cfg.executablePath}`;
             state.lastError = msg;
             throw new Error(msg);
         }
-        let workDir = cfg.cwd || path.dirname(cfg.executablePath);
-        try {
-            if (!fs.statSync(workDir).isDirectory())
-                workDir = path.dirname(cfg.executablePath);
-        }
-        catch {
-            workDir = path.dirname(cfg.executablePath);
-        }
+        const workDir = cfg.cwd && await fs.promises.stat(cfg.cwd).then((s) => s.isDirectory(), () => false)
+            ? cfg.cwd
+            : path.dirname(cfg.executablePath);
+        if (stopVersion !== state.stopVersion)
+            throw new Error('启动期间收到停止请求，已取消启动');
+        if (isRunning())
+            return { ok: true, alreadyRunning: true, status: getStatus() };
         state.manualStop = false;
         state.lastError = '';
         const quoteWinCmdArg = (s) => `"${String(s).replace(/"/g, '""')}"`;
@@ -256,6 +255,7 @@ export function createOneBotLauncher({ getConfig = () => DEFAULT_ONEBOT_LAUNCHER
     const { getStatus, getLogs, clearLogs, appendLog } = status;
     const start = createStarter(state, status, { getConfig, log, spawnImpl });
     async function stop() {
+        state.stopVersion++;
         state.manualStop = true;
         if (state.restartTimer) {
             clearTimeout(state.restartTimer);

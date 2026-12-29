@@ -50,11 +50,10 @@ export async function handleMemoryLinks(input) {
             .flatMap((v) => String(v ?? '').split(/[,\s]+/))
             .map((s) => cleanQqAccountRef(s))
             .filter(Boolean));
-        const ownerQQ = [...ownerQqSet][0] || '';
+        const ownerQQ = ownerQqSet.values().next().value || '';
         const rawOwnerWechat = String(cfg.wechat?.ownerWechatId || '').trim();
-        const resolvedOwnerWechatUid = (typeof ctx.resolveOwnerWechatUid === 'function'
-            ? String(ctx.resolveOwnerWechatUid() || '').trim()
-            : '') || cleanWechatAccountRef(rawOwnerWechat);
+        const resolveOwnerUid = () => typeof ctx.resolveOwnerWechatUid === 'function' ? String(ctx.resolveOwnerWechatUid() || '').trim() : '';
+        const resolvedOwnerWechatUid = resolveOwnerUid() || cleanWechatAccountRef(rawOwnerWechat);
         const ownerPair = {
             ownerQQ,
             ownerWechatId: rawOwnerWechat,
@@ -71,9 +70,7 @@ export async function handleMemoryLinks(input) {
                 fallbackChannel.publish('routes.memory-v2:fallback:handleMemoryV2Routes.getMemContactsCached', cause);
             }
             const resolvedLinks = typeof ctx.getResolvedIdentityLinks === 'function' ? ctx.getResolvedIdentityLinks() : [];
-            const refreshedOwnerWxUid = (typeof ctx.resolveOwnerWechatUid === 'function'
-                ? String(ctx.resolveOwnerWechatUid() || '').trim()
-                : '') || ownerPair.resolvedOwnerWechatUid;
+            const refreshedOwnerWxUid = resolveOwnerUid() || ownerPair.resolvedOwnerWechatUid;
             if (refreshedOwnerWxUid)
                 ownerPair.resolvedOwnerWechatUid = refreshedOwnerWxUid;
             const { excludeQqIds, excludeWechatIds } = collectSelfAndOwnerExclusions();

@@ -1,6 +1,7 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
-import { computeTurnReadOnlyLeaseMs, executeHostLookupAsync } from '../v2-hybrid-speedup.js';
+import { computeTurnReadOnlyLeaseMs } from '../v5/turn-access-policy.js';
+import { executeHostLookupAsync } from '../v5/host-lookup.js';
 import { SLANG_STATUS, slangScopeVisible } from '../slang-learner.js';
 import { lookupMemeOnline } from '../web-search.js';
 import { cleanSuspectedMemePhrase } from '../meme-suspect.js';

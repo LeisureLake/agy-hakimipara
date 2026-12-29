@@ -368,7 +368,7 @@ function readNetwork({ parsed, baseName, file, wantReverse, mtimeMs }) {
                 : wsServers[0]) ||
             null;
         const httpSrv = enabledHttpSrv || (wsServers.length === 0 ? httpServers[0] : null);
-        if (wsSrv || httpSrv) {
+        const describeWebsocketServer = () => {
             const wsHost = !wsSrv?.host || wsSrv.host === '0.0.0.0' ? '127.0.0.1' : wsSrv.host;
             const wsPort = Number(wsSrv?.port) || 3001;
             const wsPath = wsSrv?.path && wsSrv.path !== '/' ? String(wsSrv.path) : '';
@@ -391,6 +391,9 @@ function readNetwork({ parsed, baseName, file, wantReverse, mtimeMs }) {
                 fileName: path.basename(file),
                 mtimeMs,
             };
+        };
+        if (wsSrv || httpSrv) {
+            return describeWebsocketServer();
         }
         // 检测到 NapCat / SnowLuma v4 network 结构但尚未添加任何可用网络节点：禁止穿透到 flat 兜底误判成 SnowLuma。
         const fwUnconf = isNapCatSchema && !/snowluma/i.test(file) ? 'NapCatQQ' : 'SnowLuma / OneBot';
@@ -440,13 +443,13 @@ function collectCandidateConfigFiles(customPath = '') {
     const trimmed = String(customPath ?? '')
         .trim()
         .replace(/^["']|["']$/g, '');
-    const pushIfFile = (p) => {
+    const pushIfFile = (p, known) => {
         try {
             const abs = path.resolve(p);
             const key = process.platform === 'win32' ? abs.toLowerCase() : abs;
             if (seen.has(key))
                 return;
-            if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+            if ((known ?? fs.statSync(abs, { throwIfNoEntry: false }))?.isFile()) {
                 seen.add(key);
                 candidates.push(abs);
             }
@@ -457,15 +460,19 @@ function collectCandidateConfigFiles(customPath = '') {
     };
     const scanJsonPattern = (dir, re) => {
         try {
-            if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory())
+            if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory())
                 return;
             const files = fs
                 .readdirSync(dir)
                 .filter((f) => re.test(f))
-                .map((f) => path.join(dir, f))
-                .sort((a, b) => (fs.statSync(b).mtimeMs || 0) - (fs.statSync(a).mtimeMs || 0));
-            for (const f of files)
-                pushIfFile(f);
+                .flatMap((name) => {
+                const file = path.join(dir, name);
+                const stat = fs.statSync(file, { throwIfNoEntry: false });
+                return stat?.isFile() ? [{ file, stat }] : [];
+            })
+                .sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+            for (const { file, stat } of files)
+                pushIfFile(file, stat);
         }
         catch (cause) {
             fallbackChannel.publish('onebot.presets-and-local-discovery:lookup:scanJsonPattern.statSync', cause);
@@ -474,7 +481,7 @@ function collectCandidateConfigFiles(customPath = '') {
     const scanDirForConfigs = (dir) => {
         try {
             const abs = path.resolve(dir);
-            if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory())
+            if (!fs.statSync(abs, { throwIfNoEntry: false })?.isDirectory())
                 return;
             scanJsonPattern(path.join(abs, 'config'), /^(?:onebot|config_).*\.json$/i);
             scanJsonPattern(path.join(abs, 'napcat', 'config'), /^onebot.*\.json$/i);

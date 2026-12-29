@@ -1,3 +1,4 @@
+import { memberRoleScope, memoryRoleName } from '../memory/text-and-member-heuristics.js';
 import { extractPromisesFromText } from '../cat-memory-v20.js';
 import { computeNextSpecialDayOccurrence, describeSpecialDayCountdown, formatLunarMonthDay, getUpcomingMajorFestival, solarToLunar, toBeijingYmd, } from '../lunar-days.js';
 export async function getMemoryV2Events({ url, sendJson, sqliteMemory, }) {
@@ -17,14 +18,11 @@ export async function getMemoryV2Dlq({ url, sqliteMemory, sendJson, }) {
 }
 export async function postMemoryV2DlqReplay({ readBody, ctx, semanticAux, sqliteMemory, sendJson, }) {
     const body = await readBody();
-    const resolveRoleFor = (sc = '') => (typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(sc) : '') ||
-        (typeof ctx.getSelfDisplayName === 'function' ? ctx.getSelfDisplayName() : '') ||
-        '';
     const llmScopeFn = typeof semanticAux?.consolidateEventsWithLlm === 'function'
         ? (args) => semanticAux.consolidateEventsWithLlm({
             ...args,
             events: 'events' in args ? (args.events ?? []) : [],
-            roleName: resolveRoleFor('scope' in args ? args.scope : ''),
+            roleName: memoryRoleName(ctx, 'scope' in args ? args.scope : ''),
         })
         : typeof semanticAux?.consolidateSleepWithLlm === 'function'
             ? (args) => semanticAux.consolidateSleepWithLlm({
@@ -35,7 +33,7 @@ export async function postMemoryV2DlqReplay({ readBody, ctx, semanticAux, sqlite
     const llmMemberFn = typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
         ? (args) => semanticAux.consolidateMemberProfileWithLlm({
             ...args,
-            roleName: resolveRoleFor('groupId' in args ? args.groupId : ''),
+            roleName: memoryRoleName(ctx, memberRoleScope(args)),
         })
         : null;
     if (body?.all === true) {
