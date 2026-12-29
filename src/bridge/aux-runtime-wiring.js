@@ -126,6 +126,9 @@ export function createSemanticAndRolloverRuntime({
   runtimeDb,
   slowWorkerPool,
   proxyAwareFetch,
+  clientLsTurn = executeClientLsTurn,
+  externalChatTurn = executeExternalChatTurn,
+  cliPrintTurn = executeAgyCliPrintTurn,
   compressPrivateSessionSummaryV2,
   resolveSessionRole,
   getSelfDisplayName,
@@ -196,7 +199,7 @@ export function createSemanticAndRolloverRuntime({
       }
       return Boolean(await discoverClientLanguageServer({ force }));
     },
-    antigravityChatFn: async ({ model, prompt, timeoutMs }) => {
+    antigravityChatFn: async ({ model, prompt, timeoutMs, requireAgy = false }) => {
       const cfg = getCfg();
       const api = getApi();
       activeSemanticAuxTurns += 1;
@@ -206,7 +209,7 @@ export function createSemanticAndRolloverRuntime({
         const cliBin = resolveAgyBinary(cfg.agy?.binaryPath || '', { dataDir: ROOT });
         const runCliFallback = async (binaryPath) => {
           try { await api?.releaseIdleWarmForPrintTurn?.(); } catch {}
-          return executeAgyCliPrintTurn({
+          return cliPrintTurn({
           binaryPath,
           dataDir: ROOT,
           workspaceDir: SEMANTIC_AUX_WS_DIR,
@@ -226,7 +229,7 @@ export function createSemanticAndRolloverRuntime({
             : `<!-- qq-cat-sandbox -->\n${rawPrompt}`;
           try {
             try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
-            const res = await executeClientLsTurn({
+            const res = await clientLsTurn({
               workspaceDir: SEMANTIC_AUX_WS_DIR,
               stateDir: STATE_DIR,
               sessionKey: 'semantic-aux',
@@ -250,7 +253,7 @@ export function createSemanticAndRolloverRuntime({
           }
         };
 
-        const runExt = (prov, isFb = false) => executeExternalChatTurn({
+        const runExt = (prov, isFb = false) => externalChatTurn({
           provider: prov,
           extCfg: api.getExternalApiConfig({ maskSecret: false }),
           isQuotaFallback: isFb,
@@ -261,7 +264,8 @@ export function createSemanticAndRolloverRuntime({
           fetchImpl: proxyAwareFetch,
         });
         try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
-        if (isExternalChatBackendMode(backendMode)) return await runExt(backendMode, false);
+        // 记忆专用 AGY 模型只允许 LS / CLI；外部回退由记忆层开关统一决定。
+        if (!requireAgy && isExternalChatBackendMode(backendMode)) return await runExt(backendMode, false);
         if (backendMode === 'agy-cli') return await runCliFallback(availableCliPath(cliBin) || cliBin);
         if (backendMode === 'client-ls') return await runClientLs();
         try {
@@ -272,6 +276,7 @@ export function createSemanticAndRolloverRuntime({
             log(`[semantic-aux] 客户端 LS 不可用 (${lsErr?.message ?? lsErr})，自动回退 agy --print 单轮执行`);
             return await runCliFallback(available);
           }
+          if (requireAgy) throw lsErr;
           const fbExt = api?.getFallbackExternalBackend?.();
           if (fbExt) return await runExt(fbExt, true);
           throw lsErr;

@@ -479,6 +479,11 @@ export function createWikiDlqAndRelationMethods({
           `).run(String(cr.error || cr.reason).slice(0, 500), nowMs, Number(id));
           return { ok: true, id: Number(id), discarded: true, factsAdded: 0 };
         }
+        if (cr?.reason === 'already_running') {
+          // 没有发起重放，不修改 pending、重试次数或上次的真实错误。
+          return { ok: false, id: Number(id), reason: cr.reason, error: cr.error, pending: true };
+        }
+        if (!cr?.ok) throw new Error(cr?.error || cr?.reason || '成员整理未完成');
         if (cr?.llmFallbackReason) throw new Error(cr.llmFallbackReason);
         factsAdded = Number(cr?.factsAdded) || 0;
       } else {

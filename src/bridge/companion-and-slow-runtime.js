@@ -49,10 +49,12 @@ export async function runAutoMemberBatch({ task, runtimeDb, sqliteMemory, sc, ll
     });
     const processed = Number(res?.processedGroupEvents) || 0;
     const pending = Number(res?.pendingGroupEvents) || 0;
-    if (res?.ok && res.mode === 'llm' && processed > 0 && pending > 0 && budget > 1) {
+    const busy = res?.reason === 'already_running';
+    if (busy || (res?.ok && res.mode === 'llm' && processed > 0 && pending > 0 && budget > 1)) {
+      // 手动整理持锁时尚未处理本批，保留预算，延后再从已提交的水位尝试。
       const requeued = runtimeDb.continueTask(task, {
-        payload: { groupId, userId, maxBatches: budget - 1 },
-        priority: MEMBER_PRIORITY, delayMs: 1000,
+        payload: { groupId, userId, maxBatches: busy ? budget : budget - 1 },
+        priority: MEMBER_PRIORITY, delayMs: busy ? 30_000 : 1000,
       });
       // 续排失败表示原任务已被回收或数据库已关闭，不能再把它标成完成。
       return { requeued, lostClaim: !requeued };

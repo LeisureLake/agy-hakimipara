@@ -622,7 +622,8 @@ async function runMemberConsolidate(prof, btn, targetGroupId, scopeTitle, forceO
         await fetchSelectedMemberDetail(prof);
       }
     } else {
-      showConsoleToast('⚠️ ' + (r?.error || '请先保存一次该成员档案后再执行整理'));
+      const committed = r?.batchesProcessed > 0 ? `已完成 ${r.batchesProcessed} 批（${r.totalProcessedEvents} 条发言），后续整理中断。` : '';
+      showConsoleToast('⚠️ ' + committed + (r?.error || '请先保存一次该成员档案后再执行整理'));
     }
   } catch {
     if (btn.isConnected) showConsoleToast('⚠️ 整理进度查询中断，任务可能仍在运行。可再次点击查看。');

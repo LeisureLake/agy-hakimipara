@@ -12,16 +12,19 @@ export function createEmbeddingSyncMethods({
   isClosed = () => false,
   invalidateVector = () => {},
 } = {}) {
+  // 提交模型请求前和写回向量时都校验，避免将已删除、归档或修改的旧内容发给向量服务。
+  function isCurrentFactContent(factId, expectedContent) {
+    const fid = Number(factId);
+    if (isClosed() || !Number.isSafeInteger(fid) || fid <= 0) return false;
+    const row = db.prepareCached('SELECT content, archived FROM memory_facts WHERE id = ?').get(fid);
+    return Boolean(row && Number(row.archived) === 0 && String(row.content ?? '') === String(expectedContent));
+  }
+
   function upsertFactEmbedding({ factId, model = '', vector = [], expectedContent = undefined, nowMs = Date.now() } = {}) {
     if (isClosed()) return false;
     const fid = Number(factId);
     if (!Number.isSafeInteger(fid) || fid <= 0 || !Array.isArray(vector) || vector.length === 0) return false;
-    if (expectedContent !== undefined) {
-      const curFact = db.prepareCached('SELECT content, archived FROM memory_facts WHERE id = ?').get(fid);
-      if (!curFact || Number(curFact.archived) !== 0 || String(curFact.content ?? '') !== String(expectedContent)) {
-        return false;
-      }
-    }
+    if (expectedContent !== undefined && !isCurrentFactContent(fid, expectedContent)) return false;
     const cleanVec = vector.map((n) => Number(Number(n).toFixed(6)) || 0);
     const f32 = Float32Array.from(cleanVec);
     const vecBlob = new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength);
@@ -153,6 +156,7 @@ export function createEmbeddingSyncMethods({
   }
 
   return {
+    isCurrentFactContent,
     upsertFactEmbedding,
     getEmbeddingStats,
     syncMissingEmbeddings,

@@ -2043,7 +2043,8 @@ export function createSleepConsolidationMethods({
       if (remaining <= 0) break;
     }
 
-    if (!lastRes?.ok) return { ...lastRes, batchesProcessed, totalProcessedEvents };
+    // 先前各批已经提交，后续档案失效不应丢掉已提交的统计与待索引事实。
+    if (!lastRes?.ok) return { ...lastRes, ...agg, ok: false, batchesProcessed, totalProcessedEvents };
     try { rebuildWikiPages({ nowMs: Date.now(), maxPages: 16 }); } catch {}
     const curEnd = selectProfileForConsolidation(gid, uid);
     const endCursor = curEnd ? privateCursor(gid, uid, String(curEnd.profile_gen || '').trim()) : 0;
@@ -2052,21 +2053,12 @@ export function createSleepConsolidationMethods({
       : 0;
 
     return {
-      ...(lastRes || { ok: true }),
-      ok: true,
+      ...lastRes,
+      ...agg,
       mode: 'llm',
       batchesProcessed,
       totalProcessedEvents,
       ...(isPrivate ? { pendingPrivateEvents: remainingAfter } : { pendingGroupEvents: remainingAfter }),
-      tagsAdded: agg.tagsAdded,
-      dirtyTagsRemoved: agg.dirtyTagsRemoved,
-      aliasesAdded: agg.aliasesAdded,
-      jokesAdded: agg.jokesAdded,
-      factsAdded: agg.factsAdded,
-      relationsAdded: agg.relationsAdded,
-      addedFacts: agg.addedFacts,
-      relationUpdated: agg.relationUpdated,
-      summaryUpdated: agg.summaryUpdated,
     };
   }
 

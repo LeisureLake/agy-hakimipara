@@ -501,12 +501,12 @@ export function createSemanticAuxClient({
     return send(payload);
   }
 
-  async function callOpenAiChat({ systemPrompt, userPrompt, cfg, saved, timeoutMs, taskKind, modelLabel }) {
+  async function callOpenAiChat({ systemPrompt, userPrompt, cfg, saved, timeoutMs, taskKind, modelLabel, dedicatedMemory }) {
     const { openaiBaseUrl: baseUrl, openaiApiKey: apiKey, openaiChatModel: model } = cfg;
     const inScope = scope => taskKind === 'silence_judge' || scope === 'all';
     const applyDisableThinking = inScope(cfg.disableThinkingScope);
     const channels = [
-      { baseUrl, apiKey, model: model || 'gpt-4o-mini', position: 1,
+      { baseUrl, apiKey, model: model || 'gpt-4o-mini', position: 1, dedicatedMemory,
         disableThinking: cfg.disableThinking && applyDisableThinking, stillActive: () => primaryUnchanged(saved) },
       ...cfg.openaiFallbacks.map((entry, index) => ({
         ...entry, position: index + 2,
@@ -579,7 +579,8 @@ export function createSemanticAuxClient({
     });
     let res, text;
     try {
-      const redirect = position > 1 ? 'manual' : 'follow';
+      // 307/308 会重发 POST 正文，记忆专用地址与备用通道都不允许跨地址重放。
+      const redirect = channel.dedicatedMemory || position > 1 ? 'manual' : 'follow';
       const init = { method: 'POST', headers, signal: controller.signal, redirect };
       res = await postChat(endpoint, init, payload, channel, timeout);
       if (res.ok) text = await Promise.race([res.text(), timeout]);
@@ -614,7 +615,7 @@ export function createSemanticAuxClient({
     return typeof antigravityChatFn === 'function';
   }
 
-  async function requestChat({ systemPrompt = '', userPrompt = '', timeoutMs, configOverride = null, taskKind = '' } = {}) {
+  async function requestChat({ systemPrompt = '', userPrompt = '', timeoutMs, configOverride = null, taskKind = '', dedicatedMemory = false } = {}) {
     const saved = readCfg();
     const cfg = configOverride ? normalizeSemanticAuxConfig(configOverride, saved) : saved;
     const effTimeout = Math.min(120_000, Math.max(1500, Number(timeoutMs) || cfg.timeoutMs));
@@ -624,13 +625,14 @@ export function createSemanticAuxClient({
     if (configOverride) protectSemanticAuxKeys(cfg, key => keys.push(key));
     const modelLabel = model => safeModelLabel(model, keys);
     if (cfg.backend === 'openai-compatible') {
-      return callOpenAiChat({ systemPrompt, userPrompt, cfg, saved, timeoutMs: effTimeout, taskKind, modelLabel });
+      return callOpenAiChat({ systemPrompt, userPrompt, cfg, saved, timeoutMs: effTimeout, taskKind, modelLabel, dedicatedMemory });
     }
     if (typeof antigravityChatFn !== 'function') {
       throw new Error('Antigravity 无状态轻量模型通道当前不可用');
     }
     const result = await antigravityChatFn({
       model: cfg.antigravityModel,
+      ...(dedicatedMemory ? { requireAgy: true } : {}),
       prompt: systemPrompt ? `${systemPrompt}\n\n${userPrompt}` : userPrompt,
       timeoutMs: effTimeout,
     });
@@ -679,7 +681,7 @@ export function createSemanticAuxClient({
     let fallbackFrom = '', model = '', ok = false;
     try {
       const attempt = async configOverride => {
-        const response = await requestChat({ systemPrompt, userPrompt, configOverride, timeoutMs });
+        const response = await requestChat({ systemPrompt, userPrompt, configOverride, timeoutMs, dedicatedMemory: Boolean(configOverride) });
         model = response.model;
         const data = parseChatJson(response.content);
         ok = true;

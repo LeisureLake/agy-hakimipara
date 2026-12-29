@@ -1253,6 +1253,7 @@ export function createSqliteMemoryEngine({
     }
   }
   const {
+    isCurrentFactContent,
     upsertFactEmbedding,
     getEmbeddingStats,
     syncMissingEmbeddings,
@@ -1640,6 +1641,7 @@ export function createSqliteMemoryEngine({
     touchRecalledFacts,
     getFirstOwnerAt: () => resolveFirstOwnerAt(resolveOwnerQq()),
     explainRecall,
+    isCurrentFactContent,
     upsertFactEmbedding,
     getEmbeddingStats,
     syncMissingEmbeddings,

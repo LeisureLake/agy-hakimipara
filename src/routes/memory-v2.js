@@ -927,18 +927,22 @@ export function createMemoryV2Routes(ctx) {
       if (/^wechat:/i.test(cleanGid)) return `wechat:group:${cleanGid.slice('wechat:'.length)}`;
       return `group:${cleanGid}`;
     };
-    const embedRecentMemberFacts = (gid, uid, addedFacts = null) => {
+    const embedRecentMemberFacts = (gid, uid, addedFacts = null, { partial = false } = {}) => {
       if (typeof embedSingleFactQuietly !== 'function') return;
       try {
         const seenIds = new Set();
         if (Array.isArray(addedFacts) && addedFacts.length > 0) {
           for (const f of addedFacts) {
             if (f?.id && f?.content && !seenIds.has(f.id)) {
+              const current = sqliteMemory.isCurrentFactContent?.(f.id, f.content);
+              if (current === false || (partial && !current)) continue;
               seenIds.add(f.id);
               void embedSingleFactQuietly(f.id, f.content);
             }
           }
         }
+        // 失败可能由档案删除或重建引起，只处理可核实的已提交事实，不能扫入新档案。
+        if (partial) return;
         const cleanGid = String(gid || '').trim();
         const cleanUid = String(uid || '').trim();
         const scopeNow = formatRouteMemberScope(cleanGid, cleanUid);
@@ -1360,8 +1364,8 @@ export function createMemoryV2Routes(ctx) {
             ...args, roleName: ctx.resolveSessionRole?.(args?.groupId || groupId) || ctx.getSelfDisplayName?.() || '',
           }) : null,
         });
+        if (res?.factsAdded > 0) embedRecentMemberFacts(groupId, userId, res.addedFacts, { partial: !res.ok });
         if (!res?.ok) return res;
-        if (res.factsAdded > 0) embedRecentMemberFacts(groupId, userId, res.addedFacts);
         return { ...res, warning: restorePrivateFriend(groupId, userId) };
       });
       if (!job.ok) {

@@ -12,6 +12,7 @@ function memberResult(res) {
     'relationUpdated', 'summaryUpdated', 'aliasesAdded', 'tagsAdded', 'dirtyTagsRemoved',
     'factsAdded', 'jokesAdded', 'relationsAdded', 'pendingPrivateEvents', 'pendingGroupEvents',
     'processedPrivateEvents', 'processedGroupEvents',
+    'batchesProcessed', 'totalProcessedEvents',
   ]) {
     if (res?.[field] !== undefined) result[field] = res[field];
   }
@@ -67,6 +68,12 @@ export function createMemberConsolidationJobs() {
         result = memberResult(res);
       } catch {
         result = { ok: false, error: '整理中断，请检查服务状态后从已保存的进度继续。' };
+      }
+      // 出错前的进度仅统计已提交批次。即使异常没有带上计数，也可从最近的进度恢复。
+      if (!result.ok) {
+        const progress = running.get(taskId);
+        result.batchesProcessed ??= progress.batchesProcessed;
+        result.totalProcessedEvents ??= progress.totalProcessedEvents;
       }
       active.delete(key);
       running.delete(taskId);
