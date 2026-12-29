@@ -558,6 +558,21 @@ function collectJsFiles(dir, acc = []) {
     }
     return acc;
 }
+// Upstream uses .layer for all canvases. The compatible shell styles its
+// effect planes with the direct-child rule. Both must be stacked in paint order.
+function hasDirectPetLayers(source, styles) {
+    const direct = /\.stage\s*>\s*canvas\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0;[^}]*pointer-events:\s*none;/.test(styles);
+    let last = -1;
+    for (const name of ['back', 'gl', 'front']) {
+        const role = direct && name !== 'gl' ? '(?:layer)?' : 'layer';
+        const pattern = name + "Canvas\\s*=\\s*make\\(\\s*['\"]canvas['\"]\\s*,\\s*['\"]" + role + "['\"]\\s*,\\s*stage\\s*\\)";
+        const index = source.search(new RegExp(pattern));
+        if (index <= last)
+            return false;
+        last = index;
+    }
+    return true;
+}
 export async function verifySandboxIntegrity(sandboxRoot) {
     // 1) Syntax check every JS/MJS file in sandbox sidecars/pet & desktop using real Node --check
     const jsFiles = [
@@ -587,7 +602,7 @@ export async function verifySandboxIntegrity(sandboxRoot) {
             'main.mjs contains unbound legacyRuntimeDir shorthand',
         ],
         [
-            ['back', 'gl', 'front'].every((name) => new RegExp(name + String.raw `Canvas\s*=\s*make\(\s*['"]canvas['"]\s*,\s*['"]layer['"]\s*,\s*stage\s*\)`).test(petSrc)) && petSrc.includes('lastStageLeft') && !/\.drawImage\(\s*glCanvas\b/.test(petSrc),
+            hasDirectPetLayers(petSrc, stylesSrc) && petSrc.includes('lastStageLeft') && !/\.drawImage\(\s*glCanvas\b/.test(petSrc),
             'pet.js requires direct, pixel-aligned layers without per-frame WebGL readback',
         ],
         [

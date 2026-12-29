@@ -10,13 +10,13 @@ export function normalizeFfmpegPathInput(raw, { platform = process.platform } = 
     let s = String(raw ?? '')
         .replace(/[\0\r\n]+/g, '')
         .trim();
+    s = s.replace(/^(["'])([\s\S]*)\1$/, '$2').trim();
     if (!s)
         return '';
-    if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
-        s = s.slice(1, -1).trim();
-    }
-    if (!s)
-        return '';
+    // Discovery can inspect a mounted Windows layout from a POSIX host.
+    // A native absolute path still belongs to the host filesystem, even for .exe.
+    if (process.platform !== 'win32' && /^\/[^/]/.test(s))
+        return path.posix.normalize(s);
     const isWinStyle = platform === 'win32' || /^[A-Za-z]:[\\/]/.test(s) || s.includes('\\');
     if (isWinStyle) {
         const isUnc = /^\\\\[^\\/?*]/.test(s);

@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
@@ -77,6 +78,10 @@ async function freshImage(folder, started) {
 }
 export async function renderNative(job, turn = executeClientLsTurn, home = os.homedir()) {
     const started = Date.now();
+    // Linux inode timestamps may trail the wall clock by a kernel tick. Cross that
+    // boundary before dispatch, keeping the strict cutoff for pre-existing files.
+    if (process.platform === 'linux')
+        await delay(16);
     const result = await withLocalImages(job.referenceImages || [], (workspaceDir, files) => turn({
         workspaceDir, rawEnvelope: true, registerSandbox: true, customTags: ['qq-cat', 'studio'],
         timeoutMs: job.timeoutMs || 120000, firstOutputStallTimeoutMs: 0,
@@ -91,8 +96,9 @@ export async function renderNative(job, turn = executeClientLsTurn, home = os.ho
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id))
         throw new Error('AGY 未返回成图');
     // Never trust a model-supplied path or reuse another conversation's artifacts.
+    const root = await fs.realpath(home);
     for (const product of ['antigravity', 'antigravity-ide', 'antigravity-cli']) {
-        const buffer = await freshImage(path.join(home, '.gemini', product, 'brain', id), started);
+        const buffer = await freshImage(path.join(root, '.gemini', product, 'brain', id), started);
         if (!buffer)
             continue;
         await fs.mkdir(job.outputDir, { recursive: true });

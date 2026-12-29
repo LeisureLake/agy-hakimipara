@@ -367,9 +367,22 @@ export function extractPreCachedImagesFromPrompt(promptText, options = {}) {
     }
     return images;
 }
+// Windows temporary paths may use an 8.3 alias. Canonicalise trusted roots
+// only; never resolve a cache link into an additional allowed directory.
+async function canonicalMediaDirs({ stateDir, workspaceDir }) {
+    const roots = [];
+    if (stateDir) {
+        const base = await fs.promises.realpath(stateDir);
+        roots.push(path.join(base, 'media-cache'), path.join(base, 'v2-media-cache'));
+    }
+    if (workspaceDir)
+        roots.push(await fs.promises.realpath(workspaceDir));
+    return roots;
+}
 export async function loadTurnImages(promptText, options) {
     const { signal, maxImages = 4, maxBytes = 12 * 1024 * 1024 } = options;
     const images = [];
+    let canonical;
     for (const { fp, messageId, allowedDirs } of mediaCandidates(promptText, options)) {
         if (images.length >= maxImages)
             break;
@@ -379,8 +392,11 @@ export async function loadTurnImages(promptText, options) {
             if (!st.isFile() || st.size <= 0 || st.size > maxBytes)
                 continue;
             const resolved = await fs.promises.realpath(fp);
-            if (!allowedDirs.some(dir => isPathInsideDir(resolved, dir)))
-                continue;
+            if (!allowedDirs.some(dir => isPathInsideDir(resolved, dir))) {
+                canonical ??= await canonicalMediaDirs(options);
+                if (!canonical.some(dir => isPathInsideDir(resolved, dir)))
+                    continue;
+            }
             const handle = await fs.promises.open(resolved, 'r');
             try {
                 const current = await handle.stat();
