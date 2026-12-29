@@ -1848,6 +1848,7 @@ test('Console inject & notify-ai align v2 group prompt with scopedReadOnlyMcp ze
   const leases = new Map([
     ['qq:group:1001', { enforceTextReadOnly: true, expiresAt: Date.now() + 60_000 }],
     ['qq:group:1002', { enforceTextReadOnly: true, expiresAt: Date.now() - 1000 }],
+    ['qq:group:1003', { enforceTextReadOnly: false, expiresAt: Date.now() + 60_000 }],
   ]);
   assert.equal(
     resolveConsoleV2SendMode({
@@ -1864,6 +1865,16 @@ test('Console inject & notify-ai align v2 group prompt with scopedReadOnlyMcp ze
       cfg: { socialV2: { fastPath: { scopedReadOnlyMcp: 'auto', denyWritesWithoutLease: false } } },
       kind: 'group',
       targetKey: 'qq:group:1002',
+      activeTurnReadOnlyLeases: leases,
+      canonicalV2Key,
+    }).mode,
+    'tool',
+  );
+  assert.equal(
+    resolveConsoleV2SendMode({
+      cfg: { socialV2: { fastPath: { scopedReadOnlyMcp: 'auto' } } },
+      kind: 'group',
+      targetKey: 'qq:group:1003',
       activeTurnReadOnlyLeases: leases,
       canonicalV2Key,
     }).mode,
@@ -1940,7 +1951,8 @@ test('Console inject & notify-ai align v2 group prompt with scopedReadOnlyMcp ze
   });
   assert.equal(rGroupNotify.statusCode, 200);
   assert.match(def.delivered[2].promptText, /<cat-reply seq="0">/);
-  assert.equal(def.silentTurns.has('sid-g1'), false);
+  assert.equal(def.silentTurns.get('sid-g1')?.length, 1);
+  assert.equal(def.silentTurns.get('sid-g1')?.[0]?.allowFastReply, true);
 
   const rPrivNotify = await invokeRoute(def.handler, {
     method: 'POST',
@@ -1950,6 +1962,7 @@ test('Console inject & notify-ai align v2 group prompt with scopedReadOnlyMcp ze
   assert.equal(rPrivNotify.statusCode, 200);
   assert.match(def.delivered[3].promptText, /qq_send_message \/ qq_reply/);
   assert.equal(def.silentTurns.get('sid-p2')?.length, 1);
+  assert.equal(def.silentTurns.get('sid-p2')?.[0]?.allowFastReply, undefined);
 
   // 严格只读 + 关闭极速标签：既不引导调 qq_send_message，也不引导 <cat-reply>
   const noFast = makeHandler({
@@ -1965,5 +1978,227 @@ test('Console inject & notify-ai align v2 group prompt with scopedReadOnlyMcp ze
   assert.equal(rNoFast.statusCode, 200);
   assert.match(noFast.delivered[0].promptText, /请勿调用 qq_send_message \/ qq_reply/);
   assert.doesNotMatch(noFast.delivered[0].promptText, /<cat-reply seq="0">/);
+});
+
+test('Mux runtime delivers <cat-reply seq="0"> for console inject & fast_tag notify-ai without incrementing noActionCount', async () => {
+  const { createMuxAndNoticeRuntime } = await import('../src/bridge/mux-and-notice-runtime.js');
+
+  const groupKey = 'qq:group:610001';
+  const sessionId = 'sess-console-610001';
+  const customWakeConfig = { mode: 'diving', infinite: true, noActionCount: 0, triggers: { atMention: true, keywords: ['猫猫'] }, maxWakePerHour: 12 };
+  const convState = {
+    unread: [{ seq: 88, userId: '223344', sender: '小明', text: '待读群消息', isSelf: false }],
+    recentMessages: [],
+    sendTimes: [],
+    wakeConfig: { ...customWakeConfig },
+    lastActionAt: 0,
+    lastAiReplyAt: 0,
+  };
+  const convMap = new Map([[groupKey, convState]]);
+  const silentTurns = new Map();
+  const sentBatches = [];
+  let ackCalls = 0;
+
+  let pushEnvelope = null;
+  const eventQueue = [];
+  let stopPump = false;
+  const mockApi = {
+    events: {
+      follow() {},
+      async *mux() {
+        while (!stopPump) {
+          if (eventQueue.length > 0) yield eventQueue.shift();
+          else await new Promise((resolve) => { pushEnvelope = resolve; });
+        }
+        throw new Error('stop_console_mux_test');
+      },
+    },
+    getSessionContextStats: () => ({ exists: false }),
+  };
+  const emitEv = (type, data) => {
+    eventQueue.push({
+      rpcId: `ev-con-${Date.now()}-${eventQueue.length}`,
+      payload: {
+        type: 'session/event',
+        sessionId,
+        event: { seq: eventQueue.length + 1, time: Date.now(), type, data },
+      },
+    });
+    if (pushEnvelope) {
+      const fn = pushEnvelope;
+      pushEnvelope = null;
+      fn();
+    }
+  };
+  const waitForCond = async (pred, timeoutMs = 1500) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!pred() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 12));
+    }
+  };
+
+  const stateObj = { sessions: { [groupKey]: sessionId } };
+  const runtime = createMuxAndNoticeRuntime({
+    APPROVE_WORDS: new Set(['通过']),
+    REJECT_WORDS: new Set(['拒绝']),
+    DSH_CONTROL_TIMEOUT_MS: 2000,
+    SILENT_TURN_TIMEOUT_MS: 60000,
+    SILENT_MARKER: '[SILENT]',
+    getCfg: () => ({
+      questionTimeoutMs: 30000,
+      socialV2: {
+        fastPath: { enabled: true, scopedReadOnlyMcp: 'auto', streamFirstBubble: false },
+        send: { burstEnabled: true, burstMaxMessages: 5, maxMessageChars: 300, fastReturnAfterFirst: true },
+        sticker: { enabled: false },
+        kaomoji: { enabled: false },
+        wake: { preSleepWaitEnabled: false, noActionLimit: 3 },
+      },
+    }),
+    getState: () => stateObj,
+    getApi: () => mockApi,
+    getIsAgyBackend: () => true,
+    getCurrentMode: () => 'reserved2',
+    getSocial: () => ({ silentTurns, exitingSessions: new Set() }),
+    getSocialV2: () => ({ paused: false, conversations: convMap }),
+    getSlangEntries: () => [],
+    reverse: new Map([[sessionId, groupKey]]),
+    pending: new Map(),
+    collectors: new Map(),
+    v2TurnStartAt: new Map(),
+    turnLeaseNoted: new Map(),
+    sendToolSucceededSessions: new Set(),
+    pendingSendToolCalls: new Map(),
+    toolCallNames: new Map(),
+    learnerSessions: new Set(),
+    learnerCollectors: new Map(),
+    learnerWaiters: new Map(),
+    biliRuntime: { activeTurns: new Map() },
+    replyInfoCache: new Map(),
+    messageMediaStore: new Map(),
+    seenForwardIds: new Map(),
+    markReadCalledKeys: new Set(),
+    wakeConfigUpdatedKeys: new Set(),
+    wakeConfigMissCount: new Map(),
+    pendingWakeKeys: new Set(),
+    activeTurnReadOnlyLeases: new Map(),
+    hostLookupUsedKeys: new Set(),
+    activeWaits: new Map(),
+    sqliteMemory: {},
+    elasticRollover: null,
+    botPermissions: { evaluate: () => ({ allowed: true }), resetTurnCounters: () => {} },
+    runtimeMetrics: { recordTurnOutcome: () => {} },
+    withTimeout: (p) => p,
+    convKey: (kind, id) => `qq:${kind}:${id}`,
+    canonicalV2Key: (k) => k,
+    saveSocialV2State: () => {},
+    getSocialV2State: (k) => convMap.get(k),
+    sendToQQ: async () => {},
+    sendBurstToQQ: async () => {},
+    planSocialTimeline: (t) => ({ main: [t] }),
+    lastSendSucceeded: () => true,
+    markTurnStarted: () => {},
+    markTurnDelivered: () => {},
+    refreshMode: async () => {},
+    refreshPresetList: async () => {},
+    reconcileSessionPolicies: () => {},
+    handleSessionSnapshot: async () => {},
+    recordSessionUsage: () => {},
+    isCurrentSession: (k, sid) => stateObj.sessions[k] === sid,
+    isSendToolName: () => false,
+    sanitizeToolArgs: (x) => x,
+    appendToolLog: () => {},
+    v2SessionAllowed: () => true,
+    v2ToolEnabled: () => true,
+    shouldBlockSilentReply: () => false,
+    shouldAuditKey: () => true,
+    hasKnownTokenFragment: () => false,
+    isSleepingConfigV2: () => true,
+    preSleepWaitBlockedV2: () => false,
+    readThroughSeqV2: () => 88,
+    requestedReadThroughSeqV2: (_st, { throughSeq }) => Number(throughSeq) || 0,
+    acknowledgeMessagesV2: () => { ackCalls += 1; return 1; },
+    ensureWakeableV2: () => {},
+    cancelReplyCheckV2: () => {},
+    scheduleReplyCheckV2: () => {},
+    resolveReplyTargetV2: async () => null,
+    sendStickerV2: async () => null,
+    speakVoiceV2: async () => ({ ok: false }),
+    autoVoiceRng: () => 0.99,
+    computeGapsV2: () => [],
+    sendMessagesV2: async (key, bubbles) => {
+      sentBatches.push({ key, bubbles: [...bubbles] });
+      const res = [...bubbles];
+      res.messageIds = bubbles.map((_, i) => `m_con_${sentBatches.length}_${i}`);
+      return res;
+    },
+    recordSentMessagesV2: () => {},
+    armPendingWakeLease: () => {},
+    disarmPendingWakeLease: () => {},
+    clearAllPendingWakeLeases: () => {},
+    deliverPrompt: async () => ({ ok: true }),
+    buildWakeReminderPromptV2: () => '',
+    defaultWakeConfigV2: () => ({ mode: 'diving', infinite: true, noActionCount: 0, triggers: { atMention: true } }),
+    replayPendingWakeReasonsV2: () => {},
+    onOwnerProactiveTurnEndedV2: () => {},
+    onOwnerRawSleepTagV2: () => {},
+    isSilentMarker: () => false,
+    isSocialEnabled: () => false,
+    socialState: () => ({ phase: 'idle' }),
+    isTimerWakeReason: () => false,
+    reportTurnFailure: async () => {},
+    cleanupOrphanLearnerSession: () => {},
+    resetThinkingGuardWakeConfig: () => {},
+    isInternalSummaryOutput: () => false,
+    onStreamFinally: () => {},
+    sleep: async () => { stopPump = true; throw new Error('stop_console_mux_pump'); },
+    appendActivity: () => {},
+    log: () => {},
+  });
+
+  const pumpPromise = runtime.pumpMux().catch(() => {});
+  const emitTurn = (turn, text) => {
+    emitEv('turn/start', { turn });
+    emitEv('assistant/message', {
+      turn,
+      step: 1,
+      message: { role: 'assistant', content: [{ type: 'text', text }] },
+    });
+    emitEv('turn/end', { turn, reason: { kind: 'completed' } });
+  };
+  try {
+    // 1. 网页插话回合（无唤醒租约、无 silentTurns）：<cat-reply seq="0"> 正常代发且不标已读
+    emitTurn(1, '<cat-reply seq="0">大家好呀</cat-reply>');
+    await waitForCond(() => sentBatches.length === 1);
+    assert.deepEqual(sentBatches[0], { key: groupKey, bubbles: ['大家好呀'] });
+    assert.equal(ackCalls, 0);
+
+    // 2. fast_tag 后台提醒回合（allowFastReply: true）：<cat-reply seq="0"> 正常代发且消费 silentTurns
+    silentTurns.set(sessionId, [{ id: 'n-1', ts: Date.now(), allowFastReply: true }]);
+    emitTurn(2, '<cat-reply seq="0">大家早点休息</cat-reply>');
+    await waitForCond(() => sentBatches.length === 2 && !silentTurns.has(sessionId));
+    assert.deepEqual(sentBatches[1], { key: groupKey, bubbles: ['大家早点休息'] });
+    assert.equal(ackCalls, 0);
+    assert.equal(silentTurns.has(sessionId), false);
+
+    // 3. 连续 3 次 fast_tag 后台提醒只输出普通文本：不转发、不递增 noActionCount、不重置 wakeConfig
+    for (let i = 0; i < 3; i += 1) {
+      silentTurns.set(sessionId, [{ id: `n-plain-${i}`, ts: Date.now(), allowFastReply: true }]);
+      emitTurn(3 + i, '好的，我记住了');
+      await waitForCond(() => !silentTurns.has(sessionId));
+    }
+    assert.equal(sentBatches.length, 2);
+    assert.equal(convState.wakeConfig.noActionCount, 0);
+    assert.deepEqual(convState.wakeConfig.triggers, customWakeConfig.triggers);
+
+    // 4. 普通 silentTurns（未标 allowFastReply）：仍严禁触发 <cat-reply> 代发
+    silentTurns.set(sessionId, [{ id: 's-strict', ts: Date.now() }]);
+    emitTurn(6, '<cat-reply seq="0">不应发出</cat-reply>');
+    await waitForCond(() => !silentTurns.has(sessionId));
+    assert.equal(sentBatches.length, 2);
+  } finally {
+    stopPump = true;
+    if (pushEnvelope) { const fn = pushEnvelope; pushEnvelope = null; fn(); }
+    await pumpPromise;
+  }
 });
 

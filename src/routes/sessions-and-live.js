@@ -376,7 +376,7 @@ export function resolveConsoleV2SendMode({ cfg, kind, targetKey, activeTurnReadO
     : null;
   const validLease = rawLease && Number(rawLease.expiresAt) > Date.now() ? rawLease : null;
   const textWriteBlocked = rawRo === true
-    || (rawRo === 'auto' && denyWithoutLease)
+    || (rawRo === 'auto' && denyWithoutLease && !validLease)
     || Boolean(validLease?.enforceTextReadOnly);
   if (!textWriteBlocked) return { mode: 'tool', fastTagEnabled };
   return { mode: fastTagEnabled ? 'fast_tag' : 'readonly_no_fast_tag', fastTagEnabled };
@@ -1561,24 +1561,25 @@ export function createSessionsAndLiveRoutes(ctx) {
       try {
         ctx.extensionManager?.interruptReplyDelivery?.();
         sessionId = await ctx.ensureSession(sessionDeliverKey);
-        if (!useFastTagNotify) {
-          const silentId = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
-          const arr = ctx.social.silentTurns.get(sessionId) ?? [];
-          ctx.social.silentTurns.set(sessionId, [...arr, { id: silentId, ts: Date.now() }]);
-          popSilent = () => {
-            const list = ctx.social.silentTurns.get(sessionId) ?? [];
-            const next = list.filter((x) => x.id !== silentId);
-            if (next.length > 0) ctx.social.silentTurns.set(sessionId, next);
-            else ctx.social.silentTurns.delete(sessionId);
-          };
-        }
+        const silentId = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+        const arr = ctx.social.silentTurns.get(sessionId) ?? [];
+        ctx.social.silentTurns.set(sessionId, [
+          ...arr,
+          { id: silentId, ts: Date.now(), ...(useFastTagNotify ? { allowFastReply: true } : {}) },
+        ]);
+        popSilent = () => {
+          const list = ctx.social.silentTurns.get(sessionId) ?? [];
+          const next = list.filter((x) => x.id !== silentId);
+          if (next.length > 0) ctx.social.silentTurns.set(sessionId, next);
+          else ctx.social.silentTurns.delete(sessionId);
+        };
         const result = await ctx.deliverPrompt(sessionDeliverKey, promptText, { silent: true, promptPreview: `[后台提醒] ${message}` });
         if (result.ok) {
           log(`控制台：已向 ${key} 的 DSH 发送后台提醒`);
           appendActivity(`${key} 控制台后台提醒：${message.slice(0, 80)}`);
           sendJson({ ok: true, key, sessionId });
         } else {
-          if (popSilent) popSilent();
+          popSilent();
           sendJson({ ok: false, error: result.error || '投递失败' }, 500);
         }
       } catch (error) {

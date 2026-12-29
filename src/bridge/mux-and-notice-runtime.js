@@ -347,7 +347,11 @@ export function createMuxAndNoticeRuntime({
               && cfg.socialV2?.fastPath?.streamFirstBubble !== false
               && !isTurnAutoVoiceReserved(frame.sessionId, key)
               && cfg.socialV2?.send?.burstEnabled !== false
-              && (social.silentTurns.get(frame.sessionId) ?? []).length === 0
+              && (() => {
+                const sq = social.silentTurns.get(frame.sessionId) ?? [];
+                const active = sq.find((x) => !x?.ts || (Date.now() - x.ts <= SILENT_TURN_TIMEOUT_MS));
+                return !active || active.allowFastReply === true;
+              })()
               && !sendToolSucceededSessions.has(frame.sessionId)
               && !(pendingSendToolCalls.get(frame.sessionId)?.size > 0)
               && !socialV2.paused
@@ -628,7 +632,14 @@ export function createMuxAndNoticeRuntime({
                 return hit;
               })();
               const silentQueueNow = social.silentTurns.get(frame.sessionId) ?? [];
-              isSilentTurn = silentQueueNow.length > 0;
+              const silentCheckNow = Date.now();
+              while (silentQueueNow.length && silentQueueNow[0]?.ts && silentCheckNow - silentQueueNow[0].ts > SILENT_TURN_TIMEOUT_MS) {
+                silentQueueNow.shift();
+              }
+              if (silentQueueNow.length === 0) social.silentTurns.delete(frame.sessionId);
+              const activeSilentHead = silentQueueNow[0] || null;
+              isSilentTurn = Boolean(activeSilentHead);
+              const allowSilentFastTag = Boolean(activeSilentHead?.allowFastReply);
               let fastEnvelopeHandled = false;
               let fastEnvelopeMatched = false;
               let fastSilentPreBlocked = false;
@@ -636,7 +647,7 @@ export function createMuxAndNoticeRuntime({
               if (
                 currentMode === 'reserved2'
                 && key
-                && !isSilentTurn
+                && (!isSilentTurn || allowSilentFastTag)
                 && ended.reason?.kind === 'completed'
                 && (cfg.socialV2?.fastPath?.enabled !== false || ['openai-compat', 'gemini-api'].includes(String(frame.event?.data?.backend || startedTurnBackend || '')))
                 && !sendToolSucceededSessions.has(frame.sessionId)
@@ -1127,12 +1138,15 @@ export function createMuxAndNoticeRuntime({
               if (isFarewell) social.exitingSessions.delete(frame.sessionId);
               const silentQueue = social.silentTurns.get(frame.sessionId) ?? [];
               const silentNow = Date.now();
-              while (silentQueue.length && silentNow - silentQueue[0].ts > SILENT_TURN_TIMEOUT_MS) silentQueue.shift();
-              if (silentQueue.length > 0) {
+              while (silentQueue.length && silentQueue[0] !== activeSilentHead && silentQueue[0]?.ts && silentNow - silentQueue[0].ts > SILENT_TURN_TIMEOUT_MS) {
                 silentQueue.shift();
+              }
+              if (silentQueue.length > 0) {
+                const idx = activeSilentHead ? silentQueue.indexOf(activeSilentHead) : 0;
+                silentQueue.splice(idx >= 0 ? idx : 0, 1);
                 if (silentQueue.length > 0) social.silentTurns.set(frame.sessionId, silentQueue);
                 else social.silentTurns.delete(frame.sessionId);
-                log(`摘要投喂 turn 结束，静默 (${key})`);
+                log(allowSilentFastTag ? `后台提醒 turn 结束 (${key})` : `摘要投喂 turn 结束，静默 (${key})`);
                 return;
               }
               const hadExplicitMarkRead = markReadCalledKeys.has(key);
