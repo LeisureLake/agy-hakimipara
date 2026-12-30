@@ -1,3 +1,4 @@
+import { inOrder, writeJsonAsync } from '../v5/atomic-json-writer.js';
 /**
  * 反馈记录、工具调用日志与递归敏感参数脱敏器
  * (src/bridge/audit-and-tool-log.js)
@@ -84,7 +85,7 @@ export function createAuditAndToolLogManager({ feedbackFile, toolLogFile, readJs
         const data = readJsonSafe(feedbackFile, []);
         return Array.isArray(data) ? data : [];
     }
-    function appendFeedbackEntry(entry) {
+    function appendToList(entry) {
         const safeEntry = {
             ...entry,
             ...(typeof entry?.message === 'string' ? { message: redactSensitiveText(entry.message) } : {}),
@@ -93,8 +94,14 @@ export function createAuditAndToolLogManager({ feedbackFile, toolLogFile, readJs
         list.push(safeEntry);
         if (list.length > 500)
             list.splice(0, list.length - 500);
-        atomicWriteJson(feedbackFile, list);
+        return list;
     }
+    function appendFeedbackEntry(entry) {
+        atomicWriteJson(feedbackFile, appendToList(entry));
+    }
+    appendFeedbackEntry.async = (entry) => inOrder(feedbackFile, async () => {
+        await writeJsonAsync(atomicWriteJson, feedbackFile, appendToList(entry));
+    });
     function readToolLog(limit = 200) {
         try {
             const raw = fs.readFileSync(toolLogFile, 'utf8');

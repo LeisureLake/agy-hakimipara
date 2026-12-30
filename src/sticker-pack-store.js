@@ -20,7 +20,7 @@ import { appendPackFile, compressPack } from './v5/pack-archive.js';
 import crypto from 'node:crypto';
 import { CODE_ROOT } from './runtime-paths.js';
 import { proxyAwareFetch } from './system-proxy.js';
-import { compareVersions, DEFAULT_GITHUB_REPO, findReparsePointInPath, isSafeGitBranchName, readResponseBytesWithIdleTimeout, resolveRepoSlug, } from './self-updater.js';
+import { compareVersions, DEFAULT_GITHUB_REPO, findReparsePointInPath, isSafeGitBranchName, readResponseBytesWithIdleTimeout, resolveRepoSlugAsync, } from './self-updater.js';
 export const STICKER_PACKS_BRANCH = 'sticker-packs';
 const SAFE_PACK_ID_RE = /^[a-z0-9][a-z0-9_-]{0,38}$/;
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp)$/i;
@@ -263,7 +263,7 @@ export function clearOfficialStickerCatalogCache() {
     remoteCatalogCache = { at: 0, slug: '', branch: '', packs: null };
 }
 async function resolveCatalogPacks({ codeRoot = CODE_ROOT, repo = '', branch = STICKER_PACKS_BRANCH, refreshRemote = false, fetchImpl = proxyAwareFetch, } = {}) {
-    const slug = resolveRepoSlug(codeRoot, repo || DEFAULT_GITHUB_REPO);
+    const slug = await resolveRepoSlugAsync(codeRoot, repo || DEFAULT_GITHUB_REPO);
     const safeBranch = isSafeGitBranchName(branch) ? branch : STICKER_PACKS_BRANCH;
     const builtinMap = new Map();
     for (const item of OFFICIAL_STICKER_PACKS) {
@@ -424,7 +424,8 @@ async function validateExtractedStickerPackDir(stagePackDir) {
     }
     return { validImages, hasPackMeta, bytesOnDisk, installedVersion };
 }
-// Keep the swap and rollback in a single turn. Validation and cleanup may yield.
+// Keep swap and rollback in a single turn. A null stage retires the current
+// generation for uninstall. Never yield between the final check and rename.
 function publishStickerPack(root, target, stage, backup) {
     if (findReparsePointInPath(root, target)) {
         throw new Error(`拒绝覆盖符号链接或重解析点目录: ${target}`);
@@ -432,6 +433,8 @@ function publishStickerPack(root, target, stage, backup) {
     const replaced = fs.existsSync(target);
     if (replaced)
         fs.renameSync(target, backup);
+    if (stage === null)
+        return replaced;
     try {
         fs.renameSync(stage, target);
     }
@@ -550,7 +553,7 @@ export async function installOfficialStickerPack({ packId = '', userStickersDir 
 /**
  * 从本机独立数据目录 `userStickersDir/<packId>` 安全卸载已安装的官方扩展表情包。
  */
-export function uninstallOfficialStickerPack({ packId = '', userStickersDir = '' } = {}) {
+function removalTarget({ packId = '', userStickersDir = '' } = {}) {
     const cleanId = String(packId || '')
         .trim()
         .toLowerCase();
@@ -581,16 +584,32 @@ export function uninstallOfficialStickerPack({ packId = '', userStickersDir = ''
         throw new Error(`拒绝删除符号链接或重解析点目录: ${dstPackDir}`);
     }
     const before = inspectInstalledPackOnDisk(rootAbs, cleanId);
-    if (fs.existsSync(dstPackDir)) {
-        fs.rmSync(dstPackDir, { recursive: true, force: true });
-    }
-    return {
+    const result = {
         ok: true,
         packId: cleanId,
         wasInstalled: before.installed,
         removedCount: before.installedCount,
         freedBytes: before.bytesOnDisk,
     };
+    return { rootAbs, dstPackDir, result };
+}
+export function uninstallOfficialStickerPack(options = {}) {
+    const { dstPackDir, result } = removalTarget(options);
+    if (fs.existsSync(dstPackDir)) {
+        fs.rmSync(dstPackDir, { recursive: true, force: true });
+    }
+    return result;
+}
+export async function uninstallOfficialStickerPackAsync(options) {
+    const { rootAbs, dstPackDir, result } = removalTarget(options);
+    // Detach this generation in the same turn as validation. Never recursively
+    // delete a public path that another installer can recreate during the await.
+    // The library scanner excludes this reservation while removal is in flight.
+    const retired = path.join(rootAbs, '.hakimi-install-retired-' + crypto.randomUUID());
+    if (publishStickerPack(rootAbs, dstPackDir, null, retired)) {
+        await fs.promises.rm(retired, { recursive: true, force: true, maxRetries: 2 });
+    }
+    return result;
 }
 async function downloadStickerArchive(targetPack, slug, safeBranch, fetchImpl, idleTimeoutMs, maxTotalMs) {
     const candidateUrls = [

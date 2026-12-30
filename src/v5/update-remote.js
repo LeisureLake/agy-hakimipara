@@ -1,4 +1,4 @@
-import { DEFAULT_GITHUB_REPO, DEFAULT_BRANCH, isSafeGitBranchName, resolveRepoSlug, fallbackChannel, DEFAULT_BETA_BRANCH, requireUpdateChannel, getLocalVersionInfo, normalizeUpdateChannel, inferUpdateChannel, requireStandaloneVersion, compareVersions, formatDisplayVersion, } from './update-base.js';
+import { DEFAULT_GITHUB_REPO, DEFAULT_BRANCH, isSafeGitBranchName, resolveRepoSlugAsync, fallbackChannel, DEFAULT_BETA_BRANCH, requireUpdateChannelAsync, getLocalVersionInfoAsync, normalizeUpdateChannel, inferUpdateChannel, requireStandaloneVersion, compareVersions, formatDisplayVersion, } from './update-base.js';
 import { proxyAwareFetch } from '../system-proxy.js';
 import { CODE_ROOT } from '../runtime-paths.js';
 import { runCommandAsync } from './update-io.js';
@@ -6,7 +6,7 @@ export async function fetchRemoteLatestInfo({ repo = DEFAULT_GITHUB_REPO, branch
     if (!isSafeGitBranchName(branch)) {
         throw new Error(`非法的更新分支名称：${branch}`);
     }
-    const slug = resolveRepoSlug(CODE_ROOT, repo);
+    const slug = await resolveRepoSlugAsync(CODE_ROOT, repo);
     const headers = {
         'User-Agent': 'agy-hakimipara-updater',
         Accept: 'application/vnd.github+json',
@@ -161,8 +161,8 @@ async function readRemotePackageVersion(slug, commitSha, branch, fetchImpl, time
     return remoteVersion;
 }
 export async function checkPluginUpdate({ codeRoot = CODE_ROOT, repo = '', branch = '', channel = '', betaBranch = DEFAULT_BETA_BRANCH, fetchImpl = proxyAwareFetch, } = {}) {
-    const standalone = requireUpdateChannel(codeRoot, codeRoot, repo);
-    const local = getLocalVersionInfo(codeRoot);
+    const standalone = await requireUpdateChannelAsync(codeRoot, codeRoot, repo);
+    const local = await getLocalVersionInfoAsync(codeRoot);
     const safeBetaBranch = isSafeGitBranchName(betaBranch) ? String(betaBranch).trim() : DEFAULT_BETA_BRANCH;
     const explicitBranch = String(branch || '').trim();
     const effectiveChannel = channel
@@ -183,7 +183,7 @@ export async function checkPluginUpdate({ codeRoot = CODE_ROOT, repo = '', branc
     catch (errValue) {
         const err = errValue;
         if (err?.code === 'BRANCH_NOT_FOUND' && effectiveChannel === 'beta') {
-            const slug = resolveRepoSlug(codeRoot, sourceRepo);
+            const slug = await resolveRepoSlugAsync(codeRoot, sourceRepo);
             return {
                 ok: true,
                 channel: 'beta',

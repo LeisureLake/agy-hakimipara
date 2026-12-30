@@ -227,6 +227,16 @@ async function pokeContact(state, cleanAct, params, options) {
     const result = await enqueuePatAction({ target: targetRec, targetUid, targetName, canClaim });
     return typeof canClaim === 'function' ? result : { ok: true };
 }
+function whaleImageInput(type, data) {
+    const file = String(data.file ?? '').trim();
+    const reference = file || String(data.url ?? '').trim();
+    // URL 别名及新增的表情段只接受内嵌内容，文件路径仅沿用 image.file 原有能力。
+    if ((!file || type === 'sticker') && !/^(?:base64:\/\/|data:image\/)/.test(reference)) {
+        throw new Error('微信图片引用缺失或不支持，请使用内嵌图片');
+    }
+    const sticker = type === 'sticker' || String(data.sub_type ?? data.subType) === '1';
+    return { reference, hintId: sticker ? 'sticker' : 'image' };
+}
 function createMessageSender(state) {
     let syntheticMsgSeq = 900_000_000;
     const { idStore, sentOutboxMsgMap, groupMembersByGroupId, decodeOneBotImageFileRef, enqueueStickerOrImageBuffer, enqueueShareCardAction, enqueuePatAction, enqueueAsyncTextMessage, } = state;
@@ -277,12 +287,13 @@ function createMessageSender(state) {
             else if (seg.type === 'at' && isGroup) {
                 appendMention();
             }
-            else if (seg.type === 'image') {
-                const imgBuf = decodeOneBotImageFileRef(String(data.file ?? ''));
+            else if (['image', 'sticker'].includes(seg.type)) {
+                const { reference, hintId } = whaleImageInput(seg.type, data);
+                const imgBuf = decodeOneBotImageFileRef(reference);
                 enqueueStickerOrImageBuffer({
                     target: rec,
                     buffer: imgBuf,
-                    hintId: data.sub_type === 1 ? 'sticker' : 'image',
+                    hintId,
                     initialStatus: 'pending',
                 });
             }

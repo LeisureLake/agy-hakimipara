@@ -32,6 +32,26 @@ export async function getContextGuard({ req, sendJson, isAgyBackend, api, cfg, r
     sendJson({ ok: true, contextGuard: nextGuard });
     return true;
 }
+async function prepareCompactTargets(api, state, target) {
+    const entries = target ? [] : Object.entries(state.sessions);
+    if (target) {
+        const sid = state.sessions[target] || (target.startsWith('bili-') ? target : '');
+        if (!sid)
+            return entries;
+        entries.push([target, sid]);
+        await api.preparePromptTokens?.(sid);
+    }
+    else {
+        for (const ls of api.getLiveStatus?.()?.sessions ?? []) {
+            const sid = String(ls?.sessionId || '');
+            if (sid.startsWith('bili-'))
+                entries.push([sid, sid]);
+        }
+        if (entries.length)
+            await api.preparePromptTokens?.();
+    }
+    return entries.filter(([key, id]) => state.sessions[key] === id || (key === id && key.startsWith('bili-')));
+}
 export async function postContextGuardCompact({ req, sendJson, isAgyBackend, api, readBody, state, cfg, log, appendActivity, ctx, }) {
     if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
         sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
@@ -48,23 +68,7 @@ export async function postContextGuardCompact({ req, sendJson, isAgyBackend, api
     const guardCfg = api.getContextGuard();
     const compacted = [];
     const skipped = [];
-    const candidates = [];
-    if (!compactAll && targetKey) {
-        const sid = state.sessions[targetKey] || (targetKey.startsWith('bili-') ? targetKey : '');
-        if (sid)
-            candidates.push([targetKey, sid]);
-    }
-    else {
-        for (const [k, sid] of Object.entries(state.sessions)) {
-            candidates.push([k, sid]);
-        }
-        const liveSessions = api.getLiveStatus?.()?.sessions ?? [];
-        for (const ls of liveSessions) {
-            const sid = String(ls?.sessionId || '');
-            if (sid.startsWith('bili-'))
-                candidates.push([sid, sid]);
-        }
-    }
+    const candidates = await prepareCompactTargets(api, state, compactAll ? '' : targetKey);
     for (const [k, sid] of candidates) {
         const stats = api.getSessionContextStats(sid);
         if (onlyOver &&

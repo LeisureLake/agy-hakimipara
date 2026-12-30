@@ -490,7 +490,7 @@ function bindSegmentDrag(model, { snap }, { sync, wake }, { itemSelector, active
         }
     }, true);
     track.addEventListener('pointerdown', (ev) => {
-        if (ev.button !== 0 || !st.ready)
+        if (ev.button !== 0 || !st.ready || ev.isPrimary === false)
             return;
         const list = items(true).filter((el) => !el.disabled);
         if (!list.length)
@@ -507,7 +507,10 @@ function bindSegmentDrag(model, { snap }, { sync, wake }, { itemSelector, active
         let moved = false;
         const gesture = startSegmentGesture(model, list, activeClass, wake, snap);
         const { follow } = gesture;
+        const ownsPointer = (event) => event.pointerId === ev.pointerId || (event.pointerId == null && ev.pointerType !== 'touch');
         const onMove = (mv) => {
+            if (!ownsPointer(mv) || window.__catTouchCanceled?.(mv))
+                return;
             const nowTs = performance.now();
             const dt = Math.max(0.004, (nowTs - lastTs) / 1000);
             gestureVx = gestureVx * 0.45 + ((mv.clientX - lastX) / dt) * 0.55;
@@ -539,16 +542,17 @@ function bindSegmentDrag(model, { snap }, { sync, wake }, { itemSelector, active
             }
         };
         const onUp = (upEv) => {
+            if (!ownsPointer(upEv))
+                return;
             window.removeEventListener('pointermove', onMove);
             window.removeEventListener('pointerup', onUp);
             window.removeEventListener('pointercancel', onUp);
-            if (typeof window !== 'undefined')
-                window.__lgSegDragging = false;
-            if (typeof pending.pendingFollowFn === 'function') {
-                const fn = pending.pendingFollowFn;
-                pending.pendingFollowFn = null;
-                fn();
-            }
+            window.__lgSegDragging = false;
+            const canceled = upEv.type === 'pointercancel' || window.__catTouchCanceled?.(upEv);
+            const followPending = pending.pendingFollowFn;
+            pending.pendingFollowFn = null;
+            if (!canceled)
+                followPending?.();
             st.pressed = false;
             st.overRatio = 0;
             track.classList.remove('is-pressing');
@@ -565,7 +569,7 @@ function bindSegmentDrag(model, { snap }, { sync, wake }, { itemSelector, active
                 suppressClick = false;
             }, 0);
             // Emil apple-design / gestures: 轻拂动量前向投射（88ms 惯性视野）并将释放速度无缝移交着陆弹簧
-            const freshVx = (!upEv || upEv.type !== 'pointercancel') && performance.now() - lastTs < 90 ? gestureVx : 0;
+            const freshVx = !canceled && performance.now() - lastTs < 90 ? gestureVx : 0;
             if (Math.abs(freshVx) > 140) {
                 follow(lastX + freshVx * 0.088, lastY);
                 if (!isBypassed() && !isNoMag()) {
@@ -574,10 +578,8 @@ function bindSegmentDrag(model, { snap }, { sync, wake }, { itemSelector, active
             }
             pending.hasPendingTug = false;
             const { nearest } = gesture;
-            const willSwitch = Boolean(nearest && !nearest.classList.contains(activeClass));
-            if (typeof window.applySubTabDragTug === 'function') {
-                window.applySubTabDragTug(track, 0, false, willSwitch);
-            }
+            const willSwitch = Boolean(!canceled && nearest && !nearest.classList.contains(activeClass));
+            window.applySubTabDragTug?.(track, 0, false, willSwitch);
             if (willSwitch)
                 onPick(nearest);
             sync();

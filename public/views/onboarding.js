@@ -25,6 +25,24 @@ function collectObFormPayload() {
         tokenInQuery: document.getElementById('obTokenInQuery').checked,
     };
 }
+let obDraftDirty = false;
+let obDraftRevision = 0;
+function markConnectionDraft() {
+    obDraftDirty = true;
+    obDraftRevision++;
+}
+const obSetupCard = document.getElementById('section-onboarding-step2');
+obSetupCard?.addEventListener('input', markConnectionDraft);
+obSetupCard?.addEventListener('click', ev => {
+    if (ev.target?.closest?.('#obModeTabs, #obPresetGrid, #obGenTokenBtn'))
+        markConnectionDraft();
+});
+function showSavedConnectionTokens(hasToken, hasHttpToken) {
+    const badge = document.getElementById('obTokenSavedBadge');
+    const label = hasHttpToken ? 'WS + HTTP 双安全令牌' : '安全令牌';
+    badge.textContent = hasToken ? `🔒 当前已配置${label}（不修改请留空）` : '（当前未设密码，本机直连可用）';
+    badge.className = hasToken ? 'meta ok' : 'meta';
+}
 async function loadOnboardingConfig() {
     try {
         const [r, w] = await Promise.all([api('/api/onebot/config'), api('/api/whitelist')]);
@@ -33,22 +51,18 @@ async function loadOnboardingConfig() {
             obBridgePort = Number(r.consolePort) || 3120;
             obPresetsCache = (Array.isArray(r.presets) ? r.presets : []).filter((p) => p && !p.hiddenInOnebotOnboarding && p.id !== 'wechat-4x-local');
             const ob = r.onebot || {};
-            obCurrentPresetId = !ob.preset || ob.preset === 'wechat-4x-local' ? 'napcat-reverse' : ob.preset;
-            document.getElementById('obWsUrl').value = ob.wsUrl || '';
-            document.getElementById('obHttpUrl').value = ob.httpUrl || '';
-            document.getElementById('obReversePath').value = ob.reversePath || '/onebot/v11/ws';
-            document.getElementById('obTokenInQuery').checked = Boolean(ob.tokenInQuery);
-            document.getElementById('obClearToken').checked = false;
-            document.getElementById('obAccessToken').value = '';
-            obImportedHttpToken = '';
-            const badge = document.getElementById('obTokenSavedBadge');
-            badge.textContent = ob.hasToken
-                ? ob.hasHttpToken
-                    ? '🔒 当前已配置 WS + HTTP 双安全令牌（不修改请留空）'
-                    : '🔒 当前已配置安全令牌（不修改请留空）'
-                : '（当前未设密码，本机直连可用）';
-            badge.className = ob.hasToken ? 'meta ok' : 'meta';
-            syncObModeVisibility(ob.mode || 'ws-reverse');
+            if (!obDraftDirty) {
+                obCurrentPresetId = !ob.preset || ob.preset === 'wechat-4x-local' ? 'napcat-reverse' : ob.preset;
+                document.getElementById('obWsUrl').value = ob.wsUrl || '';
+                document.getElementById('obHttpUrl').value = ob.httpUrl || '';
+                document.getElementById('obReversePath').value = ob.reversePath || '/onebot/v11/ws';
+                document.getElementById('obTokenInQuery').checked = Boolean(ob.tokenInQuery);
+                document.getElementById('obClearToken').checked = false;
+                document.getElementById('obAccessToken').value = '';
+                obImportedHttpToken = '';
+                showSavedConnectionTokens(Boolean(ob.hasToken), Boolean(ob.hasHttpToken));
+                syncObModeVisibility(ob.mode || 'ws-reverse');
+            }
             const hadObPresets = Boolean(document.querySelector('#obPresetGrid .ob-preset-card'));
             renderObPresets();
             if (!hadObPresets &&
@@ -387,6 +401,7 @@ document.getElementById('obImportLocalBtn').addEventListener('click', async func
     try {
         const r = await api('/api/onebot/import-local', 'POST', { path: customPath, preset: obCurrentPresetId });
         if (r.ok) {
+            markConnectionDraft();
             if (r.preset)
                 obCurrentPresetId = r.preset;
             if (r.wsUrl)
@@ -483,8 +498,10 @@ document.getElementById('obSaveConnectBtn').addEventListener('click', async func
     msg.textContent = '正在保存并热切换连接…';
     msg.className = 'meta';
     try {
+        const revision = obDraftRevision;
         const r = await api('/api/onebot/config', 'POST', collectObFormPayload());
         if (r.ok) {
+            obDraftDirty = revision !== obDraftRevision;
             const tr = r.transport || {};
             const isRev = (r.onebot && r.onebot.mode) === 'ws-reverse';
             if (tr.connected) {
@@ -526,12 +543,12 @@ document.getElementById('obSaveConnectBtn').addEventListener('click', async func
             }
         }
         else {
-            msg.textContent = '❌ ' + (r.error || '保存失败');
+            msg.textContent = '❌ ' + (r.error || '保存失败') + '。请检查桥接和连接参数后重试，输入仍保留。';
             msg.className = 'meta err';
         }
     }
     catch (err) {
-        msg.textContent = '❌ ' + (err?.message ?? err);
+        msg.textContent = '❌ 保存响应中断。请先重新检测连接状态，再决定是否重试，输入仍保留。';
         msg.className = 'meta err';
     }
     finally {
@@ -550,6 +567,7 @@ document.getElementById('obResetConnBtn').addEventListener('click', async functi
         const r = await api('/api/onebot/reset', 'POST', {});
         if (r.ok) {
             obEditExpanded = true;
+            obDraftDirty = false;
             obImportedHttpToken = '';
             document.getElementById('obImportPathInput').value = '';
             document.getElementById('obAccessToken').value = '';

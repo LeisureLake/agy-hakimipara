@@ -108,11 +108,24 @@ export function createWakeInbox(services) {
             userId,
             quoteTargetIsSelf,
             habitEvidence,
+            waitForMemory: extraMeta?.waitForMemory,
         };
     }
     return prepareIncoming;
 }
-export function recordWakeMessage(services, runtime, recordPassive, interactionText, { st, msg, key, plainContent, textContent, recentLimit, unreadLimit, safeMedia, sender, userId, quoteTargetIsSelf, habitEvidence, }) {
+function refreshTopics(st, plainContent, textContent) {
+    const lowerPlain = String(plainContent ?? textContent ?? '');
+    for (const t of st.activeTopics || []) {
+        if (!t || typeof t !== 'object')
+            continue;
+        const prefix = String(t.text || '').slice(0, 10);
+        const topicHit = prefix.length > 0 && lowerPlain.includes(prefix);
+        const participantHit = Array.isArray(t.participants) && t.participants.some((p) => p && lowerPlain.includes(String(p)));
+        if (topicHit || participantHit)
+            t.lastMentionAt = Date.now();
+    }
+}
+export function recordWakeMessage(services, runtime, recordPassive, interactionText, { st, msg, key, plainContent, textContent, recentLimit, unreadLimit, safeMedia, sender, userId, quoteTargetIsSelf, habitEvidence, waitForMemory, }) {
     const { checkOwnerChat, onOwnerPrivateIncomingV2, observeIncomingSlangReactionV2, onOwnerCrossChannelBubble, getCurrentMode, cfg, runtimeDb, saveSocialV2State, ownerContext, sqliteMemory, } = services;
     st.lastUnreadSeq = msg.seq;
     notifySessionUnreadAdvancement(st);
@@ -165,16 +178,7 @@ export function recordWakeMessage(services, runtime, recordPassive, interactionT
     st.unread.push(msg);
     if (st.unread.length > unreadLimit)
         st.unread.splice(0, st.unread.length - unreadLimit);
-    const lowerPlain = String(plainContent ?? textContent ?? '');
-    for (const t of st.activeTopics || []) {
-        if (!t || typeof t !== 'object')
-            continue;
-        const prefix = String(t.text || '').slice(0, 10);
-        const topicHit = prefix.length > 0 && lowerPlain.includes(prefix);
-        const participantHit = Array.isArray(t.participants) && t.participants.some((p) => p && lowerPlain.includes(String(p)));
-        if (topicHit || participantHit)
-            t.lastMentionAt = Date.now();
-    }
+    refreshTopics(st, plainContent, textContent);
     const groupSession = isGroupSessionKey(key);
     const bfImages = canBackfillVision(cfg) && groupSession ? pickBackfillableImages(safeMedia) : [];
     if (bfImages.length > 0 && runtimeDb) {
@@ -201,10 +205,15 @@ export function recordWakeMessage(services, runtime, recordPassive, interactionT
             fallbackChannel.publish('bridge.wake-prompt-and-scheduler:notify:appendSocialV2Message.enqueueTask', cause);
         }
     }
+    // Social history is restored before pending L0 recovery. The legacy importer
+    // must not replay modern inbox rows, especially those excluded by policy.
+    const remember = cfg.socialV2?.memoryV2?.enabled !== false && !ownerContext?.isTargetKey?.(key);
+    if (waitForMemory || !remember)
+        Object.assign(msg, { skipMemoryBackfill: true });
     saveSocialV2State({ key });
-    if (cfg.socialV2?.memoryV2?.enabled !== false && !ownerContext?.isTargetKey?.(key)) {
+    if (remember) {
         const evNick = sender && sender !== '私聊' ? sender : '';
-        sqliteMemory.recordEvent({
+        const event = {
             scope: key,
             groupId: groupSession ? parsePlatformKey(key)?.id || '' : '',
             userId: userId != null ? String(userId) : '',
@@ -214,7 +223,13 @@ export function recordWakeMessage(services, runtime, recordPassive, interactionT
             isDirectToBot: Boolean(quoteTargetIsSelf),
             habitEvidence,
             ts: msg.time,
-        });
+        };
+        if (waitForMemory && sqliteMemory.recordEventAsync)
+            waitForMemory(sqliteMemory.recordEventAsync({ ...event, messageId: msg.messageId }).catch(() => {
+                fallbackChannel.publish('bridge.wake-inbox:memory-write', new Error('L0 事件未能持久化'));
+            }));
+        else
+            sqliteMemory.recordEvent(event);
     }
     return msg;
 }

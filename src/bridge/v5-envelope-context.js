@@ -1,3 +1,7 @@
+import { controlEvent, takeReply } from '../v5/console-turn.js';
+import { evaluateReplyGuard } from '../v5/reply-output-guard.js';
+import { parsePlatformKey } from '../platform-key.js';
+import { sessionSendConfig } from '../send-limits.js';
 import { createStreamingHandler } from '../v5/mux-streaming.js';
 import { createMuxSessionState } from './v5-mux-session-state.js';
 import { parseV2FastEnvelope } from '../v5/fast-envelope.js';
@@ -132,4 +136,37 @@ export function startCompletion(input, progress) {
     wakeTimings.delete(frame.sessionId);
     fastStreamStates.delete(frame.sessionId);
     return { ...input, progress, streamSt, endedTurnId, replyReceipt, wakeTiming, receipt, clock, priority, startedTurnBackend, autoVoicePreRoll };
+}
+export function handleControl({ services, key, frame, cfg, currentMode, socialV2 }, trackTurnEvent) {
+    const control = controlEvent(frame.event);
+    if (!control)
+        return;
+    return (async () => {
+        const { ended, persisted, acknowledge } = trackTurnEvent(frame.sessionId, frame.event);
+        if (persisted)
+            await persisted;
+        if (ended && reasonIsValid(ended)) {
+            const text = takeReply(control, services.canonicalV2Key(key) || key, ended.reason?.kind === 'completed' ? ended.text : '');
+            if (text && currentMode === 'reserved2' && services.isCurrentSession(key, frame.sessionId) && !socialV2.paused)
+                await deliverControl(services, key, text, cfg);
+            await acknowledge();
+        }
+    })();
+}
+async function deliverControl(services, key, text, cfg) {
+    if (!services.v2SessionAllowed(key) || !services.v2ToolEnabled('sendMessage') || services.shouldBlockSilentReply(key))
+        return;
+    const target = parsePlatformKey(key);
+    if (target?.kind !== 'group')
+        return;
+    const limits = sessionSendConfig(cfg, key, services.isOwnerChatSessionKey);
+    if (text.length > Math.max(1, Number(limits.maxMessageChars) || 500))
+        return;
+    if (!evaluateReplyGuard(text, { shouldAudit: services.shouldAuditKey(key), hasKnownTokenFragment: services.hasKnownTokenFragment }).allowed)
+        return;
+    if (!services.botPermissions.evaluate({ action: 'sendText', actorRole: 'autonomous', groupId: String(target.id), sessionKey: key, commit: true }).allowed)
+        return;
+    const sent = await services.sendMessagesV2(key, [text], [0], null, null, { returnAfterFirst: false });
+    if (sent.length)
+        services.recordSentMessagesV2(key, sent);
 }

@@ -1,3 +1,4 @@
+import { consolePolicy } from '../v5/console-turn.js';
 import { suspendedByMode } from '../v5/lite-runtime-mode.js';
 function describeError(e) {
   return e && typeof e === 'object' && 'message' in e ? (e.message ?? String(e)) : String(e);
@@ -660,7 +661,7 @@ function agentAccess(input, cfg, currentMode) {
           toolName: url.pathname,
           scopedReadOnlyMcp: cfg.socialV2?.fastPath?.scopedReadOnlyMcp ?? 'auto',
           denyWritesWithoutLease: cfg.socialV2?.fastPath?.denyWritesWithoutLease !== false,
-          turnPolicy: validLease,
+          turnPolicy: consolePolicy(activeTurnReadOnlyLeases, canonIdent, validLease),
           canonicalizeKey: (k) => canonicalV2Key(k) ?? '',
         });
         if (!scCheck.allowed) {

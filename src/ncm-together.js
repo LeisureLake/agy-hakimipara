@@ -392,19 +392,18 @@ function createProcessQuery({ cfg, platformOverride, spawnImpl, state }) {
                 dirLower: path.win32.dirname(normalized).toLowerCase(),
             };
         }
-        // 填的是目录路径：优先检测目录下常见网易云可执行文件
+        return resolveDirectory(normalized);
+    }
+    async function resolveDirectory(normalized) {
         let exeName = 'cloudmusic.exe';
         try {
-            if (fs.existsSync(normalized) && fs.statSync(normalized).isDirectory()) {
-                const files = fs.readdirSync(normalized);
-                const found = files.find((f) => /^cloudmusic\.exe$/i.test(f)) ||
-                    files.find((f) => /netease.*music.*\.exe$/i.test(f));
-                if (found)
-                    exeName = found;
-            }
+            const files = await fs.promises.readdir(normalized);
+            exeName = files.find(f => /^cloudmusic\.exe$/i.test(f)) ||
+                files.find(f => /netease.*music.*\.exe$/i.test(f)) || exeName;
         }
         catch (cause) {
-            fallbackChannel.publish('ncm-together:lookup:resolveNcmTargetProcess.statSync', cause);
+            if (cause.code !== 'ENOENT')
+                fallbackChannel.publish('ncm-together:lookup:resolveDirectory', cause);
         }
         return {
             exeName,
@@ -412,13 +411,14 @@ function createProcessQuery({ cfg, platformOverride, spawnImpl, state }) {
             dirLower: normalized.replace(/[\\/]+$/, '').toLowerCase(),
         };
     }
-    function queryWindowsClientAndSmtc() {
+    async function queryWindowsClientAndSmtc(isCurrent) {
+        if (platformOverride !== 'win32')
+            return { running: false, track: null };
+        const resolved = resolveNcmTargetProcess();
+        const target = resolved instanceof Promise ? await resolved : resolved;
+        if (!isCurrent())
+            return { running: false, track: null };
         return new Promise((resolve) => {
-            if (platformOverride !== 'win32') {
-                resolve({ running: false, track: null });
-                return;
-            }
-            const target = resolveNcmTargetProcess();
             const safeProc = target.procName.replace(/[^a-zA-Z0-9._-]/g, '') || 'cloudmusic';
             const safeDir = target.dirLower.replace(/'/g, "''");
             const ps = [

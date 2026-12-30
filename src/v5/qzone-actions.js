@@ -68,9 +68,46 @@ function preparePost(services, content, imagePaths) {
     }
     return { textCheck, cleanImages };
 }
+function createReceiptReader({ invalidateCookieCache, saveState, getLedgerSummary, }) {
+    function rejectPublication(code, message, ledger, nowMs) {
+        if (code === -3000)
+            invalidateCookieCache();
+        if (code === -10001 || /验证|频繁|安全/.test(String(message || ''))) {
+            ledger.pausedReason = cleanShortText(message || '空间接口触发风控或验证码，已自动熔断暂停', 200);
+            saveState();
+        }
+        return {
+            ok: false,
+            statusCode: ledger.pausedReason ? 409 : 400,
+            paused: Boolean(ledger.pausedReason),
+            reason: code === -3000 ? 'cookie_expired' : 'publish_failed',
+            error: cleanShortText(message || `发布说说失败 (code=${code})`, 160),
+            ledger: getLedgerSummary(nowMs),
+        };
+    }
+    function deliveryUnconfirmed(resp, tid, rawCode) {
+        if (resp.status === 408 || resp.status >= 500)
+            return true;
+        return resp.ok && !tid && !Number.isFinite(Number(rawCode ?? NaN));
+    }
+    return async function readPublishReceipt(resp, ledger, nowMs, scheduled) {
+        const parsed = parseQzoneJsonp(await resp.text());
+        const rawCode = parsed?.code ?? parsed?.subcode;
+        const code = Number(rawCode ?? -1);
+        const tid = String(parsed?.tid || parsed?.t1_tid || '').trim();
+        if (scheduled && deliveryUnconfirmed(resp, tid, rawCode)) {
+            return { ok: false, uncertain: true, reason: 'unconfirmed_publish', error: '空间未确认定时发布结果' };
+        }
+        if (!resp.ok || (code !== 0 && !tid)) {
+            return rejectPublication(code, parsed?.message, ledger, nowMs);
+        }
+        return { ok: true, tid };
+    };
+}
 function createPublisher(services) {
-    const { normalizeQzoneConfig, getConfig, ensureLedgerToday, getLedgerSummary, resolveCredentials, callWebhookGateway, uploadSingleImageToQzone, fetchImpl, buildQzoneHeaders, invalidateCookieCache, saveState, trackFeedForReplies, pushLedgerRecord, log, } = services;
-    async function publishEmotion({ content = '', imagePaths = [], isAutonomous = false, markAutoDate = false } = {}, nowMs = Date.now()) {
+    const { normalizeQzoneConfig, getConfig, ensureLedgerToday, getLedgerSummary, resolveCredentials, callWebhookGateway, uploadSingleImageToQzone, fetchImpl, buildQzoneHeaders, saveState, trackFeedForReplies, pushLedgerRecord, log, } = services;
+    const readPublishReceipt = createReceiptReader(services);
+    async function publishEmotion({ content = '', imagePaths = [], isAutonomous = false, markAutoDate = false } = {}, nowMs = Date.now(), expectedAccount) {
         const cfg = normalizeQzoneConfig(getConfig());
         const ledger = ensureLedgerToday(nowMs);
         const blocked = checkPostLimits(cfg, ledger, nowMs, getLedgerSummary);
@@ -83,13 +120,17 @@ function createPublisher(services) {
         const creds = await resolveCredentials();
         if (!creds.ok)
             return { ok: false, statusCode: 400, reason: 'auth_unavailable', error: creds.error };
+        const account = creds.uin || (creds.mode === 'webhook' ? creds.webhookUrl : '');
+        if (expectedAccount && expectedAccount !== account) {
+            return { ok: false, reason: 'account_changed', error: '空间账号已变化，已取消定时发布' };
+        }
         let tid = '';
         if (creds.mode === 'webhook') {
             const wh = await callWebhookGateway(creds.webhookUrl, {
                 action: 'publish',
                 content: textCheck.text,
                 imagePaths: cleanImages,
-            });
+            }, isAutonomous && markAutoDate);
             if (!wh.ok)
                 return { ok: false, statusCode: 502, reason: 'webhook_failed', error: wh.error };
             tid = String(wh.tid || `wh_${nowMs}`);
@@ -134,25 +175,10 @@ function createPublisher(services) {
                 body: form.toString(),
                 signal: AbortSignal.timeout(20_000),
             });
-            const parsed = parseQzoneJsonp(await resp.text());
-            const code = Number(parsed?.code ?? parsed?.subcode ?? -1);
-            tid = String(parsed?.tid || parsed?.t1_tid || '').trim();
-            if (!resp.ok || (code !== 0 && !tid)) {
-                if (code === -3000)
-                    invalidateCookieCache();
-                if (code === -10001 || /验证|频繁|安全/.test(String(parsed?.message || ''))) {
-                    ledger.pausedReason = cleanShortText(parsed?.message || '空间接口触发风控或验证码，已自动熔断暂停', 200);
-                    saveState();
-                }
-                return {
-                    ok: false,
-                    statusCode: ledger.pausedReason ? 409 : 400,
-                    paused: Boolean(ledger.pausedReason),
-                    reason: code === -3000 ? 'cookie_expired' : 'publish_failed',
-                    error: cleanShortText(parsed?.message || `发布说说失败 (code=${code})`, 160),
-                    ledger: getLedgerSummary(nowMs),
-                };
-            }
+            const result = await readPublishReceipt(resp, ledger, nowMs, isAutonomous && markAutoDate);
+            if (!result.ok)
+                return result;
+            tid = result.tid;
         }
         ledger.posts += 1;
         ledger.lastPostAt = nowMs;

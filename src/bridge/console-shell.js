@@ -1,3 +1,4 @@
+import { statfs } from 'node:fs/promises';
 import { memoryReady } from '../v5/semantic-memory-channel.js';
 import { memberRoleScope, memoryRoleName } from '../memory/text-and-member-heuristics.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
@@ -105,6 +106,20 @@ export function renderConsoleAuthHtml(suppliedToken = '') {
 </body>
 </html>`;
 }
+// Only return a storage band. Never include the data path or a raw filesystem error.
+async function doctorStorageStatus(root) {
+    try {
+        const { bavail, bsize } = await statfs(root);
+        const bytes = bavail * bsize;
+        if (!Number.isFinite(bytes) || bytes < 0)
+            return 'unknown';
+        return bytes < 150 * 1024 * 1024 ? 'low' : 'ok';
+    }
+    catch (cause) {
+        fallbackChannel.publish('bridge.console-shell:lookup:doctorStorageStatus', cause);
+        return 'unknown';
+    }
+}
 export async function handleConsoleDoctorRoutes(req, url, options) {
     const { sendJson, rootDir, cfg, isAgyBackend, api, getDshReady, isAgyEngineReady, onebotHealthSnapshot, getSelfUserId, boundBridgePort, getStateWritable, sqliteMemory, runtimeDb, slowWorkerPool, elasticRollover, extensionManager, botPermissions, autoHealWatchdog, } = options;
     if (req.method === 'GET' && url.pathname === '/api/doctor') {
@@ -112,6 +127,7 @@ export async function handleConsoleDoctorRoutes(req, url, options) {
             sendJson({ ok: false, error: '该体检接口仅控制台可用' }, 403);
             return true;
         }
+        let agyLive = {};
         if (isAgyBackend) {
             try {
                 await api.refreshClientLsStatus?.({ force: false });
@@ -119,8 +135,8 @@ export async function handleConsoleDoctorRoutes(req, url, options) {
             catch (cause) {
                 fallbackChannel.publish('bridge.console-shell:fallback:handleConsoleDoctorRoutes.refreshClientLsStatus', cause);
             }
+            agyLive = (api.getLiveStatusAsync ? await api.getLiveStatusAsync() : api.getLiveStatus?.()) || {};
         }
-        const agyLive = isAgyBackend ? api.getLiveStatus?.() || {} : {};
         const dshReady = getDshReady();
         const engineReady = isAgyBackend ? dshReady || isAgyEngineReady(agyLive) : dshReady;
         const ob = onebotHealthSnapshot();
@@ -145,6 +161,7 @@ export async function handleConsoleDoctorRoutes(req, url, options) {
         });
         sendJson({
             ...report,
+            storageStatus: await doctorStorageStatus(rootDir),
             autoHealWatchdog: autoHealStatus,
             ok: true,
             healthy: report.ok,

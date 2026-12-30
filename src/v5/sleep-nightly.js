@@ -211,10 +211,14 @@ function rollUpHabits(ports, nowMs) {
     }
     return habitsRolledUp;
 }
-function decayFacts(ports, nowMs) {
+function decayFacts(ports, nowMs, backfill) {
     const { syncOwnerFirstEraFactsInTx, db } = ports;
     // 阶段 2：初遇 30 天主人记忆保护对齐 + 双权重解耦时间衰减（保留 intrinsic_weight 供回想解冻）+ 30 天低价值噪音清理
     syncOwnerFirstEraFactsInTx();
+    // Restore catalogues without ageing historical rows on the import itself.
+    // Keep the original timestamps. The next scheduled pass uses normal retention.
+    if (backfill)
+        return { decayedFacts: 0, prunedFacts: 0 };
     const decayCutoff = nowMs - 21 * 24 * 60 * 60 * 1000;
     const decRes = db
         .prepareCached(`
@@ -387,7 +391,7 @@ export function createNightlyPass(ports) {
      * - 阶段 3 (Conflict Resolve)：对新旧跨度明显、置信权重占优的挂起冲突自动新替旧消解；
      * - 阶段 4 (Wiki Synthesis)：自动汇总沉淀结构化群组/人物/每日纪要 Markdown Wiki 知识页。
      */
-    function runSleepConsolidation({ nowMs = Date.now(), maxRawEvents = 8000 } = {}) {
+    function runSleepConsolidation({ nowMs = Date.now(), maxRawEvents = 8000, backfill = false } = {}) {
         if (isClosed()) {
             return {
                 mergedFacts: 0,
@@ -413,7 +417,7 @@ export function createNightlyPass(ports) {
         try {
             mergedFacts = mergeSimilarFacts(ports);
             habitsRolledUp = rollUpHabits(ports, nowMs);
-            ({ decayedFacts, prunedFacts } = decayFacts(ports, nowMs));
+            ({ decayedFacts, prunedFacts } = decayFacts(ports, nowMs, backfill));
             resolvedConflicts = resolveConflicts(ports, nowMs);
             updatedProfiles = updateInterests(ports, nowMs);
             // 阶段 4：自动汇总生成人物 / 群组 / 日记结构化 Markdown Wiki 知识页

@@ -100,7 +100,7 @@ export function createGracefulShutdownController({ getStopHooks = () => [], flus
             fallbackChannel.publish('bridge.lifecycle-and-whale-wiring:cleanup:runStopSequence.closeSqliteMemory', cause);
         }
         try {
-            closeRuntimeDb();
+            await closeRuntimeDb();
         }
         catch (cause) {
             fallbackChannel.publish('bridge.lifecycle-and-whale-wiring:cleanup:runStopSequence.closeRuntimeDb', cause);
@@ -140,7 +140,7 @@ export function createGracefulShutdownController({ getStopHooks = () => [], flus
                 fallbackChannel.publish('bridge.lifecycle-and-whale-wiring:write:exitBridgeGracefully.saveState', cause);
             }
             try {
-                releaseLock();
+                await releaseLock();
             }
             catch (cause) {
                 fallbackChannel.publish('bridge.lifecycle-and-whale-wiring:cleanup:exitBridgeGracefully.releaseLock', cause);

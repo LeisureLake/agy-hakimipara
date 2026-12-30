@@ -231,7 +231,7 @@ async function serveWebSite(state, { req, res, url, sendJson }) {
 }
 async function openWebEntry(state, { url, sendJson }) {
     const { readWallpaperState, catalog, resolveEffectiveActiveItem, mintWebSiteSession } = state;
-    const wp = readWallpaperState();
+    const wp = await readWallpaperState();
     const { prism, items } = await catalog.scanAsync({ customFolders: wp.customFolders });
     const reqId = String(url.searchParams.get('id') || '').trim();
     const item = reqId
@@ -261,7 +261,7 @@ async function openWebEntry(state, { url, sendJson }) {
 }
 async function serveWebAsset(state, { url, sendJson, req, res }) {
     const { readWallpaperState, catalog, resolveEffectiveActiveItem, streamFileWithRange, MCP_CHUNK_RAW_BYTES, } = state;
-    const wp = readWallpaperState();
+    const wp = await readWallpaperState();
     const { prism, items } = await catalog.scanAsync({ customFolders: wp.customFolders });
     const reqId = String(url.searchParams.get('id') || '').trim();
     const rawPath = String(url.searchParams.get('path') || '').trim();
@@ -370,7 +370,7 @@ async function serveWebAsset(state, { url, sendJson, req, res }) {
 }
 async function sendWebBundle(state, { url, sendJson }) {
     const { readWallpaperState, catalog, resolveEffectiveActiveItem, getCachedWebBundleBuffer } = state;
-    const wp = readWallpaperState();
+    const wp = await readWallpaperState();
     const { prism, items } = await catalog.scanAsync({ customFolders: wp.customFolders });
     const reqId = String(url.searchParams.get('id') || '').trim();
     const item = reqId

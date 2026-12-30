@@ -11,6 +11,31 @@
             </div>
           </div>
           <div class="ob-status-chips" id="obStatusChips"></div>
+          <details class="settings-group u-mt-10" id="firstChatGuide">
+            <summary>首次使用 · 五步开始聊天</summary>
+            <div class="settings-content">
+              <strong id="firstChatTitle" aria-live="polite"></strong>
+              <p class="meta" id="firstChatAdvice"></p>
+              <div class="row" style="gap:8px;flex-wrap:wrap">
+                <button type="button" class="small" id="firstChatPrev">上一步</button>
+                <button type="button" class="small primary" id="firstChatOpen"></button>
+                <button type="button" class="small" id="firstChatNext">下一步</button>
+                <button type="button" class="small" id="firstChatRetry">重新检测</button>
+                <button type="button" class="small" id="firstChatDemo" hidden>模拟问答</button>
+              </div>
+              <p class="meta" role="status" id="firstChatNote"></p>
+              <details class="u-mt-10"><summary>日常使用 · 选择运行方式</summary>
+                <p class="meta">极简保留 QQ、角色、基础记忆与控制台，暂停其他渠道、插件、后台归档和主动搭话。标准沿用当前配置，完整恢复原先启用的服务。切换极简与完整需保存并重启，关闭极简即可恢复。</p>
+                <div class="row" style="gap:8px;flex-wrap:wrap">
+                  <button type="button" class="small" data-journey-mode="lite">极简</button>
+                  <button type="button" class="small" data-journey-mode="standard">标准</button>
+                  <button type="button" class="small" data-journey-mode="full">完整</button>
+                  <button type="button" class="small" data-journey-mode="custom">自定义</button>
+                </div>
+                <p class="meta" id="firstChatModeNote" role="status">仅准备选择，不自动保存、重启或改写侧栏。模型费用和唤醒频率请在运行总览另行调整。</p>
+              </details>
+            </div>
+          </details>
           <div id="onebotWarn" class="lg-callout-banner is-warn" style="display:none">
             <b><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m10.3 3.9-8.1 14a2 2 0 0 0 1.7 3h16.2a2 2 0 0 0 1.7-3l-8.1-14a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4.5M12 17h.01"/></svg>OneBot 机器人连接已建立，但接收状态异常</b>
             <div class="meta" style="margin:4px 0" id="onebotWarnHint"></div>

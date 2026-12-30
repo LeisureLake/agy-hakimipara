@@ -25,7 +25,13 @@ function markGroupOrigin(row, role, bot, reply) {
         Object.assign(row, { controlRole: role, controlBot: String(bot), controlReply: String(reply ?? '') });
     }
 }
-export function recordIncoming(runtime, input) {
+function incomingMetadata(append, atSelf, waitForMemory) {
+    if ('supportsMemoryBarrier' in append && append.supportsMemoryBarrier === true) {
+        return { atSelf: Boolean(atSelf), waitForMemory };
+    }
+    return atSelf ? { atSelf: true } : null;
+}
+export async function recordIncoming(runtime, input) {
     const { sanitizeDisplayName, appendSocialV2Message, getSocialV2State, resolveSessionWakeOverrideV2, saveSocialV2State, scheduleWakeV2, appendActivity, feedSlangWindow, ownerContext, STATE_DIR, log, isGroupMutedNow, } = runtime;
     const { kind, event, quotedForwardIds, mediaList, plainContent, key, textContent, quoteTargetIsSelf, isOwner, receivedAt, quotedMessageId, explicitAtSelfForBot, flushDeferredExtHistory, ticket, incomingChannel, selfUserId, trpgCritEvent, socialV2, } = input;
     const isGroup = kind === 'group';
@@ -35,8 +41,11 @@ export function recordIncoming(runtime, input) {
     const allForwardIds = [...new Set([...extractForwardIds(event.message ?? []), ...quotedForwardIds])];
     const noAttachments = !mediaList.length && !allForwardIds.length;
     const habitEvidence = isHabitEvidence(event, plainContent, noAttachments);
-    const incoming = appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds, receivedAt, habitEvidence, quotedMessageId, explicitAtSelfForBot ? { atSelf: true } : null);
+    let pending;
+    const incoming = appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds, receivedAt, habitEvidence, quotedMessageId, incomingMetadata(appendSocialV2Message, explicitAtSelfForBot, write => { pending = write; }));
     markGroupOrigin(incoming, ticket.controlRole, event.self_id, quotedMessageId);
+    if (pending)
+        await pending;
     flushDeferredExtHistory();
     // QQ 的 @ 段与正文不一定有空格。仅给实时、明确点名后的纯文字保留断句提示；
     // 展示、权限、发给模型的原文及落盘快照均不改变。
@@ -118,7 +127,7 @@ export function resolveTurnState(runtime, input) {
     const { key, plainContent, event, incomingChannel, cfg, receivedAt, selfUserId, kind } = input;
     const st = getSocialV2State(key);
     if (plainContent && event?.user_id != null && Array.isArray(st?.unread) && st.unread.length > 0) {
-        const cancelledByFix = cancelPendingRowsByCorrection(st.unread, event.user_id, plainContent);
+        const cancelledByFix = cancelPendingRowsByCorrection(st.unread, event.user_id, plainContent, event.message_id ?? event.msg_id);
         if (cancelledByFix > 0)
             log(`[intake] 收到同发言人明确纠正口令，已取消 ${cancelledByFix} 条未发旧回合 (${key})`);
     }

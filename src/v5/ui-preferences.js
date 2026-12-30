@@ -1,6 +1,18 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 const isFields = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const asFields = (v) => (isFields(v) ? v : {});
+export async function loadPrefs(file) {
+    try {
+        const text = await fs.promises.readFile(file, 'utf8');
+        const value = JSON.parse(text.replace(/^\uFEFF/, ''));
+        return isFields(value) ? value : null;
+    }
+    catch (cause) {
+        if (cause.code !== 'ENOENT')
+            fallbackChannel.publish('admin-appearance:read', cause);
+        return null;
+    }
+}
 function cleanIds(raw, pattern, limit) {
     const ids = new Set();
     if (Array.isArray(raw))

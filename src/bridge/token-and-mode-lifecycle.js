@@ -442,7 +442,7 @@ function createEngineProbe() {
             catch (cause) {
                 fallbackChannel.publish('bridge.token-and-mode-lifecycle:fallback:runCheckDshOnce.refreshClientLsStatus', cause);
             }
-            agyLive = api.getLiveStatus?.() ?? null;
+            agyLive = (api.getLiveStatusAsync ? await api.getLiveStatusAsync() : api.getLiveStatus?.()) ?? null;
             ok = isAgyEngineReady(agyLive);
         }
         else {

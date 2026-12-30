@@ -7,7 +7,7 @@ import { normalizeDouyinConfig, } from '../douyin-watch.js';
 import { normalizeSharedMemoryConfig, } from '../shared-memory.js';
 import { normalizeGenericChannelConfig, } from '../generic-adapter.js';
 import { sanitizeDisplayName, } from '../memory-sqlite.js';
-import { checkPluginUpdate, getInstalledPluginDir, getLocalVersionInfo, performOnlineUpdate, } from '../self-updater.js';
+import { checkPluginUpdate, getInstalledPluginDir, getLocalVersionInfoAsync as getLocalVersionInfo, performOnlineUpdate, } from '../self-updater.js';
 import { callClientLsRpc, discoverClientLanguageServer, } from '../client-ls-runner.js';
 import { normalizeOwnerProactiveSchedule, stripHiddenProactiveTags, } from '../owner-proactive.js';
 import { parsePlatformKey, makePlatformKey, contactCompositeKey, isGroupSessionKey, isPrivateSessionKey, } from '../platform-key.js';

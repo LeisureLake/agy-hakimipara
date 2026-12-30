@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { inOrder } from '../v5/atomic-json-writer.js';
 import { fallbackChannel, createRouteState } from '../v5/routes-extensions-and-stickers-services.js';
 import { postExtensionsScheduler, postExtensionsReload, postExtensionsToggle, postExtensionsConfig, postExtensionsAction, getExtensionsSetupGuide, postExtensionsTestCommand, postExtensionsScaffold, } from '../v5/extension-controls.js';
 import { postStickersAutoTag, getStickersOfficialPacks, postStickersOfficialPacksInstall, postStickersOfficialPacksUninstall, } from '../v5/sticker-official-packs.js';
@@ -138,15 +140,17 @@ async function handleExtensions(request) {
         });
         return true;
     }
-    if (req.method === 'POST' && url.pathname === '/api/extensions/scheduler')
-        return postExtensionsScheduler({
-            readBody,
+    if (req.method === 'POST' && url.pathname === '/api/extensions/scheduler') {
+        const body = await readBody();
+        return inOrder(path.join(ROOT, 'config.json'), () => postExtensionsScheduler({
+            readBody: async () => body,
             cfg,
             sendJson,
             extensionManager,
             persistSchedulerSettings,
             log,
-        });
+        }));
+    }
     const maybeSyncQqFileBridgeMcp = (targetId = '') => {
         if (targetId && targetId !== 'qq-file-bridge')
             return;

@@ -1,3 +1,4 @@
+import { inOrder, writeJsonAsync } from '../v5/atomic-json-writer.js';
 import fs from 'node:fs';
 import { truncateText } from '../md-to-plain.js';
 import { isQqFaceEnabled, searchQqFaces } from '../qq-faces.js';
@@ -70,7 +71,9 @@ export async function postSocialV2FeedbackClear({ ctx, req, sendJson }) {
         sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
         return true;
     }
-    ctx.atomicWriteJson(ctx.FEEDBACK_FILE, []);
+    await inOrder(ctx.FEEDBACK_FILE, async () => {
+        await writeJsonAsync(ctx.atomicWriteJson, ctx.FEEDBACK_FILE, []);
+    });
     ctx.log('控制台：清空 AI 反馈');
     sendJson({ ok: true });
     return true;
@@ -120,7 +123,7 @@ export async function postSocialV2Feedback({ ctx, req, readBody, sendJson }) {
     ctx.feedbackTimes.set(key, fTimes.slice(-100));
     const maxLength = Math.max(1, Number(ctx.cfg.socialV2?.feedback?.maxLength) || 500);
     const message = truncateText(rawMessage, maxLength);
-    ctx.appendFeedbackEntry({
+    await (ctx.appendFeedbackEntry.async ?? ctx.appendFeedbackEntry)({
         id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
         key,
         level,

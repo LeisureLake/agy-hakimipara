@@ -662,13 +662,21 @@ function createRoleInjections({ readRoleState, sanitizeRoleName, ROLES_DIR, ROLE
         }
     }
     let roleInjectMap = null;
+    let roleInjectWritable = false;
     function roleInjectStore() {
         if (roleInjectMap)
             return roleInjectMap;
         try {
-            roleInjectMap = JSON.parse(fs.readFileSync(ROLE_INJECT_FILE, 'utf8')) || {};
+            const parsed = JSON.parse(fs.readFileSync(ROLE_INJECT_FILE, 'utf8'));
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+                throw new TypeError('Invalid role injection cache');
+            roleInjectMap = parsed;
+            roleInjectWritable = true;
         }
-        catch {
+        catch (cause) {
+            roleInjectWritable = cause?.code === 'ENOENT';
+            if (!roleInjectWritable)
+                fallbackChannel.publish('bridge.role-inject:lookup:protected', cause);
             roleInjectMap = {};
         }
         return roleInjectMap;
@@ -687,6 +695,8 @@ function createRoleInjections({ readRoleState, sanitizeRoleName, ROLES_DIR, ROLE
         }
     }
     function saveRoleInjectStore({ immediate = false } = {}) {
+        if (!roleInjectWritable)
+            return;
         if (immediate) {
             flushRoleInjectStoreSync();
             return;

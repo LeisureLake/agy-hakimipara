@@ -114,6 +114,12 @@ function filePath(root, name, config, checkedDir) {
     validateRole(name, '');
     return path.join(checkedDir ?? roleDirectory(root), name);
 }
+function targetStat(target, name) {
+    const old = fs.lstatSync(target, { throwIfNoEntry: false, bigint: true });
+    if (old && !old.isFile())
+        throw Error('迁移目标不是普通文件：' + name);
+    return old;
+}
 function resolveTargets(root, config, names, journal) {
     const seen = new Set();
     // This synchronous validation pass never yields. Each publish and rollback
@@ -125,9 +131,7 @@ function resolveTargets(root, config, names, journal) {
         if (seen.has(id))
             throw Error(journal ? '迁移记录包含重复目标，请保留备份：' + journal : '迁移文件重名：' + name);
         seen.add(id);
-        const old = fs.lstatSync(target, { throwIfNoEntry: false, bigint: true });
-        if (old && !old.isFile())
-            throw Error('迁移目标不是普通文件：' + name);
+        const old = targetStat(target, name);
         return { target, old };
     });
 }
@@ -158,12 +162,12 @@ export function replaceLocal(target, bytes, beforeSwap) {
         throw err;
     }
 }
-function installStaged(staged, target) {
+function installStaged(staged, target, directory = false) {
     try {
         fs.renameSync(staged, target);
     }
     catch (error) {
-        if (error.code !== 'EXDEV')
+        if (directory || error.code !== 'EXDEV')
             throw error;
         // Removing the .new name marks this target as eligible for rollback, even
         // after a crash between the two renames. Neither rename crosses volumes.
@@ -185,7 +189,21 @@ function removeJournal(journal, request) {
         console.warn('迁移已完成，旧备份目录待清理', retired, err);
     }
 }
-function rollback(root, config, journal, entries, request) {
+function rollback(root, config, journal, entries, request, roleSwap) {
+    // The complete staged directory is the publication marker. If still here,
+    // no new role is live. Restore the original folder before retiring the journal.
+    if (roleSwap && assertDirectory(path.join(journal, 'roles.next'))) {
+        const preserved = path.join(journal, 'roles.previous');
+        const saved = assertDirectory(preserved);
+        if (saved) {
+            const live = path.join(root, 'roles');
+            if (folderId(saved) !== roleSwap || assertDirectory(live))
+                throw Error('角色目录已被外部重建，请保留迁移备份');
+            installStaged(preserved, live, true);
+        }
+        removeJournal(journal, request);
+        return;
+    }
     // Keep the backup until every restoration succeeds, including after a second interruption.
     for (let i = entries.length - 1; i >= 0; i--) {
         if (fs.existsSync(path.join(journal, i + '.new')))
@@ -302,7 +320,7 @@ function recoverPending(root, expected, request) {
         if (!prior?.isFile())
             throw Error('迁移备份异常，请保留目录：' + journal);
     }
-    rollback(root, config, journal, plan.entries, request);
+    rollback(root, config, journal, plan.entries, request, plan.roleSwap);
 }
 /** Recovery, read/merge, snapshot and publication share a single writer lock. */
 export function migrationTransaction(root, config, operation, request) {
@@ -341,11 +359,10 @@ function stagePlan(root, config, files) {
         writes.push({ name: i + '.new', bytes: file.text });
         entries.push({ name: file.target, existed: !!old });
     }
-    writes.push({
-        name: 'plan.json',
-        bytes: JSON.stringify({ pid: process.pid, config: path.resolve(config), entries }),
-    });
-    return { root, config, names, targets, entries, writes };
+    const record = { pid: process.pid, config: path.resolve(config), entries };
+    const manifest = { name: 'plan.json', bytes: JSON.stringify(record) };
+    writes.push(manifest);
+    return { root, config, names, targets, entries, writes, manifest, record };
 }
 async function writePending(stage, item) {
     const file = await fs.promises.open(path.join(stage, item.name), 'wx', 0o600);
@@ -370,21 +387,145 @@ function verifyTargets({ root, config, names, targets }) {
         }
     }
 }
+function folderId(dir) {
+    return dir ? dir.dev + ':' + dir.ino : 'new';
+}
+function samePermissions(a, b) {
+    return a.mode === b.mode && a.uid === b.uid && a.gid === b.gid && a.dev === b.dev;
+}
+const retainedLimit = 16;
+function retainedNames(actual, names) {
+    const expected = new Set(names);
+    const other = actual.filter(name => !expected.has(name));
+    if (other.length === 0)
+        return other;
+    if (other.length > retainedLimit || other.length * 2 > names.length)
+        return;
+    const keys = new Set(names.map(name => name.normalize('NFC').toLowerCase()));
+    for (const name of other) {
+        const key = name.normalize('NFC').toLowerCase();
+        if (keys.has(key) || !name.endsWith('.md') || !roleFileStem(name.slice(0, -3)))
+            return;
+        keys.add(key);
+    }
+    return other;
+}
+// Preserve the actual files, including edits through existing open handles.
+// Never copy unselected bytes or follow aliases. Unsupported filesystems use
+// the original per-file journal. Unpublished links are owned by the stage.
+async function retainCards(live, next, names) {
+    for (const name of names) {
+        const source = path.join(live, name);
+        const info = await fs.promises.lstat(source);
+        if (!info.isFile() || info.nlink !== 1 || !(info.mode & 0o200))
+            return false;
+        try {
+            await fs.promises.link(source, path.join(next, name));
+        }
+        catch (error) {
+            if (!['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK'].includes(error.code ?? ''))
+                throw error;
+            return false;
+        }
+    }
+    return true;
+}
+// Recheck both names after the old directory has moved, before the new one
+// goes live. An editor's atomic save replaces the inode and must win.
+function checkRetained(previous, next, names) {
+    for (const name of names) {
+        const old = targetStat(path.join(previous, name), name);
+        const linked = targetStat(path.join(next, name), name);
+        if (!old || !linked || old.nlink !== 2n || old.dev !== linked.dev || old.ino !== linked.ino)
+            throw Error('迁移期间未选角色已更改，请重新载入后再试');
+    }
+}
+async function prepareRoleDirectory(plan, stage) {
+    if (plan.names.length < 16 || plan.names.some(n => !n.endsWith('.md')))
+        return;
+    const live = path.join(plan.root, 'roles');
+    const before = await fs.promises.lstat(live).catch((cause) => {
+        if (cause.code !== 'ENOENT')
+            throw cause;
+        return undefined;
+    });
+    let retained = [];
+    if (before) {
+        if (!before.isDirectory() || !(before.mode & 0o200))
+            return;
+        const keep = retainedNames(await fs.promises.readdir(live), plan.names);
+        if (!keep)
+            return;
+        retained = keep;
+        if (plan.targets.some(({ old }) => old && (old.nlink !== 1n || !(old.mode & 128n))))
+            return;
+    }
+    const next = path.join(stage, 'roles.next');
+    await fs.promises.mkdir(next);
+    const staged = await fs.promises.lstat(next);
+    if (before && !samePermissions(before, staged)) {
+        await fs.promises.rmdir(next);
+        return;
+    }
+    if (!await retainCards(live, next, retained)) {
+        await fs.promises.rm(next, { recursive: true });
+        return;
+    }
+    for (const item of plan.writes) {
+        if (item.name.endsWith('.new'))
+            item.name = path.join('roles.next', plan.names[parseInt(item.name, 10)]);
+    }
+    plan.manifest.bytes = JSON.stringify({ ...plan.record, roleSwap: folderId(before) });
+    return { live, before, retained };
+}
+function publishRoles({ live, before, retained }, journal) {
+    const latest = assertDirectory(live);
+    if (before?.dev !== latest?.dev || before?.ino !== latest?.ino ||
+        before?.ctimeMs !== latest?.ctimeMs || before?.mtimeMs !== latest?.mtimeMs) {
+        throw Error('迁移期间角色目录已更改，请重新载入后再试');
+    }
+    if (before) {
+        const previous = path.join(journal, 'roles.previous');
+        installStaged(live, previous, true);
+        const moved = assertDirectory(previous);
+        if (folderId(moved) !== folderId(before) || moved?.mtimeMs !== before.mtimeMs)
+            throw Error('角色目录发布时已更改，请重新载入后再试');
+        checkRetained(previous, path.join(journal, 'roles.next'), retained);
+    }
+    installStaged(path.join(journal, 'roles.next'), live, true);
+}
+function ensureActive(request) {
+    if (request.cancelled?.())
+        throw Error('迁移请求已取消');
+}
 async function stagePending(plan, request) {
+    ensureActive(request);
     const stage = await fs.promises.mkdtemp(path.join(plan.root, '.hakimi-import-stage-'));
     request.cleanup.add(stage);
-    // Bound open files and wait for all in-flight writes before cleanup, even
-    // when one disk operation failed and others still have open handles.
-    for (let i = 0; i < plan.writes.length; i += 4) {
-        const batch = plan.writes.slice(i, i + 4);
-        const settled = await Promise.allSettled(batch.map(item => writePending(stage, item)));
-        for (const item of settled)
-            if (item.status === 'rejected')
-                throw item.reason;
+    const swap = await prepareRoleDirectory(plan, stage);
+    // Keep at most four writes in flight. A slow fsync must not stall the other
+    // slots. On failure stop claiming work and drain open handles before cleanup.
+    let cursor = 0;
+    async function drain() {
+        try {
+            while (cursor < plan.writes.length) {
+                ensureActive(request);
+                await writePending(stage, plan.writes[cursor++]);
+            }
+        }
+        catch (cause) {
+            cursor = plan.writes.length;
+            throw cause;
+        }
     }
+    const settled = await Promise.allSettled(Array.from({ length: Math.min(4, plan.writes.length) }, drain));
+    for (const item of settled)
+        if (item.status === 'rejected')
+            throw item.reason;
     return () => {
+        ensureActive(request);
         verifyTargets(plan);
-        commitLocked(plan, stage, request);
+        commitLocked(plan, stage, request, swap);
     };
 }
 function retryStagePublication(error, attempt) {
@@ -393,7 +534,16 @@ function retryStagePublication(error, attempt) {
     const code = error?.code;
     return code === 'EPERM';
 }
-function commitLocked({ root, config, entries, writes }, stage, request) {
+function abortPublication(plan, journal, err, request, swap) {
+    try {
+        rollback(plan.root, plan.config, journal, plan.entries, request, swap && folderId(swap.before));
+    }
+    catch (rollbackError) {
+        throw new AggregateError([err, rollbackError], '恢复未完成，请保留备份并重启：' + journal);
+    }
+}
+function commitLocked(plan, stage, request, swap) {
+    const { root, config, entries, writes } = plan;
     const journal = path.join(root, journalName);
     let published = false;
     try {
@@ -415,6 +565,11 @@ function commitLocked({ root, config, entries, writes }, stage, request) {
         }
         published = true;
         request?.cleanup.delete(stage);
+        if (swap) {
+            publishRoles(swap, journal);
+            removeJournal(journal, request);
+            return;
+        }
         const directories = new Set();
         for (const [i, entry] of entries.entries()) {
             const target = filePath(root, entry.name, config);
@@ -428,14 +583,8 @@ function commitLocked({ root, config, entries, writes }, stage, request) {
         removeJournal(journal, request);
     }
     catch (err) {
-        if (published) {
-            try {
-                rollback(root, config, journal, entries, request);
-            }
-            catch (rollbackError) {
-                throw new AggregateError([err, rollbackError], '恢复未完成，请保留备份并重启：' + journal);
-            }
-        }
+        if (published)
+            abortPublication(plan, journal, err, request, swap);
         throw err;
     }
     finally {

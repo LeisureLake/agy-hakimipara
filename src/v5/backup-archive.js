@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { hardenDir } from '../state-acl.mjs';
+import { createProtectedStage } from '../state-acl.mjs';
 import { sanitizeConfigTree } from '../config-snapshots.js';
 import { MIGRATION_BUNDLE_FORMAT, planImport } from './migration-plan.js';
 import { maxOfflineBundleBytes } from './migration-files.js';
@@ -179,10 +179,10 @@ function omitRawEvents(db) {
         db.exec('DELETE FROM memory_dlq');
     db.exec('VACUUM');
 }
-async function snapshot(root, stage, mode, includeRaw) {
+async function snapshot(root, stage, mode, includeRaw, name = database) {
     const { backup, DatabaseSync } = await import('node:sqlite');
-    const source = path.join(root, database);
-    const target = path.join(stage, database);
+    const source = path.join(root, name);
+    const target = path.join(stage, name);
     for (const suffix of ['-wal', '-shm', '-journal']) {
         const info = await inspect(source + suffix);
         if (info && (mode === 'restore' || !info.isFile() || info.nlink !== 1))
@@ -200,7 +200,7 @@ async function snapshot(root, stage, mode, includeRaw) {
     }
     else {
         await fs.copyFile(source, target, fs.constants.COPYFILE_EXCL);
-        if (JSON.stringify(await records(stage, [database])) !== JSON.stringify(await records(root, [database])))
+        if (JSON.stringify(await records(stage, [name])) !== JSON.stringify(await records(root, [name])))
             fail();
     }
     const saved = new DatabaseSync(target);
@@ -298,10 +298,10 @@ export async function runArchive(root, mode, receipt = '', categories) {
     if (mode === 'preview')
         return preview(source, match[2], pick);
     const id = 'hakimi-' + (mode === 'create' ? 'backup' : 'recovered') + '-' + randomUUID();
-    const stage = await fs.mkdtemp(path.join(parent, '.hakimi-partial-'));
+    const stage = await createProtectedStage(parent, '.hakimi-partial-');
+    if (!stage)
+        return fail();
     try {
-        if (!hardenDir(stage).ok)
-            fail();
         const suffix = await assemble(source, stage, mode, match?.[2] ?? '', pick);
         await fs.rename(stage, path.join(parent, id));
         return id + suffix;
@@ -311,6 +311,8 @@ export async function runArchive(root, mode, receipt = '', categories) {
         throw error;
     }
 }
+// Shared by the offline upgrade assistant. No change to portable archive categories.
+export const archiveIO = { inspect, readText, records, snapshot, sourceVersion, stageText, sections, checksum };
 let busy = false;
 export async function archiveJob(root, mode, receipt, categories) {
     if (busy || receipt.length > 160)

@@ -1,3 +1,4 @@
+import { runControl, markControlEvent } from './console-turn.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { loadMonitor } from '../load-monitor.js';
 import { TURN_CLOCK } from '../turn-performance.js';
@@ -131,6 +132,7 @@ export function _emitSessionEvent(sessionId, type, data) {
             },
         },
     };
+    markControlEvent(sessionId, envelope.payload.event);
     if (this._desiredFollows.size === 0 || this._desiredFollows.has(sessionId)) {
         for (const consumer of this._muxConsumers) {
             consumer.push(envelope);
@@ -147,7 +149,7 @@ export function _drainSessionQueue(sessionId) {
     session.running = true;
     session.currentTool = null;
     session.updatedAt = Date.now();
-    const donePromise = this._runTurn(session, job)
+    const donePromise = runControl(sessionId, job, () => this._runTurn(session, job))
         .catch((error) => {
         this.log(`[agy-client] 会话 ${sessionId} 回合执行异常: ${error?.message ?? error}`);
     })

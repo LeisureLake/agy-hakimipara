@@ -1,8 +1,8 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
-import { readdirSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve, relative, isAbsolute, sep } from 'node:path';
-import { resolveGeminiRootDirs } from '../client-ls/transcript-and-trajectory.js';
+import { resolveGeminiRootDirsAsync } from '../client-ls/transcript-and-trajectory.js';
 import { performance } from 'node:perf_hooks';
 import { loadMonitor } from '../load-monitor.js';
 const service = 'exa.language_server_pb.LanguageServerService/';
@@ -50,14 +50,14 @@ function normalizeAddress(address) {
     const host = match[1] === '[::1]' ? '[::1]' : '127.0.0.1';
     return host + ':' + port;
 }
-function profileLabels(home) {
+async function profileLabels(home) {
     const labels = new Map();
-    for (const root of resolveGeminiRootDirs(home, { includeEnv: false })) {
+    for (const root of await resolveGeminiRootDirsAsync(home, { includeEnv: false })) {
         const dir = join(root, 'antigravity', 'daemon');
         try {
-            if (!lstatSync(dir).isDirectory())
+            if (!(await fs.lstat(dir)).isDirectory())
                 continue;
-            for (const file of readdirSync(dir, { withFileTypes: true })) {
+            for (const file of await fs.readdir(dir, { withFileTypes: true })) {
                 if (!file.isFile())
                     continue;
                 const match = /^hub_(\d{1,5})\.json$/.exec(file.name);
@@ -66,15 +66,24 @@ function profileLabels(home) {
                 const id = Number(match[1]);
                 if (!id || id > 65535)
                     continue;
-                const stamp = lstatSync(join(dir, file.name), { throwIfNoEntry: false })?.mtimeMs;
+                const identity = await fs.lstat(join(dir, file.name), { bigint: true }).catch(cause => {
+                    if (cause?.code !== 'ENOENT')
+                        fallbackChannel.publish('v5.host-rpc:lookup:profileLabels.file', cause);
+                    return undefined;
+                });
+                if (!identity?.isFile())
+                    continue;
                 const key = '127.0.0.1:' + id;
-                if (stamp !== undefined && stamp > (labels.get(key)?.stamp ?? -Infinity))
-                    labels.set(key, { address: key, stamp, path: join(dir, file.name) });
+                const stamp = Number(identity.mtimeNs) / 1e6;
+                if (stamp > (labels.get(key)?.stamp ?? -Infinity))
+                    labels.set(key, { address: key, stamp, path: join(dir, file.name), identity });
             }
         }
         catch (cause) {
             /* A missing profile can still use a caller-supplied single transport. */
-            fallbackChannel.publish('v5.host-rpc:lookup:profileLabels.lstatSync', cause);
+            if (cause?.code !== 'ENOENT') {
+                fallbackChannel.publish('v5.host-rpc:lookup:profileLabels.directory', cause);
+            }
         }
     }
     return [...labels.values()].sort((a, b) => b.stamp - a.stamp);
@@ -83,24 +92,41 @@ function inside(root, file) {
     const path = relative(root, file);
     return !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep);
 }
+// Keep the size limit and file identity valid across asynchronous discovery.
+async function readProfileMetadata(path, expected) {
+    if (expected.nlink !== 1n || expected.size > 16384n)
+        return;
+    const handle = await fs.open(path, 'r');
+    try {
+        const actual = await handle.stat({ bigint: true });
+        if (actual.dev !== expected.dev || actual.ino !== expected.ino || actual.nlink !== 1n ||
+            actual.ctimeNs !== expected.ctimeNs || actual.size !== expected.size)
+            return;
+        const bytes = Buffer.alloc(Number(actual.size));
+        const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+        if (bytesRead !== bytes.length || (await handle.stat({ bigint: true })).ctimeNs !== actual.ctimeNs)
+            return;
+        return JSON.parse(bytes.toString('utf8'));
+    }
+    finally {
+        await handle.close();
+    }
+}
 // Only a custom transport with its own profile can supply legacy version metadata.
 // Never open the desktop profile, follow links outside that profile, or expose other fields.
-function customProfileVersion(home, file) {
+async function customProfileVersion(home, { path: file, identity }) {
     try {
-        const custom = realpathSync.native(home);
-        const desktop = realpathSync.native(homedir());
+        const custom = await fs.realpath(home);
+        const desktop = await fs.realpath(homedir());
         if (!relative(desktop, custom))
             return;
-        const path = realpathSync.native(file);
+        const path = await fs.realpath(file);
         if (!inside(custom, path) || inside(join(desktop, '.gemini'), path))
             return;
         const configured = process.env.ANTIGRAVITY_GEMINI_DIR;
         if (configured && inside(resolve(configured), path))
             return;
-        const stat = lstatSync(path);
-        if (!stat.isFile() || stat.nlink !== 1 || stat.size > 16384)
-            return;
-        const payload = JSON.parse(readFileSync(path, 'utf8'));
+        const payload = await readProfileMetadata(path, identity);
         if (!isObject(payload))
             return;
         const value = payload.lsVersion ?? payload.version ?? payload.ideVersion;
@@ -286,20 +312,30 @@ function createDiscovery(adapter, dispatch, owner, choices, getConnections, getI
             if (cached?.home === home &&
                 (cached.until === Infinity || (!options.force && cached.until > performance.now())))
                 return cached.result;
-            const labels = profileLabels(home);
-            if (labels.length) {
-                const choice = {
-                    home,
-                    until: Infinity,
-                    result: chooseProfile(explicit, home, labels),
-                };
-                choices.set(explicit, choice);
-                try {
-                    return await choice.result;
-                }
-                finally {
-                    choice.until = performance.now() + 1500;
-                }
+            // Register the pending discovery before any file I/O settles. A missing
+            // profile must be retried next time, even when the adapter itself worked.
+            const choice = {
+                home, until: Infinity,
+                result: profileLabels(home).then(async (labels) => {
+                    if (getInjected().get(explicit.request) !== explicit)
+                        return null;
+                    if (labels.length) {
+                        const endpoint = await chooseProfile(explicit, home, labels);
+                        // A labelled but unreachable client also has a 1.5s cooldown.
+                        choice.until = performance.now() + 1500;
+                        return endpoint;
+                    }
+                    const endpoint = await probe(explicit, !!options.force);
+                    return getConnections() === hosts ? endpoint : null;
+                }),
+            };
+            choices.set(explicit, choice);
+            try {
+                return await choice.result;
+            }
+            finally {
+                if (choice.until === Infinity && choices.get(explicit) === choice)
+                    choices.delete(explicit);
             }
         }
         const candidates = explicit ? [explicit] : hosts;
@@ -322,8 +358,14 @@ function createDiscovery(adapter, dispatch, owner, choices, getConnections, getI
             // when the first three cannot establish a preferred endpoint.
             const initial = batch.slice(0, 3);
             const reserve = batch[3];
-            const workspace = async ({ address, path }) => {
-                const lsVersion = customProfileVersion(home, path);
+            // Metadata reads can complete in any order. Preserve the original RPC
+            // preference and dispatch order, including the reserved fourth workspace.
+            const versions = await Promise.all(initial.map(label => customProfileVersion(home, label)));
+            const workspace = async (label, index = initial.length) => {
+                const { address } = label;
+                const lsVersion = index < initial.length ? versions[index] : await customProfileVersion(home, label);
+                if (getInjected().get(host.request) !== host)
+                    return null;
                 const endpoint = Object.freeze({ address, source: 'injected-transport', ...(lsVersion ? { lsVersion } : {}) });
                 owner.set(endpoint, host);
                 return validateWorkspace(endpoint, host.request, 1200);
@@ -331,8 +373,8 @@ function createDiscovery(adapter, dispatch, owner, choices, getConnections, getI
             let live = 0, remaining = initial.length;
             let ready;
             const enough = new Promise((resolve) => { ready = resolve; });
-            const checks = initial.map(async (label) => {
-                const validated = await workspace(label);
+            const checks = initial.map(async (label, index) => {
+                const validated = await workspace(label, index);
                 if (validated)
                     live++;
                 remaining--;

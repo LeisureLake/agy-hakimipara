@@ -214,6 +214,7 @@ export function createAgyRpcFacades(client, { slotHeadStartMs }) {
                 cwd: ws?.path || client.workspaceDir,
                 agentPreset: payload?.agentPreset || 'qq-chat-v2',
             });
+            await client.preparePromptTokens?.(sessionId);
             return client._ok({
                 sessionId: session.sessionId,
                 session: {
@@ -298,6 +299,7 @@ export function createAgyRpcFacades(client, { slotHeadStartMs }) {
                     ? payload.quickModel
                     : '',
                 recallSignal: payload.recallSignal instanceof AbortSignal ? payload.recallSignal : null,
+                ...(typeof payload.consoleControl === 'function' ? { consoleControl: payload.consoleControl } : {}),
                 ...(typeof payload.groupContext === 'function' ? { groupContext: payload.groupContext } : {}),
                 rawEnvelope: payload.rawEnvelope === true,
                 ...(typeof payload.incomingBiliDmMid === 'string' &&

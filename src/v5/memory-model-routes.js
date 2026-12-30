@@ -64,7 +64,7 @@ export async function handleSettings({ url, req, sendJson, botPermissions, cfg, 
         }
         if (req.method === 'POST') {
             const body = await readBody();
-            const next = botPermissions.updateConfig(body && typeof body === 'object' ? body : {});
+            const next = await (botPermissions.updateConfig.async ?? botPermissions.updateConfig)(body && typeof body === 'object' ? body : {});
             log('控制台：三维 QQ 动作权限矩阵已更新并热生效');
             import('../client-ls-runner.js')
                 .then((m) => m.refreshClientLsOnebotMcp?.({ fetchImpl: ctx.fetchImpl || fetch, log }))

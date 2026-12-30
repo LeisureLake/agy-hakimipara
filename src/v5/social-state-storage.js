@@ -98,7 +98,7 @@ function createSnapshotCodec({ socialV2, seenForwardIds, runtimeDb, log, }) {
         const { conversations, ...meta } = obj;
         try {
             const written = runtimeDb?.upsertSessionStatesBatch?.(conversations, meta, Date.now(), {
-                pruneMissing,
+                pruneMissing, noWait: true,
             });
             return written === Object.keys(conversations).length;
         }
@@ -148,6 +148,8 @@ function createFingerprints({ tracked, dirtyKeys, socialV2, lastCommittedJsonByK
         else {
             tracked.baseline = null;
             // Keep the JSON fallback intact and repair SQLite from current memory, never an old delta.
+            if (runtimeDb?.upsertSessionStatesBatch)
+                obj.pendingRuntimeAt = Date.now();
             if (runtimeDb?.upsertSessionStatesBatch && tracked.retryCount < 3) {
                 tracked.retryTimer = setTimeout(buildSocialV2SnapshotObject, 1000 * 2 ** tracked.retryCount++);
                 tracked.retryTimer.unref?.();

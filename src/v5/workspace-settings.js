@@ -299,6 +299,7 @@ export async function handleAgySchedule({ req, sendJson, ctx, url, readBody, log
         return true;
     }
     const sch = ctx.agyDailySchedule;
+    const cancelled = () => req.aborted || !!req.socket?.destroyed;
     if (!sch) {
         sendJson({ ok: false, error: 'AGY 每日日程引擎尚未初始化' }, 503);
         return true;
@@ -323,8 +324,16 @@ export async function handleAgySchedule({ req, sendJson, ctx, url, readBody, log
     }
     if (req.method === 'POST' && url.pathname === '/api/agy-schedule/config') {
         const body = await readBody();
-        const incoming = body && typeof body.config === 'object' && body.config ? body.config : body;
-        const next = sch.updateConfig(incoming || {});
+        const incoming = typeof body?.config === 'object' && body.config ? body.config : body;
+        let next;
+        try {
+            next = await sch.updateConfig.async(incoming || {}, cancelled);
+        }
+        catch (cause) {
+            fallbackChannel.publish('workspace-settings:schedule-update-failed', cause);
+            sendJson({ ok: false, error: '日程配置未保存，请检查原文件和写入权限后重试。' }, 409, { safeError: true });
+            return true;
+        }
         log?.(`控制台：已更新 AGY 每日日程配置 (enabled=${next.enabled}, linkImageStudio=${next.linkImageStudio}, generateHour=${next.generateHour})`);
         sendJson({ ok: true, config: next });
         return true;
@@ -343,7 +352,7 @@ export async function handleAgySchedule({ req, sendJson, ctx, url, readBody, log
                 specialRequest: String(body?.specialRequest || '').trim(),
                 dayTypeId: String(body?.dayTypeId || '').trim(),
                 force: true,
-            });
+            }, cancelled);
             sendJson({ ok: true, date: dateStr, day: generated });
         }
         catch (caught) {
@@ -355,7 +364,7 @@ export async function handleAgySchedule({ req, sendJson, ctx, url, readBody, log
     if (req.method === 'POST' && url.pathname === '/api/agy-schedule/save-day') {
         try {
             const body = await readBody();
-            const saved = sch.saveDay(body?.date, body || {});
+            const saved = await sch.saveDay.async(body?.date, body || {}, undefined, cancelled);
             log?.(`控制台：已保存 ${saved.date} 手动编辑日程`);
             sendJson({ ok: true, day: saved });
         }

@@ -152,13 +152,23 @@ function createAdminHandler(input, reset) {
             return true;
         }
         if (plainContent === '/life' || plainContent === '/life on' || plainContent === '/life off') {
-            if (plainContent === '/life on') {
-                agyDailySchedule.setSessionEnabled(key, true);
-                await sendToQQ(key, '✅ 已在本会话开启「AGY 每日日程」生活注入');
-            }
-            else if (plainContent === '/life off') {
-                agyDailySchedule.setSessionEnabled(key, false);
-                await sendToQQ(key, '⏸ 已在本会话关闭「AGY 每日日程」注入（其他会话不受影响）');
+            if (plainContent !== '/life') {
+                const enable = plainContent === '/life on';
+                try {
+                    const set = agyDailySchedule.setSessionEnabled;
+                    if (set.async)
+                        await set.async(key, enable);
+                    else
+                        agyDailySchedule.setSessionEnabled(key, enable);
+                }
+                catch (cause) {
+                    fallbackChannel.publish('bridge:daily-schedule-switch-failed', cause);
+                    await sendToQQ(key, '日程开关未保存，请检查原文件和写入权限后重试。');
+                    return true;
+                }
+                await sendToQQ(key, enable
+                    ? '✅ 已在本会话开启「AGY 每日日程」生活注入'
+                    : '⏸ 已在本会话关闭「AGY 每日日程」注入（其他会话不受影响）');
             }
             else {
                 const on = agyDailySchedule.isSessionEnabled(key);

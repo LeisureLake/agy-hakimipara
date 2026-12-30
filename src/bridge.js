@@ -86,7 +86,7 @@ let stateDirHardened = null;
 let roleInjectMaxChars = ROLE_INJECT_MAX_CHARS_DEFAULT;
 let modelSelectionEpoch = 0;
 let lateGetOwnerRoleFallbackContext = () => null;
-const { getConsoleAssetVer, createCappedLogger, log, appendActivity, readActivityTail, loadOrCreateConsoleToken, loadOrCreateDesktopOwnerToken, hardenStateDirAcl, safeResolveAgyBinary, readRoleState, writeRoleState, resolveSessionRole, setSessionRoleOverride, loadState, saveState, getStateWritable, acquireLock, releaseLock, } = createBootstrapFsAndLockManager({
+const { getConsoleAssetVer, createQueuedLogger: createCappedLogger, log, appendActivity, readActivityTailAsync: readActivityTail, flushLogs, loadOrCreateConsoleToken, loadOrCreateDesktopOwnerToken, hardenStateDirAcl, safeResolveAgyBinary, readRoleState, writeRoleState, resolveSessionRole, setSessionRoleOverride, loadState, saveState, getStateWritable, acquireLock, releaseLock, } = createBootstrapFsAndLockManager({
   ROOT, CODE_ROOT, PLUGIN_VERSION, STATE_DIR, STATE_FILE, ROLE_STATE_FILE, ACTIVITY_LOG, BRIDGE_LOG, getRolesDir: () => ROLES_DIR,
   canonicalV2Key: (k) => canonicalV2Key(k), getOwnerRoleFallbackContext: () => lateGetOwnerRoleFallbackContext(),
   redactSensitiveText: (t) => redactSensitiveText(t),
@@ -130,6 +130,17 @@ function shouldWelcomeGroupSession(resolveSessionWakeOverrideV2, welcomeCfg, key
   if (resolveSessionWakeOverrideV2(key)?.preset === 'at_only') return;
   return true;
 }
+async function releaseAfterLogs() {
+  try {
+    if (!await flushLogs()) console.warn('[bridge] 日志未完整写入，请检查磁盘和队列状态');
+  }
+  catch (cause) {
+    fallbackChannel.publish('bridge.logs:cleanup:drain', cause);
+  }
+  finally {
+    releaseLock();
+  }
+}
 function wireFiles() {
   return {
     lookupGroupName, shouldWelcomeGroupSession, mimeFromBuffer, getImageDimensions, loadConfig, STATE_DIR, hardenStateDirAcl, acquireLock, log, loadState, SLANG_FILE, STICKER_FILE, ROOT,
@@ -139,7 +150,7 @@ function wireFiles() {
     SLANG_SESSION_FILE, ROLES_DIR, ROLE_STATE_FILE, SOCIAL_V2_FILE, INITIAL_PROMPTS_FILE, FEEDBACK_FILE,
     TOOL_LOG_FILE, createCappedLogger, encodeSelfKey, writeRoleState, roleFilePath, loadOrCreateConsoleToken,
     loadOrCreateDesktopOwnerToken, PLUGIN_VERSION, ACTIVITY_LOG, CONVERSATION_TOKENS, PRESET_BACKUP_DIR,
-    getConsoleAssetVer, getStateWritable, releaseLock, readActivityTail, backupPresetFile,
+    getConsoleAssetVer, getStateWritable, releaseLock: releaseAfterLogs, readActivityTail, backupPresetFile,
     invalidateRolePresetCache, catAgentsMdPath, forgetAgentToken, knownPresetName, listPresetBackups,
     presetPromptWarnings, presetStatus, readPresetPromptText, roleSummaries, roleWarnings, safeResolveAgyBinary,
     setSessionRoleOverride, validateRoleContent, validateRoleName, writeRoleContent, matchesPlatformScopedList,
@@ -214,6 +225,11 @@ function wireMemory(ctx) {
     getIdentityLinks: () => getResolvedIdentityLinks({ includeUnresolved: false }), resolveWechatUid: (raw) => resolveWechatUid(raw),
     lookupFriendRemark: lookupCachedFriendRemark, lookupGroupCard: lookupCachedGroupCard,
     getMoodState: () => ctx.companion?.companionState?.getState?.() ?? null,
+    replayPolicy: {
+      enabled: () => ctx.stores.cfg.socialV2?.memoryV2?.enabled,
+      excluded: key => ctx.identity.ownerContext?.isTargetKey?.(key),
+      allowed: (kind, id, platform) => allowed(kind, id, ctx.stores.cfg, platform),
+    },
     getSelfAccount: (sc) => String(sc.startsWith('wechat:') ? ctx.stores.wechatHealth.selfId ?? '' : ctx.stores.selfUserId ?? ''),
     getRoleText: (sc) => ctx.social?.currentRoleHint(sc) ?? '', getRoleName: (sc) => resolveSessionRole(sc) || '', log,
   });
@@ -313,6 +329,7 @@ function wireWake(ctx) {
           const { ensureSession } = ctx.contacts;
           const sid = await ensureSession(targetKey);
           if (sid && typeof api.prewarmSessionForUpcomingTurn === 'function') {
+            await api.preparePromptTokens?.(sid);
             api.prewarmSessionForUpcomingTurn(sid, { reason: 'debounce_prewarm' });
           }
         }
@@ -712,7 +729,7 @@ async function main() {
 const bridgeOwnerState = createBridgeRuntimeOwnerState(process.env, { codeRoot: CODE_ROOT });
 globalThis.__qqCatBridgeOwnerState = bridgeOwnerState;
 const { gracefulStopAllSubsystems, exitBridgeGracefully } = createGracefulShutdownController({
-  ...bridgeShutdownHooks(globalThis), closeSqliteMemory: () => closeMemoryRuntime?.(), saveState: () => { if (storesReady) saveState(); }, releaseLock, log,
+  ...bridgeShutdownHooks(globalThis), closeSqliteMemory: () => closeMemoryRuntime?.(), saveState: () => { if (storesReady) saveState(); }, releaseLock: releaseAfterLogs, log,
 });
 globalThis.__qqCatGracefulStopSubsystems = gracefulStopAllSubsystems;
 globalThis.__qqCatStopSidecarOwnerWatchdog = startBridgeSidecarOwnerWatchdog({

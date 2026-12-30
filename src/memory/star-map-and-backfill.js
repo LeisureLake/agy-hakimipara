@@ -7,6 +7,11 @@ import { rankByBm25 } from '../bm25-search.js';
 import { normalizeProfileGroupId } from './text-and-member-heuristics.js';
 import { prepareFor } from '../v5/star-map-graph.js';
 export { buildMemoryStarMapGraph } from '../v5/star-map-graph.js';
+function historicalMessages(st) {
+    if (!Array.isArray(st.recentMessages))
+        return [];
+    return st.recentMessages.filter(row => row?.skipMemoryBackfill !== true);
+}
 function backfillPrivateProfiles({ db, recordEvent, getAffCfg, stmtUpsertActivity, runSleepConsolidation }, entries, wasDeleted) {
     // 已完成过冷启动导入：仍幂等检查并补录尚未建档的 private:* 私聊好友画像与缺失的 L0 消息
     let privateAdded = 0;
@@ -27,7 +32,7 @@ function backfillPrivateProfiles({ db, recordEvent, getAffCfg, stmtUpsertActivit
         if (exists)
             continue;
         const hasRaw = Boolean(prepareFor(db)(`SELECT 1 FROM raw_events WHERE scope = ? LIMIT 1`).get(scope));
-        const msgs = Array.isArray(st.recentMessages) ? st.recentMessages : [];
+        const msgs = historicalMessages(st);
         let msgCount = 0;
         let interCount = 0;
         let lastSeenAt = 0;
@@ -74,7 +79,7 @@ function backfillPrivateProfiles({ db, recordEvent, getAffCfg, stmtUpsertActivit
         }
     }
     if (privateAdded > 0) {
-        runSleepConsolidation();
+        runSleepConsolidation({ backfill: true });
         return {
             skipped: false,
             eventsAdded: 0,
@@ -110,7 +115,7 @@ function importInitialData({ db, recordEvent, upsertProfile, addFact, runSleepCo
             if (privateId && wasDeleted(groupId, privateId))
                 continue;
             const nameToUid = new Map();
-            const msgs = Array.isArray(st.recentMessages) ? st.recentMessages : [];
+            const msgs = historicalMessages(st);
             for (const m of msgs) {
                 if (!m || typeof m !== 'object')
                     continue;
@@ -198,7 +203,7 @@ function importInitialData({ db, recordEvent, upsertProfile, addFact, runSleepCo
     const profilesAdded = Number(prepareFor(db)(`SELECT COUNT(*) AS c FROM member_profiles`).get()?.c) || 0;
     let ranSleep = false;
     if (eventsAdded > 0 || factsAdded > 0 || profilesAdded > 0) {
-        runSleepConsolidation();
+        runSleepConsolidation({ backfill: true });
         ranSleep = true;
     }
     return { skipped: false, eventsAdded, factsAdded, profilesAdded, ranSleep };

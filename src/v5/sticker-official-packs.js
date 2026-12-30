@@ -2,7 +2,7 @@ import { mimeFromBuffer } from './media-formats.js';
 import { filterStickerEntries } from '../sticker-lib.js';
 import { runStickerBatchAutoTag } from '../sticker-ops.js';
 import { isBuiltinStickerEntry, normalizeDisabledPacks, normalizeStickerEntry } from '../sticker-lib.js';
-import { installOfficialStickerPack, listOfficialStickerPacks, uninstallOfficialStickerPack, } from '../sticker-pack-store.js';
+import { installOfficialStickerPack, listOfficialStickerPacks, uninstallOfficialStickerPackAsync, } from '../sticker-pack-store.js';
 function stickerVision({ ctx, cfg, getStickerEntries }, ids) {
     const selected = new Set(ids);
     const eligible = () => filterStickerEntries(getStickerEntries(), {
@@ -116,7 +116,7 @@ export async function postStickersOfficialPacksInstall({ readBody, sendJson, ctx
         });
         const curDisabled = normalizeDisabledPacks(cfg?.socialV2?.sticker?.disabledPacks);
         if (curDisabled.includes(installed.packId)) {
-            persistDisabledPacks(curDisabled.filter((p) => p !== installed.packId));
+            await persistDisabledPacks((current) => current.filter((p) => p !== installed.packId));
         }
         if (typeof syncStickerLibrary === 'function') {
             await syncStickerLibrary(true).catch(() => null);
@@ -192,13 +192,17 @@ export async function postStickersOfficialPacksUninstall({ readBody, sendJson, i
         });
         // 先落盘表情索引，再物理清理扩展包目录，确保磁盘写失败时文件不丢失
         persistStickerEntriesStrict(nextList);
-        const removed = uninstallOfficialStickerPack({
-            packId,
-            userStickersDir: USER_STICKERS_DIR,
-        });
+        installingOfficialPacks.add(packId);
+        let removed;
+        try {
+            removed = await uninstallOfficialStickerPackAsync({ packId, userStickersDir: USER_STICKERS_DIR });
+        }
+        finally {
+            installingOfficialPacks.delete(packId);
+        }
         const curDisabled = normalizeDisabledPacks(cfg?.socialV2?.sticker?.disabledPacks);
         if (curDisabled.includes(removed.packId)) {
-            persistDisabledPacks(curDisabled.filter((p) => p !== removed.packId));
+            await persistDisabledPacks((current) => current.filter((p) => p !== removed.packId));
         }
         const latestCatalog = await listOfficialStickerPacks({
             userStickersDir: USER_STICKERS_DIR,

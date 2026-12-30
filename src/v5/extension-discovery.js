@@ -65,7 +65,8 @@ export async function reloadExtensionsSandboxed({ sandboxHost, prevStats, scope,
         scope,
         warm,
         validate,
-        disabledIds: [...disabledIds],
+        // 扫描期间可能从控制台停用插件，宿主分流前才截取当前名单。
+        get disabledIds() { return [...disabledIds]; },
     });
     for (const m of manifests) {
         if (scope && hostForEntry(m.fileName) !== scope && registry.has(m.id)) {

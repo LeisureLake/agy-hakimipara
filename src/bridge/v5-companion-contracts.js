@@ -1,6 +1,10 @@
 import { memoryReady } from '../v5/semantic-memory-channel.js';
 export function memoryTaskReady(sc, allowBuiltin = false) {
-    return memoryReady({ ...sc, enabled: allowBuiltin || !!sc?.enabled });
+    return memoryReady({
+        enabled: allowBuiltin || !!sc?.enabled, backend: sc?.backend ?? 'antigravity', openaiBaseUrl: sc?.openaiBaseUrl ?? '',
+        memoryModelBackend: sc?.memoryModelBackend ?? 'inherit', memoryAntigravityModel: sc?.memoryAntigravityModel ?? '',
+        memoryOpenaiBaseUrl: sc?.memoryOpenaiBaseUrl ?? '', memoryOpenaiModel: sc?.memoryOpenaiModel ?? '',
+    });
 }
 export function browseError(e) {
     return e && typeof e === 'object' ? e : {};

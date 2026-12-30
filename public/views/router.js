@@ -457,7 +457,6 @@ function initialNavState() {
   return st;
 }
 function createNavPainter(nav, thumb, st, getNavOffset) {
-  let cachedTrackItems = null;
   function queryNavTrackItems() {
     return Array.from(nav.querySelectorAll?.('.nav-item, .nav-label') || []).filter(
       (el) =>
@@ -467,11 +466,6 @@ function createNavPainter(nav, thumb, st, getNavOffset) {
         Number(el.offsetHeight) > 0 &&
         !(el.classList?.contains?.('nav-item') && el.closest?.('.nav-module-group.is-collapsed')),
     );
-  }
-  function getNavTrackItems() {
-    if (cachedTrackItems) return cachedTrackItems;
-    cachedTrackItems = queryNavTrackItems();
-    return cachedTrackItems;
   }
   let cachedNavBtns = null;
   const state = { live: false };
@@ -483,8 +477,7 @@ function createNavPainter(nav, thumb, st, getNavOffset) {
   };
   const qNavVal = (v, steps = 40) => (v <= 0.004 ? '0' : v >= 0.992 ? '1' : (Math.round(v * steps) / steps).toFixed(3));
   function refreshCachedNavBtns() {
-    cachedTrackItems = queryNavTrackItems();
-    cachedNavBtns = cachedTrackItems
+    cachedNavBtns = queryNavTrackItems()
       .filter((b) => b.classList?.contains?.('nav-item'))
       .map((el) => {
         const p = getNavOffset(el);
@@ -494,6 +487,7 @@ function createNavPainter(nav, thumb, st, getNavOffset) {
   function clearNavOverlapVars() {
     nav.querySelectorAll?.('.nav-item').forEach((el) => {
       if (el.style?.getPropertyValue?.('--lg-nav-cov')) el.style.removeProperty('--lg-nav-cov');
+      delete el._lgLastCov;
     });
   }
   function syncNavOverlapVars(curTop, curBottom) {
@@ -511,7 +505,6 @@ function createNavPainter(nav, thumb, st, getNavOffset) {
   function resetOverlap() {
     clearNavOverlapVars();
     cachedNavBtns = null;
-    cachedTrackItems = null;
   }
   function hideLive() {
     if (state.live) {
@@ -520,7 +513,6 @@ function createNavPainter(nav, thumb, st, getNavOffset) {
     }
   }
   const renderThumb = createThumbRenderer(nav, thumb, st, {
-    getNavTrackItems,
     setNavVar,
     qNavVal,
     syncNavOverlapVars,
@@ -530,7 +522,7 @@ function createNavPainter(nav, thumb, st, getNavOffset) {
   return { renderThumb, resetOverlap, hideLive, refreshCachedNavBtns };
 }
 function createThumbRenderer(nav, thumb, st, paint) {
-  const { getNavTrackItems, setNavVar, qNavVal, syncNavOverlapVars, resetOverlap, state } = paint;
+  const { setNavVar, qNavVal, syncNavOverlapVars, resetOverlap, state } = paint;
   let lastNavW = -1;
   let lastNavH = -1;
   let lastNavDrag = false;
@@ -561,7 +553,6 @@ function createThumbRenderer(nav, thumb, st, paint) {
     );
     const bubbleScale = 1 + 0.036 * liftClamped;
     const isLive = Boolean(st.pressing || st.dragging || liftClamped > 0.03 || flight > 0.04 || dist > 0.5);
-    const liveTextLens = Boolean(st.pressing || st.dragging || flight > 0.12 || dist > 3);
     if (Math.abs(curW - lastNavW) >= 0.25) {
       thumb.style.width = `${curW.toFixed(1)}px`;
       lastNavW = curW;
@@ -586,24 +577,6 @@ function createThumbRenderer(nav, thumb, st, paint) {
     if (lastNavDrag !== dragNow) {
       lastNavDrag = dragNow;
       nav.classList?.toggle?.('is-nav-dragging', dragNow);
-    }
-    if (typeof window.__lgSyncDropletLens === 'function') {
-      const lensOn = Boolean(isLive && liveTextLens);
-      const filterBaseW = Math.max(24, st.tw || st.w || curW);
-      window.__lgSyncDropletLens(nav, {
-        active: lensOn,
-        items: lensOn ? getNavTrackItems() : null,
-        x: curX,
-        y: curTop,
-        w: curW,
-        h: curH,
-        filterW: filterBaseW,
-        filterH: baseH,
-        sx: bubbleScale,
-        sy: bubbleScale,
-        skewDeg: 0,
-        radiusPx: 11,
-      });
     }
   }
   return renderThumb;
@@ -699,9 +672,8 @@ function createNavSync(nav, thumb, st, getActiveBtn, getNavOffset, paint, stepSp
       if (thumb.style.opacity !== '0') thumb.style.opacity = '0';
       st.hiddenWhileInactive = true;
       hideLive();
-      if (typeof window.__lgSyncDropletLens === 'function') {
-        window.__lgSyncDropletLens(nav, { active: false, items: null });
-      }
+      // 抽屉切走时也要清掉主题或旧版脚本留下的透镜和文字遮罩。
+      window.__lgSyncDropletLens?.(nav, { active: false, items: null });
       return;
     }
     const wasHidden = Boolean(st.hiddenWhileInactive);
@@ -751,9 +723,6 @@ function createNavSync(nav, thumb, st, getActiveBtn, getNavOffset, paint, stepSp
       st.lastTs = 0;
       resetOverlap();
       renderThumb();
-      if (typeof window.__lgSyncDropletLens === 'function') {
-        window.__lgSyncDropletLens(nav, { active: false, items: null });
-      }
       return;
     }
     const deltaY = st.ty - st.y;
@@ -774,7 +743,7 @@ function createNavSync(nav, thumb, st, getActiveBtn, getNavOffset, paint, stepSp
   const nav = document.getElementById('mainNav');
   if (!nav?.__lgNav?.stepSpring) return;
   const { sync, _state: st, getNavOffset, stepSpring } = nav.__lgNav;
-  // 支持按住当前激活导航项上下拖拽轻拂快速掠过选页（按压瞬间化为 Apple 零底影清透水晶透镜，曲边掠过标题实时折射色散）
+  // 支持按住当前激活导航项上下拖拽轻拂快速掠过选页。只移动玻璃底板，避免镜像遮住真实文字。
   bindNavDrag(nav, st, sync, getNavOffset, stepSpring);
   // A page switch can change the scrollbar and sidebar width in the first frame.
   // Re-measure the target without cancelling an in-flight spring.

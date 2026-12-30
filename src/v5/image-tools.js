@@ -100,6 +100,16 @@ export function makeTempWorkspace(tmpDir) {
     fs.mkdirSync(base, { recursive: true });
     return fs.mkdtempSync(path.join(base, 'qqb-media-'));
 }
+// Legacy callers rely on immediate cleanup. The two async rendering paths
+// await recursive deletion so no workspace escapes the lifetime of a request.
+export async function cleanupWorkspaceAsync(dir) {
+    try {
+        await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+    catch (cause) {
+        fallbackChannel.publish('media-normalize:cleanup:cleanupWorkspace.rm', cause);
+    }
+}
 export function cleanupWorkspace(dir) {
     try {
         fs.rmSync(dir, { recursive: true, force: true });

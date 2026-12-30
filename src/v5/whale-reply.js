@@ -10,6 +10,12 @@ import { parseWhaleModelReply } from '../whale/id-store-and-config.js';
 import { recordWechatCatchReply, resolveWhaleMentionsToWxids } from '../whale/parity-helpers.js';
 import { advance } from './whale-input.js';
 import { addLogLine } from './whale-games.js';
+function sensitiveReply(text, token, known) {
+    if (!text)
+        return false;
+    const prefixLeak = Boolean(token && token.length >= 12 && text.includes(token.slice(0, 12)));
+    return SENSITIVE_RE.test(text) || known(text) || prefixLeak;
+}
 export async function startModelReply(services, turn) {
     const { rememberMsgId, runtimeState, hasKnownTokenFragment, runSingleLearnerPrompt, redactKnownTokensOnly, } = services;
     const { msgId, isGroup, wxSpeakerKey, st, wCfg, body, api, turnSessionId, fullPrompt, senderName, effectiveText, } = turn;
@@ -21,12 +27,7 @@ export async function startModelReply(services, turn) {
         runtimeState.totalReplied += 1;
     };
     const enableStreamFirstBubble = Boolean(wCfg.streamFirstBubble === true || body.stream_async === true);
-    const isTextSensitive = (txt) => {
-        if (!txt)
-            return false;
-        const tokPrefixLeak = Boolean(wCfg.inboundToken && wCfg.inboundToken.length >= 12 && txt.includes(wCfg.inboundToken.slice(0, 12)));
-        return SENSITIVE_RE.test(txt) || hasKnownTokenFragment(txt) || tokPrefixLeak;
-    };
+    const isTextSensitive = (txt) => sensitiveReply(txt, wCfg.inboundToken, hasKnownTokenFragment);
     const firstRun = await runSingleLearnerPrompt(api, turnSessionId, fullPrompt, wCfg.replyTimeoutMs || 120_000, `[微信4.x] ${senderName}：${effectiveText.slice(0, 60)}`, enableStreamFirstBubble
         ? {
             onFirstBubble: (candidateRaw) => {
@@ -348,17 +349,17 @@ export async function deliverModelReply(services, turn, rawReply) {
     try {
         const wantPat = Boolean(parsed.pat);
         const patId = wantPat ? `pat_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}` : '';
-        if (parsed.silent && !wantPat && !stagedStickerJob) {
+        if (!parsed.bubbles.length && !wantPat && !stagedStickerJob) {
+            const reason = parsed.stickerRef ? 'sticker_unavailable' : 'model_silent';
             if (msgId)
                 rememberMsgId(msgId);
             return {
                 status: 200,
-                payload: { ok: true, action: 'ignore', reply: '', bubbles: [], reason: 'model_silent' },
+                payload: { ok: true, action: 'ignore', reply: '', bubbles: [], reason },
             };
         }
         const joined = parsed.bubbles.join('\n');
-        const tokPrefixLeak = Boolean(wCfg.inboundToken && wCfg.inboundToken.length >= 12 && joined.includes(wCfg.inboundToken.slice(0, 12)));
-        if (joined && (SENSITIVE_RE.test(joined) || hasKnownTokenFragment(joined) || tokPrefixLeak)) {
+        if (sensitiveReply(joined, wCfg.inboundToken, hasKnownTokenFragment)) {
             log(`[whale-wechat] 拦截疑似含敏感信息的出站回复 (${sessionKey})`);
             return {
                 status: 200,

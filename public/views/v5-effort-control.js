@@ -1,4 +1,4 @@
-(function a() {
+(function f() {
   const i = modelNode("msEffortTrack");
   if (!i)
     return;
@@ -8,186 +8,197 @@
         syncLiquidEffortThumb({ immediate: true });
     }).observe(i);
   }
-  i.addEventListener("pointerdown", (r) => {
-    if (r.button !== 0)
+  i.addEventListener("pointerdown", (o) => {
+    if (o.button !== 0 || o.isPrimary === false)
       return;
-    const c = getEffortTrackPills(i, true);
-    const w = c.filter((t) => !t.disabled);
-    if (!w.length)
+    const p = msSelectedEffort;
+    const S = getEffortTrackPills(i, true);
+    const c = S.filter((e) => !e.disabled);
+    if (!c.length)
       return;
-    const g = r.target.closest("button.ms-effort-pill");
-    if (g && g.disabled)
+    const x = o.target.closest("button.ms-effort-pill");
+    if (x && x.disabled)
       return;
-    const E = r.clientX;
-    const M = r.clientY;
-    let d = r.clientX;
-    let y = r.clientY;
-    let n = performance.now();
-    let h = 0;
-    let _ = false;
-    const u = startEffortDrag(i, c, w);
-    const S = (t) => {
-      const l = performance.now();
-      const o = Math.max(4e-3, (l - n) / 1e3);
-      h = h * 0.45 + (t.clientX - d) / o * 0.55;
-      d = t.clientX;
-      y = t.clientY;
-      n = l;
-      if (!_ && Math.hypot(t.clientX - E, t.clientY - M) > 4) {
-        _ = true;
+    const T = o.clientX;
+    const _ = o.clientY;
+    let m = o.clientX;
+    let s = o.clientY;
+    let b = performance.now();
+    let w = 0;
+    let g = false;
+    const h = startEffortDrag(i, S, c);
+    const y = (e) => e.pointerId === o.pointerId || e.pointerId == null && o.pointerType !== "touch";
+    const M = (e) => {
+      if (!y(e) || window.__catTouchCanceled?.(e))
+        return;
+      const d = performance.now();
+      const l = Math.max(4e-3, (d - b) / 1e3);
+      w = w * 0.45 + (e.clientX - m) / l * 0.55;
+      m = e.clientX;
+      s = e.clientY;
+      b = d;
+      if (!g && Math.hypot(e.clientX - T, e.clientY - _) > 4) {
+        g = true;
         __lgSlider.dragging = true;
         i.classList.add("is-dragging");
       }
-      if (_) {
+      if (g) {
         if (__lgSlider.isBypassed()) {
           __lgSlider.pendingDragFn = null;
-          u(t.clientX, t.clientY);
+          h(e.clientX, e.clientY);
         } else {
-          const L = t.clientX;
-          const f = t.clientY;
-          __lgSlider.pendingDragFn = () => u(L, f);
+          const r = e.clientX;
+          const a = e.clientY;
+          __lgSlider.pendingDragFn = () => h(r, a);
           wakeLiquidEffortThumb();
         }
       }
     };
-    const p = (t) => {
-      window.removeEventListener("pointermove", S, true);
-      window.removeEventListener("pointerup", p, true);
-      window.removeEventListener("pointercancel", p, true);
-      if (typeof window !== "undefined")
-        window.__lgEffortDragging = false;
-      if (typeof __lgSlider.pendingDragFn === "function") {
-        const l = __lgSlider.pendingDragFn;
-        __lgSlider.pendingDragFn = null;
-        l();
-      }
+    const u = (e) => {
+      if (!y(e))
+        return;
+      window.removeEventListener("pointermove", M, true);
+      window.removeEventListener("pointerup", u, true);
+      window.removeEventListener("pointercancel", u, true);
+      window.__lgEffortDragging = false;
+      const d = e.type === "pointercancel" || window.__catTouchCanceled?.(e);
+      const l = __lgSlider.pendingDragFn;
+      __lgSlider.pendingDragFn = null;
+      if (!d)
+        l?.();
       __lgSlider.pressed = false;
       __lgSlider.overRatio = 0;
       i.classList.remove("is-pressing");
-      if (_) {
+      if (g) {
         i.__suppressNextClick = true;
         setTimeout(() => {
           i.__suppressNextClick = false;
         }, 0);
         __lgSlider.dragging = false;
         i.classList.remove("is-dragging");
-        const l = (!t || t.type !== "pointercancel") && performance.now() - n < 90 ? h : 0;
-        if (Math.abs(l) > 140) {
-          u(d + l * 0.088, y);
+        if (d) {
+          msSelectedEffort = p;
+          syncResolvedModelInputs();
+          renderModelStudioUI({ reason: "effort-cancel" });
+          return;
+        }
+        const r = performance.now() - b < 90 ? w : 0;
+        if (Math.abs(r) > 140) {
+          h(m + r * 0.088, s);
           if (!__lgSlider.isBypassed() && !__lgSlider.isNoMagnetic()) {
-            __lgSlider.vx += Math.max(-1400, Math.min(1400, l * 0.36));
+            __lgSlider.vx += Math.max(-1400, Math.min(1400, r * 0.36));
           }
         }
         syncLiquidEffortThumb({ immediate: false });
-        const o = modelNode("msResolvedIdPreview");
-        if (o && typeof window.animateSubPanel === "function")
-          window.animateSubPanel(o);
+        const a = modelNode("msResolvedIdPreview");
+        if (a && typeof window.animateSubPanel === "function")
+          window.animateSubPanel(a);
         if (typeof window.autoSaveModelSelection === "function")
           window.autoSaveModelSelection();
       } else if (!__lgSlider.isBypassed()) {
         wakeLiquidEffortThumb();
       }
     };
-    window.addEventListener("pointermove", S, true);
-    window.addEventListener("pointerup", p, true);
-    window.addEventListener("pointercancel", p, true);
+    window.addEventListener("pointermove", M, true);
+    window.addEventListener("pointerup", u, true);
+    window.addEventListener("pointercancel", u, true);
   });
 })();
-function startEffortDrag(a, i, r) {
-  const c = 9.5;
-  const w = 38;
-  const g = a.getBoundingClientRect();
-  const E = a.offsetWidth > 0 ? g.width / a.offsetWidth : 1;
-  const M = a.offsetHeight > 0 ? g.height / a.offsetHeight : 1;
-  const d = r.map((n) => ({
-    el: n,
-    id: n.dataset.effortId,
-    left: n.offsetLeft,
-    top: n.offsetTop,
-    width: n.offsetWidth,
-    height: n.offsetHeight
+function startEffortDrag(f, i, o) {
+  const p = 9.5;
+  const S = 38;
+  const c = f.getBoundingClientRect();
+  const x = f.offsetWidth > 0 ? c.width / f.offsetWidth : 1;
+  const T = f.offsetHeight > 0 ? c.height / f.offsetHeight : 1;
+  const _ = o.map((s) => ({
+    el: s,
+    id: s.dataset.effortId,
+    left: s.offsetLeft,
+    top: s.offsetTop,
+    width: s.offsetWidth,
+    height: s.offsetHeight
   }));
   if (typeof window !== "undefined")
     window.__lgEffortDragging = true;
   if (!__lgSlider.isBypassed()) {
     __lgSlider.pressed = true;
     __lgSlider.overRatio = 0;
-    a.classList.add("is-pressing");
+    f.classList.add("is-pressing");
     wakeLiquidEffortThumb();
   }
-  const y = (n, h) => {
-    const _ = (n - g.left) / (E || 1);
-    const u = (h - g.top) / (M || 1);
-    let S = d[0].top;
-    let p = Infinity;
-    for (const e of d) {
-      const s = e.top + e.height * 0.5;
-      const b = Math.abs(u - s);
-      if (b < p) {
-        p = b;
-        S = e.top;
+  const m = (s, b) => {
+    const w = (s - c.left) / (x || 1);
+    const g = (b - c.top) / (T || 1);
+    let h = _[0].top;
+    let y = Infinity;
+    for (const t of _) {
+      const n = t.top + t.height * 0.5;
+      const L = Math.abs(g - n);
+      if (L < y) {
+        y = L;
+        h = t.top;
       }
     }
-    const t = d.filter((e) => Math.abs(e.top - S) <= 10);
-    const l = t.length > 0 ? t : d;
-    let o = l[0];
-    let L = Infinity;
-    let f = Infinity;
-    let x = -Infinity;
-    for (const e of l) {
-      const s = e.left + e.width * 0.5;
-      const b = Math.abs(_ - s);
-      if (b < L) {
-        L = b;
-        o = e;
+    const M = _.filter((t) => Math.abs(t.top - h) <= 10);
+    const u = M.length > 0 ? M : _;
+    let e = u[0];
+    let d = Infinity;
+    let l = Infinity;
+    let r = -Infinity;
+    for (const t of u) {
+      const n = t.left + t.width * 0.5;
+      const L = Math.abs(w - n);
+      if (L < d) {
+        d = L;
+        e = t;
       }
-      if (e.left < f)
-        f = e.left;
-      if (e.left + e.width > x)
-        x = e.left + e.width;
+      if (t.left < l)
+        l = t.left;
+      if (t.left + t.width > r)
+        r = t.left + t.width;
     }
-    const v = o.width;
-    const Y = o.height;
-    const m = _ - v * 0.5;
-    const R = Math.max(f, x - v);
-    let T = m;
-    if (m < f) {
-      const e = f - m;
-      const s = -c * (1 - Math.exp(-e / w));
-      T = f + s;
-      __lgSlider.overRatio = s / c;
-    } else if (m > R) {
-      const e = m - R;
-      const s = c * (1 - Math.exp(-e / w));
-      T = R + s;
-      __lgSlider.overRatio = s / c;
+    const a = e.width;
+    const D = e.height;
+    const E = w - a * 0.5;
+    const R = Math.max(l, r - a);
+    let I = E;
+    if (E < l) {
+      const t = l - E;
+      const n = -p * (1 - Math.exp(-t / S));
+      I = l + n;
+      __lgSlider.overRatio = n / p;
+    } else if (E > R) {
+      const t = E - R;
+      const n = p * (1 - Math.exp(-t / S));
+      I = R + n;
+      __lgSlider.overRatio = n / p;
     } else {
       __lgSlider.overRatio = 0;
     }
-    const I = o.top + Y * 0.5;
-    const X = u - I;
-    const P = X === 0 ? 0 : Math.sign(X) * 4.5 * (1 - Math.exp(-Math.abs(X) / 28));
-    const q = o.top + P;
-    __lgSlider.tx = T;
-    __lgSlider.ty = q;
-    __lgSlider.tw = v;
-    __lgSlider.th = Y;
+    const P = e.top + D * 0.5;
+    const X = g - P;
+    const Y = X === 0 ? 0 : Math.sign(X) * 4.5 * (1 - Math.exp(-Math.abs(X) / 28));
+    const C = e.top + Y;
+    __lgSlider.tx = I;
+    __lgSlider.ty = C;
+    __lgSlider.tw = a;
+    __lgSlider.th = D;
     if (__lgSlider.isBypassed()) {
       syncLiquidEffortThumb({ immediate: true });
     } else {
       wakeLiquidEffortThumb();
     }
-    const D = o.id;
-    if (D && D !== msSelectedEffort) {
-      msSelectedEffort = D;
-      for (const e of i) {
-        const s = e === o.el;
-        e.classList.toggle("is-selected", s);
-        e.setAttribute("aria-checked", String(s));
+    const v = e.id;
+    if (v && v !== msSelectedEffort) {
+      msSelectedEffort = v;
+      for (const t of i) {
+        const n = t === e.el;
+        t.classList.toggle("is-selected", n);
+        t.setAttribute("aria-checked", String(n));
       }
       syncResolvedModelInputs();
     }
   };
-  return y;
+  return m;
 }
 renderModelStudioUI({ reason: "init" });

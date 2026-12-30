@@ -6,12 +6,12 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import { proxyAwareFetch } from './system-proxy.js';
-import { fallbackChannel, DEFAULT_BETA_BRANCH, isSafeGitBranchName, normalizeUpdateChannel, inferUpdateChannel, DEFAULT_BRANCH, getInstalledPluginDir, requireUpdateChannel, getLocalVersionInfo, resolveRepoSlug, requireStandaloneVersion, readGitHeadMeta, isStandalonePackage, createRelativeSyncFilter, INSTALL_META_FILE, acquireSelfUpdateLock, releaseSelfUpdateLock, } from './v5/update-base.js';
+import { fallbackChannel, DEFAULT_BETA_BRANCH, isSafeGitBranchName, normalizeUpdateChannel, inferUpdateChannel, DEFAULT_BRANCH, getInstalledPluginDir, requireUpdateChannelAsync, getLocalVersionInfoAsync, readGitHeadMetaAsync, resolveRepoSlugAsync, requireStandaloneVersion, isStandalonePackageAsync, createRelativeSyncFilter, INSTALL_META_FILE, acquireSelfUpdateLock, releaseSelfUpdateLock, } from './v5/update-base.js';
 import { verifyStagedFiles, tryIncrementalPatchToStaging, parseGitProgressChunk, readResponseBytesWithIdleTimeout, isSafeSyncRelativePath, } from './v5/update-incremental.js';
 import { runCommandAsync, assertSufficientDiskSpace, copyToStage, sameDependencies, syncTreeTracked, findReparsePointInPath, recordProtectedSkip, publishTrackedFile, rollbackTrackedFiles, } from './v5/update-io.js';
 import { CODE_ROOT } from './runtime-paths.js';
 import { fetchRemoteLatestInfo } from './v5/update-remote.js';
-export { DEFAULT_GITHUB_REPO, DEFAULT_BRANCH, DEFAULT_BETA_BRANCH, UPDATE_CHANNELS, INSTALL_META_FILE, SELF_UPDATE_LOCK_FILE, acquireSelfUpdateLock, releaseSelfUpdateLock, isSafeGitBranchName, normalizeUpdateChannel, inferUpdateChannel, normalizeUpdaterConfig, resolveUpdaterTarget, formatDisplayVersion, compareVersions, REQUIRED_VERIFY_FILES, resolveRepoSlug, readGitHeadMeta, getInstalledPluginDir, clearLocalVersionInfoCache, getLocalVersionInfo, requireUpdateChannel, } from './v5/update-base.js';
+export { DEFAULT_GITHUB_REPO, DEFAULT_BRANCH, DEFAULT_BETA_BRANCH, UPDATE_CHANNELS, INSTALL_META_FILE, SELF_UPDATE_LOCK_FILE, acquireSelfUpdateLock, releaseSelfUpdateLock, isSafeGitBranchName, normalizeUpdateChannel, inferUpdateChannel, normalizeUpdaterConfig, resolveUpdaterTarget, formatDisplayVersion, compareVersions, REQUIRED_VERIFY_FILES, resolveRepoSlug, resolveRepoSlugAsync, readGitHeadMeta, getInstalledPluginDir, clearLocalVersionInfoCache, getLocalVersionInfo, getLocalVersionInfoAsync, requireUpdateChannel, } from './v5/update-base.js';
 export { verifyStagingIntegrity, sameDependencies, findReparsePointInPath, copyTreeSafeSync, runCommandAsync, } from './v5/update-io.js';
 export { fetchRemoteLatestInfo, checkPluginUpdate } from './v5/update-remote.js';
 export { parseGitProgressChunk, computeGitBlobSha1, readResponseBytesWithIdleTimeout, } from './v5/update-incremental.js';
@@ -230,7 +230,7 @@ async function prepareUpdate({ codeRoot = CODE_ROOT, targetPluginDir = '', repo 
         throw new Error(`非法的更新分支名称：${effectiveBranch}`);
     }
     const dstDir = targetPluginDir ? path.resolve(targetPluginDir) : getInstalledPluginDir();
-    const standalone = requireUpdateChannel(codeRoot, dstDir, repo);
+    const standalone = await requireUpdateChannelAsync(codeRoot, dstDir, repo);
     // 安全保护：若当前直接在带有 .git 的本地开发仓库运行且目标也是该开发仓库，检查是否有未提交改动
     if (path.resolve(codeRoot) === dstDir && await updatePathExists(path.join(dstDir, '.git'))) {
         const dirty = await runCommandAsync('git', ['status', '--porcelain'], {
@@ -249,8 +249,8 @@ async function prepareUpdate({ codeRoot = CODE_ROOT, targetPluginDir = '', repo 
     if (path.parse(os.tmpdir()).root.toLowerCase() !== path.parse(dstParentDir).root.toLowerCase()) {
         assertSufficientDiskSpace(os.tmpdir(), 150);
     }
-    const localBefore = getLocalVersionInfo(dstDir, { force: true });
-    const slug = resolveRepoSlug(codeRoot, repo || localBefore.repo);
+    const localBefore = await getLocalVersionInfoAsync(dstDir, { force: true });
+    const slug = await resolveRepoSlugAsync(codeRoot, repo || localBefore.repo);
     let tmpBase = '';
     try {
         await fs.promises.mkdir(dstParentDir, { recursive: true });
@@ -333,7 +333,7 @@ async function stageRelease({ effectiveBranch, effectiveChannel, slug, standalon
         stagingDir = dl.stagingDir;
         removedRelPaths = Array.isArray(dl.removedRelPaths) ? dl.removedRelPaths : [];
         emit('download', 62, method === 'incremental-patch' ? '增量源码同步完成，准备校验…' : '源码下载完成，准备校验…', { speedBps: 0 });
-        const gitHead = readGitHeadMeta(stagingDir);
+        const gitHead = await readGitHeadMetaAsync(stagingDir);
         if (gitHead?.commitSha) {
             remoteInfo.commitSha = gitHead.commitSha;
             remoteInfo.shortSha = gitHead.commitSha.slice(0, 7);
@@ -343,7 +343,7 @@ async function stageRelease({ effectiveBranch, effectiveChannel, slug, standalon
     }
     signal?.throwIfAborted();
     emit('verify', 68, '校验文件完整性…', { speedBps: 0 });
-    if (standalone && !isStandalonePackage(stagingDir)) {
+    if (standalone && !(await isStandalonePackageAsync(stagingDir))) {
         throw new Error('待安装包不是 5.0 独立版，已停止更新');
     }
     await verifyStagedFiles(stagingDir);
@@ -644,7 +644,7 @@ export async function performOnlineUpdate(options = {}) {
             depsReinstalled: !depsUnchanged,
             targetDir: dstDir,
             previous: localBefore,
-            current: getLocalVersionInfo(dstDir, { force: true }),
+            current: await getLocalVersionInfoAsync(dstDir, { force: true }),
             skippedProtected: [...tracker.skippedProtected],
         };
     }

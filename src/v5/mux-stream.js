@@ -58,8 +58,7 @@ export function createVoicePlan(ports) {
         return true;
     }
     function trackTurnEvent(sessionId, event) {
-        if (event?.type === 'turn/start')
-            markTurnStarted(sessionId, event.data?.turn, event.seq);
+        const persisted = event?.type === 'turn/start' ? markTurnStarted(sessionId, event.data?.turn, event.seq) : undefined;
         let collector = collectors.get(sessionId);
         if (!collector && event?.type === 'turn/start') {
             collector = createTurnCollector();
@@ -67,7 +66,6 @@ export function createVoicePlan(ports) {
         }
         const ended = collector ? collector.push(event) : null;
         if (ended) {
-            markTurnDelivered(sessionId, ended.turn, event?.seq);
             collectors.delete(sessionId);
         }
         else if (event?.type === 'turn/end' && (!collector || collector.size?.() === 0)) {
@@ -75,7 +73,9 @@ export function createVoicePlan(ports) {
             v2TurnStartAt.delete(sessionId);
             turnLeaseNoted.delete(sessionId);
         }
-        return { collector, ended };
+        // The per-session mux queue waits for completion before consuming the next snapshot.
+        const acknowledge = () => ended && markTurnDelivered(sessionId, ended.turn, event?.seq);
+        return { collector, ended, persisted, acknowledge };
     }
     function emitFastReplyLive(apiInst, { sessionId, key: sessionKey, turnId, text, entries, streamed = false }) {
         if (typeof apiInst?.emitLive !== 'function')

@@ -1,3 +1,5 @@
+import { loadPrefs } from './ui-preferences.js';
+import { inOrder, writeJsonAsync } from './atomic-json-writer.js';
 import path from 'node:path';
 import { DEFAULT_WALLPAPER_PREFS, createWallpaperCatalogManager, normalizeWallpaperPrefs } from '../wallpaper-engine.js';
 import fs from 'node:fs';
@@ -141,24 +143,29 @@ export function createWallpaperStore(ctx) {
         explicitPrismDataDir,
         ...(homeDir ? { homeDir } : {}),
     });
-    function readPersistedRoot() {
+    async function readPersistedRoot() {
+        if ('async' in atomicWriteJson)
+            return (await loadPrefs(uiPrefsPath)) ?? {};
         const raw = readJsonSafe(uiPrefsPath, null);
         return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     }
     function readWallpaperState() {
-        const root = readPersistedRoot();
-        return normalizeWallpaperPrefs(root.wallpaper, DEFAULT_WALLPAPER_PREFS);
-    }
-    function writeWallpaperState(nextWp) {
-        const root = readPersistedRoot();
-        const normalized = normalizeWallpaperPrefs(nextWp, DEFAULT_WALLPAPER_PREFS);
-        const updatedAt = Date.now();
-        atomicWriteJson(uiPrefsPath, {
-            ...root,
-            wallpaper: normalized,
-            updatedAt,
+        return inOrder(uiPrefsPath, async () => {
+            const root = await readPersistedRoot();
+            return normalizeWallpaperPrefs(root.wallpaper, DEFAULT_WALLPAPER_PREFS);
         });
-        return { wallpaper: normalized, updatedAt };
+    }
+    function writeWallpaperState(nextWp, expected) {
+        return inOrder(uiPrefsPath, async () => {
+            const root = await readPersistedRoot();
+            const current = normalizeWallpaperPrefs(root.wallpaper, DEFAULT_WALLPAPER_PREFS);
+            if (JSON.stringify(current) !== JSON.stringify(expected))
+                return null;
+            const wallpaper = normalizeWallpaperPrefs(nextWp, DEFAULT_WALLPAPER_PREFS);
+            const updatedAt = Date.now();
+            await writeJsonAsync(atomicWriteJson, uiPrefsPath, { ...root, wallpaper, updatedAt });
+            return { wallpaper, updatedAt };
+        });
     }
     function resolveEffectiveActiveItem(wp, prismInfo, items) {
         if (wp.mode === 'prism_sync') {

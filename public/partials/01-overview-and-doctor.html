@@ -361,12 +361,18 @@
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <span class="meta" id="doctorCheckedAt"></span>
-              <button type="button" class="small" id="doctorCopyReportBtn" title="复制已脱敏的 Markdown 体检报告">复制报告</button>
+              <button type="button" class="small" id="doctorCopyReportBtn" title="预览后可复制仅含检查分类和状态的报告">预览脱敏报告</button>
               <button type="button" class="small" id="doctorAutoHealBtn" title="自动刷新客户端 MCP、重放待处理记忆死信并恢复滞留慢任务">一键自愈</button>
               <button type="button" class="small primary" id="runDoctorBtn">立即全面体检</button>
             </div>
           </div>
           <div id="doctorScoreBanner" class="wake-monitor-item" style="margin-bottom:10px" hidden></div>
+          <div id="doctorExtraChecks" class="wake-monitor-list" role="status"></div>
+          <div id="doctorPreview" class="wake-monitor-item" hidden>
+            <pre id="doctorPreviewText" style="white-space:pre-wrap;overflow-wrap:anywhere" tabindex="0"></pre>
+            <button type="button" class="small" id="doctorConfirmCopyBtn">复制以上内容</button>
+            <button type="button" class="small" id="doctorClosePreviewBtn">关闭预览</button>
+          </div>
           <div id="doctorReportBox" class="wake-monitor-list">
             <div class="meta">点击「立即全面体检」执行 10 项深度诊断（终端等价：<code>npm run doctor</code>）。</div>
           </div>

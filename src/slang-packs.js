@@ -12,6 +12,9 @@ import { fallbackChannel } from './runtime-error-telemetry.js';
 import { SENSITIVE_RE } from './sensitive.js';
 import { SLANG_STATUS, createSlangEntry, normalizeSlangEntry, normalizeSlangScope, } from './slang-learner.js';
 export const SLANG_IMPORT_MAX_BATCH = 1500;
+export function unsafeSlang(content, risk = content) {
+    return SENSITIVE_RE.test(content) || HIGH_RISK_SLANG_RE.test(risk);
+}
 export const HIGH_RISK_SLANG_RE = /(?:高风险|严重敏感|涉政|色情|暴力|攻击|辱骂|违法|诈骗)/i;
 export const BUILTIN_SLANG_PACKS = Object.freeze([
     {
@@ -667,7 +670,7 @@ export function mergeImportedSlangEntries(slangEntries, rawItems = [], { scope =
         if (!content || !meaning)
             continue;
         const joinedCheck = `${content}\n${meaning}\n${usage}\n${example}`;
-        if (SENSITIVE_RE.test(joinedCheck) || HIGH_RISK_SLANG_RE.test(risk)) {
+        if (unsafeSlang(joinedCheck, risk)) {
             skippedUnsafe += 1;
             continue;
         }

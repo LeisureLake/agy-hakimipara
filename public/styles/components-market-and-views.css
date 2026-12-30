@@ -1483,16 +1483,27 @@
   #ccLiteSlot:empty, #ccLiteSlot .lite-description { display: none; }
   .lite-hint { margin-inline-start: 8px; font-size: 11px; color: var(--muted); }
   #ccLiteSlot #liteRuntimeCard { display: block; margin: 0; padding: 0; border: none !important; background: none !important; box-shadow: none !important; }
-  #ccLiteSlot .setting-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 0 2px !important; background: none; border: none; }
-  #ccLiteSlot .setting-info label { margin: 0 !important; padding: 0 !important; min-height: 0; }
-  #ccLiteSlot .setting-info { min-width: 0; }
-  #ccLiteSlot label { cursor: pointer; font-size: 13px; }
-  #ccLiteSlot #liteRuntime { flex: none; margin: 0; }
-  #ccLiteSlot #liteRuntimeState { font-size: 11px; line-height: 1.5; color: var(--muted); margin: 2px 0 0; }
-  #ccLiteSlot .actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; }
-  #ccLiteSlot .actions button { flex: 1 0 auto; min-height: 30px; padding: 4px 8px; font-size: 12px; }
-  #ccLiteSlot #liteRuntimeCard:not(.lite-pending) .actions { display: none; }
-  #ccLiteSlot .lite-pending .lite-description:last-child { display: block; font-size: 11px; line-height: 1.5; }
+  #ccLiteSlot .setting-row {
+    display: grid !important; grid-template-columns: minmax(0, 1fr) 44px;
+    align-items: start; gap: 8px; padding: 0 2px !important; background: none; border: none;
+  }
+  #ccLiteSlot .setting-info { min-width: 0; width: auto; }
+  #ccLiteSlot .setting-info label {
+    display: block; margin: 0 !important; padding: 0 !important; min-height: 0;
+    font-size: 13px; line-height: 24px; cursor: pointer;
+  }
+  #ccLiteSlot #liteRuntime { grid-column: 2; grid-row: 1; margin: 0; justify-self: end; }
+  #ccLiteSlot #liteRuntimeCard { position: relative; }
+  #ccLiteSlot #liteRuntimeState {
+    margin: 4px 24px 0 0; min-height: 32px; font-size: 11px; line-height: 16px;
+    display: flex; align-items: center; overflow-wrap: anywhere; color: var(--muted);
+  }
+  #ccLiteSlot .actions { position: absolute; bottom: 0; right: 0; margin: 0; padding: 0; }
+  #ccLiteSlot .actions button { min-height: 30px; padding: 4px 8px; font-size: 11px; margin: 0; }
+  #ccLiteSlot #liteRuntimeSave,
+  #ccLiteSlot .lite-pending:not(.lite-error) #liteRuntimeReload,
+  #ccLiteSlot .lite-error #liteRuntimeRestart,
+  #ccLiteSlot #liteRuntimeCard:not(.lite-pending) #liteRuntimeRestart { display: none !important; }
   .cc-theme-orbs {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));

@@ -1,5 +1,5 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
-import { resolveGeminiRootDirs, readPollingTranscript, createTrajectoryReader, formatCascadeErrorMessage } from '../client-ls/transcript-and-trajectory.js';
+import { resolveGeminiRootDirsAsync, readPollingTranscript, createTrajectoryReader, formatCascadeErrorMessage } from '../client-ls/transcript-and-trajectory.js';
 import { shouldRefreshMcpOnToolError } from '../client-ls/conversation-archiver.js';
 export function createOutput(input) {
     const { timeoutMs, session, guidedWake, rawEnvelope, sessionKey, metrics, hasPendingGuidedBubble, maxThinkingMs, maxThinkingChars, toolStallTimeoutMs, toolStallSlowTimeoutMs, asyncImageGraceMs, pollIntervalMs, } = input;
@@ -349,12 +349,32 @@ export function createTranscript(input) {
         }
         return idx;
     };
+    // A scheduled missing-root retry must not stall an already live trajectory.
+    // An actual file event or a final reconciliation does need the fresh result.
+    let pendingRoot;
+    async function probeMissingRoot() {
+        try {
+            const roots = await resolveGeminiRootDirsAsync(homeDir, { existingPrimaryOnly: true });
+            if (lifecycle.active())
+                session.missingTranscriptRoot = !roots.length;
+        }
+        catch (cause) {
+            fallbackChannel.publish('client-ls:lookup:probeMissingRoot', cause);
+        }
+        finally {
+            pendingRoot = undefined;
+        }
+    }
     const prepareAvailableSteps = async (forceRootProbe = false) => {
         if (!lifecycle.active())
             return () => false;
         if (session.missingTranscriptRoot && (forceRootProbe || Date.now() >= session.nextRootCheck)) {
-            session.missingTranscriptRoot = !resolveGeminiRootDirs(homeDir, { existingPrimaryOnly: true }).length;
             session.nextRootCheck = Date.now() + 250;
+            pendingRoot ??= probeMissingRoot();
+            if (forceRootProbe)
+                await pendingRoot;
+            if (!lifecycle.active())
+                return () => false;
         }
         const disk = session.missingTranscriptRoot ? null : await readPollingTranscript(session.convId, homeDir, () => !lifecycle.active());
         return (fallbackTrajSteps = null) => applySteps(disk?.entries ?? [], fallbackTrajSteps);

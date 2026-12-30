@@ -1,3 +1,4 @@
+import { inOrder, writeJsonAsync } from './atomic-json-writer.js';
 import { MAX_SCHEDULED_EXTENSIONS, normalizeSchedulerSettings } from '../extensions/scheduled-text-policy.js';
 import { listOfficialStickerPacks } from '../sticker-pack-store.js';
 import { isBuiltinStickerEntry, normalizeDisabledPacks } from '../sticker-lib.js';
@@ -36,7 +37,7 @@ export function createRouteState(ctx, readJsonBodyWithLimit) {
             maxAllowed: MAX_SCHEDULED_EXTENSIONS,
         };
     }
-    function persistSchedulerSettings(nextInput) {
+    async function persistSchedulerSettings(nextInput) {
         const nextScheduler = normalizeSchedulerSettings(nextInput);
         if (ROOT && typeof readConfigObject === 'function' && typeof atomicWriteJson === 'function') {
             const configFile = path.join(ROOT, 'config.json');
@@ -48,7 +49,7 @@ export function createRouteState(ctx, readJsonBodyWithLimit) {
                     scheduler: nextScheduler,
                 },
             };
-            atomicWriteJson(configFile, nextDisk);
+            await writeJsonAsync(atomicWriteJson, configFile, nextDisk);
         }
         if (cfg && typeof cfg === 'object') {
             if (!cfg.extensions || typeof cfg.extensions !== 'object')
@@ -58,30 +59,33 @@ export function createRouteState(ctx, readJsonBodyWithLimit) {
         return { ...nextScheduler, maxAllowed: MAX_SCHEDULED_EXTENSIONS };
     }
     function persistDisabledPacks(nextList) {
-        const clean = normalizeDisabledPacks(nextList);
-        if (ROOT && typeof readConfigObject === 'function' && typeof atomicWriteJson === 'function') {
-            const configFile = path.join(ROOT, 'config.json');
-            const disk = readConfigObject(configFile);
-            const nextDisk = {
-                ...disk,
-                socialV2: {
-                    ...(disk.socialV2 && typeof disk.socialV2 === 'object' ? disk.socialV2 : {}),
-                    sticker: {
-                        ...(disk.socialV2?.sticker && typeof disk.socialV2.sticker === 'object'
-                            ? disk.socialV2.sticker
-                            : {}),
-                        disabledPacks: clean,
+        return inOrder(path.join(ROOT || '.', 'config.json'), async () => {
+            const current = normalizeDisabledPacks(cfg?.socialV2?.sticker?.disabledPacks);
+            const clean = normalizeDisabledPacks(typeof nextList === 'function' ? nextList(current) : nextList);
+            if (ROOT && typeof readConfigObject === 'function' && typeof atomicWriteJson === 'function') {
+                const configFile = path.join(ROOT, 'config.json');
+                const disk = readConfigObject(configFile);
+                const nextDisk = {
+                    ...disk,
+                    socialV2: {
+                        ...(disk.socialV2 && typeof disk.socialV2 === 'object' ? disk.socialV2 : {}),
+                        sticker: {
+                            ...(disk.socialV2?.sticker && typeof disk.socialV2.sticker === 'object'
+                                ? disk.socialV2.sticker
+                                : {}),
+                            disabledPacks: clean,
+                        },
                     },
-                },
-            };
-            atomicWriteJson(configFile, nextDisk);
-        }
-        if (cfg?.socialV2) {
-            if (!cfg.socialV2.sticker || typeof cfg.socialV2.sticker !== 'object')
-                cfg.socialV2.sticker = {};
-            cfg.socialV2.sticker.disabledPacks = clean;
-        }
-        return clean;
+                };
+                await writeJsonAsync(atomicWriteJson, configFile, nextDisk);
+            }
+            if (cfg?.socialV2) {
+                if (!cfg.socialV2.sticker || typeof cfg.socialV2.sticker !== 'object')
+                    cfg.socialV2.sticker = {};
+                cfg.socialV2.sticker.disabledPacks = clean;
+            }
+            return clean;
+        });
     }
     function persistStickerEntriesStrict(nextEntries) {
         if (typeof commitStickerEntries === 'function') {

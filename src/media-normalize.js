@@ -4,7 +4,7 @@ import path from 'node:path';
 import { resolveFfmpeg } from './voice-core.js';
 import { MEDIA_DEFAULTS, HARD_MAX_MODEL_BYTES, clampInt, sniffImage, LONG_IMAGE_DEFAULTS, computeLongImageSlicePlan, planNormalization, planAnimation, } from './v5/image-plan.js';
 import { shrinkPngInPureNode, decodeGifFirstFrameToPng } from './v5/image-decode.js';
-import { runFfmpeg, makeTempWorkspace, cleanupWorkspace, pickOutputExt, readIfExists, } from './v5/image-tools.js';
+import { runFfmpeg, makeTempWorkspace, cleanupWorkspaceAsync, pickOutputExt, readIfExists, } from './v5/image-tools.js';
 // 媒体归一化：把「QQ 给我们的原始图片」压成「DSH 与模型真能吃下的形状」。
 //
 // ── 为什么需要这一层（2026-10-18 审计结论，见 docs/audits/AUDIT_2026-10-18_MEDIA_AND_WATERMARK.md）
@@ -434,7 +434,7 @@ export async function normalizeImageForModel(buf, mimeType, opts = {}) {
         return await (plan.action === 'animate' ? renderAnimation(job) : renderStatic(job));
     }
     finally {
-        cleanupWorkspace(dir);
+        await cleanupWorkspaceAsync(dir);
     }
 }
 async function compressAnimatedSticker({ gifMaxEdge, dir, ffmpeg, inFile, opts, maxBytes, bytes, buf, mimeFromFmt, extFromFmt, }) {
@@ -633,7 +633,7 @@ export async function compressImageForSticker(buf, opts = {}) {
         };
     }
     finally {
-        cleanupWorkspace(dir);
+        await cleanupWorkspaceAsync(dir);
     }
 }
 /** 供日志/提示用的一句话摘要（不含 base64）。 */

@@ -348,12 +348,14 @@ function createVoiceDelivery({ captureSendGuard, sendChainFor, getBotForKey, rem
 function createMusicDelivery({ getBotForKey, sendChainFor, sleep, randInt, rememberSendChain, log, rememberSelfSentMessageId, recordSentMessagesV2, sendMessagesV2, }) {
     const unsupportedNativeMusicCardUntil = new Map(); // `${peerKey}::${musicPlatform}` -> expiresAtMs
     const NATIVE_MUSIC_NEG_CACHE_TTL_MS = 10 * 60_000;
-    async function deliverMusic(key, chatPlat, kind, id, song, assertSendAllowed) {
+    async function deliverMusic(key, chatPlat, kind, id, song, assertSendAllowed, format) {
+        // QQ may acknowledge a card that the receiver cannot render.
+        const linkOnly = format === 'link' || (format === 'auto' && chatPlat === 'qq' && song.platform === 'qq');
         let deliveryMode = 'card';
         let messageId = null;
         const activeBot = getBotForKey(key);
         const isWhaleWx = chatPlat === 'wechat' && activeBot?.peerId === 'whale-wechat-4x';
-        if (chatPlat === 'qq' || isWhaleWx) {
+        if (!linkOnly && (chatPlat === 'qq' || isWhaleWx)) {
             const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
             const baseParam = kind === 'private' ? { user_id: Number(id) } : { group_id: Number(id) };
             let cardData = null;
@@ -419,23 +421,28 @@ function createMusicDelivery({ getBotForKey, sendChainFor, sleep, randInt, remem
                 if (messageId != null)
                     cardRecord.messageIds = [messageId];
                 recordSentMessagesV2(key, cardRecord);
+                return { deliveryMode, messageId };
             }
         }
-        if ((messageId === null && deliveryMode === 'card') ||
-            (!isWhaleWx && chatPlat !== 'qq') ||
-            (deliveryMode !== 'custom_music_card' && deliveryMode !== 'whale_music_card' && !deliveryMode.startsWith('native_'))) {
-            deliveryMode = 'link_fallback';
+        return sendLink();
+        async function sendLink() {
+            assertSendAllowed();
+            const deliveryMode = linkOnly ? 'link' : 'link_fallback';
             const fallbackText = `🎵 《${song.title}》 - ${song.artists}${song.album ? `（${song.album}）` : ''}\n${song.shareUrl}`;
             const sentFallback = await sendMessagesV2(key, [fallbackText], [400]);
+            if (!sentFallback.length)
+                throw new Error('音乐链接未发出');
             recordSentMessagesV2(key, sentFallback);
-            messageId = sentFallback?.messageIds?.[0] ?? null;
+            const messageId = sentFallback?.messageIds?.[0] ?? null;
+            return { deliveryMode, messageId };
         }
-        return { deliveryMode, messageId };
     }
     return { deliverMusic };
 }
 function createMusicShare({ getCfg, getState, getMusicClient, captureSendGuard, getSocialV2State, isOwnerChatSessionKey, sendMessagesV2, recordSentMessagesV2, getSendToolSucceededSessions, requestedReadThroughSeqV2, acknowledgeMessagesV2, isSleepingConfigV2, preSleepWaitBlockedV2, ensureWakeableV2, cancelReplyCheckV2, getMarkReadCalledKeys, log, scheduleReplyCheckV2, saveSocialV2State, appendActivity, }, { deliverMusic }) {
-    async function shareMusicCardV2(key, targetInput, { platform = 'auto', comment = '', throughSeq = null, hasAgentToken = false } = {}) {
+    async function shareMusicCardV2(key, targetInput, 
+    // Legacy direct callers request a card. The HTTP/MCP entry explicitly selects auto.
+    { format = 'card', platform = 'auto', comment = '', throughSeq = null, hasAgentToken = false } = {}) {
         const cfg = getCfg();
         const state = getState();
         const musicClient = getMusicClient();
@@ -463,7 +470,7 @@ function createMusicShare({ getCfg, getState, getMusicClient, captureSendGuard, 
         if (st.sendTimes.length > 500)
             st.sendTimes = st.sendTimes.slice(-500);
         try {
-            const { deliveryMode, messageId } = await deliverMusic(key, chatPlat, kind, id, song, assertSendAllowed);
+            const { deliveryMode, messageId } = await deliverMusic(key, chatPlat, kind, id, song, assertSendAllowed, format);
             let commentSent = false;
             if (comment) {
                 const sentComment = await sendMessagesV2(key, [comment], [650]);

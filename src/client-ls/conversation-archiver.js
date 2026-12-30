@@ -11,10 +11,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { archiveWriter, cleanupRotatedArchive, shouldDeferArchiveUntilIdle } from '../client-ls-maintenance.js';
-import { DAEMON_PRODUCT_DIRS, resolveGeminiRootDirs, UNSUPPORTED_CONV_SERVICE_ADDRS, isUnsupportedConvServiceError, } from './transcript-and-trajectory.js';
+import { DAEMON_PRODUCT_DIRS, resolveGeminiRootDirs, resolveGeminiRootDirsAsync, UNSUPPORTED_CONV_SERVICE_ADDRS, isUnsupportedConvServiceError, } from './transcript-and-trajectory.js';
 /**
  * 极轻量探测客户端已有会话当前最后一步的真实上下文体积（input_tokens + cache_read_tokens）。
- * 仅读取 transcript.jsonl 尾部最多 24KB，耗时 < 0.5ms，用于启动恢复与控制台实时展示。
+ * 仅读取 transcript.jsonl 尾部最多 24KB，仅供旧 API 必须立即拿到数值时使用。
  */
 export function probeTranscriptLastPromptTokens(conversationId, homeDir = os.homedir()) {
     const cid = String(conversationId || '').trim();
@@ -41,26 +41,77 @@ export function probeTranscriptLastPromptTokens(conversationId, homeDir = os.hom
                 finally {
                     fs.closeSync(fd);
                 }
-                const lines = chunk.split(/\r?\n/);
-                for (let i = lines.length - 1; i >= 0; i -= 1) {
-                    const line = lines[i].trim();
-                    if (!line.startsWith('{') || !line.includes('"PLANNER_RESPONSE"'))
-                        continue;
-                    try {
-                        const obj = JSON.parse(line);
-                        if (obj?.type === 'PLANNER_RESPONSE') {
-                            const total = (Number(obj.input_tokens) || 0) + (Number(obj.cache_read_tokens) || 0);
-                            if (total > 0)
-                                return total;
-                        }
-                    }
-                    catch (cause) {
-                        fallbackChannel.publish('client-ls.conversation-archiver:lookup:probeTranscriptLastPromptTokens.parse', cause);
-                    }
-                }
+                const total = parseTail(chunk);
+                if (total > 0)
+                    return total;
             }
             catch (cause) {
                 fallbackChannel.publish('client-ls.conversation-archiver:cleanup:probeTranscriptLastPromptTokens.closeSync', cause);
+            }
+        }
+    }
+    return 0;
+}
+function parseTail(chunk) {
+    const lines = chunk.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const line = lines[i].trim();
+        if (!line.startsWith('{') || !line.includes('"PLANNER_RESPONSE"'))
+            continue;
+        try {
+            const obj = JSON.parse(line);
+            if (obj?.type === 'PLANNER_RESPONSE') {
+                const total = (Number(obj.input_tokens) || 0) + (Number(obj.cache_read_tokens) || 0);
+                if (Number.isFinite(total) && total > 0)
+                    return total;
+            }
+        }
+        catch (cause) {
+            fallbackChannel.publish('client-ls.conversation-archiver:lookup:probeTranscriptLastPromptTokens.parse', cause);
+        }
+    }
+    return 0;
+}
+async function readStableTail(file) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const fd = await fs.promises.open(file, 'r');
+        try {
+            const before = await fd.stat();
+            if (!before.isFile() || !before.size)
+                return 0;
+            const length = Math.min(before.size, 24 * 1024);
+            const buf = Buffer.alloc(length);
+            const { bytesRead } = await fd.read(buf, 0, length, before.size - length);
+            const after = await fs.promises.stat(file);
+            if (bytesRead === length && before.size === after.size && before.mtimeMs === after.mtimeMs &&
+                before.ino === after.ino && before.dev === after.dev && before.ctimeMs === after.ctimeMs)
+                return parseTail(buf.toString('utf8'));
+        }
+        finally {
+            await fd.close();
+        }
+    }
+    return 0;
+}
+// Share one ordered listing within one restore or dashboard refresh only.
+export function createTokenBatch(homeDir) {
+    let roots;
+    return (cid) => probeTranscriptLastPromptTokensAsync(cid, homeDir, roots ??= resolveGeminiRootDirsAsync(homeDir));
+}
+export async function probeTranscriptLastPromptTokensAsync(conversationId, homeDir = os.homedir(), roots) {
+    const cid = String(conversationId || '').trim();
+    if (!cid || cid === '.' || cid === '..' || /[/\\]/.test(cid))
+        return 0;
+    for (const root of await (roots ?? resolveGeminiRootDirsAsync(homeDir))) {
+        for (const product of DAEMON_PRODUCT_DIRS) {
+            try {
+                const total = await readStableTail(path.join(root, product, 'brain', cid, '.system_generated', 'logs', 'transcript.jsonl'));
+                if (total > 0)
+                    return total;
+            }
+            catch (cause) {
+                if (cause.code !== 'ENOENT')
+                    fallbackChannel.publish('client-ls.conversation-archiver:lookup:tokenTail', cause);
             }
         }
     }

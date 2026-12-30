@@ -739,7 +739,7 @@ export function registerMusicRead({ server, agentApi, serializeModelData }) {
     });
 }
 export function registerShare({ server, resolveBoundKey, canonicalKey, agentApi, serializeModelData, }) {
-    server.tool('qq_share_music', '在当前聊天会话中搜歌并发送一张可点击播放的网易云音乐 / QQ 音乐分享卡片（若网关未配音乐签名则自动优雅降级为图文链接卡片），可选附带一句推歌短评与 throughSeq 一步标读收尾。', {
+    server.tool('qq_share_music', '在当前聊天中分享网易云音乐或 QQ 音乐。QQ 聊天分享 QQ 音乐默认发歌曲链接，避免接收端卡片无法展示，可选附带一句推歌短评与 throughSeq 一步标读收尾。', {
         key: z.string().describe('当前会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID'),
         token: z.string().describe('当前会话令牌'),
         target: z
@@ -751,6 +751,7 @@ export function registerShare({ server, resolveBoundKey, canonicalKey, agentApi,
             .enum(['auto', 'netease', 'qq'])
             .optional()
             .describe('优先平台：auto（默认优先选非 VIP 可直播版本）、netease、qq'),
+        format: z.enum(['auto', 'link', 'card']).optional().describe('默认 auto。明确要求卡片时用 card，提示版本过低时用 link'),
         comment: z
             .string()
             .max(200)
@@ -762,7 +763,7 @@ export function registerShare({ server, resolveBoundKey, canonicalKey, agentApi,
             .positive()
             .optional()
             .describe('可选：传入本次快照的 readThroughSeq 一步完成已读收尾'),
-    }, async ({ key, token, target, platform, comment, throughSeq }) => {
+    }, async ({ key, token, target, platform, format, comment, throughSeq }) => {
         try {
             const payload = {
                 key: resolveBoundKey(key) || canonicalKey(key),
@@ -770,6 +771,8 @@ export function registerShare({ server, resolveBoundKey, canonicalKey, agentApi,
             };
             if (platform !== undefined)
                 payload.platform = platform;
+            if (format !== undefined)
+                payload.format = format;
             if (comment !== undefined)
                 payload.comment = comment;
             if (throughSeq !== undefined)

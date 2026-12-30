@@ -75,7 +75,29 @@ export function resolveGeminiRootDirs(homeDir = os.homedir(), opts = {}) {
     }
     return source.roots;
 }
-const RESOLVED_TRANSCRIPT_PATHS = new Map(); // `${homeDir}::${conversationId}` -> absFullFilePath
+// Legacy synchronous APIs remain available for immediate reads. Runtime discovery
+// shares only the in-flight directory enumeration, never negative results.
+export async function resolveGeminiRootDirsAsync(homeDir = os.homedir(), opts = {}) {
+    const source = primaryRoots(homeDir, opts);
+    if (opts.existingPrimaryOnly) {
+        const present = await Promise.all(source.roots.map(asyncStamp));
+        return source.roots.filter((_, i) => present[i]);
+    }
+    await loadProfiles(source);
+    return source.roots;
+}
+const RESOLVED_TRANSCRIPT_PATHS = new Map();
+function cachedTranscriptPath(key) {
+    const entry = RESOLVED_TRANSCRIPT_PATHS.get(key);
+    if (!entry)
+        return;
+    if (entry.until > performance.now())
+        return entry.file;
+    RESOLVED_TRANSCRIPT_PATHS.delete(key);
+}
+function transcriptKey(home, id) {
+    return JSON.stringify([primaryRoots(home).roots, id]);
+}
 export const UNSUPPORTED_CONV_SERVICE_ADDRS = new Set(); // endpoint.address without ConversationService
 export * from './trajectory-baselines.js';
 export function isUnsupportedConvServiceError(error) {
@@ -85,7 +107,7 @@ export function isUnsupportedConvServiceError(error) {
     return code === 501 || /unimplemented|unknown service|unknown method/i.test(msg);
 }
 function rememberFull(key, file) {
-    RESOLVED_TRANSCRIPT_PATHS.set(key, file);
+    RESOLVED_TRANSCRIPT_PATHS.set(key, { file, until: performance.now() + 250 });
     if (RESOLVED_TRANSCRIPT_PATHS.size > 96) {
         const oldest = RESOLVED_TRANSCRIPT_PATHS.keys().next().value;
         if (oldest)
@@ -93,8 +115,8 @@ function rememberFull(key, file) {
     }
 }
 export function resolveTranscriptFile(conversationId, homeDir = os.homedir()) {
-    const cacheKey = `${homeDir}::${conversationId}`;
-    const cachedFull = RESOLVED_TRANSCRIPT_PATHS.get(cacheKey);
+    const cacheKey = transcriptKey(homeDir, conversationId);
+    const cachedFull = cachedTranscriptPath(cacheKey);
     if (cachedFull)
         return cachedFull;
     for (const geminiRoot of resolveGeminiRootDirs(homeDir)) {
@@ -204,15 +226,15 @@ async function findInRoots(roots, id, key, cancelled) {
     }
 }
 async function locateTurnLog(id, home, cancelled) {
-    const key = home + '::' + id;
-    const cached = RESOLVED_TRANSCRIPT_PATHS.get(key);
+    const key = transcriptKey(home, id);
+    const cached = cachedTranscriptPath(key);
     if (cached) {
         const stamp = await asyncStamp(cached);
         if (cancelled())
             return;
         if (stamp)
             return { file: cached, stamp };
-        if (RESOLVED_TRANSCRIPT_PATHS.get(key) === cached)
+        if (cachedTranscriptPath(key) === cached)
             RESOLVED_TRANSCRIPT_PATHS.delete(key);
     }
     const source = primaryRoots(home);
@@ -368,7 +390,7 @@ export function readTranscriptState(conversationId, homeDir, cancelled = null, r
     }
     if (!stat) {
         TRANSCRIPT_TAIL_CACHE.delete(file);
-        RESOLVED_TRANSCRIPT_PATHS.delete(`${homeDir}::${conversationId}`);
+        RESOLVED_TRANSCRIPT_PATHS.delete(transcriptKey(homeDir, conversationId));
         return null;
     }
     const { size, mtimeMs, ctimeMs } = stat;
@@ -541,9 +563,7 @@ async function loadProfiles(source) {
     }
 }
 export async function transcriptWatchDirs(cid, home) {
-    const source = primaryRoots(home);
-    await loadProfiles(source);
-    return logDirectories(source.roots, cid);
+    return logDirectories(await resolveGeminiRootDirsAsync(home), cid);
 }
 function logDirectories(roots, cid) {
     return roots.flatMap(root => DAEMON_PRODUCT_DIRS.map(prod => path.join(root, prod, 'brain', cid, '.system_generated', 'logs')));

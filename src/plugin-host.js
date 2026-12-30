@@ -72,18 +72,48 @@ export function stripSensitiveEnv(rawEnv = process.env, { sandboxHomeDir = '' } 
 }
 const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.hakimi-cache', '.hakimi-downloads', '.trash']);
 const MARKET_SOURCE_FILE = '.hakimi-source.json';
+function parseHostJson(raw) {
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+        throw new TypeError('invalid plugin metadata');
+    return parsed;
+}
+function reportMetadataIssue(op, error) {
+    const code = error?.code;
+    const reason = code === 'ENOENT' ? 'missing' : error instanceof SyntaxError ? 'parse' : 'failed';
+    fallbackChannel.publish('plugin-host:lookup:' + op + '.' + reason, error);
+}
 function readHostJsonSafe(filePath) {
     try {
-        if (!fs.existsSync(filePath))
-            return null;
-        const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+        return parseHostJson(fs.readFileSync(filePath, 'utf8'));
     }
-    catch {
+    catch (cause) {
+        reportMetadataIssue('compat', cause);
         return null;
     }
 }
+function supported(entry) {
+    const name = entry.name;
+    if (name.startsWith('_') || name.startsWith('.'))
+        return false;
+    if (entry.isDirectory())
+        return !SKIP_DIR_NAMES.has(name);
+    return entry.isFile() && !/\.example\./i.test(name) && /\.(?:mjs|js)$/i.test(name);
+}
+function entryPaths(folder, manifest) {
+    const name = String(manifest?.entry || 'index.mjs').trim();
+    const paths = new Set();
+    if (name && !name.includes('\0')) {
+        const full = path.resolve(folder, name);
+        const rel = path.relative(folder, full);
+        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel))
+            paths.add(full);
+    }
+    paths.add(path.resolve(folder, 'index.mjs'));
+    paths.add(path.resolve(folder, 'index.js'));
+    return paths;
+}
+// 同步接口仅供旧调用者使用，宿主池和直接热重载都走异步扫描。
 export function listCandidateExtensionFiles(dirPath) {
     if (!dirPath || !fs.existsSync(dirPath))
         return [];
@@ -120,6 +150,83 @@ export function listCandidateExtensionFiles(dirPath) {
     catch {
         return [];
     }
+}
+// 仅复用本次扫描内的快照。原子替换期间若文件身份改变，重新读取一次。
+async function readManifest(folder) {
+    const file = path.join(folder, 'extension.json');
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            const before = await fs.promises.stat(file, { bigint: true });
+            const raw = await fs.promises.readFile(file, 'utf8');
+            const after = await fs.promises.stat(file, { bigint: true });
+            if (before.ino === after.ino && before.dev === after.dev && before.ctimeNs === after.ctimeNs &&
+                before.size === after.size && before.mtimeNs === after.mtimeNs)
+                return parseHostJson(raw);
+        }
+        catch (cause) {
+            reportMetadataIssue('manifest', cause);
+            return null;
+        }
+    }
+    throw new Error('扩展清单正在变更，请稍后重试');
+}
+async function readMarketSource(folder) {
+    try {
+        return parseHostJson(await fs.promises.readFile(path.join(folder, MARKET_SOURCE_FILE), 'utf8'));
+    }
+    catch (cause) {
+        reportMetadataIssue('market', cause);
+        return null;
+    }
+}
+async function mapMetadata(input, visit) {
+    const output = new Array(input.length);
+    let next = 0;
+    async function consume() {
+        while (next < input.length) {
+            const index = next++;
+            output[index] = await visit(input[index]);
+        }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, input.length) }, consume));
+    return output;
+}
+async function inspectCandidate(dir, entry) {
+    const name = entry.name;
+    if (!entry.isDirectory())
+        return { name, isDirectory: false };
+    const folder = path.join(dir, name);
+    const manifest = await readManifest(folder);
+    for (const file of entryPaths(folder, manifest)) {
+        try {
+            await fs.promises.access(file);
+            return { name, isDirectory: true, manifest };
+        }
+        catch (cause) {
+            reportMetadataIssue('entry', cause);
+        }
+    }
+    return null;
+}
+export async function scanHostExtensions(dir) {
+    if (!dir)
+        return [];
+    let entries;
+    try {
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    }
+    catch (cause) {
+        reportMetadataIssue('list', cause);
+        return [];
+    }
+    const rows = await mapMetadata(entries.filter(supported), e => inspectCandidate(dir, e));
+    return rows.filter((e) => e !== null).sort((a, b) => a.name.localeCompare(b.name));
+}
+function isEnabledCandidate(e, disabled) {
+    if (!e.isDirectory)
+        return !disabled.has(e.name.replace(/\.(?:mjs|js)$/i, ''));
+    const id = String(e.manifest?.id || e.name).trim();
+    return !disabled.has(id) && !disabled.has(e.name);
 }
 // 两种运行模式共享预算。过期后原 Promise 可能仍在执行，结束前禁止重入。
 export { runObservation } from './plugin-host-worker.mjs';
@@ -159,122 +266,127 @@ export function buildSandboxPermissionArgs({ workerPath = PLUGIN_HOST_WORKER_PAT
     args.push(path.resolve(String(workerPath || PLUGIN_HOST_WORKER_PATH)));
     return args;
 }
+async function describeDisabled(targetDir, e) {
+    if (e.isDirectory) {
+        const dirFull = path.join(targetDir, e.name);
+        const manifest = e.manifest;
+        const marketSource = await readMarketSource(dirFull);
+        const eid = String(manifest?.id || e.name).trim();
+        const entryName = String(manifest?.entry || 'index.mjs').trim();
+        return {
+            id: eid,
+            name: String(manifest?.name || eid).trim(),
+            version: String(manifest?.version || '-').trim(),
+            description: '已停用（未加载）',
+            author: String(manifest?.author || '').trim(),
+            license: String(manifest?.license || '').trim(),
+            homepage: String(manifest?.homepage || '').trim(),
+            api: Number(manifest?.api ?? 1) || 1,
+            module: String(manifest?.module || '').trim(),
+            capsuleId: String(manifest?.capsuleId || '')
+                .trim()
+                .slice(0, 64),
+            capsuleLabel: String(manifest?.capsuleLabel || '')
+                .trim()
+                .slice(0, 40),
+            tags: Array.isArray(manifest?.tags) ? manifest.tags : [],
+            capabilities: Array.isArray(manifest?.capabilities) ? manifest.capabilities : [],
+            source: marketSource ? 'market' : 'local',
+            marketSource: marketSource || null,
+            isDirectory: true,
+            dirPath: dirFull,
+            fileName: path.join(e.name, entryName),
+            filePath: path.join(dirFull, entryName),
+            commands: [],
+            commandTriggers: [],
+            hooks: [],
+            settings: [],
+            defaultConfig: {},
+            actions: [],
+            hasSetupGuide: false,
+            hasOnConfigChange: false,
+            skippedDisabled: true,
+            loadFailed: false,
+        };
+    }
+    const stem = e.name.replace(/\.(?:mjs|js)$/i, '');
+    return {
+        id: stem,
+        name: stem,
+        version: '-',
+        description: '已停用（未加载）',
+        author: '',
+        license: '',
+        homepage: '',
+        api: 1,
+        module: '',
+        capsuleId: '',
+        capsuleLabel: '',
+        tags: [],
+        capabilities: [],
+        source: 'local',
+        marketSource: null,
+        isDirectory: false,
+        fileName: e.name,
+        filePath: path.join(targetDir, e.name),
+        commands: [],
+        commandTriggers: [],
+        hooks: [],
+        settings: [],
+        defaultConfig: {},
+        actions: [],
+        hasSetupGuide: false,
+        hasOnConfigChange: false,
+        skippedDisabled: true,
+        loadFailed: false,
+    };
+}
 function createReload(targetDir, { host, killChild, dispatch }) {
-    async function reload({ disabledIds = [], candidates } = {}) {
+    let generation = 0;
+    async function reload(options = {}) {
         if (host.closed)
             return [];
+        const current = ++generation;
+        const stale = () => host.closed || current !== generation;
+        const { candidates } = options;
         host.loadPlan = null;
         host.restoring = null;
         host.retryAt = 0;
         await killChild('hot reload');
-        if (host.closed)
+        if (stale())
             return [];
-        const entries = candidates ?? listCandidateExtensionFiles(targetDir);
-        if (entries.length === 0) {
-            host.samples.clear();
-            host.cachedManifests = [];
+        const entries = candidates ? await mapMetadata(candidates, async (e) => {
+            if (!e.isDirectory || e.manifest !== undefined)
+                return e;
+            return { ...e, manifest: await readManifest(path.join(targetDir, e.name)) };
+        }) : await scanHostExtensions(targetDir);
+        if (stale())
             return [];
-        }
+        const { disabledIds = [] } = options;
         const disabledSet = new Set(Array.isArray(disabledIds) ? disabledIds.map((x) => String(x || '').trim()) : []);
-        const hasLoadable = entries.some((e) => {
-            if (e.isDirectory) {
-                const manifest = readHostJsonSafe(path.join(targetDir, e.name, 'extension.json'));
-                const eid = String(manifest?.id || e.name).trim();
-                return !disabledSet.has(eid) && !disabledSet.has(e.name);
-            }
-            return !disabledSet.has(e.name.replace(/\.(?:mjs|js)$/i, ''));
-        });
-        if (!hasLoadable) {
+        if (!entries.some(e => isEnabledCandidate(e, disabledSet))) {
+            const rows = await mapMetadata(entries, e => describeDisabled(targetDir, e));
+            if (stale())
+                return [];
             host.samples.clear();
-            host.cachedManifests = entries.map((e) => {
-                if (e.isDirectory) {
-                    const dirFull = path.join(targetDir, e.name);
-                    const manifest = readHostJsonSafe(path.join(dirFull, 'extension.json'));
-                    const marketSource = readHostJsonSafe(path.join(dirFull, MARKET_SOURCE_FILE));
-                    const eid = String(manifest?.id || e.name).trim();
-                    const entryName = String(manifest?.entry || 'index.mjs').trim();
-                    return {
-                        id: eid,
-                        name: String(manifest?.name || eid).trim(),
-                        version: String(manifest?.version || '-').trim(),
-                        description: '已停用（未加载）',
-                        author: String(manifest?.author || '').trim(),
-                        license: String(manifest?.license || '').trim(),
-                        homepage: String(manifest?.homepage || '').trim(),
-                        api: Number(manifest?.api ?? 1) || 1,
-                        module: String(manifest?.module || '').trim(),
-                        capsuleId: String(manifest?.capsuleId || '')
-                            .trim()
-                            .slice(0, 64),
-                        capsuleLabel: String(manifest?.capsuleLabel || '')
-                            .trim()
-                            .slice(0, 40),
-                        tags: Array.isArray(manifest?.tags) ? manifest.tags : [],
-                        capabilities: Array.isArray(manifest?.capabilities) ? manifest.capabilities : [],
-                        source: marketSource ? 'market' : 'local',
-                        marketSource: marketSource || null,
-                        isDirectory: true,
-                        dirPath: dirFull,
-                        fileName: path.join(e.name, entryName),
-                        filePath: path.join(dirFull, entryName),
-                        commands: [],
-                        commandTriggers: [],
-                        hooks: [],
-                        settings: [],
-                        defaultConfig: {},
-                        actions: [],
-                        hasSetupGuide: false,
-                        hasOnConfigChange: false,
-                        skippedDisabled: true,
-                        loadFailed: false,
-                    };
-                }
-                const stem = e.name.replace(/\.(?:mjs|js)$/i, '');
-                return {
-                    id: stem,
-                    name: stem,
-                    version: '-',
-                    description: '已停用（未加载）',
-                    author: '',
-                    license: '',
-                    homepage: '',
-                    api: 1,
-                    module: '',
-                    capsuleId: '',
-                    capsuleLabel: '',
-                    tags: [],
-                    capabilities: [],
-                    source: 'local',
-                    marketSource: null,
-                    isDirectory: false,
-                    fileName: e.name,
-                    filePath: path.join(targetDir, e.name),
-                    commands: [],
-                    commandTriggers: [],
-                    hooks: [],
-                    settings: [],
-                    defaultConfig: {},
-                    actions: [],
-                    hasSetupGuide: false,
-                    hasOnConfigChange: false,
-                    skippedDisabled: true,
-                    loadFailed: false,
-                };
-            });
-            return host.cachedManifests;
+            host.cachedManifests = rows;
+            return rows;
         }
         const plan = {
             extensionsDir: targetDir,
             disabledIds: [...disabledSet],
             allowedNames: entries.map((e) => e.name),
         };
-        host.cachedManifests = await dispatch('load', plan);
+        const loaded = await dispatch('load', plan);
+        if (stale())
+            return [];
+        host.cachedManifests = loaded;
         host.loadPlan = plan;
-        const ids = new Set(host.cachedManifests.map((m) => m.id));
+        const ids = new Set(loaded.map((m) => m.id));
         for (const id of host.samples.keys())
             if (!ids.has(id))
                 host.samples.delete(id);
-        return host.cachedManifests;
+        return loaded;
     }
     return reload;
 }
@@ -285,7 +397,7 @@ function createWatch(targetDir, log, { host, killChild }, reload) {
         return reload(opts);
     }
     function startWatch({ debounceMs = 250 } = {}) {
-        if (watcher || !targetDir || !fs.existsSync(targetDir))
+        if (watcher || !targetDir)
             return;
         try {
             watcher = fs.watch(targetDir, (_eventType, filename) => {

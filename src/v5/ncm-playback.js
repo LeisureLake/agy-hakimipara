@@ -35,7 +35,7 @@ export function createProcessMonitor(runtime, queryWindowsClientAndSmtc, leaveRo
                 soloNotifyTimer = null;
                 if (gen !== hookGeneration || !cfg().enabled || !cfg().processHookEnabled)
                     return;
-                const info = await queryWindowsClientAndSmtc();
+                const info = await queryWindowsClientAndSmtc(() => gen === hookGeneration);
                 if (gen !== hookGeneration)
                     return;
                 state.localTrack = info.track;
@@ -69,7 +69,7 @@ export function createProcessMonitor(runtime, queryWindowsClientAndSmtc, leaveRo
             const gen = hookGeneration;
             idlePollInFlight = true;
             try {
-                const info = await queryWindowsClientAndSmtc();
+                const info = await queryWindowsClientAndSmtc(() => gen === hookGeneration);
                 if (gen !== hookGeneration || !cfg().enabled || !cfg().processHookEnabled)
                     return;
                 if (info?.running) {
@@ -92,7 +92,7 @@ export function createProcessMonitor(runtime, queryWindowsClientAndSmtc, leaveRo
             const gen = hookGeneration;
             alivePollInFlight = true;
             try {
-                const info = await queryWindowsClientAndSmtc();
+                const info = await queryWindowsClientAndSmtc(() => gen === hookGeneration);
                 if (gen !== hookGeneration)
                     return;
                 state.localTrack = info.track;
@@ -120,7 +120,7 @@ export function createProcessMonitor(runtime, queryWindowsClientAndSmtc, leaveRo
             return;
         const gen = hookGeneration;
         // 直接使用轻量 Get-Process 低频探测，避免创建 WMI WITHIN 事件订阅引发 WmiPrvSE.exe 高占用与强杀泄漏僵尸订阅
-        void queryWindowsClientAndSmtc()
+        void queryWindowsClientAndSmtc(() => gen === hookGeneration)
             .then((initInfo) => {
             if (gen !== hookGeneration || !cfg().enabled || !cfg().processHookEnabled)
                 return;

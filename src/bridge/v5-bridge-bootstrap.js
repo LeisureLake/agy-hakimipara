@@ -9,7 +9,7 @@ import { createBiliClient, normalizeBiliConfig, } from '../bili-client.js';
 import { createSharedMemoryStore, normalizeSharedMemoryConfig, } from '../shared-memory.js';
 import { createGroupWelcomeTracker, createRepeatChainTracker, } from '../group-enhancements.js';
 import { createMusicClient, } from '../music-client.js';
-import { getLocalVersionInfo, } from '../self-updater.js';
+import { getLocalVersionInfoAsync, } from '../self-updater.js';
 import { applySystemProxyToEnv, } from '../system-proxy.js';
 import { parsePlatformKey, isGroupSessionKey, } from '../platform-key.js';
 import { createMediaPipeline, } from './media-pipeline.js';
@@ -168,7 +168,7 @@ export async function wireBackend(ctx) {
             log('[botAgyHome] 未能读取隔离目录状态，请检查目录权限。');
         }
     }
-    const api = new AgyApiClient({
+    const client = new AgyApiClient({
         backendMode: cfg.agy?.backendMode || 'auto', performance: cfg.agy?.performance,
         recordPerformance: (...args) => ctx.memory.runtimeMetrics.recordPerformance(...args),
         binaryPath: cfg.agy.binaryPath, dataDir: ROOT, botAgyHome: startupBotAgyHome, workspaceDir: cfg.agy.workspaceDir,
@@ -183,6 +183,8 @@ export async function wireBackend(ctx) {
             isGroupSessionKey, getCfg: () => cfg,
         }),
     });
+    await client.preparePromptTokens();
+    const api = client;
     globalThis.__agyApiInstance = api;
     let extGroupReaders = {
         name: async () => '', list: async () => [], identityLinks: async () => [], publicContacts: async () => [],
@@ -230,7 +232,7 @@ export async function wireBackend(ctx) {
                 cfg.extensions = {};
             cfg.extensions.market = nextMarketCfg;
         },
-        pluginVersion: getLocalVersionInfo()?.version || '3.5.0', log,
+        pluginVersion: (await getLocalVersionInfoAsync()).version || '3.5.0', log,
     });
     void api.refreshClientLsStatus({ force: true }).catch((cause) => fallbackChannel.publish('bridge:fallback:refreshClientLsStatus', cause));
     const { MAX_MEDIA_COUNT, MAX_MEDIA_BYTES, MAX_MEDIA_PIXELS, MAX_MEDIA_STORE_PER_KEY, MEDIA_FETCH_ALLOW_PORTS, toModelMedia, fetchOneBotImage, fetchOneBotAvBuffer, fetchFaceMedia, resolveMediaList, fetchMediaData, mediaHintFor, findMessageMedia, } = createMediaPipeline({

@@ -169,6 +169,13 @@ async function deliverLegacyReply(ports, { key, isFarewell }, plain, { cfg, rese
         resetExitingFarewell(`社交模式：${key} 退场发言被拦截，回到观望`);
         return;
     }
+    async function sendOne(message) {
+        const receipt = await sendToQQ(key, message, { ai: true });
+        const delivered = typeof receipt === 'boolean' ? receipt : lastSendSucceeded(key);
+        if (!delivered)
+            throw new Error('QQ 单条回复未送达，保留交付游标');
+        ownerContext?.recordDeliveredText?.(key, [message]);
+    }
     if (isSocialEnabled()) {
         const timeline = planSocialTimeline(plain, cfg.social);
         const messages = timeline.main;
@@ -180,9 +187,7 @@ async function deliverLegacyReply(ports, { key, isFarewell }, plain, { cfg, rese
                 ownerContext?.recordDeliveredText?.(key, delivered);
         }
         else {
-            await sendToQQ(key, messages[0], { ai: true });
-            if (lastSendSucceeded(key))
-                ownerContext?.recordDeliveredText?.(key, [messages[0]]);
+            await sendOne(messages[0]);
         }
         const st = socialState(key);
         if (isFarewell) {
@@ -206,9 +211,7 @@ async function deliverLegacyReply(ports, { key, isFarewell }, plain, { cfg, rese
     else {
         log(`agent 回复 (${key}) ${plain.length} 字`);
         appendActivity(`${key} agent 回复：${plain.slice(0, 80)}${plain.length > 80 ? '…' : ''}`);
-        await sendToQQ(key, plain, { ai: true });
-        if (lastSendSucceeded(key))
-            ownerContext?.recordDeliveredText?.(key, [plain]);
+        await sendOne(plain);
     }
 }
 async function recoverThinkingGuard(ports, { key, sendToolSucceeded }, { cfg, socialV2 }) {

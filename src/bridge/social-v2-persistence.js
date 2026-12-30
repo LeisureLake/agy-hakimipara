@@ -116,6 +116,21 @@ function createRestore({ defaultWakeConfigV2, pickWakeTriggersV2, normalizeSpeak
     return { restoreConversation };
 }
 function createStartupReader({ seedContactsCacheFromDisk, log, socialV2File, runtimeDb, readJsonSafe, socialV2, qqEntityIds, wechatEntityIds, sessionTransportMap, tracked, }, { snapshot, buildJsonOnlySnapshotObject, updateFingerprintsFromObject, socialV2AsyncWriter, saveSocialV2State }, { restoreConversation }) {
+    function selectSnapshot(db, mtime) {
+        const available = db.count > 0 || db.meta !== null;
+        const fromDb = { raw: { ...db.meta, conversations: db.conversations }, fromRuntime: true, needsRepair: false };
+        if (available && mtime < db.updatedAt)
+            return fromDb;
+        // A failed commit can leave a newer fallback inside the offline-edit grace period.
+        const raw = readJsonSafe(socialV2File, null);
+        const stamp = raw?.pendingRuntimeAt;
+        const needsRepair = typeof stamp === 'number' && Number.isSafeInteger(stamp) && stamp > db.updatedAt;
+        // Delayed JSON serialization can finish after a newer database transaction.
+        const offline = stamp === undefined && db.updatedAt > 0 && mtime > db.updatedAt + 2500;
+        if (available && !offline && !needsRepair)
+            return fromDb;
+        return { raw, needsRepair, fromRuntime: false };
+    }
     function loadSocialV2State() {
         try {
             try {
@@ -141,15 +156,7 @@ function createStartupReader({ seedContactsCacheFromDisk, log, socialV2File, run
                 count: 0,
                 updatedAt: 0,
             };
-            const hasRuntimeSnap = (Number(rtSnap.count) || 0) > 0 || rtSnap.meta !== null;
-            const jsonEditedOffline = jsonMtimeMs > 0 && rtSnap.updatedAt > 0 && jsonMtimeMs > rtSnap.updatedAt + 2500;
-            const raw = hasRuntimeSnap && !jsonEditedOffline
-                ? {
-                    paused: rtSnap.meta?.paused === true,
-                    quarantinedConversations: rtSnap.meta?.quarantinedConversations || {},
-                    conversations: rtSnap.conversations || {},
-                }
-                : readJsonSafe(socialV2File, null);
+            const { raw, needsRepair, fromRuntime } = selectSnapshot(rtSnap, jsonMtimeMs);
             socialV2.paused = raw?.paused === true;
             socialV2.quarantinedConversations.clear();
             if (raw?.quarantinedConversations && typeof raw.quarantinedConversations === 'object') {
@@ -224,11 +231,13 @@ function createStartupReader({ seedContactsCacheFromDisk, log, socialV2File, run
                 if (fileStamp !== null && nowStamp !== null && fileStamp !== nowStamp) {
                     log('⚠️ state/social-v2.json 在本次加载期间被其它进程改写，跳过回写以免覆盖更新的状态（是否误开了第二个桥接实例？）');
                 }
-                else if (hasRuntimeSnap && !jsonEditedOffline) {
+                else if (fromRuntime) {
                     socialV2AsyncWriter.schedule(buildJsonOnlySnapshotObject);
                 }
                 else {
                     saveSocialV2State();
+                    if (needsRepair)
+                        return;
                 }
             }
             if (!tracked.baseline && runtimeDb?.upsertSessionStatesBatch) {

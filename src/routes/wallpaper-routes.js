@@ -6,14 +6,14 @@ import { createWebWallpaperHandler } from '../v5/wallpaper-web.js';
 const MAX_MCP_CHUNKED_VIDEO_BYTES = 36 * 1024 * 1024; // 内嵌 MCP IPC 直传上限 36MB
 async function wallpaperStatus(state, { url, sendJson }) {
     const { readWallpaperState, buildStatusPayload } = state;
-    const wp = readWallpaperState();
+    const wp = await readWallpaperState();
     const forceScan = url.searchParams.get('refresh') === '1';
     sendJson(await buildStatusPayload(wp, { forceScan }));
     return true;
 }
 async function listWallpapers(state, { url, sendJson }) {
     const { readWallpaperState, catalog } = state;
-    const wp = readWallpaperState();
+    const wp = await readWallpaperState();
     const forceScan = url.searchParams.get('refresh') === '1';
     const kindFilter = String(url.searchParams.get('kind') || 'all')
         .trim()
@@ -72,10 +72,14 @@ async function listWallpapers(state, { url, sendJson }) {
     });
     return true;
 }
+function conflict(sendJson) {
+    sendJson({ ok: false, error: '壁纸设置已变化，请刷新后重试' }, 409);
+    return true;
+}
 async function applyWallpaper(state, { readBody, sendJson }) {
     const { readWallpaperState, catalog, writeWallpaperState, buildStatusPayload, log } = state;
     const body = await readBody();
-    const prev = readWallpaperState();
+    const prev = await readWallpaperState();
     const merged = normalizeWallpaperPrefs({
         ...prev,
         ...(body && typeof body === 'object' ? body : {}),
@@ -87,17 +91,16 @@ async function applyWallpaper(state, { readBody, sendJson }) {
             return true;
         }
         const { items } = await catalog.scanAsync({ customFolders: prev.customFolders });
-        if (JSON.stringify(readWallpaperState()) !== JSON.stringify(prev)) {
-            sendJson({ ok: false, error: '壁纸设置已变化，请刷新后重试' }, 409);
-            return true;
-        }
         const hit = items.find(candidate => candidate.id === merged.itemId);
         if (!hit) {
             sendJson({ ok: false, error: '未找到对应的壁纸条目，请重新扫描壁纸库' }, 404);
             return true;
         }
     }
-    const { wallpaper } = writeWallpaperState(merged);
+    const result = await writeWallpaperState(merged, prev);
+    if (!result)
+        return conflict(sendJson);
+    const { wallpaper } = result;
     const statusOut = await buildStatusPayload(wallpaper, { forceScan: false });
     log?.(`控制台：已更新动态壁纸设置 (mode=${wallpaper.mode}${wallpaper.itemId ? `, id=${wallpaper.itemId}` : ''})`);
     sendJson(statusOut);
@@ -110,7 +113,7 @@ async function editWallpaperFolders(state, { readBody, sendJson }) {
         .trim()
         .toLowerCase();
     const rawFolder = String(body?.folderPath || '').trim();
-    const prev = readWallpaperState();
+    const prev = await readWallpaperState();
     if (action === 'add') {
         const check = validateCustomWallpaperFolder(rawFolder, { disallowDirs: [STATE_DIR] });
         if (!check.ok) {
@@ -126,7 +129,10 @@ async function editWallpaperFolders(state, { readBody, sendJson }) {
             }
             nextFolders.push(check.path);
         }
-        const { wallpaper } = writeWallpaperState({ ...prev, customFolders: nextFolders });
+        const result = await writeWallpaperState({ ...prev, customFolders: nextFolders }, prev);
+        if (!result)
+            return conflict(sendJson);
+        const { wallpaper } = result;
         const { items } = await catalog.scanAsync({ customFolders: wallpaper.customFolders, force: true });
         log?.(`控制台：已添加自定义壁纸目录 (${check.path})`);
         sendJson({
@@ -150,9 +156,12 @@ async function editWallpaperFolders(state, { readBody, sendJson }) {
             fallbackChannel.publish('routes.wallpaper-routes:lookup:handleWallpaperRoutes.realpathSync', cause);
         }
         const cmp = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
-        const current = readWallpaperState();
+        const current = await readWallpaperState();
         const nextFolders = current.customFolders.filter((f) => cmp(f) !== cmp(rawFolder) && cmp(f) !== cmp(targetNorm));
-        const { wallpaper } = writeWallpaperState({ ...current, customFolders: nextFolders });
+        const result = await writeWallpaperState({ ...current, customFolders: nextFolders }, current);
+        if (!result)
+            return conflict(sendJson);
+        const { wallpaper } = result;
         const { items } = await catalog.scanAsync({ customFolders: wallpaper.customFolders, force: true });
         sendJson({
             ok: true,
@@ -166,7 +175,7 @@ async function editWallpaperFolders(state, { readBody, sendJson }) {
 }
 async function serveWallpaperMedia(state, { url, sendJson, req, res }) {
     const { readWallpaperState, catalog, resolveEffectiveActiveItem, streamFileWithRange } = state;
-    const wp = readWallpaperState();
+    const wp = await readWallpaperState();
     const { prism, items } = await catalog.scanAsync({ customFolders: wp.customFolders });
     const reqId = String(url.searchParams.get('id') || '').trim();
     const slot = String(url.searchParams.get('slot') || 'primary')

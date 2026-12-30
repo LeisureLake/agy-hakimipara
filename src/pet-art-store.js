@@ -17,7 +17,7 @@ import { appendPackFile, compressPack } from './v5/pack-archive.js';
 import crypto from 'node:crypto';
 import { CODE_ROOT } from './runtime-paths.js';
 import { proxyAwareFetch } from './system-proxy.js';
-import { DEFAULT_GITHUB_REPO, findReparsePointInPath, isSafeGitBranchName, readResponseBytesWithIdleTimeout, resolveRepoSlug, } from './self-updater.js';
+import { DEFAULT_GITHUB_REPO, findReparsePointInPath, isSafeGitBranchName, readResponseBytesWithIdleTimeout, resolveRepoSlugAsync, } from './self-updater.js';
 import { STICKER_PACKS_BRANCH, isValidStickerImageMagic } from './sticker-pack-store.js';
 import { resolveCrossPetArtFile } from '../sidecars/pet/lib/paths.mjs';
 const HTTPS_PROTO = `${'ht'}${'tps'}://`;
@@ -454,7 +454,7 @@ export async function installCrossPetArtPack({ signal, stateDir = '', codeRoot =
         const err = new Error('本地状态目录未初始化，无法保存桌宠立绘资源包');
         throw Object.assign(err, { statusCode: 503 });
     }
-    const slug = resolveRepoSlug(codeRoot, repo || DEFAULT_GITHUB_REPO);
+    const slug = await resolveRepoSlugAsync(codeRoot, repo || DEFAULT_GITHUB_REPO);
     const safeBranch = isSafeGitBranchName(branch) ? branch : STICKER_PACKS_BRANCH;
     const archivePath = CROSSPET_ART_PACK_META.archivePath;
     const stateAbs = path.resolve(stateDir);

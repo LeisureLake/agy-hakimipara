@@ -23,12 +23,38 @@
 // 最后自检由调用方按需做（{@link isHardened}）。
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 // Authenticated Users=S-1-5-11, BUILTIN\Users=S-1-5-32-545, Everyone=S-1-1-0
 const PERMISSIVE_SIDS = ['*S-1-5-11', '*S-1-5-32-545', '*S-1-1-0'];
 /** icacls 的可执行封装（统一超时与隐藏窗口）。 */
 export function icacls(args, timeout = 30000) {
-    return spawnSync('icacls', args, { encoding: 'utf8', timeout, windowsHide: true });
+    const windows = process.env.SystemRoot;
+    const tool = windows && path.isAbsolute(windows) ? path.join(windows, 'System32', 'icacls.exe') : 'icacls';
+    return runAcl(tool, args, timeout);
+}
+function runAcl(tool, args, timeout, env) {
+    return spawnSync(tool, args, { encoding: 'utf8', timeout, windowsHide: true, env });
+}
+// Probe only once, before any mutation. A real ACL error never triggers a second backend.
+let useWindowsApi;
+function windowsApiRequired() {
+    if (useWindowsApi !== undefined)
+        return useWindowsApi;
+    const probe = icacls(['/?'], 10000);
+    return useWindowsApi = probe.error?.code === 'ENOENT' ||
+        (!probe.error && !probe.signal && (probe.status === 4294967295 || probe.status === -1) && probe.stdout === '' && probe.stderr === '');
+}
+function windowsAcl(target, mode) {
+    const windows = process.env.SystemRoot;
+    if (!windows || !path.isAbsolute(windows) || !target.trim())
+        return { ok: false, detail: 'Windows ACL unavailable' };
+    const executable = path.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const result = runAcl(executable, ['-NoProfile', '-NonInteractive', '-Command', windowsAclScript], 30000, {
+        SystemRoot: windows, windir: windows, HAKIMI_ARCHIVE_STAGE: path.resolve(target), HAKIMI_ACL_MODE: mode,
+    });
+    const ok = result.status === 0 && !result.error && result.stdout === 'verified' && !result.stderr;
+    return { ok, detail: ok ? 'Windows .NET ACL' : 'Windows .NET ACL verification failed' };
 }
 /**
  * icacls 输出里是否还有**继承来的权限** ACE。
@@ -98,7 +124,7 @@ export function isHardened(target) {
             return false;
         }
     }
-    return verifyAcl(target, { hardened: true }).ok;
+    return windowsApiRequired() ? windowsAcl(target, 'read').ok : verifyAcl(target, { hardened: true }).ok;
 }
 /**
  * 收紧一个**目录**及其整棵子树的权限。
@@ -130,30 +156,38 @@ export function hardenDir(dir) {
     const user = process.env.USERNAME;
     if (!user)
         return { ok: false, detail: '无法确定当前用户名（%USERNAME% 为空）' };
-    const steps = [
-        [dir, '/T', '/L', '/Q', '/grant', `${user}:F`, '/grant', '*S-1-5-18:F', '/grant', '*S-1-5-32-544:F'],
-        [
-            dir,
-            '/inheritance:r',
-            '/L',
-            '/Q',
-            '/grant',
-            `${user}:(OI)(CI)F`,
-            '/grant',
-            '*S-1-5-18:(OI)(CI)F',
-            '/grant',
-            '*S-1-5-32-544:(OI)(CI)F',
-        ],
-        [dir, '/remove:g', ...PERMISSIVE_SIDS, '/T', '/L', '/Q'],
-    ];
-    for (const [index, args] of steps.entries()) {
-        const res = icacls(args);
-        const failure = icaclsFailure(res);
-        if (failure)
-            return { ok: false, detail: failure };
-        const verified = verifyAcl(dir, { hardened: index === steps.length - 1 });
-        if (!verified.ok)
-            return verified;
+    let result = { ok: true, detail: 'icacls' };
+    if (windowsApiRequired()) {
+        result = windowsAcl(dir, 'dir');
+        if (!result.ok)
+            return result;
+    }
+    else {
+        const steps = [
+            [dir, '/T', '/L', '/Q', '/grant', `${user}:F`, '/grant', '*S-1-5-18:F', '/grant', '*S-1-5-32-544:F'],
+            [
+                dir,
+                '/inheritance:r',
+                '/L',
+                '/Q',
+                '/grant',
+                `${user}:(OI)(CI)F`,
+                '/grant',
+                '*S-1-5-18:(OI)(CI)F',
+                '/grant',
+                '*S-1-5-32-544:(OI)(CI)F',
+            ],
+            [dir, '/remove:g', ...PERMISSIVE_SIDS, '/T', '/L', '/Q'],
+        ];
+        for (const [index, args] of steps.entries()) {
+            const res = icacls(args);
+            const failure = icaclsFailure(res);
+            if (failure)
+                return { ok: false, detail: failure };
+            const verified = verifyAcl(dir, { hardened: index === steps.length - 1 });
+            if (!verified.ok)
+                return verified;
+        }
     }
     // 自检：属主必须仍能读到目录内容（防止把 DACL 清空这种"成功"的破坏）。
     try {
@@ -165,7 +199,7 @@ export function hardenDir(dir) {
             detail: `收紧后目录已不可读，请检查 ACL（${error?.message ?? error}）`,
         };
     }
-    return { ok: true, detail: 'icacls' };
+    return result;
 }
 /**
  * 收紧一个**文件**的权限（凭据文件用；文件不能带 (OI)(CI)）。
@@ -185,6 +219,8 @@ export function hardenFile(file) {
     const user = process.env.USERNAME;
     if (!user)
         return { ok: false, detail: '无法确定当前用户名（%USERNAME% 为空）' };
+    if (windowsApiRequired())
+        return windowsAcl(file, 'file');
     const grants = ['/grant:r', `${user}:F`, '/grant:r', '*S-1-5-18:F', '/grant:r', '*S-1-5-32-544:F'];
     const steps = [
         [file, ...grants, '/Q'],
@@ -215,4 +251,139 @@ export function manualDirCommand(dir) {
         `icacls ${d} /inheritance:r /Q /grant "%USERNAME%:(OI)(CI)F" /grant "*S-1-5-18:(OI)(CI)F" /grant "*S-1-5-32-544:(OI)(CI)F"`,
         `icacls ${d} /remove:g "*S-1-5-11" "*S-1-5-32-545" "*S-1-1-0" /T /Q`,
     ].join('\n             ');
+}
+// Stage mode still requires a fresh empty directory, both before and after writing.
+// For existing state, reject links, untrusted owners or conflicting explicit rules.
+// Only replace the root DACL. Windows propagates inheritable grants to children.
+const windowsAclScript = `
+$ErrorActionPreference='Stop'
+$mode = $env:HAKIMI_ACL_MODE
+$path = $env:HAKIMI_ARCHIVE_STAGE
+$stage = !$mode
+$file = $mode -eq 'file' -or ($mode -eq 'read' -and [IO.File]::Exists($path))
+if ($file) { $target=[IO.FileInfo]::new($path); $dir=$target.Directory }
+else { $target=[IO.DirectoryInfo]::new($path); $dir=$target }
+$current = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$owners = @($current, 'S-1-5-18', 'S-1-5-32-544') | Select-Object -Unique
+$full = [Security.AccessControl.FileSystemRights]::FullControl
+$inherit = [Security.AccessControl.InheritanceFlags]'ObjectInherit,ContainerInherit'
+if ($file) { $inherit = [Security.AccessControl.InheritanceFlags]::None }
+function Check-Path {
+  for ($p=$dir; $null -ne $p; $p=$p.Parent) {
+    $p.Refresh()
+    if (!$p.Exists -or ($p.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'unsafe path'}
+  }
+  if (!$dir.Parent) {throw 'root directory'}
+  if ($stage -and $dir.GetFileSystemInfos().Length) {throw 'not empty'}
+}
+function Read-Safe($item) {
+  $item.Refresh()
+  if (!$item.Exists -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'unsafe target'}
+  $acl = $item.GetAccessControl()
+  if ($owners -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value) {throw 'unexpected owner'}
+  return $acl
+}
+function Check-Tree($item,$after) {
+  foreach($child in $item.EnumerateFileSystemInfos()){
+    $acl=Read-Safe $child
+    $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+    foreach($rule in $rules){
+      if ($rule.AccessControlType -ne 'Allow') {throw 'deny'}
+      if (($after -or !$rule.IsInherited) -and $owners -notcontains $rule.IdentityReference.Value) {throw 'unexpected access'}
+    }
+    if ($after -or $acl.AreAccessRulesProtected) {
+      foreach($value in $owners) {
+        if (!($rules | Where-Object {$_.IdentityReference.Value -eq $value -and $_.FileSystemRights -eq $full -and !($_.PropagationFlags -band 2)})) {throw 'missing access'}
+      }
+    }
+    if ($child -is [IO.DirectoryInfo]) {Check-Tree $child $after}
+  }
+}
+Check-Path
+$existing=Read-Safe $target
+if ($mode -ne 'read') {
+  if (!$stage) {
+    foreach($rule in $existing.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+      if ($rule.AccessControlType -ne 'Allow') {throw 'deny'}
+      if (!$rule.IsInherited -and $owners -notcontains $rule.IdentityReference.Value -and @('S-1-5-11','S-1-5-32-545','S-1-1-0') -notcontains $rule.IdentityReference.Value) {throw 'unexpected grant'}
+    }
+    if (!$file) {Check-Tree $target $false}
+  }
+  if ($file) {$security = [Security.AccessControl.FileSecurity]::new()}
+  else {$security = [Security.AccessControl.DirectorySecurity]::new()}
+  $security.SetAccessRuleProtection($true,$false)
+  foreach($value in $owners) {
+    $sid = [Security.Principal.SecurityIdentifier]::new($value)
+    $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,$full,$inherit,'None','Allow'))
+  }
+  Check-Path
+  $null=Read-Safe $target
+  $target.SetAccessControl($security)
+  Check-Path
+}
+$saved = Read-Safe $target
+$rules = $saved.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+if (!$saved.AreAccessRulesProtected -or $rules.Count -ne $owners.Count) {throw 'unexpected dacl'}
+foreach($value in $owners) {
+  $match = @($rules | Where-Object { $_.IdentityReference.Value -eq $value })
+  if ($match.Count -ne 1) {throw 'missing trustee'}
+  $rule = $match[0]
+  if ($rule.IsInherited -or $rule.AccessControlType -ne 'Allow' -or $rule.FileSystemRights -ne $full -or $rule.InheritanceFlags -ne $inherit -or $rule.PropagationFlags -ne 'None') {throw 'invalid rights'}
+}
+if ($mode -eq 'dir') {Check-Tree $target $true}
+[Console]::Write('verified')
+`;
+const execute = promisify(execFile);
+async function icaclsUnavailable(system) {
+    try {
+        await execute(path.join(system, 'icacls.exe'), ['/?'], { timeout: 10000, windowsHide: true });
+        return false;
+    }
+    catch (error) {
+        const result = error;
+        if (result.killed)
+            return false;
+        if (result.code === 'ENOENT')
+            return true;
+        return (result.code === 4294967295 || result.code === -1) && result.stdout === '' && result.stderr === '';
+    }
+}
+async function secureEmptyStage(dir) {
+    const stat = await fs.promises.lstat(dir);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || (await fs.promises.readdir(dir)).length)
+        return false;
+    if (process.platform !== 'win32')
+        return hardenDir(dir).ok;
+    const windows = process.env.SystemRoot;
+    if (!windows || !path.isAbsolute(windows))
+        return false;
+    const system = path.join(windows, 'System32');
+    if (!await icaclsUnavailable(system))
+        return hardenDir(dir).ok;
+    const executable = path.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const result = await execute(executable, ['-NoProfile', '-NonInteractive', '-Command', windowsAclScript], {
+        windowsHide: true, timeout: 20000,
+        env: { SystemRoot: windows, windir: windows, HAKIMI_ARCHIVE_STAGE: dir },
+    });
+    return result.stdout === 'verified' && !result.stderr;
+}
+export async function createProtectedStage(parent, prefix) {
+    if (prefix !== '.hakimi-partial-' && prefix !== '.hakimi-upgrade-')
+        return null;
+    if (process.platform === 'win32' && path.relative(parent, await fs.promises.realpath(parent)))
+        return null;
+    const dir = await fs.promises.mkdtemp(path.join(parent, prefix));
+    let ok = false;
+    try {
+        ok = await secureEmptyStage(dir);
+        return ok ? dir : null;
+    }
+    catch {
+        // No source data has been copied. The caller reports the permission failure.
+        return null;
+    }
+    finally {
+        if (!ok)
+            await fs.promises.rmdir(dir);
+    }
 }

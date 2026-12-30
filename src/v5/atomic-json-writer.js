@@ -2,6 +2,26 @@ import { fallbackChannel } from '../runtime-error-telemetry.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+const pending = new Map();
+export async function inOrder(file, task) {
+    file = path.resolve(file);
+    if (process.platform === 'win32')
+        file = file.toLowerCase();
+    const prior = pending.get(file);
+    const current = prior ? prior.then(task, task) : task();
+    pending.set(file, current);
+    try {
+        return await current;
+    }
+    finally {
+        if (pending.get(file) === current)
+            pending.delete(file);
+    }
+}
+// The bridge supplies an async companion. Older embedders may provide only the sync writer.
+export function writeJsonAsync(writer, file, data) {
+    return (writer.async ?? writer)(file, data);
+}
 function errorDetail(err) {
     return err && typeof err === 'object' && 'message' in err ? (err.message ?? err) : err;
 }
@@ -30,7 +50,24 @@ export function writeSync(file, data, trailingNewline = true) {
         throw error;
     }
 }
-export async function publishAtomicText(file, text, current = () => true, stage = {}) {
+const transient = (error) => ['EACCES', 'EBUSY', 'EPERM'].includes(error?.code ?? '');
+const delayRetry = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+async function writeInPlace(file, text, beforeCommit) {
+    for (let attempt = 1;; attempt++) {
+        if (beforeCommit)
+            await beforeCommit();
+        try {
+            await fs.promises.writeFile(file, text, { encoding: 'utf8', mode: 0o600 });
+            return;
+        }
+        catch (error) {
+            if (attempt >= 3 || !transient(error))
+                throw error;
+            await delayRetry(35 * attempt);
+        }
+    }
+}
+export async function publishAtomicText(file, text, current = () => true, stage = {}, bridge) {
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     const tmp = temporaryPath(file);
     let cleanup = true;
@@ -44,6 +81,8 @@ export async function publishAtomicText(file, text, current = () => true, stage 
             throw error;
         }
         for (let attempt = 0; current(); attempt++) {
+            if (bridge?.beforeCommit)
+                await bridge.beforeCommit();
             try {
                 stage.renaming = tmp;
                 await fs.promises.rename(tmp, file);
@@ -51,10 +90,15 @@ export async function publishAtomicText(file, text, current = () => true, stage 
                 return;
             }
             catch (error) {
-                const code = error?.code;
-                if (attempt >= 2 || !['EACCES', 'EBUSY', 'EPERM'].includes(code ?? ''))
+                if (!transient(error))
                     throw error;
-                await new Promise(resolve => setTimeout(resolve, 25 * (attempt + 1)));
+                if (attempt >= (bridge ? 3 : 2)) {
+                    if (!bridge?.allowInPlace || !current())
+                        throw error;
+                    await writeInPlace(file, text, bridge.beforeCommit);
+                    return;
+                }
+                await delayRetry((bridge ? 40 : 25) * (attempt + 1));
             }
         }
     }

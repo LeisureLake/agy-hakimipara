@@ -30,8 +30,8 @@ export const SLOT_HEAD_START_MS = new Map([
     ['background', -4000],
     ['p4', -4000],
 ]);
-export function getLiveStatus() {
-    return buildAgyLiveStatusSnapshot(this);
+export function getLiveStatus(available) {
+    return buildAgyLiveStatusSnapshot(this, available);
 }
 // ── 跨会话全局并发信号量 + 429/403 上游熔断器 + stream-json 常驻热进程池 ─────────
 export function getCircuitStatus(nowMs = Date.now()) {

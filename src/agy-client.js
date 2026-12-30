@@ -259,6 +259,9 @@ export class AgyApiClient {
             return '';
         }
     }
+    preparePromptTokens(sessionId) {
+        return sessionsOps.preparePromptTokens(this, sessionId);
+    }
     _loadState() {
         return sessionsOps._loadState.call(this);
     }
@@ -388,6 +391,12 @@ export class AgyApiClient {
     // 调度热路径只查内存，不探测端口或 CLI；auto 在实际投递时仍可能回退，不能提前认定。
     isIdleFixedBackendSession(sessionId) {
         return modelsOps.isIdleFixedBackendSession.call(this, sessionId);
+    }
+    // Status polls must not synchronously stat a potentially remote executable.
+    async getLiveStatusAsync() {
+        const file = this.binaryPath;
+        const available = file ? await fs.promises.stat(file).then(s => s.isFile(), () => false) : false;
+        return slotsOps.getLiveStatus.call(this, available && this.binaryPath === file);
     }
     getLiveStatus() {
         return slotsOps.getLiveStatus.call(this);

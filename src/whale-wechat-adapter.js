@@ -394,20 +394,22 @@ async function prepareTurnSession(services, turn) {
         sessionId: turnSessionId,
         agentPreset: cfg.slang?.learnerPreset || 'qq-chat',
     });
+    try {
+        api.prewarmSessionForUpcomingTurn?.(turnSessionId, { reason: 'whale_webhook_inbound' });
+    }
+    catch (error) {
+        recordOperationFailure('whale', 'prewarm', error);
+    }
     api.events.follow?.(turnSessionId);
     await ensureChatModel(turnSessionId, sessionKey);
     const onAgyBackend = getIsAgyBackend();
-    const rot = onAgyBackend && typeof api.checkAndRotateIfNeeded === 'function'
-        ? api.checkAndRotateIfNeeded(turnSessionId)
-        : { rotated: false };
-    const ctxStats = onAgyBackend && typeof api.getSessionContextStats === 'function'
-        ? api.getSessionContextStats(turnSessionId)
-        : null;
+    const rot = onAgyBackend ? api.checkAndRotateIfNeeded?.(turnSessionId) : undefined;
+    const ctxStats = onAgyBackend ? api.getSessionContextStats?.(turnSessionId) : null;
     const isFreshConv = Boolean(ctxStats && !ctxStats.conversationId);
     const turnNum = (genericWakeCounter.get(turnSessionId) || 0) + 1;
     genericWakeCounter.set(turnSessionId, turnNum);
     const injectEvery = Math.max(1, Number(cfg.role?.injectEveryNWakes ?? 12) || 12);
-    const needFullRole = isFreshConv || rot.rotated || turnNum === 1 || (turnNum - 1) % injectEvery === 0;
+    const needFullRole = isFreshConv || rot?.rotated || turnNum === 1 || (turnNum - 1) % injectEvery === 0;
     const userLabel = isOwnerSpeaker ? '主人' : senderName;
     let roleSection = '';
     if (activeRoleName) {
@@ -570,12 +572,6 @@ async function executeTurn(services, turn) {
     if (!api)
         throw new Error('Missing AI client');
     const turnSessionId = `whale-wx:${sessionKey}`;
-    try {
-        api?.prewarmSessionForUpcomingTurn?.(turnSessionId, { reason: 'whale_webhook_inbound' });
-    }
-    catch (error) {
-        recordOperationFailure('whale', 'prewarm', error);
-    }
     const prevChain = genericChannelLocks.get(turnSessionId) || Promise.resolve();
     let releaseLock;
     const nextChain = new Promise((r) => {

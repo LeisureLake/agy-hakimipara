@@ -1,3 +1,6 @@
+function musicFormat(value) {
+    return value === 'card' || value === 'link' ? value : 'auto';
+}
 /**
  * 网易云音乐 & QQ 音乐控制台管理与 Agent 听歌/点歌内部路由 (src/routes/music.js)
  */
@@ -197,6 +200,7 @@ async function postMusicAgentShare({ loopbackOk, sendJson, ctx, readBody, req })
     try {
         const result = await ctx.shareMusicCardV2(resolvedKey, targetInput, {
             platform,
+            format: musicFormat(body?.format),
             comment: rawComment,
             throughSeq: body?.throughSeq,
             hasAgentToken: true,

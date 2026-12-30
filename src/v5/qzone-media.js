@@ -1,3 +1,7 @@
+import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { inOrder, publishAtomicText } from './atomic-json-writer.js';
 import { looksLikeImageBuffer, safeFetchBuffer } from '../safe-fetch.js';
 import { mimeFromBuffer } from './media-formats.js';
 import { executeClientLsTurn } from '../client-ls-runner.js';
@@ -63,26 +67,55 @@ export async function judgeQzone(model, request, onlyImages, current) {
         return run(text);
     }
 }
-export function recentPosts() {
-    const recent = [];
+const digest = (value) => createHash('sha256').update(value).digest('hex').slice(0, 24);
+const retention = 7 * 86_400_000;
+async function loadPosts(file, now) {
+    let entries;
+    try {
+        entries = JSON.parse(await readFile(file, 'utf8'));
+    }
+    catch (err) {
+        if (err.code === 'ENOENT')
+            return [];
+        throw err;
+    }
+    if (!Array.isArray(entries) || entries.length > 5 || !entries.every(row => Number.isSafeInteger(row?.at) && Array.isArray(row.marks) && row.marks.length <= 800 &&
+        row.marks.every((mark) => typeof mark === 'string' && /^[0-9a-f]{24}$/.test(mark)))) {
+        throw Error('空间定时发布指纹损坏，已停止本次发布');
+    }
+    return entries.filter(row => now - row.at < retention);
+}
+function fingerprint(text, scope) {
+    const plain = Array.from(text.slice(0, 800).toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''));
+    const marks = new Set();
+    for (let i = 0; i < Math.max(1, plain.length - 1); i++)
+        marks.add(digest(scope + '|' + plain.slice(i, i + 2).join('')));
+    return marks;
+}
+export function recentPosts(stateDir) {
     const topics = ['今天一个小细节', '最近的新发现', '轻松的生活感想', '想尝试的事', '随手记录的心情', '一句小吐槽'];
     let topicIndex = 0;
-    const tokens = (text) => {
-        const plain = text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-        return new Set(Array.from({ length: Math.max(1, plain.length - 1) }, (_, i) => plain.slice(i, i + 2)));
-    };
     return {
-        duplicate(text) {
-            const next = tokens(text);
-            return recent.some(old => {
-                const matches = [...next].filter(token => old.has(token)).length;
-                return matches / Math.max(old.size, next.size) >= 0.75;
+        post(account, text, send, now = Date.now()) {
+            const scope = digest(account);
+            const file = path.join(stateDir, 'qzone-auto-' + scope + '.json');
+            return inOrder(file, async () => {
+                const previous = await loadPosts(file, now);
+                const marks = fingerprint(text, scope);
+                if (previous.some(old => old.marks.filter(mark => marks.has(mark)).length /
+                    Math.max(old.marks.length, marks.size) >= 0.75)) {
+                    return { ok: false, skipped: true, error: '近期有相似内容' };
+                }
+                // Reserve before network I/O. A disconnect or crash cannot prove non-delivery.
+                const next = [{ at: now, marks: [...marks] }, ...previous].slice(0, 5);
+                await publishAtomicText(file, JSON.stringify(next));
+                const result = await send();
+                if (result.ok || ('uncertain' in result && result.uncertain))
+                    topicIndex = (topicIndex + 1) % topics.length;
+                else
+                    await publishAtomicText(file, JSON.stringify(previous));
+                return result;
             });
-        },
-        add(text) {
-            recent.unshift(tokens(text));
-            recent.splice(5);
-            topicIndex = (topicIndex + 1) % topics.length;
         },
         topic() {
             return topics[topicIndex];

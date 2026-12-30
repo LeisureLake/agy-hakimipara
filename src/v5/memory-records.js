@@ -175,7 +175,8 @@ export function createProfilesAndSearch({ getMoodState, db, state }, { resolveOw
         explainRecall,
     };
 }
-export function createMemoryWriters({ log, db, state }, { resolveOwnerQq, resolveOwnerWechatId, getIdentityCluster, isMergedUser, syncUserAffectionRows, }, { writeAudit, origins, stmtInsertEvent, stmtUpsertActivity, stmtSelectScopeFacts, stmtInsertFact, stmtBumpFact, stmtDeleteFact, upsertRawEventSegFts, upsertMemoryFactSegFts, }, { isOwnerMemoryFact, resolveFirstOwnerAt }, { recordSelfFactsFromReply, addPromise, completePromise, listPromises, addSpecialDay, expandQqCompatibleScopes, isPrivateMemoryScope, }, { noteRoleBondTurn, applyRoleBondTagsForSession, growth }, { insertAffectionLog, vectorRecall }) {
+export function createMemoryWriters(runtime, { resolveOwnerQq, resolveOwnerWechatId, getIdentityCluster, isMergedUser, syncUserAffectionRows, }, { writeAudit, origins, stmtInsertEvent, stmtUpsertActivity, stmtSelectScopeFacts, stmtInsertFact, stmtBumpFact, stmtDeleteFact, upsertRawEventSegFts, upsertMemoryFactSegFts, }, { isOwnerMemoryFact, resolveFirstOwnerAt }, { recordSelfFactsFromReply, addPromise, completePromise, listPromises, addSpecialDay, expandQqCompatibleScopes, isPrivateMemoryScope, }, { noteRoleBondTurn, applyRoleBondTagsForSession, growth }, { insertAffectionLog, vectorRecall }) {
+    const { log, db, state } = runtime;
     const { privateTopic, reviewPrivateHabit, privateInteractionHint, setTopicApproval, recordTopicSent, approvedPrivateTopic, } = createPrivateTopics({ db, isClosed: () => state.closed, writeAudit, growth });
     const { archiveFact, restoreFact, undoSupersedeFact, deleteFact } = createFactArchive({
         db,
@@ -202,7 +203,8 @@ export function createMemoryWriters({ log, db, state }, { resolveOwnerQq, resolv
         resolveFirstOwnerAt,
         expandQqCompatibleScopes,
     });
-    const { recordEvent } = createEventWriter({
+    const { recordEvent, recordEventAsync } = createEventWriter({
+        runtime,
         insertEvent: (scope, at, write) => origins.insert('event', origins.token(scope), at, write),
         log,
         db,
@@ -236,6 +238,7 @@ export function createMemoryWriters({ log, db, state }, { resolveOwnerQq, resolv
         maybeRecordConflict,
         addFact,
         recordEvent,
+        recordEventAsync,
         reviewPrivateHabit,
         privateInteractionHint,
         setTopicApproval,

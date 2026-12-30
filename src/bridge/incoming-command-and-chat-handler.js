@@ -418,7 +418,7 @@ async function runConversation(runtime, message) {
   });
 }
 async function handleSocialTurn(runtime, turn) {
-  const recorded = recordIncoming(runtime.record, turn);
+  const recorded = await recordIncoming(runtime.record, turn);
   if (!recorded) return;
   const state = resolveTurnState(runtime.state, recorded);
   if (await tryVideo(runtime.video, state)) return;

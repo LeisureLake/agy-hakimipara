@@ -4,7 +4,7 @@ import os from 'node:os';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { REQUIRED_RUNTIME_FILES, ITEMS_TO_SYNC as MANIFEST_ITEMS_TO_SYNC, MINIMAL_CORE_VERIFY_FILES, } from '../install-manifest.js';
 import { CODE_ROOT } from '../runtime-paths.js';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { proxyAwareFetch } from '../system-proxy.js';
 export { fallbackChannel };
 export const DEFAULT_GITHUB_REPO = 'LeisureLake/agy-hakimipara';
@@ -318,15 +318,26 @@ export function compareVersions(a = '2.0.0', b = '2.0.0') {
 }
 export const REQUIRED_VERIFY_FILES = REQUIRED_RUNTIME_FILES;
 export { MANIFEST_ITEMS_TO_SYNC, MINIMAL_CORE_VERIFY_FILES };
-/** 从 package.json 或显式配置解析 owner/repo */
-export function resolveRepoSlug(codeRoot = CODE_ROOT, explicitRepo = '') {
+function explicitRepoSlug(explicitRepo) {
     const cleanExplicit = String(explicitRepo || '')
         .trim()
         .replace(/^https?:\/\/github\.com\//i, '')
         .replace(/\.git$/i, '')
         .replace(/^\/+|\/+$/g, '');
-    if (isValidGithubRepoSlug(cleanExplicit))
-        return cleanExplicit;
+    return isValidGithubRepoSlug(cleanExplicit) ? cleanExplicit : '';
+}
+export async function resolveRepoSlugAsync(codeRoot = CODE_ROOT, explicitRepo = '') {
+    const slug = explicitRepoSlug(explicitRepo);
+    if (slug)
+        return slug;
+    const pkg = await readVersionFields(path.join(codeRoot, 'package.json'));
+    return pkg ? packageRepoSlug(pkg) : DEFAULT_GITHUB_REPO;
+}
+/** 从 package.json 或显式配置解析 owner/repo */
+export function resolveRepoSlug(codeRoot = CODE_ROOT, explicitRepo = '') {
+    const slug = explicitRepoSlug(explicitRepo);
+    if (slug)
+        return slug;
     try {
         const pkg = JSON.parse(fs.readFileSync(path.join(codeRoot, 'package.json'), 'utf8'));
         return packageRepoSlug(pkg);
@@ -401,9 +412,11 @@ const localVersionInfoCache = new Map();
 /** 清空本地版本信息缓存（供更新完成后或测试强制刷新） */
 export function clearLocalVersionInfoCache(codeRoot = '') {
     if (!codeRoot) {
+        pendingVersions.clear();
         localVersionInfoCache.clear();
         return;
     }
+    pendingVersions.delete(path.resolve(codeRoot));
     localVersionInfoCache.delete(path.resolve(codeRoot));
 }
 /** 读取本地已安装插件的版本与 Commit 状态（带 60s 内存缓存避免状态轮询高频阻塞） */
@@ -432,84 +445,194 @@ export function getLocalVersionInfo(codeRoot = CODE_ROOT, { force = false } = {}
     if (fs.existsSync(metaPath)) {
         try {
             const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-            const ver = String(meta.version || version);
-            const metaBranch = String(meta.branch || DEFAULT_BRANCH).trim() || DEFAULT_BRANCH;
-            const metaChannel = inferUpdateChannel({ channel: meta.channel, branch: metaBranch, version: ver });
-            result = {
-                version: ver,
-                displayVersion: formatDisplayVersion(ver),
-                channel: metaChannel,
-                branch: metaBranch,
-                commitSha: String(meta.commitSha || '').trim(),
-                shortSha: String(meta.commitSha || '')
-                    .trim()
-                    .slice(0, 7),
-                commitDate: String(meta.commitDate || ''),
-                commitMessage: String(meta.commitMessage || ''),
-                installedAt: String(meta.installedAt || ''),
-                repo: String(meta.repo || repo),
-                isGitRepo: fs.existsSync(path.join(rootKey, '.git')),
-            };
+            result = versionFromMetadata(meta, version, repo, fs.existsSync(path.join(rootKey, '.git')));
         }
         catch (cause) {
             fallbackChannel.publish('self-updater:lookup:getLocalVersionInfo.parse', cause);
         }
     }
-    if (!result) {
-        const gitMeta = readGitHeadMeta(rootKey);
-        if (gitMeta?.commitSha) {
-            const gitBranch = String(gitMeta.branch || DEFAULT_BRANCH).trim() || DEFAULT_BRANCH;
-            result = {
-                version,
-                displayVersion: formatDisplayVersion(version),
-                channel: inferUpdateChannel({ branch: gitBranch, version }),
-                branch: gitBranch,
-                commitSha: gitMeta.commitSha,
-                shortSha: gitMeta.commitSha.slice(0, 7),
-                commitDate: gitMeta.commitDate,
-                commitMessage: gitMeta.commitMessage,
-                installedAt: '',
-                repo,
-                isGitRepo: true,
-            };
-        }
-    }
-    if (!result) {
-        result = {
+    result ??= versionFromHead(readGitHeadMeta(rootKey), version, repo);
+    pendingVersions.delete(rootKey);
+    cacheVersion(rootKey, result);
+    return { ...result };
+}
+function versionFromMetadata(meta, version, repo, isGitRepo) {
+    const ver = String(meta.version || version);
+    const metaBranch = String(meta.branch || DEFAULT_BRANCH).trim() || DEFAULT_BRANCH;
+    const metaChannel = inferUpdateChannel({ channel: meta.channel, branch: metaBranch, version: ver });
+    return {
+        version: ver,
+        displayVersion: formatDisplayVersion(ver),
+        channel: metaChannel,
+        branch: metaBranch,
+        commitSha: String(meta.commitSha || '').trim(),
+        shortSha: String(meta.commitSha || '')
+            .trim()
+            .slice(0, 7),
+        commitDate: String(meta.commitDate || ''),
+        commitMessage: String(meta.commitMessage || ''),
+        installedAt: String(meta.installedAt || ''),
+        repo: String(meta.repo || repo),
+        isGitRepo: isGitRepo,
+    };
+}
+function versionFromHead(gitMeta, version, repo) {
+    if (gitMeta?.commitSha) {
+        const gitBranch = String(gitMeta.branch || DEFAULT_BRANCH).trim() || DEFAULT_BRANCH;
+        return {
             version,
             displayVersion: formatDisplayVersion(version),
-            channel: inferUpdateChannel({ version }),
-            branch: DEFAULT_BRANCH,
-            commitSha: '',
-            shortSha: '',
-            commitDate: '',
-            commitMessage: '',
+            channel: inferUpdateChannel({ branch: gitBranch, version }),
+            branch: gitBranch,
+            commitSha: gitMeta.commitSha,
+            shortSha: gitMeta.commitSha.slice(0, 7),
+            commitDate: gitMeta.commitDate,
+            commitMessage: gitMeta.commitMessage,
             installedAt: '',
             repo,
-            isGitRepo: false,
+            isGitRepo: true,
         };
     }
-    localVersionInfoCache.set(rootKey, { at: nowMs, value: result });
+    return {
+        version,
+        displayVersion: formatDisplayVersion(version),
+        channel: inferUpdateChannel({ version }),
+        branch: DEFAULT_BRANCH,
+        commitSha: '',
+        shortSha: '',
+        commitDate: '',
+        commitMessage: '',
+        installedAt: '',
+        repo,
+        isGitRepo: false,
+    };
+}
+function cacheVersion(rootKey, result) {
+    localVersionInfoCache.set(rootKey, { at: Date.now(), value: result });
     if (localVersionInfoCache.size > 16) {
         const oldest = localVersionInfoCache.keys().next().value;
         if (oldest)
             localVersionInfoCache.delete(oldest);
     }
-    return { ...result };
+}
+import { promisify } from 'node:util';
+const execGit = promisify(execFile);
+export async function readGitHeadMetaAsync(repoDir) {
+    try {
+        await fs.promises.access(path.join(repoDir, '.git'));
+        const opts = { cwd: repoDir, timeout: 5000, windowsHide: true };
+        const { stdout } = await execGit('git', ['log', '-1', '--format=%H%n%cI%n%s'], opts);
+        const [commitSha = '', commitDate = '', commitMessage = ''] = stdout.trim().split(/\r?\n/);
+        const branch = await execGit('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { ...opts, timeout: 3000 })
+            .then(r => r.stdout.trim()).catch((cause) => {
+            fallbackChannel.publish('self-updater:fallback:readGitHeadMetaAsync.branch', cause);
+            return '';
+        });
+        return { commitSha, commitDate, commitMessage, branch: branch === 'HEAD' ? '' : branch };
+    }
+    catch (cause) {
+        if (cause.code !== 'ENOENT')
+            fallbackChannel.publish('self-updater:lookup:readGitHeadMetaAsync', cause);
+        return null;
+    }
+}
+const pendingVersions = new Map();
+async function readVersionFields(file) {
+    try {
+        const fields = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+        return fields && typeof fields === 'object' ? fields : null;
+    }
+    catch (cause) {
+        if (cause.code !== 'ENOENT')
+            fallbackChannel.publish('self-updater:lookup:readVersionFields', cause);
+        return null;
+    }
+}
+async function collectLocalVersion(root) {
+    const [pkg, meta] = await Promise.all([readVersionFields(path.join(root, 'package.json')), readVersionFields(path.join(root, INSTALL_META_FILE))]);
+    if (meta) {
+        const repo = await fs.promises.access(path.join(root, '.git')).then(() => true, () => false);
+        return versionFromMetadata(meta, String(pkg?.version || '2.0.0'), pkg ? packageRepoSlug(pkg) : DEFAULT_GITHUB_REPO, repo);
+    }
+    return versionFromHead(await readGitHeadMetaAsync(root), String(pkg?.version || '2.0.0'), pkg ? packageRepoSlug(pkg) : DEFAULT_GITHUB_REPO);
+}
+export async function getLocalVersionInfoAsync(codeRoot = CODE_ROOT, { force = false } = {}) {
+    const root = path.resolve(codeRoot || CODE_ROOT);
+    const cached = localVersionInfoCache.get(root);
+    if (!force && cached && Date.now() - cached.at < LOCAL_VER_CACHE_TTL_MS)
+        return { ...cached.value };
+    const pending = pendingVersions.get(root);
+    if (!force && pending)
+        return { ...await pending };
+    const task = collectLocalVersion(root);
+    pendingVersions.set(root, task);
+    try {
+        const result = await task;
+        if (pendingVersions.get(root) === task)
+            cacheVersion(root, result);
+        return { ...result };
+    }
+    finally {
+        if (pendingVersions.get(root) === task)
+            pendingVersions.delete(root);
+    }
 }
 /** 查询远端最新 Commit 与版本号 */
 const standaloneVersion = /^5\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-export function isStandalonePackage(root) {
-    const file = path.join(root, 'package.json');
+function isStandaloneManifest(text) {
+    const pkg = JSON.parse(text.replace(/^\uFEFF/, ''));
+    return pkg?.name === 'agy-hakimipara' && standaloneVersion.test(String(pkg.version));
+}
+export async function isStandalonePackageAsync(root) {
     try {
-        const pkg = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-        return pkg?.name === 'agy-hakimipara' && standaloneVersion.test(String(pkg.version));
+        return isStandaloneManifest(await fs.promises.readFile(path.join(root, 'package.json'), 'utf8'));
     }
     catch (error) {
         if (error.code === 'ENOENT')
             return false;
         throw error;
     }
+}
+export function isStandalonePackage(root) {
+    const file = path.join(root, 'package.json');
+    try {
+        return isStandaloneManifest(fs.readFileSync(file, 'utf8'));
+    }
+    catch (error) {
+        if (error.code === 'ENOENT')
+            return false;
+        throw error;
+    }
+}
+function validateStandaloneRepo(repo) {
+    const rawRepo = String(repo ?? '').trim();
+    const slug = normalizeUpdaterConfig({ repo: rawRepo }).repo;
+    if (rawRepo && !slug) {
+        throw new Error('无效的更新仓库地址 updater.repo，请使用 组织名/仓库名 格式');
+    }
+}
+// Recheck identity without the display cache, including after unpacking a new version.
+export async function requireUpdateChannelAsync(codeRoot, destination, repo) {
+    const installed = await isStandalonePackageAsync(destination);
+    const target = path.resolve(destination);
+    const standalone = installed ||
+        (target !== path.resolve(codeRoot) && await isStandalonePackageAsync(codeRoot)) ||
+        (target === path.resolve(getInstalledPluginDir()) && await isStandalonePackageAsync(CODE_ROOT));
+    if (!standalone)
+        return false;
+    validateStandaloneRepo(repo);
+    if (!installed) {
+        try {
+            if ((await fs.promises.readdir(destination)).length > 0) {
+                throw new Error('目标目录不是 5.0 独立版，已停止更新，请使用单独的安装目录');
+            }
+        }
+        catch (error) {
+            if (error.code !== 'ENOENT')
+                throw error;
+        }
+    }
+    return true;
 }
 // Use package identity, not channel metadata left by a previous installation.
 export function requireUpdateChannel(codeRoot, destination, repo) {
@@ -519,11 +642,7 @@ export function requireUpdateChannel(codeRoot, destination, repo) {
         (path.resolve(destination) === path.resolve(getInstalledPluginDir()) && isStandalonePackage(CODE_ROOT));
     if (!standalone)
         return false;
-    const rawRepo = String(repo ?? '').trim();
-    const slug = normalizeUpdaterConfig({ repo: rawRepo }).repo;
-    if (rawRepo && !slug) {
-        throw new Error('无效的更新仓库地址 updater.repo，请使用 组织名/仓库名 格式');
-    }
+    validateStandaloneRepo(repo);
     if (!installed && fs.existsSync(destination) && fs.readdirSync(destination).length > 0) {
         throw new Error('目标目录不是 5.0 独立版，已停止更新，请使用单独的安装目录');
     }

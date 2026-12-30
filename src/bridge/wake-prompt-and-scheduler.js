@@ -55,6 +55,8 @@ export function assembleWakePromptAndScheduler(parts, legacyGroupContext = false
     const interactionText = incoming.plainContent || incoming.textContent;
     return recordWakeMessage(services, runtime, recordPassive, interactionText, incoming);
   }
+  // Only this inbox consumes the asynchronous write barrier. Legacy receivers expect null metadata.
+  appendSocialV2Message.supportsMemoryBarrier = true;
   function recordPassive(key, plainContent, textContent, nowMs) {
     const { companionState } = services;
     try {
@@ -294,7 +296,7 @@ function composeMediaHints(services, turn) {
   const musicLine =
     ncmAutoJoinLine +
     (intentSniff.needsSongTools && v2ToolEnabled('music')
-      ? '【听歌与点歌】当消息里出现网易云音乐 / QQ 音乐链接、短链或 `[音乐分享 | ...]` 卡片时，先调 `music_listen(target, audioUrl?, token)` 获取双语歌词、封面、热评与受控音轨 `audio.filePath`，若 `audio.available` 为 true 则紧接着调 `read_file(Path=audio.filePath)` 真用耳朵听旋律、唱腔和编曲后再聊；想主动推歌/点歌时直接调 `qq_share_music(key, token, target="歌名 歌手", comment?, throughSeq?)` 一步发出音乐卡片。\n\n'
+      ? '【听歌与点歌】当消息里出现网易云音乐 / QQ 音乐链接、短链或 `[音乐分享 | ...]` 卡片时，先调 `music_listen(target, audioUrl?, token)` 获取双语歌词、封面、热评与受控音轨 `audio.filePath`，若 `audio.available` 为 true 则紧接着调 `read_file(Path=audio.filePath)` 真用耳朵听旋律、唱腔和编曲后再聊；想主动推歌/点歌时直接调 `qq_share_music(key, token, target="歌名 歌手", comment?, throughSeq?)` 分享歌曲，QQ 聊天分享 QQ 音乐默认发链接，明确要求卡片时加 format="card"。\n\n'
       : '');
   const boundBiliPeer =
     isGroupSessionKey(key) && lastIncomingMsg?.userId

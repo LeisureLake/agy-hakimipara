@@ -1,3 +1,4 @@
+import { createEventRecovery } from './memory-event-recovery.js';
 import { blocksHabitCandidate, HABIT_CORRECTION_CUE } from '../memory/sleep-consolidation.js';
 import { buildClusterWhereSql, createIdentityLinkHelpers, isWechatGroupId, } from '../memory/sqlite-identity-and-epochs.js';
 import { computeInactivityDecay, computeStreakBonus, getAffectionBeijingDate, normalizeAffectionConfig, resolveAffectionStage, roundAffectionScore, roundDimensionScore, } from '../affection-system.js';
@@ -345,6 +346,12 @@ function updateDailyAffection(ports, event, { curRow, mergedUser, warmCap, affDe
 }
 export function createEventWriter(ports) {
     const { isClosed, log } = ports;
+    function applyEvent(event) {
+        storeEvidence(ports, event);
+        recordPromisesAndDates(ports, event);
+        if (!event.isSelf && event.profileGid && event.uid)
+            updateInteractionProfile(ports, event);
+    }
     function recordEvent(input = {}) {
         if (isClosed())
             return;
@@ -352,14 +359,30 @@ export function createEventWriter(ports) {
         if (!event)
             return;
         try {
-            storeEvidence(ports, event);
-            recordPromisesAndDates(ports, event);
-            if (!event.isSelf && event.profileGid && event.uid)
-                updateInteractionProfile(ports, event);
+            applyEvent(event);
         }
         catch (err) {
             log(`[memory-sqlite] 写入 L0 事件失败: ${err instanceof Error ? err.message : err}`);
         }
     }
-    return { recordEvent };
+    const submit = createEventRecovery(ports.runtime, normalizeEvent, applyEvent);
+    async function recordEventAsync(input = {}) {
+        if (isClosed())
+            throw Error('数据库已关闭');
+        const event = normalizeEvent(input);
+        if (!event)
+            return;
+        try {
+            await submit({
+                scope: event.sc, groupId: String(input.groupId ?? ''), userId: String(event.userId),
+                nickname: event.cleanName, text: event.cleanText, isSelf: event.isSelf, ts: event.now,
+                isDirectToBot: event.isDirectToBot, habitEvidence: event.habitEvidence,
+            }, String(input.messageId ?? ''));
+        }
+        catch {
+            log('[memory-sqlite] L0 事件未持久化，请检查待补容量、权限和数据库');
+            throw Error('L0 事件未持久化');
+        }
+    }
+    return { recordEvent, recordEventAsync };
 }

@@ -6,10 +6,28 @@
  * 2. `token_daily_rollups`：按日 (`YYYY-MM-DD`) + 按群/私聊 (`session_key`) + 按模型自动聚合 Token 消耗与预估账单；
  * 3. `task_queue`：持久化 `fast` / `slow` 双通道后台任务队列（崩溃可恢复、指数退避重试、优先级出队）。
  */
+import { createBillReceipts } from './v5/bill-projection.js';
 import { fallbackChannel } from './runtime-error-telemetry.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as pause } from 'node:timers/promises';
+// Change the connection setting only for a synchronous SQLite call. Never yield
+// with a modified timeout, and never retry a transaction that has already begun.
+function withoutLockWait(db, operation, enabled = true) {
+    if (!enabled)
+        return operation();
+    const timeout = Number(db.prepare('PRAGMA busy_timeout').get()?.timeout);
+    if (!timeout)
+        return operation();
+    db.exec('PRAGMA busy_timeout=0');
+    try {
+        return operation();
+    }
+    finally {
+        db.exec('PRAGMA busy_timeout=' + timeout);
+    }
+}
 function toBeijingDateStr(ts = Date.now()) {
     const ms = (Number(ts) || Date.now()) + 8 * 3600_000;
     return new Date(ms).toISOString().slice(0, 10);
@@ -43,6 +61,12 @@ function openRuntimeStorage({ stateDir = '', dbPath = '', log = () => { }, } = {
       meta_key TEXT PRIMARY KEY,
       meta_json TEXT NOT NULL,
       updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS token_bill_receipts (
+      sample_id TEXT PRIMARY KEY,
+      seq INTEGER NOT NULL,
+      contribution TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS token_daily_rollups (
@@ -104,7 +128,7 @@ function openRuntimeStorage({ stateDir = '', dbPath = '', log = () => { }, } = {
       cache_write_tokens = token_daily_rollups.cache_write_tokens + excluded.cache_write_tokens,
       output_tokens = token_daily_rollups.output_tokens + excluded.output_tokens,
       reasoning_tokens = token_daily_rollups.reasoning_tokens + excluded.reasoning_tokens,
-      estimated_cost = ROUND(token_daily_rollups.estimated_cost + excluded.estimated_cost, 6),
+      estimated_cost = token_daily_rollups.estimated_cost + excluded.estimated_cost,
       updated_at = excluded.updated_at
   `);
     return {
@@ -134,11 +158,13 @@ function createSessionQueries(store) {
         stmtUpsertSession.run(key, JSON.stringify(stateObj), unreadCount, lastIn, nowMs);
         return true;
     }
-    function upsertSessionStatesBatch(conversationsObj = {}, meta = null, nowMs = Date.now(), { pruneMissing = true } = {}) {
+    function upsertSessionStatesBatch(conversationsObj = {}, meta = null, nowMs = Date.now(), { pruneMissing = true, noWait = false } = {}) {
         if (store.closed)
             return 0;
         let count = 0;
-        db.exec('BEGIN IMMEDIATE');
+        // The bridge owns its JSON fallback and retries. Other callers retain their timeout.
+        const begin = () => db.exec('BEGIN IMMEDIATE');
+        withoutLockWait(db, begin, noWait);
         try {
             const entries = Object.entries(conversationsObj || {});
             for (const [key, st] of entries) {
@@ -254,20 +280,131 @@ function createSessionQueries(store) {
         clearAllSessionStates,
     };
 }
+function createBillQueue(store) {
+    const { db } = store;
+    // A single retry owner preserves order. Only an uncommitted SQLITE_BUSY
+    // may retry. The primary token ledger is maintained separately by the bridge.
+    const pending = [];
+    let draining;
+    function attempt(write) {
+        try {
+            withoutLockWait(db, write);
+            return true;
+        }
+        catch (error) {
+            if (error.errcode === 5)
+                return false;
+            throw error;
+        }
+    }
+    async function drainBills() {
+        let interval = 40;
+        try {
+            while (pending.length) {
+                await pause(interval);
+                for (let n = 0; n < 16 && pending.length; n++) {
+                    const bill = pending[0];
+                    try {
+                        if (!attempt(bill.write)) {
+                            if (performance.now() < bill.deadline)
+                                break;
+                            if (!store.closed) {
+                                if (interval === 40)
+                                    store.log('旧式账单等待运行库解锁，尚未持久化');
+                                interval = Math.min(1000, interval * 2);
+                                break;
+                            }
+                            store.log('关闭时旧式账单仍未持久化，不能自动重建无标识记录');
+                        }
+                    }
+                    catch (error) {
+                        fallbackChannel.publish('runtime-db:billing:retry', error);
+                        store.log('账单汇总写入失败，请检查运行库');
+                    }
+                    pending.shift();
+                    interval = 40;
+                }
+            }
+        }
+        finally {
+            draining = undefined;
+        }
+    }
+    function submit(write, deferBusy) {
+        if (!deferBusy) {
+            write();
+            return true;
+        }
+        if (!pending.length && attempt(write))
+            return true;
+        if (pending.length >= 1024)
+            throw Error('账单汇总重试队列已满');
+        pending.push({ write, deadline: performance.now() + 3000 });
+        draining ??= drainBills();
+        return false;
+    }
+    return { submit, attempt, drain: () => draining, clear: () => { pending.length = 0; } };
+}
+function summarizeDailyBill(byDay) {
+    let totalTurns = 0;
+    let totalInput = 0;
+    let totalCacheRead = 0;
+    let totalOutput = 0;
+    let totalCost = 0;
+    for (const r of byDay) {
+        totalTurns += Number(r.turns) || 0;
+        totalInput += Number(r.inputTokens) || 0;
+        totalCacheRead += Number(r.cacheReadTokens) || 0;
+        totalOutput += Number(r.outputTokens) || 0;
+        totalCost += Number(r.estimatedCost) || 0;
+    }
+    const cacheHitRate = totalInput + totalCacheRead > 0
+        ? Math.round((totalCacheRead / (totalInput + totalCacheRead)) * 1000) / 10
+        : 0;
+    return {
+        turns: totalTurns,
+        inputTokens: totalInput,
+        cacheReadTokens: totalCacheRead,
+        outputTokens: totalOutput,
+        cacheHitRatePct: cacheHitRate,
+        estimatedCost: Math.round(totalCost * 1e6) / 1e6,
+    };
+}
 function createBillingQueries(store) {
     const { stmtUpsertTokenRollup, db } = store;
-    function recordTokenTurn({ sessionKey = 'unknown', model = 'unknown', turns = 1, inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, outputTokens = 0, reasoningTokens = 0, estimatedCost = 0, at = Date.now(), } = {}) {
+    const queue = createBillQueue(store);
+    const applyReceipt = createBillReceipts(db, stmtUpsertTokenRollup, store.log);
+    function dimension(value) {
+        return String(value || 'unknown').trim() || 'unknown';
+    }
+    function recordTokenTurn({ sessionKey = 'unknown', model = 'unknown', turns = 1, inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, outputTokens = 0, reasoningTokens = 0, estimatedCost = 0, at = Date.now(), } = {}, deferBusy = false, receipt) {
         if (store.closed)
             return false;
         const day = toBeijingDateStr(at);
-        const key = String(sessionKey || 'unknown').trim() || 'unknown';
-        const mod = String(model || 'unknown').trim() || 'unknown';
-        stmtUpsertTokenRollup.run(day, key, mod, Math.max(0, Math.round(Number(turns) || 0)), Math.max(0, Math.round(Number(inputTokens) || 0)), Math.max(0, Math.round(Number(cacheReadTokens) || 0)), Math.max(0, Math.round(Number(cacheWriteTokens) || 0)), Math.max(0, Math.round(Number(outputTokens) || 0)), Math.max(0, Math.round(Number(reasoningTokens) || 0)), Math.max(0, Number(estimatedCost) || 0), Number(at) || Date.now());
-        return true;
+        const key = dimension(sessionKey);
+        const mod = dimension(model);
+        const values = [
+            day,
+            key,
+            mod,
+            Math.max(0, Math.round(Number(turns) || 0)),
+            Math.max(0, Math.round(Number(inputTokens) || 0)),
+            Math.max(0, Math.round(Number(cacheReadTokens) || 0)),
+            Math.max(0, Math.round(Number(cacheWriteTokens) || 0)),
+            Math.max(0, Math.round(Number(outputTokens) || 0)),
+            Math.max(0, Math.round(Number(reasoningTokens) || 0)),
+            Math.max(0, Number(estimatedCost) || 0),
+            Number(at) || Date.now(),
+        ];
+        if (receipt)
+            return queue.attempt(() => applyReceipt(receipt, values));
+        return queue.submit(() => stmtUpsertTokenRollup.run(...values), deferBusy);
     }
     function queryDailyBill({ days = 14, sessionKey = '' } = {}) {
-        if (store.closed)
-            return { days: [], bySession: [], totals: {} };
+        if (store.closed) {
+            const totals = {};
+            return { days: [], bySession: [], totals };
+        }
         const safeDays = Math.min(365, Math.max(1, Math.round(Number(days) || 14)));
         const cutoffMs = Date.now() - (safeDays - 1) * 86_400_000;
         const minDay = toBeijingDateStr(cutoffMs);
@@ -321,41 +458,32 @@ function createBillingQueries(store) {
       LIMIT 100
     `)
             .all(minDay);
-        let totalTurns = 0;
-        let totalInput = 0;
-        let totalCacheRead = 0;
-        let totalOutput = 0;
-        let totalCost = 0;
-        for (const r of byDay) {
-            totalTurns += Number(r.turns) || 0;
-            totalInput += Number(r.inputTokens) || 0;
-            totalCacheRead += Number(r.cacheReadTokens) || 0;
-            totalOutput += Number(r.outputTokens) || 0;
-            totalCost += Number(r.estimatedCost) || 0;
-        }
-        const cacheHitRate = totalInput + totalCacheRead > 0
-            ? Math.round((totalCacheRead / (totalInput + totalCacheRead)) * 1000) / 10
-            : 0;
         return {
             minDay,
             days: byDay,
             bySession,
-            totals: {
-                turns: totalTurns,
-                inputTokens: totalInput,
-                cacheReadTokens: totalCacheRead,
-                outputTokens: totalOutput,
-                cacheHitRatePct: cacheHitRate,
-                estimatedCost: Math.round(totalCost * 1e6) / 1e6,
-            },
+            totals: summarizeDailyBill(byDay),
         };
     }
-    function resetTokenRollups() {
+    function resetTokenRollups(clearJournal) {
         if (store.closed)
-            return;
-        db.exec(`DELETE FROM token_daily_rollups;`);
+            throw Error('账单数据库已关闭');
+        withoutLockWait(db, () => {
+            db.exec('BEGIN IMMEDIATE');
+            try {
+                db.exec("DELETE FROM token_daily_rollups; DELETE FROM token_bill_receipts; DELETE FROM runtime_meta WHERE meta_key='token_bill_seed'");
+                clearJournal?.();
+                db.exec('COMMIT');
+            }
+            catch (error) {
+                if (db.isTransaction)
+                    db.exec('ROLLBACK');
+                throw error;
+            }
+            queue.clear();
+        });
     }
-    return { recordTokenTurn, queryDailyBill, resetTokenRollups };
+    return { recordTokenTurn, queryDailyBill, resetTokenRollups, drain: queue.drain };
 }
 function createQueueIntake(store) {
     const { db } = store;
@@ -584,10 +712,17 @@ export function createRuntimeDb(options = {}) {
             dbPath: resolvedPath,
         };
     }
+    let closing;
     function close() {
         if (store.closed)
-            return;
+            return closing;
         store.closed = true;
+        const bills = billingQueries.drain();
+        if (bills)
+            return closing = bills.finally(closeConnection);
+        closeConnection();
+    }
+    function closeConnection() {
         try {
             db.close();
         }

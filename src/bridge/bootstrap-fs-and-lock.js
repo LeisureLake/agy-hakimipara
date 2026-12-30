@@ -1,9 +1,11 @@
 function errorCode(value) {
     return isRow(value) ? String(value.code ?? '') : '';
 }
+import { publishAtomicText } from '../v5/atomic-json-writer.js';
 import { allowsBackground } from '../v5/lite-runtime-mode.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import fs from 'node:fs';
+import { createLogQueues } from './v5-capped-log.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -66,7 +68,7 @@ export function renameWithRetry(from, to, attempts = 4) {
         }
         catch (error) {
             lastError = error;
-            if (errorCode(error) !== 'EPERM' && errorCode(error) !== 'EBUSY' && errorCode(error) !== 'EACCES')
+            if (i + 1 >= attempts || !['EPERM', 'EBUSY', 'EACCES'].includes(String(errorCode(error))))
                 throw error;
             try {
                 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40 * (i + 1));
@@ -87,7 +89,7 @@ export function writeFileSyncWithRetry(file, content, attempts = 3) {
         }
         catch (error) {
             lastError = error;
-            if (errorCode(error) !== 'EPERM' && errorCode(error) !== 'EBUSY' && errorCode(error) !== 'EACCES')
+            if (i + 1 >= attempts || !['EPERM', 'EBUSY', 'EACCES'].includes(String(errorCode(error))))
                 throw error;
             try {
                 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 35 * (i + 1));
@@ -133,11 +135,13 @@ export function registerConfigSnapshotHook(configPath, hookFn) {
     _configSnapshotTargetPath = configPath ? path.resolve(configPath) : '';
     _configSnapshotHook = typeof hookFn === 'function' ? hookFn : null;
 }
-export function atomicWriteJson(file, obj, options) {
+function snapshotBeforeWrite(file, ordered = false) {
     if (_configSnapshotHook && _configSnapshotTargetPath && file) {
         try {
             const target = path.resolve(file);
             const match = process.platform === 'win32' ? target.toLowerCase() === _configSnapshotTargetPath.toLowerCase() : target === _configSnapshotTargetPath;
+            if (match && ordered && _configSnapshotHook.async)
+                return _configSnapshotHook.async(target, 'auto_save');
             if (match)
                 _configSnapshotHook(target, 'auto_save');
         }
@@ -145,8 +149,33 @@ export function atomicWriteJson(file, obj, options) {
             fallbackChannel.publish('bridge.bootstrap-fs-and-lock:fallback:atomicWriteJson.toLowerCase', cause);
         }
     }
+}
+// A legacy synchronous writer cannot wait on a Promise without blocking the event loop.
+const publishing = new Set();
+function writablePath(file) {
+    const key = process.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file);
+    if (publishing.has(key))
+        throw Object.assign(new Error('文件正在提交，请重新读取后重试'), { code: 'EBUSY' });
+    return key;
+}
+export function atomicWriteJson(file, obj, options) {
+    writablePath(file);
+    snapshotBeforeWrite(file);
     atomicWriteText(file, JSON.stringify(obj, null, 2) + '\n', options);
 }
+// Use only within an ordered read/modify/write operation. Sync callers retain their original contract.
+atomicWriteJson.async = async (file, obj, options = {}) => {
+    const { allowInPlace = true, beforeCommit } = options;
+    const key = writablePath(file);
+    publishing.add(key);
+    try {
+        await snapshotBeforeWrite(file, true);
+        await publishAtomicText(file, JSON.stringify(obj, null, 2) + '\n', undefined, undefined, { allowInPlace, ...(beforeCommit ? { beforeCommit } : {}) });
+    }
+    finally {
+        publishing.delete(key);
+    }
+};
 import { sanitizeRoleName, isRow } from './v5-bootstrap-inputs.js';
 export { SILENT_MARKER, isSilentMarker, isSendToolName, isSuppressedSendToolArgs, isSuppressedSendToolResult, SPACE_SPLIT_HINT, DIRECTION_HINT, REASONING_EFFORT_OPTIONS, REASONING_EFFORT_DEFAULT, REASONING_EFFORT_NONE, AGY_DEFAULT_MODEL, AGY_DEFAULT_EFFORT, agyEffortOptions, normalizeReasoningEffort, escapeCqText, unquoteJsonString, sanitizeRoleName, normalizeOwnerQQ, normalizeAdminQQs, normalizeAccessMode, isQqAdminOrOwner, normalizeIdList, ignoredSender, DEFAULT_WECHAT_CONFIG, resolveBundledWechatBridge, normalizeWechatConfig, } from './v5-bootstrap-inputs.js';
 export function localClock(atMs = Date.now()) {
@@ -253,6 +282,8 @@ function createAssets({ PLUGIN_VERSION, CODE_ROOT }) {
     return { getConsoleAssetVer };
 }
 function createBridgeLogs({ STATE_DIR, BRIDGE_LOG, ACTIVITY_LOG, redactSensitiveText, }) {
+    // Legacy direct writers require the rotated file to exist on return.
+    // The bridge injects createQueuedLogger instead, including for tool calls.
     function createCappedLogger(file, maxLines) {
         let lines = -1;
         return function append(text) {
@@ -284,8 +315,11 @@ function createBridgeLogs({ STATE_DIR, BRIDGE_LOG, ACTIVITY_LOG, redactSensitive
         };
     }
     const LOG_LINE_MAX = 1000;
-    const appendBridgeLog = createCappedLogger(BRIDGE_LOG, 2000);
-    const appendActivityLog = createCappedLogger(ACTIVITY_LOG, 500);
+    const { open, flushLogs, logQueueStats } = createLogQueues();
+    const createQueuedLogger = (file, maxLines) => open(file, maxLines).enqueue;
+    const appendBridgeLog = createQueuedLogger(BRIDGE_LOG, 2000);
+    const activity = open(ACTIVITY_LOG, 500);
+    const appendActivityLog = activity.enqueue;
     function log(...args) {
         let line;
         try {
@@ -310,16 +344,29 @@ function createBridgeLogs({ STATE_DIR, BRIDGE_LOG, ACTIVITY_LOG, redactSensitive
         appendActivityLog(`[${localClock()}] ${redactSensitiveText(String(line).replace(/[\r\n]+/g, ' '))}\n`);
     }
     function readActivityTail(n) {
+        let raw = '';
         try {
-            const raw = fs.readFileSync(ACTIVITY_LOG, 'utf8');
-            const lines = raw.split('\n').filter(Boolean);
-            return lines.slice(-n).join('\n');
+            raw = fs.readFileSync(ACTIVITY_LOG, 'utf8');
         }
-        catch {
+        catch (cause) {
+            if (errorCode(cause) !== 'ENOENT')
+                fallbackChannel.publish('bridge.logs:lookup:activity', cause);
+        }
+        return activity.visibleTail(raw, n);
+    }
+    async function readActivityTailAsync(n) {
+        try {
+            await activity.active;
+            const raw = await fs.promises.readFile(ACTIVITY_LOG, 'utf8');
+            return raw.split('\n').filter(Boolean).slice(-n).join('\n');
+        }
+        catch (cause) {
+            if (errorCode(cause) !== 'ENOENT')
+                fallbackChannel.publish('bridge.logs:lookup:activity', cause);
             return '';
         }
     }
-    return { log, createCappedLogger, appendActivity, readActivityTail };
+    return { log, createCappedLogger, createQueuedLogger, appendActivity, readActivityTail, readActivityTailAsync, flushLogs, logQueueStats };
 }
 function createStateFiles({ STATE_DIR, setStateDirHardened }, { log }) {
     function loadOrCreateConsoleToken() {
@@ -691,6 +738,10 @@ export function createBootstrapFsAndLockManager(options) {
     return {
         getConsoleAssetVer: assets.getConsoleAssetVer,
         createCappedLogger: bridgeLogs.createCappedLogger,
+        createQueuedLogger: bridgeLogs.createQueuedLogger,
+        flushLogs: bridgeLogs.flushLogs,
+        logQueueStats: bridgeLogs.logQueueStats,
+        readActivityTailAsync: bridgeLogs.readActivityTailAsync,
         log: bridgeLogs.log,
         appendActivity: bridgeLogs.appendActivity,
         readActivityTail: bridgeLogs.readActivityTail,

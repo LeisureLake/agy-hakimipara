@@ -94,9 +94,7 @@ export function createSemanticAndRolloverRuntime(ports) {
     maxSnapshots: 5,
     log,
   });
-  registerConfigSnapshotHook(path.join(ROOT, 'config.json'), (fp, reason) => {
-    configSnapshots.captureBeforeWrite(fp, reason);
-  });
+  registerConfigSnapshotHook(path.join(ROOT, 'config.json'), configSnapshots.captureBeforeWrite);
   globalThis.__hakimiDecisionTrace = decisionTrace;
   globalThis.__hakimiConfigSnapshots = configSnapshots;
   const { semanticAux, hasActiveSemanticAuxTurns } = createSemanticService(ports, SEMANTIC_AUX_WS_DIR);

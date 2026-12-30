@@ -1,3 +1,4 @@
+import { inOrder, writeJsonAsync } from './v5/atomic-json-writer.js';
 /**
  * 管理员内置 /model 斜杠指令处理器 (src/admin-model-command.js)
  *
@@ -227,7 +228,7 @@ function createModelSnapshotReader({ ROOT, getCfg, getState, getApi, getIsAgyBac
     };
 }
 function createModelUpdates({ getSnapshot, getCfg, getApi, ROOT, readConfigObject, atomicWriteJson, bumpModelSelectionEpoch, log, normalizeReasoningEffort, collectOverriddenSessionIds, }) {
-    function applyExternalModelUpdate(nextModelRaw, snapshot) {
+    async function applyExternalModelUpdate(nextModelRaw, snapshot) {
         const cfg = getCfg?.() || {};
         const api = getApi?.();
         const clean = String(nextModelRaw ?? '').trim();
@@ -243,7 +244,7 @@ function createModelUpdates({ getSnapshot, getCfg, getApi, ROOT, readConfigObjec
         file.agy = { ...(file.agy ?? {}), externalApi: nextExt };
         file.dsh = { ...(file.dsh ?? {}), provider: snapshot.activeBackendMode, model: extModel };
         if (typeof atomicWriteJson === 'function') {
-            atomicWriteJson(configFile, file);
+            await writeJsonAsync(atomicWriteJson, configFile, file);
         }
         cfg.agy = { ...(cfg.agy ?? {}), externalApi: nextExt };
         cfg.dsh = { ...(cfg.dsh ?? {}), provider: snapshot.activeBackendMode, model: extModel };
@@ -252,7 +253,7 @@ function createModelUpdates({ getSnapshot, getCfg, getApi, ROOT, readConfigObjec
         log(`管理员斜杠指令 /model：外部推理模型已更新（backend=${snapshot.backend}, model=${extModel}）`);
         return { model: extModel, reasoningEffort: 'none', rotatedSessions: 0 };
     }
-    function applyUpdate({ model, effort, snapshot }) {
+    async function applyUpdate({ model, effort, snapshot }) {
         const cfg = getCfg?.() || {};
         const api = getApi?.();
         const isAgyBackend = snapshot.isAgyBackend;
@@ -282,7 +283,7 @@ function createModelUpdates({ getSnapshot, getCfg, getApi, ROOT, readConfigObjec
             file.agy = { ...(file.agy ?? {}), model: nextModel, effort: nextEffort };
         }
         if (typeof atomicWriteJson === 'function') {
-            atomicWriteJson(configFile, file);
+            await writeJsonAsync(atomicWriteJson, configFile, file);
         }
         cfg.dsh = {
             ...(cfg.dsh ?? {}),
@@ -303,7 +304,11 @@ function createModelUpdates({ getSnapshot, getCfg, getApi, ROOT, readConfigObjec
         log(`管理员斜杠指令 /model：模型配置已更新（backend=${snapshot.backend}, model=${nextModel}, reasoningEffort=${nextEffort}${rotatedSessions > 0 ? `, 已解绑 ${rotatedSessions} 个旧模型会话` : ''}）`);
         return { model: nextModel, reasoningEffort: nextEffort, rotatedSessions };
     }
-    return { applyUpdate, applyExternalModelUpdate };
+    const target = path.join(ROOT, 'config.json');
+    return {
+        applyUpdate: (value) => inOrder(target, () => applyUpdate(value)),
+        applyExternalModelUpdate: (model, snapshot) => inOrder(target, () => applyExternalModelUpdate(model, snapshot)),
+    };
 }
 export function createAdminModelCommandHandler(options) {
     const store = createModelSnapshotReader(options);
@@ -334,14 +339,14 @@ export function createAdminModelCommandHandler(options) {
             if (!nextEffort || !snapshot.allowedEfforts.includes(nextEffort)) {
                 return `思考强度无效，请输入 0-5 或英文。\n${formatEffortList(snapshot.reasoningEffort, snapshot.allowedEfforts)}`;
             }
-            const updated = applyUpdate({ effort: nextEffort, snapshot });
+            const updated = await applyUpdate({ effort: nextEffort, snapshot });
             return `已切换思考强度：${updated.reasoningEffort}（当前模型：${updated.model}）`;
         }
         if (snapshot.isExternal) {
             if (snapshot.models.length > 0) {
                 const resolvedExt = resolveTargetModel(snapshot.models, parts.join(' '));
                 if (resolvedExt.model) {
-                    const updatedExt = applyExternalModelUpdate(resolvedExt.model.id, snapshot);
+                    const updatedExt = await applyExternalModelUpdate(resolvedExt.model.id, snapshot);
                     return `已切换外部模型：${resolvedExt.model.name} [${updatedExt.model}]（后端：${snapshot.backend}，下一轮对话生效）`;
                 }
                 if (/^\d+$/.test(parts[0]))
@@ -351,7 +356,7 @@ export function createAdminModelCommandHandler(options) {
                 return `当前处于外部 API 后端（${snapshot.backend}，模型：${snapshot.model}），未获取到编号列表；可直接发 /model <模型ID> 切换，或在控制台「引擎与模型」页面选择。`;
             }
             if (parts.length === 1 && /^[a-z0-9._:/-]+$/i.test(parts[0])) {
-                const updatedExt = applyExternalModelUpdate(parts[0], snapshot);
+                const updatedExt = await applyExternalModelUpdate(parts[0], snapshot);
                 return `已切换外部模型：${updatedExt.model}（后端：${snapshot.backend}，下一轮对话生效）`;
             }
             return `当前处于外部 API 后端（${snapshot.backend}，模型：${snapshot.model}），请直接发送 /model <精确模型ID> 或在控制台「引擎与模型」页面切换。`;
@@ -398,7 +403,7 @@ export function createAdminModelCommandHandler(options) {
             (inferredEffort && snapshot.allowedEfforts.includes(inferredEffort)
                 ? inferredEffort
                 : snapshot.reasoningEffort);
-        const updated = applyUpdate({ model: target.id, effort: nextEffort, snapshot });
+        const updated = await applyUpdate({ model: target.id, effort: nextEffort, snapshot });
         const extra = updated.rotatedSessions > 0
             ? `（已解绑 ${updated.rotatedSessions} 个旧会话，下轮起用新模型）`
             : '（下一轮对话生效）';

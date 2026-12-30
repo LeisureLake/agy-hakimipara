@@ -1,3 +1,4 @@
+import { upgradeSummary } from '../v5/upgrade-assistant.js';
 import { archiveJob } from '../v5/backup-archive.js';
 import { mentionSettings } from '../v5/mention-guard.js';
 import { ownerSettings } from '../v5/owner-control.js';
@@ -188,6 +189,8 @@ export function createConsoleOpsHubRoutes(ctx) {
         }
         const input = { ctx, req, url, p, readBody, sendJson };
         switch (p) {
+            case '/api/ops/upgrade-check':
+                return handleUpgradeCheck(input);
             case '/api/ops/local-archive':
                 return handleLocalArchive(input);
             case '/api/ops/config-snapshots':
@@ -319,16 +322,21 @@ async function handleConfigOperations({ req, p, ctx, sendJson, readBody }) {
         const body = await readBody({ maxBytes: maxBundleBytes + 1024 * 1024 });
         try {
             const configPath = mgr.configPath || path.join(ctx.ROOT, 'config.json');
-            const res = await runMigrationRequest(request => mgr.importMigrationBundle(body?.bundle, {
-                configPath,
-                applyConfig: body?.applyConfig !== false,
-                applyRoles: body?.applyRoles !== false,
-                applySlang: body?.applySlang !== false,
-                mergeSecretsFromCurrent: body?.mergeSecretsFromCurrent !== false,
-                recoverDamagedConfig: body?.recoverDamagedConfig === true,
-            }, request), result => {
+            const res = await runMigrationRequest(request => {
+                request.cancelled = () => req.aborted || req.socket?.destroyed === true;
+                return mgr.importMigrationBundle(body?.bundle, {
+                    configPath,
+                    applyConfig: body?.applyConfig !== false,
+                    applyRoles: body?.applyRoles !== false,
+                    applySlang: body?.applySlang !== false,
+                    mergeSecretsFromCurrent: body?.mergeSecretsFromCurrent !== false,
+                    recoverDamagedConfig: body?.recoverDamagedConfig === true,
+                }, request);
+            }, result => {
                 // Refresh before the first yield after publication, even if retired
                 // directory cleanup overlaps a later import.
+                if (result.appliedRoles)
+                    ctx.invalidateRolePresetCache?.();
                 if (result.appliedConfig) {
                     const nextCfg = readJsonSafely(configPath);
                     if (nextCfg)
@@ -448,6 +456,19 @@ async function handleOwnerControl(ctx, req, { readBody, sendJson }, p) {
     }
     return true;
 }
+function standardArchiveRoot(ctx) {
+    return ctx.ROOT && (!ctx.STATE_DIR || path.resolve(ctx.STATE_DIR) === path.resolve(ctx.ROOT, 'state'));
+}
+async function handleUpgradeCheck({ req, ctx, sendJson }) {
+    if (req.method !== 'POST')
+        return false;
+    if (!standardArchiveRoot(ctx)) {
+        sendJson({ ok: false, error: '自定义状态目录需要停桥后单独核对。' }, 409);
+        return true;
+    }
+    sendJson({ ok: true, archiveResult: await upgradeSummary(ctx.ROOT) });
+    return true;
+}
 async function handleLocalArchive({ req, ctx, readBody, sendJson }) {
     if (req.method !== 'POST')
         return false;
@@ -457,7 +478,7 @@ async function handleLocalArchive({ req, ctx, readBody, sendJson }) {
         sendJson({ ok: false, error: '请选择并确认本机操作' }, 400);
         return true;
     }
-    if (ctx.STATE_DIR && path.resolve(ctx.STATE_DIR) !== path.resolve(ctx.ROOT, 'state')) {
+    if (!standardArchiveRoot(ctx)) {
         sendJson({ ok: false, error: '自定义状态目录请单独停机备份' }, 409);
         return true;
     }

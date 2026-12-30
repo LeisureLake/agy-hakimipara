@@ -2,7 +2,7 @@ import { createTurnLifecycle } from './client-turn-lifecycle.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { buildFirstTurnSystemEnvelope } from './client-models.js';
 import { updateClientConversationRegistration } from '../client-ls/conversation-registry.js';
-import { lookupCachedTrajectoryBaseline, rememberTrajectoryBaseline, readTranscriptState, resolveGeminiRootDirs } from '../client-ls/transcript-and-trajectory.js';
+import { lookupCachedTrajectoryBaseline, rememberTrajectoryBaseline, readTranscriptState, resolveGeminiRootDirs, resolveGeminiRootDirsAsync } from '../client-ls/transcript-and-trajectory.js';
 import { resolveFirstOutputStallTimeoutMs } from '../client-ls/first-output-stall.js';
 export function createTurnTiming(input) {
     const { firstOutputStallTimeoutMs, model, reasoningEffort, contextPromptTokens, promptText } = input;
@@ -110,8 +110,18 @@ export function openSession(input, candidate) {
         rearchiveDeferredAfterStop,
     };
 }
+// Caller-owned v4 transports with a bare descriptor require a first RPC in
+// the same event-loop turn when there is no local transcript. Only check
+// primary existence for that compatibility path, never enumerate profiles.
+async function readDiskBaseline({ session, homeDir, lifecycle, endpointOverride }) {
+    const detached = endpointOverride && !('source' in session.endpoint || 'version' in session.endpoint || 'lsVersion' in session.endpoint || 'ideVersion' in session.endpoint);
+    const roots = detached ? resolveGeminiRootDirs(homeDir, { existingPrimaryOnly: true })
+        : await resolveGeminiRootDirsAsync(homeDir, { existingPrimaryOnly: true });
+    const disk = roots.length ? await readTranscriptState(session.convId, homeDir, () => !lifecycle.active()) : null;
+    return { missing: !roots.length, disk };
+}
 export async function readBaseline(input) {
-    const { session, shouldRegisterSandbox, stateDir, turnState, standbyBootstrap, homeDir, metrics, callClientLsRpc, fetchImpl, } = input;
+    const { session, shouldRegisterSandbox, stateDir, turnState, standbyBootstrap, metrics, callClientLsRpc, fetchImpl, } = input;
     if (stateDir)
         await updateClientConversationRegistration(stateDir, session.convId, shouldRegisterSandbox, input.lifecycle.active);
     if (turnState?.aborted) {
@@ -123,12 +133,12 @@ export async function readBaseline(input) {
         session.maxDiskStepIdx = -1;
     }
     else {
-        session.missingTranscriptRoot = !resolveGeminiRootDirs(homeDir, { existingPrimaryOnly: true }).length;
-        session.nextRootCheck = Date.now() + 250;
-        const disk = session.missingTranscriptRoot ? null : await readTranscriptState(session.convId, homeDir, () => !input.lifecycle.active());
+        const { missing, disk } = await readDiskBaseline(input);
         if (!input.lifecycle.active()) {
             return { conversationId: session.convId, model: session.effectiveModel, aborted: true };
         }
+        session.missingTranscriptRoot = missing;
+        session.nextRootCheck = Date.now() + 250;
         metrics.observationBaseline = disk?.entries ?? [];
         session.baselineCount = metrics.observationBaseline.length;
         session.maxDiskStepIdx = disk?.maxStep ?? -1;

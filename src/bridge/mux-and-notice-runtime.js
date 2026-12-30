@@ -8,7 +8,7 @@ import { parseV2FastEnvelope } from '../v5/fast-envelope.js';
 import { extractAndStripHakimiScoreBlocks } from '../v5/turn-rollover.js';
 import { stripHiddenProactiveTags } from '../owner-proactive.js';
 import { shouldConvertReplyToAutoVoice } from '../group-enhancements.js';
-import { reasonIsValid, describeError } from './v5-envelope-context.js';
+import { handleControl, reasonIsValid, describeError } from './v5-envelope-context.js';
 import { envelopeServices, startCompletion, newProgress } from './v5-envelope-context.js';
 import { makePlan, nudge, rejectUnsafe, chooseBubbles, completeTurn } from './v5-envelope-plan.js';
 import { planSticker, suppressEcho, sealReceipt, recordAffection, handleDeliveryFailure } from './v5-envelope-extras.js';
@@ -130,6 +130,14 @@ function createEnvelopeHandler(parts, state, delta) {
     trackTurnEvent,
     handleMuxControlRequestFrame,
   } = services;
+  function releaseBiliTurn(id) {
+    const turns = biliRuntime.activeTurns;
+    const cur = turns.get(id);
+    if (cur === undefined) return;
+    const remaining = (typeof cur === 'object' ? Number(cur?.count) || 0 : 1) - 1;
+    if (remaining <= 0) turns.delete(id);
+    else turns.set(id, { count: remaining, updatedAt: Date.now() });
+  }
   return async function processMuxEnvelope(envelope) {
     const frame = envelope?.payload;
     if (!frame) return;
@@ -145,18 +153,15 @@ function createEnvelopeHandler(parts, state, delta) {
     }
     if (frame.type === 'session/event') {
       recordSessionUsage(frame.sessionId, frame.event);
-      if (biliRuntime.activeTurns.has(frame.sessionId) && frame.event?.type === 'turn/end') {
-        const cur = biliRuntime.activeTurns.get(frame.sessionId);
-        const nextCount = (typeof cur === 'object' ? Number(cur?.count) || 0 : 1) - 1;
-        if (nextCount <= 0) biliRuntime.activeTurns.delete(frame.sessionId);
-        else biliRuntime.activeTurns.set(frame.sessionId, { count: nextCount, updatedAt: Date.now() });
-      }
+      if (frame.event.type === 'turn/end') releaseBiliTurn(frame.sessionId);
       const key = reverse.get(frame.sessionId);
       if (!key) {
         handleLearnerSessionEvent(frame);
         return;
       }
       if (!isCurrentSession(key, frame.sessionId)) return;
+      const controlled = handleControl({ services, key, frame, cfg, currentMode, socialV2 }, trackTurnEvent);
+      if (controlled) return controlled;
       if (frame.event.type === 'turn/start') {
         startTurn(frame, key, currentMode, socialV2);
       }
@@ -164,9 +169,11 @@ function createEnvelopeHandler(parts, state, delta) {
         recordToolEvent(frame, key);
       }
       if (frame.event.type === 'assistant/text_delta') processStreamingDelta({ frame, key, cfg, api, currentMode, social, socialV2 });
-      const { ended } = trackTurnEvent(frame.sessionId, frame.event);
+      const { ended, persisted, acknowledge } = trackTurnEvent(frame.sessionId, frame.event);
+      if (persisted) await persisted;
       if (ended && reasonIsValid(ended)) {
-        return finishTurn({ services, frame, key, ended, cfg, api, isAgyBackend, currentMode, social, socialV2 });
+        await finishTurn({ services, frame, key, ended, cfg, api, isAgyBackend, currentMode, social, socialV2 });
+        if (isCurrentSession(key, frame.sessionId)) await acknowledge();
       }
     } else {
       await handleMuxControlRequestFrame(envelope, frame);

@@ -1,9 +1,16 @@
 import path from 'node:path';
-import { createSandboxedPluginHost, listCandidateExtensionFiles } from './plugin-host.js';
+import { createSandboxedPluginHost, scanHostExtensions } from './plugin-host.js';
 // 专用宿主由主程序分配，插件不能自行申请无限进程。未安装或停用时不启动。
 const COMPOSER = 'fluidsynth-composer';
 export function hostForEntry(name) {
     return String(name).split(path.sep)[0] === COMPOSER ? COMPOSER : 'shared';
+}
+// 编曲插件初始化失败不应导致其他插件无法注册。市场仍可据此回滚。
+function composerFailure(error) {
+    return {
+        id: COMPOSER, name: COMPOSER, fileName: COMPOSER, loadFailed: true,
+        loadError: String(error instanceof Error ? error.message : error).slice(0, 200),
+    };
 }
 function createPoolHost(options) {
     const createHost = (scope) => createSandboxedPluginHost(scope === 'shared'
@@ -48,18 +55,25 @@ function createHostPool(options) {
     let hasComposer = false;
     let composerFailed = false;
     let snapshot;
-    async function reload(params = {}) {
-        const { scope, warm, validate } = params;
-        if (!warm || !scope || !snapshot)
-            return load(params);
-        // 每个分组最多保留一代退出中的进程。
-        await retiring.get(scope)?.drain;
+    let generation = 0;
+    function assertCurrent(token) {
+        if (token !== generation)
+            throw new DOMException('扩展刷新已被替代', 'AbortError');
         if (closed)
             throw new Error('插件宿主已关闭');
+    }
+    async function reload(params = {}) {
+        const token = ++generation;
+        const { scope, warm, validate } = params;
+        if (!warm || !scope || !snapshot)
+            return load(token, params);
+        // 每个分组最多保留一代退出中的进程。
+        await retiring.get(scope)?.drain;
+        assertCurrent(token);
         const candidate = createHost(scope);
         staging.set(candidate, scope);
         try {
-            return await load(params, candidate, validate);
+            return await load(token, params, candidate, validate);
         }
         catch (err) {
             await candidate.close();
@@ -71,31 +85,28 @@ function createHostPool(options) {
             staging.delete(candidate);
         }
     }
-    async function load({ disabledIds = [], scope } = {}, candidate, validate) {
+    async function load(token, params, candidate, validate) {
+        let { scope } = params;
         if (!snapshot)
             scope = null;
         const nextShared = candidate && scope === 'shared' ? candidate : shared;
         const nextComposer = candidate && scope === COMPOSER ? candidate : composer;
-        const entries = listCandidateExtensionFiles(options.extensionsDir);
+        const entries = await scanHostExtensions(options.extensionsDir);
+        assertCurrent(token);
+        const optionsFor = (candidates) => ({
+            candidates,
+            get disabledIds() { return params.disabledIds ?? []; },
+        });
         const dedicated = entries.find((entry) => entry.isDirectory && entry.name === COMPOSER);
         const normal = entries.filter((entry) => entry !== dedicated);
         const [common, heavy] = await Promise.all([
-            scope === COMPOSER ? (snapshot?.common ?? []) : nextShared.reload({ disabledIds, candidates: normal }),
+            scope === COMPOSER ? (snapshot?.common ?? []) : nextShared.reload(optionsFor(normal)),
             scope === 'shared'
                 ? (snapshot?.heavy ?? [])
-                : nextComposer.reload({ disabledIds, candidates: dedicated ? [dedicated] : [] }).catch((err) => {
+                : nextComposer.reload(optionsFor(dedicated ? [dedicated] : [])).catch((err) => {
                     if (!dedicated)
                         throw err;
-                    // 编曲插件初始化失败不应导致其他插件无法注册。市场仍可据此回滚。
-                    return [
-                        {
-                            id: COMPOSER,
-                            name: COMPOSER,
-                            fileName: COMPOSER,
-                            loadFailed: true,
-                            loadError: String(err?.message || err).slice(0, 200),
-                        },
-                    ];
+                    return [composerFailure(err)];
                 }),
         ]);
         const rank = new Map(entries.map((e, i) => [e.name, i]));
@@ -109,8 +120,7 @@ function createHostPool(options) {
                 throw new Error('插件 ID 跨宿主重复：' + m.id);
             next.set(m.id, host);
         }
-        if (closed)
-            throw new Error('插件宿主已关闭');
+        assertCurrent(token);
         if (candidate && scope) {
             const previous = scope === COMPOSER ? (snapshot?.heavy ?? []) : (snapshot?.common ?? []);
             const failed = (scope === COMPOSER ? heavy : common).find((m) => m.loadFailed && !previous.some((old) => old.id === m.id && old.loadFailed));

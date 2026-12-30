@@ -1,3 +1,4 @@
+import { inOrder, writeJsonAsync } from './atomic-json-writer.js';
 import { runtimeModeStatus } from './lite-runtime-mode.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import path from 'node:path';
@@ -79,16 +80,18 @@ export async function handleRuntimeMode({ req, ROOT, readBody, readConfigObject,
             return true;
         }
         // Keep the existing read/replace transaction together, after reading the request.
-        const disk = readConfigObject(file);
-        const before = runtimeModeStatus(disk.liteRuntime);
-        if (update && before.closing) {
-            sendJson({ ok: false, error: '桥接正在退出，请重连后再试' }, 409);
-            return true;
-        }
-        if (update && requested !== disk.liteRuntime) {
-            atomicWriteJson(file, { ...disk, liteRuntime: requested });
-        }
-        sendJson({ ok: true, ...runtimeModeStatus(update ? requested : disk.liteRuntime), bootId: PROCESS_BOOT_ID });
+        await inOrder(file, async () => {
+            const disk = readConfigObject(file);
+            const before = runtimeModeStatus(disk.liteRuntime);
+            if (update && before.closing) {
+                sendJson({ ok: false, error: '桥接正在退出，请重连后再试' }, 409);
+                return true;
+            }
+            if (update && requested !== disk.liteRuntime) {
+                await writeJsonAsync(atomicWriteJson, file, { ...disk, liteRuntime: requested });
+            }
+            sendJson({ ok: true, ...runtimeModeStatus(update ? requested : disk.liteRuntime), bootId: PROCESS_BOOT_ID });
+        });
     }
     catch {
         sendJson({ ok: false, error: '配置读取或保存失败，请检查配置文件和备份，当前模式未改变' }, 500);
@@ -141,7 +144,7 @@ export async function postRestart(input) {
             fallbackChannel.publish('routes.console-admin:cleanup:handleConsoleAdminRoutes.close', cause);
         }
         try {
-            host.__qqCatGracefulStopSubsystems?.({ closeServers: true });
+            await host.__qqCatGracefulStopSubsystems?.({ closeServers: true });
         }
         catch (cause) {
             fallbackChannel.publish('routes.console-admin:fallback:handleConsoleAdminRoutes.__qqCatGracefulStopSubsystems', cause);
@@ -160,7 +163,7 @@ export async function postRestart(input) {
             const error = failure;
             log('重启前保存二代会话状态失败:', error?.message ?? error);
         }
-        ctx.releaseLock();
+        await ctx.releaseLock();
         if (willSelfSpawn) {
             try {
                 const codeDir = ctx.CODE_ROOT || CODE_ROOT;

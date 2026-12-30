@@ -118,8 +118,9 @@ function handleTurnPostWakeSettlement(ports, turn) {
       markReadCalledKeys.delete(key);
       wakeConfigMissCount.delete(key);
       replayPendingWakeReasonsV2(key);
-    } else if (decision === 'explicit') {
-      ensureWakeableV2(getSocialV2State(key), { key });
+    } else if (ended.reason?.kind === 'aborted' || decision === 'explicit') {
+      // An invalidated prompt has not processed unread questions or later corrections.
+      if (ended.reason?.kind !== 'aborted') ensureWakeableV2(getSocialV2State(key), { key });
       wakeConfigUpdatedKeys.delete(key);
       markReadCalledKeys.delete(key);
       wakeConfigMissCount.delete(key);
