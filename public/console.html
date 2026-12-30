@@ -37,12 +37,14 @@
   } catch (error) {}
   var root = document.documentElement;
   root.dataset.prehideSidebar = '1';
-  // Keep inactive views out of the first layout, even on a cold deep link.
-  root.dataset.routePending = '1';
-  document.addEventListener('DOMContentLoaded', function () {
-    // Fail open if the deferred router failed to initialize.
-    setTimeout(function () { delete root.dataset.routePending; }, 0);
-  }, { once: true });
+  if (typeof document.addEventListener === 'function') {
+    // Keep inactive views out of the first layout, even on a cold deep link.
+    root.dataset.routePending = '1';
+    document.addEventListener('DOMContentLoaded', function () {
+      // Fail open if the deferred router failed to initialize.
+      setTimeout(function () { delete root.dataset.routePending; }, 0);
+    }, { once: true });
+  }
   root.dataset.sidebarMode = sidebarMode === 'drawer' ? 'drawer' : 'list';
   var theme = (saved === 'dark' || saved === 'google-dark' || saved === 'google-frosted-dark') ? 'dark' : 'light';
   if (styleMode !== 'liquid' && styleMode !== 'frosted' && styleMode !== 'simple') {
