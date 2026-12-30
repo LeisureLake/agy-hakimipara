@@ -1469,25 +1469,29 @@ export function createSessionsAndLiveRoutes(ctx) {
       );
       const prevCanonLease = shouldUpdateAdminLease && leaseMap.has(canonLeaseKey) ? leaseMap.get(canonLeaseKey) : undefined;
       const prevAltLease = shouldUpdateAdminLease && canonLeaseKey !== targetKey && leaseMap.has(targetKey) ? leaseMap.get(targetKey) : undefined;
+      let installedLease = null;
       const restoreAdminLease = () => {
-        if (!shouldUpdateAdminLease) return;
-        if (prevCanonLease !== undefined) leaseMap.set(canonLeaseKey, prevCanonLease);
-        else leaseMap.delete(canonLeaseKey);
-        if (canonLeaseKey !== targetKey) {
+        if (!shouldUpdateAdminLease || !installedLease) return;
+        const ownsCanon = leaseMap.get(canonLeaseKey) === installedLease;
+        if (ownsCanon) {
+          if (prevCanonLease !== undefined) leaseMap.set(canonLeaseKey, prevCanonLease);
+          else leaseMap.delete(canonLeaseKey);
+        }
+        if (ownsCanon && canonLeaseKey !== targetKey && !leaseMap.has(targetKey)) {
           if (prevAltLease !== undefined) leaseMap.set(targetKey, prevAltLease);
-          else leaseMap.delete(targetKey);
         }
       };
       try {
         ctx.extensionManager?.interruptReplyDelivery?.();
         if (shouldUpdateAdminLease) {
-          leaseMap.set(canonLeaseKey, {
+          installedLease = {
             enforceTextReadOnly: injectSendMode.mode !== 'tool',
             enforceActionGate: false,
             allowedCategories: [],
             adminInject: true,
             expiresAt: Date.now() + computeTurnReadOnlyLeaseMs(cfg),
-          });
+          };
+          leaseMap.set(canonLeaseKey, installedLease);
           if (canonLeaseKey !== targetKey) leaseMap.delete(targetKey);
         }
         const result = await ctx.deliverPrompt(sessionDeliverKey, promptText, { silent: isV2, promptPreview: `[管理员插话] ${textInput}` });

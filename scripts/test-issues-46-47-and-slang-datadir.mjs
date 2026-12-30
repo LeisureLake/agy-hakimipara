@@ -2323,7 +2323,7 @@ test('Regression: 控制台网页插话解除上一轮闲聊动作门控锁（�
     true,
   );
 
-  // 3. deliverPrompt 投递失败时应完整回滚原租约
+  // 3. deliverPrompt 投递失败时应完整回滚原租约；若等待期间已有新回合覆盖租约，则不误覆新租约
   activeTurnReadOnlyLeases.set(groupKey, staleLease);
   deliverResult = { ok: false, error: 'busy' };
   const res3 = await invokeRoute(liveHandler, {
@@ -2333,5 +2333,57 @@ test('Regression: 控制台网页插话解除上一轮闲聊动作门控锁（�
   });
   assert.equal(res3.statusCode, 500);
   assert.equal(activeTurnReadOnlyLeases.get(groupKey), staleLease);
+
+  const newerLease = {
+    enforceTextReadOnly: true,
+    enforceActionGate: true,
+    allowedCategories: ['imageGen'],
+    expiresAt: Date.now() + 90_000,
+  };
+  let customDeliver = null;
+  const racingHandler = createSessionsAndLiveRoutes({
+    cfg: {
+      allow: { groups: ['981533881'], private: [] },
+      wechat: { enabled: false },
+      socialV2: { fastPath: { enabled: true, scopedReadOnlyMcp: 'auto', denyWritesWithoutLease: true } },
+    },
+    state: { sessions: { [groupKey]: 'sid-inject-lease-1' } },
+    currentMode: 'reserved2',
+    dshReady: true,
+    isAgyBackend: true,
+    api: {},
+    qqEntityIds: { groups: new Set(['981533881']), friends: new Set() },
+    wechatEntityIds: { groups: new Set(), friends: new Set() },
+    resolveSessionPlatform: () => ({ ok: true, platform: 'qq', kind: 'group', id: '981533881', key: groupKey }),
+    canonicalV2Key: (k) => k,
+    activeTurnReadOnlyLeases,
+    sessionTransportMap: new Map(),
+    socialV2: { paused: false, conversations: new Map() },
+    social: { silentTurns: new Map() },
+    modeAllowed: () => true,
+    allowed: () => true,
+    resolveSessionRole: () => null,
+    readRoleState: () => ({ role: null }),
+    roleForWake: () => ({ full: false, text: '' }),
+    selfIdentityTextV2: () => '',
+    getSocialV2State: () => ({ agentToken: 'tok-inject-lease' }),
+    isCliProcessIdentityBound: () => true,
+    buildV2TargetTokenHeader: (k) => `【目标会话】${k}\n\n`,
+    deliverPrompt: async () => customDeliver(),
+    log: () => {},
+    appendActivity: () => {},
+  });
+  activeTurnReadOnlyLeases.set(groupKey, staleLease);
+  customDeliver = () => {
+    activeTurnReadOnlyLeases.set(groupKey, newerLease);
+    return { ok: false, error: 'timeout' };
+  };
+  const res4 = await invokeRoute(racingHandler, {
+    method: 'POST',
+    urlPath: '/api/live/inject',
+    body: { key: groupKey, text: '撤回' },
+  });
+  assert.equal(res4.statusCode, 500);
+  assert.equal(activeTurnReadOnlyLeases.get(groupKey), newerLease);
 });
 
