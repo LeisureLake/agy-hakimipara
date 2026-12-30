@@ -119,7 +119,7 @@ function revealConsoleSections(n, t, e, s) {
     const o = document.getElementById("section-v2-trpg");
     const c = document.getElementById("section-v2-tabletop");
     const d = document.getElementById("section-v2-qzone");
-    const y = document.getElementById("section-v2-idiom");
+    const p = document.getElementById("section-v2-idiom");
     if (i)
       i.hidden = true;
     if (a)
@@ -130,8 +130,8 @@ function revealConsoleSections(n, t, e, s) {
       c.hidden = true;
     if (d)
       d.hidden = true;
-    if (y)
-      y.hidden = true;
+    if (p)
+      p.hidden = true;
   }
   if (n === "persona" && typeof setPersonaMainTab === "function") {
     const i = e ? document.getElementById(e)?.dataset?.personaPanel : "";
@@ -216,13 +216,13 @@ function bindNavDrag(n, t, e, s, i) {
   let o = 0;
   let c = 0;
   let d = 0;
-  let y = 0;
+  let p = 0;
   let E = 0;
-  let w = null;
-  const v = () => {
+  let v = null;
+  const h = () => {
     if (a == null)
       return;
-    w = null;
+    v = null;
     a = null;
     window.__lgNavDragging = false;
     t.pressing = false;
@@ -235,24 +235,24 @@ function bindNavDrag(n, t, e, s, i) {
       return;
     if (r.target?.closest?.(".nav-drag-handle") || document.documentElement?.dataset?.sidebarDragging === "1")
       return;
-    const h = r.target?.closest?.(".nav-item.active");
-    if (!h || window.innerWidth <= 860)
+    const b = r.target?.closest?.(".nav-item.active");
+    if (!b || window.innerWidth <= 860)
       return;
     a = r.pointerId;
     o = r.clientY;
     c = t.y;
     d = r.clientY;
-    y = Date.now();
+    p = Date.now();
     E = 0;
-    const p = Array.from(n.querySelectorAll(".nav-item")).filter((u) => !u.hidden && u.offsetHeight > 0 && u.style.display !== "none");
-    const l = p.map((u) => {
-      const m = s(u);
-      return { el: u, top: m.y, cy: m.y + u.offsetHeight * 0.5 };
+    const y = Array.from(n.querySelectorAll(".nav-item")).filter((l) => !l.hidden && l.offsetHeight > 0 && l.style.display !== "none");
+    const u = y.map((l) => {
+      const g = s(l);
+      return { el: l, top: g.y, cy: g.y + l.offsetHeight * 0.5 };
     });
-    w = l.length ? {
-      minY: l[0].top,
-      maxY: l[l.length - 1].top,
-      boxes: l
+    v = u.length ? {
+      minY: u[0].top,
+      maxY: u[u.length - 1].top,
+      boxes: u
     } : null;
     window.__lgNavDragging = true;
     t.pressing = true;
@@ -267,94 +267,95 @@ function bindNavDrag(n, t, e, s, i) {
     if (a == null || r.pointerId != null && r.pointerId !== a)
       return;
     if (document.documentElement?.dataset?.sidebarDragging === "1") {
-      v();
+      h();
       return;
     }
-    const h = r.clientY - o;
-    if (!t.dragging && Math.abs(h) < 5)
+    const b = r.clientY - o;
+    if (!t.dragging && Math.abs(b) < 5)
       return;
     t.dragging = true;
-    const p = Date.now();
-    const l = Math.max(4, p - y) / 1e3;
-    const u = (r.clientY - d) / l;
-    E = E * 0.35 + u * 0.65;
+    const y = Date.now();
+    const u = Math.max(4, y - p) / 1e3;
+    const l = (r.clientY - d) / u;
+    E = E * 0.35 + l * 0.65;
     d = r.clientY;
-    y = p;
-    if (!w)
+    p = y;
+    if (!v)
       return;
-    const { minY: m, maxY: b } = w;
-    let f = c + h;
-    if (f < m)
-      f = m - (1 - Math.exp(-(m - f) / 28)) * 7;
-    else if (f > b)
-      f = b + (1 - Math.exp(-(f - b) / 28)) * 7;
+    const { minY: g, maxY: w } = v;
+    let f = c + b;
+    if (f < g)
+      f = g - (1 - Math.exp(-(g - f) / 28)) * 7;
+    else if (f > w)
+      f = w + (1 - Math.exp(-(f - w) / 28)) * 7;
     t.ty = f;
     t.ty2 = f + t.th;
     if (!t.raf && typeof requestAnimationFrame === "function")
       t.raf = requestAnimationFrame(i);
   });
-  const P = (r) => {
+  const S = (r) => {
     if (a == null || r?.pointerId != null && r.pointerId !== a)
       return;
     if (document.documentElement?.dataset?.sidebarDragging === "1") {
-      v();
+      h();
       return;
     }
-    const h = t.dragging;
-    const p = w;
-    w = null;
+    const b = t.dragging;
+    const y = v;
+    v = null;
     a = null;
     window.__lgNavDragging = false;
     t.pressing = false;
     t.dragging = false;
     n.classList?.remove?.("is-nav-pressing", "is-nav-dragging");
-    if (!h) {
+    if (!b) {
       if (!t.raf && typeof requestAnimationFrame === "function") {
         t.lastTs = 0;
         t.raf = requestAnimationFrame(i);
       }
       return;
     }
-    const l = p ? p.boxes.map((g) => g.el) : Array.from(n.querySelectorAll(".nav-item")).filter((g) => !g.hidden && g.offsetHeight > 0 && g.style.display !== "none");
-    if (!l.length) {
+    const u = y ? y.boxes.map((m) => m.el) : Array.from(n.querySelectorAll(".nav-item")).filter((m) => !m.hidden && m.offsetHeight > 0 && m.style.display !== "none");
+    if (!u.length) {
       e({ fromDrag: true });
       return;
     }
-    const u = t.y + t.h * 0.5 + Math.max(-180, Math.min(180, E * 0.085));
-    let m = l[0];
-    let b = Infinity;
-    for (const g of l) {
-      const S = s(g);
-      const T = S.y + g.offsetHeight * 0.5;
-      const _ = Math.abs(T - u);
-      if (_ < b) {
-        b = _;
-        m = g;
+    const l = Date.now() - p > 80 ? 0 : E;
+    const g = (t.ty + t.ty2) * 0.5 + Math.max(-t.th, Math.min(t.th, l * 0.025));
+    let w = u[0];
+    let f = Infinity;
+    for (const m of u) {
+      const T = s(m);
+      const L = T.y + m.offsetHeight * 0.5;
+      const P = Math.abs(L - g);
+      if (P < f) {
+        f = P;
+        w = m;
       }
     }
-    const f = Math.max(-960, Math.min(960, E * 0.55));
-    t.vy += f;
-    t.vy2 += f;
-    if (m?.dataset?.view) {
+    const _ = Math.max(-960, Math.min(960, l * 0.55));
+    t.vy += _;
+    t.vy2 += _;
+    if (w?.dataset?.view) {
       n.__suppressNextClick = true;
       setTimeout(() => {
         n.__suppressNextClick = false;
       }, 60);
-      setConsolePage(m.dataset.view, { focus: false });
+      setConsolePage(w.dataset.view, { focus: false });
       e({ fromDrag: true });
     } else {
       e({ fromDrag: true });
     }
   };
-  window.addEventListener?.("pointerup", P);
+  window.addEventListener?.("pointerup", S);
   window.addEventListener?.("pointercancel", (r) => {
     if (r.pointerId === a)
-      v();
+      h();
   });
-  window.addEventListener?.("blur", v);
-  window.addEventListener?.("pagehide", v);
+  window.addEventListener?.("blur", h);
+  window.addEventListener?.("pagehide", h);
   document.addEventListener?.("visibilitychange", () => {
     if (document.hidden)
-      v();
+      h();
   });
 }

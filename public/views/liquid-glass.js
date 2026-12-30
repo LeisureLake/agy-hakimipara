@@ -202,6 +202,7 @@ function syncGlassFilters(
   setRootOpticVar(rootStyle, '--lg-bar-filter', 'blur(' + barBlurPx + 'px) saturate(' + (active ? satBar : satFallback) + ')');
   setRootOpticVar(rootStyle, '--lg-dock-filter', dockBaseChain);
   setRootOpticVar(rootStyle, '--lg-snell-dock-filter', dockSnellChain);
+  setRootOpticVar(rootStyle, '--lg-card-saturation', 'saturate(' + (active ? satCard : satFallback) + ')');
   setRootOpticVar(rootStyle, '--lg-card-filter', 'blur(' + cardBlurPx + 'px) saturate(' + (active ? satCard : satFallback) + ')');
 }
 function maskGlassItems(rec, visX, visY, visW, visH) {
@@ -579,10 +580,19 @@ function maskGlassItems(rec, visX, visY, visW, visH) {
           return Boolean(isWebglSurfaceHidden() || hasCustomBgEnabled() || !isWindowFocused || isIdleFrozen || env.reducedMotion);
         }
         let lastCustomWpDrawTs = 0;
+        // Keep the last composited background while the sidebar moves. The existing
+        // frame loop stays scheduled so cancellation and spring settling resume it.
+        function sidebarInMotion() {
+          return (
+            window.__lgNavDragging ||
+            document.documentElement.dataset.sidebarDragging === '1' ||
+            document.getElementById('mainNav')?.classList.contains('is-nav-live')
+          );
+        }
         function drawCustomWpLensNow(force) {
           if (!hasCustomBgEnabled() || isWebglSurfaceHidden()) return;
           var nowTs = performance.now();
-          if (!force && lastCustomWpDrawTs > 0 && nowTs - lastCustomWpDrawTs < 28) return;
+          if (!force && (sidebarInMotion() || (lastCustomWpDrawTs > 0 && nowTs - lastCustomWpDrawTs < 28))) return;
           lastCustomWpDrawTs = nowTs;
           drawWebglFrame(nowTs);
           hasStaticFrameDrawn = true;
@@ -620,6 +630,7 @@ function maskGlassItems(rec, visX, visY, visW, visH) {
           glRaf = requestAnimationFrame(renderFrame);
           if (webglYieldUntil > 0 && now < webglYieldUntil) return;
           if (lastGlDraw > 0 && now - lastGlDraw < GL_FRAME_INTERVAL_MS) return;
+          if (hasStaticFrameDrawn && sidebarInMotion()) return;
           drawWebglFrame(now);
           hasStaticFrameDrawn = true;
           lastStaticTheme = String(document.documentElement.dataset.theme || 'light');

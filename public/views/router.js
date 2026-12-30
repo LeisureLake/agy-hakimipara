@@ -589,10 +589,21 @@ function createNavSpring(st, renderThumb) {
     const sub = dt * 0.25;
     const noMag = Boolean(document.documentElement?.dataset?.noMagnetic === '1');
     // 按触发方式选阻尼：保留水滴液态弹性拉伸，同时由物理牵引避免远距离终点滞后
+    // Keep the midpoint under the pointer. Preserve the spring's relative edge
+    // velocity so a grab during a stretched transition settles without snapping.
+    if (st.dragging) {
+      const halfSpan = (st.y2 - st.y) / 2;
+      const center = (st.ty + st.ty2) / 2;
+      const stretchSpeed = (st.vy2 - st.vy) / 2;
+      st.y = center - halfSpan;
+      st.y2 = center + halfSpan;
+      st.vy = -stretchSpeed;
+      st.vy2 = stretchSpeed;
+    }
     const kLead = st.dragging ? 920 : st.fromDrag ? 520 : 560;
     const cLead = st.dragging ? 60.66 : st.fromDrag ? 36.49 : 47.33;
-    const kTrail = st.dragging ? 920 : noMag ? kLead : st.fromDrag ? 330 : 320;
-    const cTrail = st.dragging ? 60.66 : noMag ? cLead : st.fromDrag ? 29.5 : 35.78;
+    const kTrail = noMag || st.dragging ? kLead : st.fromDrag ? 330 : 320;
+    const cTrail = noMag || st.dragging ? cLead : st.fromDrag ? 29.5 : 35.78;
     const movingDown = st.travelDir >= 0;
     const kTop = movingDown ? kTrail : kLead;
     const cTop = movingDown ? cTrail : cLead;
