@@ -485,6 +485,19 @@ function createBillingQueries(store) {
     }
     return { recordTokenTurn, queryDailyBill, resetTokenRollups, drain: queue.drain };
 }
+// Background polls share the bridge event loop with the primary billing journal.
+// Only defer a single atomic statement that failed before acquiring a write lock.
+function pollQueueWrite(db, statement) {
+    try {
+        return withoutLockWait(db, statement);
+    }
+    catch (error) {
+        const code = error?.errcode;
+        if (code !== undefined && (code & 0xff) === 5 && !db.isTransaction)
+            return null;
+        throw error;
+    }
+}
 function createQueueIntake(store) {
     const { db } = store;
     function enqueueTask({ lane = 'slow', taskType = '', scope = '', dedupeKey = '', payload = {}, priority = 50, maxAttempts = 3, delayMs = 0, nowMs = Date.now(), } = {}) {
@@ -537,7 +550,8 @@ function createQueueIntake(store) {
         if (store.closed)
             return null;
         const cleanLane = lane === 'fast' ? 'fast' : 'slow';
-        db.exec('BEGIN IMMEDIATE');
+        if (pollQueueWrite(db, () => db.exec('BEGIN IMMEDIATE')) === null)
+            return null;
         try {
             const row = db
                 .prepare(`
@@ -673,14 +687,13 @@ export function createRuntimeDb(options = {}) {
         if (store.closed)
             return 0;
         const cutoff = nowMs - Math.max(1000, Number(staleAfterMs) || 120_000);
-        const res = db
-            .prepare(`
+        const recover = db.prepare(`
       UPDATE task_queue
       SET status = 'pending', next_run_at = ?, updated_at = ?
       WHERE status = 'running' AND updated_at < ?
-    `)
-            .run(nowMs, nowMs, cutoff);
-        return Number(res.changes) || 0;
+    `);
+        const res = pollQueueWrite(db, () => recover.run(nowMs, nowMs, cutoff));
+        return Number(res?.changes) || 0;
     }
     function getQueueStats() {
         if (store.closed)
