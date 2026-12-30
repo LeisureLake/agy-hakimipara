@@ -766,7 +766,18 @@ loadOnboardingConfig().then(() => {
     obAutoRedirectDone = true;
     const hasOwnerOrGroup = Boolean(document.getElementById('obOwnerQQ').value.trim()) || Boolean(document.getElementById('obAllowGroups').value.trim());
     if (!hasOwnerOrGroup) {
-      setConsolePage('onboarding', { updateHash: false });
+      // A late setup response must not move the active target between hover and press.
+      const openSetup = () => {
+        if (!location.hash && !window.__lgNavDragging && currentConsolePage === 'overview') {
+          setConsolePage('onboarding', { updateHash: false });
+        }
+      };
+      const hovered = document.querySelector?.('#mainNav .nav-item.active:hover');
+      if (hovered) {
+        hovered.addEventListener('pointerleave', openSetup, { once: true });
+      } else {
+        openSetup();
+      }
     }
   }
 });
