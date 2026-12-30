@@ -121,8 +121,18 @@ document.getElementById("refreshConsole").addEventListener("click", async functi
     this.disabled = false;
   }
 });
+function indexConsoleLabels() {
+  const e = /* @__PURE__ */ new WeakMap();
+  document.querySelectorAll("label").forEach((o) => {
+    const t = o.control;
+    if (t && !e.has(t))
+      e.set(t, o);
+  });
+  return e;
+}
+const initialControlLabels = indexConsoleLabels();
 document.querySelectorAll("input,select,textarea").forEach((e) => {
-  if (e.labels?.length || e.hasAttribute("aria-label"))
+  if (initialControlLabels.has(e) || e.hasAttribute("aria-label"))
     return;
   let o = e.previousElementSibling;
   while (o && o.tagName !== "LABEL")

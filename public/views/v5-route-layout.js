@@ -23,11 +23,11 @@
   function a(o) {
     if (!e || o.pointerId !== e.id || e.ended)
       return;
-    const c = Math.abs(o.clientX - e.x);
-    const d = Math.abs(o.clientY - e.y);
-    if (Math.hypot(c, d) >= 10)
+    const d = Math.abs(o.clientX - e.x);
+    const c = Math.abs(o.clientY - e.y);
+    if (Math.hypot(d, c) >= 10)
       e.moved = true;
-    if (d >= 8 && d >= c)
+    if (c >= 8 && c >= d)
       e.canceled = true;
     if (o.type === "pointercancel")
       e.canceled = true;
@@ -40,14 +40,14 @@
   window.addEventListener("scroll", i, s);
   window.addEventListener("blur", i);
   window.addEventListener("click", (o) => {
-    const c = o.pointerType;
-    if (!o.detail || c && c !== "touch")
+    const d = o.pointerType;
+    if (!o.detail || d && d !== "touch")
       return;
-    const d = e?.ended && performance.now() - e.ended < 650;
-    if (c !== "touch" && !d)
+    const c = e?.ended && performance.now() - e.ended < 650;
+    if (d !== "touch" && !c)
       return;
     t.add(o);
-    if (!d || !e || !e.moved && !e.canceled)
+    if (!c || !e || !e.moved && !e.canceled)
       return;
     o.preventDefault();
     o.stopImmediatePropagation();
@@ -94,6 +94,7 @@ function revealConsoleSections(n, t, e, s) {
     }
     i.hidden = s ? i.id !== "extCapsulePage" : i.dataset.page !== n;
   });
+  delete document.documentElement.dataset.routePending;
   if (typeof window.syncOnboardingSectionVisibility === "function") {
     window.syncOnboardingSectionVisibility();
   }
@@ -117,8 +118,8 @@ function revealConsoleSections(n, t, e, s) {
     const i = document.getElementById("v2AddonsSubTabs");
     const a = document.getElementById("section-v2-factcheck");
     const o = document.getElementById("section-v2-trpg");
-    const c = document.getElementById("section-v2-tabletop");
-    const d = document.getElementById("section-v2-qzone");
+    const d = document.getElementById("section-v2-tabletop");
+    const c = document.getElementById("section-v2-qzone");
     const p = document.getElementById("section-v2-idiom");
     if (i)
       i.hidden = true;
@@ -126,10 +127,10 @@ function revealConsoleSections(n, t, e, s) {
       a.hidden = true;
     if (o)
       o.hidden = true;
-    if (c)
-      c.hidden = true;
     if (d)
       d.hidden = true;
+    if (c)
+      c.hidden = true;
     if (p)
       p.hidden = true;
   }
@@ -149,9 +150,9 @@ function revealConsoleSections(n, t, e, s) {
     const a = document.getElementById(i);
     if (a) {
       a.querySelectorAll("[data-jump-target]").forEach((o) => {
-        const c = o.dataset.jumpTarget === e;
-        o.classList.toggle("is-active", c);
-        o.setAttribute("aria-selected", String(c));
+        const d = o.dataset.jumpTarget === e;
+        o.classList.toggle("is-active", d);
+        o.setAttribute("aria-selected", String(d));
       });
     }
   }
@@ -214,8 +215,8 @@ function scheduleIndicatorFrame(n) {
 function bindNavDrag(n, t, e, s, i) {
   let a = null;
   let o = 0;
-  let c = 0;
   let d = 0;
+  let c = 0;
   let p = 0;
   let E = 0;
   let v = null;
@@ -240,8 +241,8 @@ function bindNavDrag(n, t, e, s, i) {
       return;
     a = r.pointerId;
     o = r.clientY;
-    c = t.y;
-    d = r.clientY;
+    d = t.y;
+    c = r.clientY;
     p = Date.now();
     E = 0;
     const y = Array.from(n.querySelectorAll(".nav-item")).filter((l) => !l.hidden && l.offsetHeight > 0 && l.style.display !== "none");
@@ -276,14 +277,14 @@ function bindNavDrag(n, t, e, s, i) {
     t.dragging = true;
     const y = Date.now();
     const u = Math.max(4, y - p) / 1e3;
-    const l = (r.clientY - d) / u;
+    const l = (r.clientY - c) / u;
     E = E * 0.35 + l * 0.65;
-    d = r.clientY;
+    c = r.clientY;
     p = y;
     if (!v)
       return;
     const { minY: g, maxY: w } = v;
-    let f = c + b;
+    let f = d + b;
     if (f < g)
       f = g - (1 - Math.exp(-(g - f) / 28)) * 7;
     else if (f > w)

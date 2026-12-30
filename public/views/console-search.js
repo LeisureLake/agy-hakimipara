@@ -48,6 +48,7 @@ if (typeof window !== 'undefined') {
     window.addEventListener('scroll', window.__catConsoleSearchReposition, { passive: true, capture: true });
 }
 const featureIndex = [];
+const searchControlLabels = indexConsoleLabels();
 document.querySelectorAll('section[data-page]').forEach((section) => {
     if (section.style.display === 'none')
         return;
@@ -72,7 +73,7 @@ document.querySelectorAll('section[data-page]').forEach((section) => {
             return;
         const label = el.tagName === 'SUMMARY'
             ? el.textContent
-            : el.getAttribute('aria-label') || el.labels?.[0]?.textContent || el.placeholder;
+            : el.getAttribute('aria-label') || searchControlLabels.get(el)?.textContent || el.placeholder;
         if (!label)
             return;
         const cleanLabel = label.trim();
