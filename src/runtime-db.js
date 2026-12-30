@@ -663,12 +663,15 @@ function createTaskCompletion(store) {
         return !!db.prepare("UPDATE task_queue SET updated_at=? WHERE id=? AND status='running' AND attempts=?")
             .run(nowMs, task.id, task.attempts).changes;
     }
-    function continueTask(task, payload, nowMs = Date.now()) {
+    function continueTask(task, payload, nowMs = Date.now(), busy = false) {
         if (store.closed)
             return false;
-        return !!db.prepare(`UPDATE task_queue SET payload_json=?,updated_at=?,next_run_at=?,attempts=0,status='pending'
+        // A busy member did not start this page. Undo only the latest claim.
+        const attempts = busy ? Math.max(0, task.attempts - 1) : 0;
+        return !!db.prepare(`UPDATE task_queue SET payload_json=?,updated_at=?,next_run_at=?,attempts=?,status='pending',
+      last_error=CASE WHEN ? THEN last_error ELSE '' END
       WHERE id=? AND status='running' AND attempts=?`)
-            .run(JSON.stringify(payload), nowMs, nowMs + 1000, task.id, task.attempts).changes;
+            .run(JSON.stringify(payload), nowMs, nowMs + (busy ? 30_000 : 1000), attempts, attempts, task.id, task.attempts).changes;
     }
     return { completeTask, failTask, heartbeatTask, continueTask };
 }
@@ -691,8 +694,9 @@ export function createRuntimeDb(options = {}) {
       UPDATE task_queue
       SET status = 'pending', next_run_at = ?, updated_at = ?
       WHERE status = 'running' AND updated_at < ?
+        AND (task_type <> 'member_consolidate' OR updated_at < ?)
     `);
-        const res = pollQueueWrite(db, () => recover.run(nowMs, nowMs, cutoff));
+        const res = pollQueueWrite(db, () => recover.run(nowMs, nowMs, cutoff, nowMs - 120_000));
         return Number(res?.changes) || 0;
     }
     function getQueueStats() {

@@ -211,14 +211,18 @@ async function handleDoctorFix(req, options) {
     }
     if (replayRequested || autoHeal) {
         try {
-            const pendingCnt = Number(sqliteMemory?.getDlqStats?.()?.pending) || 0;
-            if (pendingCnt > 0 || replayRequested) {
-                const ready = memoryReady(cfg.semanticAux ?? {});
+            const hasPending = Number(sqliteMemory?.getDlqStats?.()?.pending) > 0;
+            const ready = semanticAux && memoryReady({ ...cfg.semanticAux });
+            if (!ready && replayRequested) {
+                sendJson({ ok: false, error: '请先启用辅助模型或配置记忆专用模型，待重放记录已保留' }, 400);
+                return true;
+            }
+            if (ready && (hasPending || replayRequested)) {
                 const rep = await sqliteMemory.replayAllPendingDlq({
-                    llmConsolidate: ready && typeof semanticAux?.consolidateEventsWithLlm === 'function'
+                    llmConsolidate: typeof semanticAux.consolidateEventsWithLlm === 'function'
                         ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: memoryRoleName(options, args.scope) })
                         : null,
-                    llmMemberConsolidate: ready && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
+                    llmMemberConsolidate: typeof semanticAux.consolidateMemberProfileWithLlm === 'function'
                         ? (args) => semanticAux.consolidateMemberProfileWithLlm({
                             ...args,
                             roleName: memoryRoleName(options, memberRoleScope(args)),

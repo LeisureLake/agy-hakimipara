@@ -11,17 +11,25 @@ function toBill(sample, table) {
 // Keep only keys here. The durable, folded JSONL sample owns the data, including
 // while runtime.db has a writer. Compaction may not evict unprojected samples.
 export function createBillProjection(samples, table, port, log) {
+    const unindexed = new Map();
     const pending = new Set();
     let timer;
     let backoff = 40;
     let reported = false;
     function apply(id) {
         const sample = samples.get(id);
-        if (!sample || !port)
+        const row = unindexed.get(id);
+        if (!port || (!sample && !row))
             return true;
         try {
-            if (!port.apply(toBill(sample, table), { id, seq: sample.seq, legacy: sample.billCost === undefined }))
+            if (row) {
+                if (!port.apply(row, { id, seq: 0, legacy: false }))
+                    return false;
+                unindexed.delete(id);
+            }
+            else if (sample && !port.apply(toBill(sample, table), { id, seq: sample.seq, legacy: sample.billCost === undefined })) {
                 return false;
+            }
             reported = false;
             return true;
         }
@@ -72,14 +80,17 @@ export function createBillProjection(samples, table, port, log) {
             return;
         for (const id of samples.keys())
             pending.add(id);
+        for (const id of unindexed.keys())
+            pending.add(id);
         drain();
     }
     function clear() {
         pending.clear();
+        unindexed.clear();
         clearTimeout(timer);
         timer = undefined;
     }
-    return { enabled: Boolean(port), pending, enqueue, replay, clear };
+    return { enabled: Boolean(port), unindexed, pending, enqueue, replay, clear };
 }
 function reverseContribution(upsert, values) {
     const [day, key, model, turns, input, read, write, output, reason, cost, at] = values;

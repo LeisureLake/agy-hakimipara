@@ -183,7 +183,13 @@ function bindLiteMode({ safeApi }) {
         });
     void run('reload');
 }
-function bindMarketLightbox() {
+function bindMarketLightbox(load) {
+    let generation = 0;
+    let current;
+    window.__catCloseMarketLightbox = () => {
+        generation++;
+        current?.close();
+    };
     document.addEventListener?.('keydown', (event) => {
         if (event.key !== 'Enter' && event.key !== ' ')
             return;
@@ -194,27 +200,50 @@ function bindMarketLightbox() {
         if (!event.repeat)
             image.click();
     });
-    document.addEventListener?.('click', (event) => {
+    document.addEventListener?.('click', async (event) => {
         const button = event.target?.closest?.('[data-mkt-expand]');
         if (!button)
             return;
         const source = button.tagName === 'IMG' ? button : button.querySelector('img');
-        if (!source?.naturalWidth)
+        if (!source || current?.open)
+            return;
+        const ticket = ++generation;
+        if (source.dataset.mktPreview)
+            await load(source);
+        if (ticket !== generation || !source.isConnected || !source.naturalWidth)
+            return;
+        const src = source.currentSrc || source.src;
+        if (!/^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(src) && !isMarketPreviewImage(src))
             return;
         const dialog = document.createElement('dialog');
+        current = dialog;
         dialog.className = 'market-lightbox';
         dialog.setAttribute('aria-label', source.alt || '预览大图');
         const image = document.createElement('img');
         image.alt = source.alt;
         image.referrerPolicy = 'no-referrer';
-        image.src = source.currentSrc || source.src;
+        image.src = src;
         const close = document.createElement('button');
         close.type = 'button';
         close.textContent = '关闭';
         close.onclick = () => dialog.close();
-        dialog.onclick = (e) => { if (e.target === dialog)
+        dialog.onclick = (e) => { if (e.target === dialog || e.target === image)
             dialog.close(); };
-        dialog.onclose = () => { dialog.remove(); button.focus({ preventScroll: true }); };
+        dialog.onkeydown = (e) => {
+            if (e.key === 'Escape')
+                e.stopPropagation();
+            if (e.key === 'Tab') {
+                e.preventDefault();
+                close.focus();
+            }
+        };
+        dialog.onclose = () => {
+            dialog.remove();
+            if (current === dialog)
+                current = undefined;
+            if (ticket === generation && button.isConnected)
+                button.focus({ preventScroll: true });
+        };
         dialog.append(image, close);
         document.body.append(dialog);
         dialog.showModal();
@@ -223,11 +252,20 @@ function bindMarketLightbox() {
 function bindMarketImages() {
     // 包内图片使用控制台的鉴权与分块传输，避免把令牌或文件路径拼入 img.src。
     const marketImageRequests = new Map();
-    async function loadMarketImage(img) {
+    const loading = new WeakMap();
+    function loadMarketImage(img) {
+        const pending = loading.get(img);
+        if (pending)
+            return pending;
         const url = img.dataset.mktPreview;
         if (!url || !MARKET_LOCAL_IMAGE.test(url))
-            return;
-        delete img.dataset.mktPreview;
+            return Promise.resolve();
+        // 预览与点击共享下载、解码过程。失败时保留本地标识供再次点击。
+        const task = fetchPreview(img, url).finally(() => loading.delete(img));
+        loading.set(img, task);
+        return task;
+    }
+    async function fetchPreview(img, url) {
         try {
             let pending = marketImageRequests.get(url);
             if (!pending) {
@@ -239,6 +277,9 @@ function bindMarketImages() {
                 return;
             if (result?.ok && /^data:image\/(?:png|jpeg|webp|gif);base64,/.test(result.dataUrl)) {
                 img.src = result.dataUrl;
+                img.loading = 'eager';
+                await img.decode?.();
+                delete img.dataset.mktPreview;
                 return;
             }
         }
@@ -248,6 +289,7 @@ function bindMarketImages() {
         if (img.classList.contains('market-custom-icon-img'))
             img.remove();
     }
+    bindMarketLightbox(loadMarketImage);
     window.__catLoadMarketImages = (root) => {
         root.__marketImageObserver?.disconnect();
         const images = root.querySelectorAll?.('img[data-mkt-preview]');
@@ -287,6 +329,7 @@ class OpsMarketDetails {
     closeMktFullDetailPage() {
         if (!this.mktFullDetailId)
             return;
+        window.__catCloseMarketLightbox?.();
         this.mktFullDetailId = '';
         const page = opsNode('marketDetailPage');
         const body = opsNode('marketBody');
@@ -306,6 +349,7 @@ class OpsMarketDetails {
         }
     }
     closeMktDetailDrawer = () => {
+        window.__catCloseMarketLightbox?.();
         this.activeMktDetailId = '';
         const drawer = opsNode('marketDetailDrawer');
         const backdrop = opsNode('marketDetailBackdrop');
@@ -811,7 +855,6 @@ class OpsMarketDetails {
     if (typeof initOpsPanels === 'function')
         initOpsPanels(services);
     bindLiteMode(services);
-    bindMarketLightbox();
     bindMarketImages();
     window.__catOpenMarketDetailDrawer = new OpsMarketDetails(services).openDrawer;
     if (typeof initSidebarGroupCollapse === 'function')

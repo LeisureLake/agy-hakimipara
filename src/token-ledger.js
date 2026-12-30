@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createBillProjection } from './v5/bill-projection.js';
 import { fallbackChannel } from './runtime-error-telemetry.js';
 import { createReports } from './v5/ledger-reports.js';
@@ -132,7 +133,7 @@ function createLedgerState({ file = '', log = () => { }, priceTable = DEFAULT_PR
         evictionCovered,
     };
 }
-function loadLedger({ sessionKeys, evicted, sessionSeen, baselines, samples, retryAxis, progress, file, log, }) {
+function loadLedger({ projection, sessionKeys, evicted, sessionSeen, baselines, samples, retryAxis, progress, file, log, }) {
     // ── 载入 ────────────────────────────────────────────────────────────────
     function applyRecord(record) {
         if (!record || typeof record !== 'object')
@@ -219,6 +220,15 @@ function loadLedger({ sessionKeys, evicted, sessionSeen, baselines, samples, ret
         }
         return false;
     }
+    function restoreBill({ id, row }) {
+        if (typeof id !== 'string' || !/^bill:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id) ||
+            !row || typeof row.sessionKey !== 'string' || typeof row.model !== 'string' || row.turns !== 1 ||
+            ![row.at, row.inputTokens, row.cacheReadTokens, row.cacheWriteTokens, row.outputTokens,
+                row.reasoningTokens, row.estimatedCost].every(n => Number.isFinite(n) && n >= 0)) {
+            throw Error('Invalid bill journal entry');
+        }
+        projection.unindexed.set(id, row);
+    }
     function load() {
         baselines.clear();
         samples.clear();
@@ -253,7 +263,10 @@ function loadLedger({ sessionKeys, evicted, sessionSeen, baselines, samples, ret
                 continue;
             }
             try {
-                applyRecord(record);
+                if (record?.k === 'bill')
+                    restoreBill(record);
+                else
+                    applyRecord(record);
             }
             catch (error) {
                 progress.droppedLines += 1;
@@ -265,7 +278,7 @@ function loadLedger({ sessionKeys, evicted, sessionSeen, baselines, samples, ret
     }
     load();
 }
-function createJournal({ file, log, progress, baselines, samples, evicted, sessionSeen, now }) {
+function createJournal({ projection, file, log, progress, baselines, samples, evicted, sessionSeen, now }) {
     // ── 落盘 ────────────────────────────────────────────────────────────────
     function appendLine(record) {
         if (progress.readBlocked)
@@ -290,6 +303,8 @@ function createJournal({ file, log, progress, baselines, samples, evicted, sessi
         if (progress.readBlocked || progress.droppedLines)
             return false;
         const out = [];
+        for (const [id, row] of projection.unindexed)
+            out.push({ k: 'bill', id, row });
         for (const base of baselines.values()) {
             out.push({
                 k: 'base',
@@ -625,6 +640,24 @@ export function createTokenLedger(options = {}) {
     const writer = { appendLine, maybeCompact: createCompactionPolicy(state, compact) };
     const { ingestEvent, ingestSnapshotRecords } = createEventWriter(state, writer);
     const ingestBaseline = createBaselineWriter(state, writer);
+    // A local acceptance ID survives journal replay. It is not a turn axis and
+    // must never enter session totals or be generated during snapshot playback.
+    function recordLiveBill(row) {
+        const { projection } = state;
+        if (!projection.enabled)
+            return false;
+        if (projection.pending.size >= maxLines) {
+            log('Token 日汇总待写已达上限，本次未受理，请检查数据库');
+            return false;
+        }
+        const id = 'bill:' + randomUUID();
+        if (!appendLine({ k: 'bill', id, row }))
+            return false;
+        projection.unindexed.set(id, row);
+        projection.enqueue(id);
+        writer.maybeCompact();
+        return true;
+    }
     function stats() {
         return {
             file,
@@ -675,6 +708,7 @@ export function createTokenLedger(options = {}) {
     state.projection.replay();
     return {
         ingestEvent,
+        recordLiveBill,
         ingestBaseline,
         ingestSnapshotRecords,
         ...createReports({

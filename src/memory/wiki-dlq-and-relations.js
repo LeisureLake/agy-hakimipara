@@ -440,7 +440,9 @@ function createReplay({ isClosed, db, writeAudit, addFact, consolidateMemberAsyn
                     recordDlqOnError: false,
                     expectedProfileGen: String(payload.profileGen || ''),
                 });
-                if (cr?.ok === false && (cr.reason === 'profile_not_found' || cr.reason === 'profile_replaced')) {
+                if (cr?.reason === 'member_busy')
+                    return { ok: false, id: jobId, reason: cr.reason, error: '该成员正在整理，请稍后重试' };
+                if (cr?.ok === false && ['profile_not_found', 'profile_replaced'].includes(String(cr.reason))) {
                     db.prepareCached(`
             UPDATE memory_dlq SET status = 'discarded', retry_count = retry_count + 1, error_message = ?, updated_at = ?
             WHERE id = ?

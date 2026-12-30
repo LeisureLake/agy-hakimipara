@@ -38,8 +38,7 @@ export function createUsageLedger({ getCfg, getIsAgyBackend, TOKEN_USAGE_FILE, l
     return { rememberModel, sessionModels, tokenLedger, nominalModel, priceTable };
 }
 export function createAccounting({ runtimeDb, reverse, log, collectors, v2TurnStartAt, TURN_BUSY_LEASE_MS, RESTORED_TURN_GRACE_MS, getCfg, }, { rememberModel, sessionModels, tokenLedger, nominalModel, priceTable }) {
-    // Legacy frames without a turn/step cannot be replayed from a stable
-    // identity. Preserve the original live-only path for these frames.
+    // Only live arrivals receive a local receipt. Snapshots cannot identify these frames.
     function recordUnindexedUsage(sessionId, event, effectiveModel) {
         if (Number.isFinite(Number(event.data?.turn)) && Number.isFinite(Number(event.data?.step)))
             return;
@@ -58,7 +57,7 @@ export function createAccounting({ runtimeDb, reverse, log, collectors, v2TurnSt
             const modLabel = String(effectiveModel || nominalModel() || 'unknown');
             const nowAt = Number(event.time) || Date.now();
             const priced = priceUsage(buckets, { model: modLabel, at: nowAt, table: priceTable });
-            runtimeDb.recordTokenTurn({
+            const bill = {
                 sessionKey: resolvedKey,
                 model: modLabel,
                 turns: 1,
@@ -69,7 +68,12 @@ export function createAccounting({ runtimeDb, reverse, log, collectors, v2TurnSt
                 reasoningTokens: buckets.reasoning,
                 estimatedCost: Number(priced?.cost?.total) || 0,
                 at: nowAt,
-            }, true);
+            };
+            // Older injected ledgers only expose ingestEvent. Never fall back after an append failure.
+            if (typeof tokenLedger.recordLiveBill === 'function')
+                tokenLedger.recordLiveBill(bill);
+            else
+                runtimeDb.recordTokenTurn(bill, true);
         }
     }
     function recordSessionUsage(sessionId, event) {

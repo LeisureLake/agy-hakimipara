@@ -248,6 +248,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     leaveChatBotSettings(currentConsolePage);
     pageLifecycle.booted.delete(currentConsolePage);
   }
+  if (page !== 'market') window.__catCloseMarketLightbox?.();
   currentConsolePage = page;
   if (typeof window !== 'undefined' && window.HakimiStore) window.HakimiStore.set('activePage', page);
   const footerCreditEl = document.getElementById('footerPageCreditLine');
