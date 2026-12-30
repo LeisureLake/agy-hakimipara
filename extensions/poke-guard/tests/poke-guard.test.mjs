@@ -54,10 +54,11 @@ function stored() {
 }
 
 beforeEach(() => {
-  pg.resetInternalState();
   for (const f of [state, social, presets, path.join(home, 'poke-guard-curve-config.json')]) {
     fs.rmSync(f, { force: true });
   }
+  pg.loadPersistedState();
+  pg.resetInternalState();
 });
 after(() => {
   pg.resetInternalState();
@@ -483,4 +484,156 @@ test('状态目录权限错误(EACCES)时阻止覆盖写盘，磁盘快照不匹
   const r = pg.evaluatePokeWake(c, { now: () => time, random: () => 0 });
   assert.equal(r.skip, false);
   assert.equal((await snapshot()).stats.exemptedOwner, 0);
+});
+
+test('onBeforeWake 优先复用宿主传入会话快照（零磁盘 IO），且降级读盘全程异步无同步阻塞', async (t) => {
+  const origStatSyncFn = fs.statSync;
+  const origReadSyncFn = fs.readFileSync;
+  let syncSocialHits = 0;
+  t.mock.method(fs, 'statSync', (p, ...args) => {
+    if (p === social) syncSocialHits += 1;
+    return origStatSyncFn.call(fs, p, ...args);
+  });
+  t.mock.method(fs, 'readFileSync', (p, ...args) => {
+    if (p === social) syncSocialHits += 1;
+    return origReadSyncFn.call(fs, p, ...args);
+  });
+
+  // 1. 宿主直接传入 conversation 快照：完全不触发磁盘 stat/readFile
+  let asyncSocialHits = 0;
+  const origPromiseStat = fs.promises.stat;
+  t.mock.method(fs.promises, 'stat', async (p, ...args) => {
+    if (p === social) asyncSocialHits += 1;
+    return origPromiseStat.call(fs.promises, p, ...args);
+  });
+  const ownerPoke = actor('主人甲', '1001', { isOwner: true, time: Date.now() });
+  const rHost = await hooks.onBeforeWake({
+    ...context(request),
+    unreadCount: 1,
+    recentUserText: ownerPoke.plain,
+    conversation: { unread: [ownerPoke] },
+  });
+  assert.equal(rHost.skip, false);
+  assert.equal((await snapshot()).stats.exemptedOwner, 1);
+  assert.equal(syncSocialHits, 0);
+  assert.equal(asyncSocialHits, 0);
+
+  // 2. 宿主未传快照时走异步 fs.promises 读盘，不调用任何同步 statSync/readFileSync
+  const nowPoke = actor('乙', '1002', { time: Date.now() });
+  fs.writeFileSync(social, JSON.stringify({ conversations: { [key]: { unread: [nowPoke] } } }));
+  const rDisk = await hooks.onBeforeWake({
+    ...context(request),
+    unreadCount: 1,
+    recentUserText: nowPoke.plain,
+  });
+  assert.equal(rDisk.pokeBack, true);
+  assert.equal(syncSocialHits, 0);
+  assert.equal(asyncSocialHits, 1);
+});
+
+test('大体积 social-v2.json 自动熔断跳过全量解析，并通过 getGroupMembers 安全补全唯一 UID', async (t) => {
+  const nowPoke = actor('唯一小张', '88001', { time: Date.now() });
+  fs.writeFileSync(social, JSON.stringify({ conversations: { [key]: { unread: [nowPoke] } } }));
+  let asyncReadHits = 0;
+  const origPromiseRead = fs.promises.readFile;
+  t.mock.method(fs.promises, 'readFile', async (p, ...args) => {
+    if (p === social) asyncReadHits += 1;
+    return origPromiseRead.call(fs.promises, p, ...args);
+  });
+
+  // 设 maxSocialStateBytes=16 模拟大存档超过阈值，验证跳过 readFile 且从 getGroupMembers 识别唯一 UID
+  const r1 = await pg.evaluatePokeWakeAsync({
+    ...context(request),
+    recentUserText: nowPoke.plain,
+    getGroupMembers: async () => [
+      { userId: '88001', card: '唯一小张', nickname: '张' },
+      { userId: '88002', card: '同名路人', nickname: '同名路人' },
+      { userId: '88003', card: '同名路人', nickname: '同名路人' },
+    ],
+  }, { now: () => time, random: () => 0, maxSocialStateBytes: 16 });
+  assert.equal(r1.pokeBack, true);
+  assert.equal(asyncReadHits, 0);
+
+  // 重名成员不可误归属给任意一个 UID，安全落入独立临时昵称桶
+  const dupPoke = actor('同名路人', '88002', { time });
+  await pg.evaluatePokeWakeAsync({
+    ...context(request),
+    recentUserText: dupPoke.plain,
+    getGroupMembers: async () => [
+      { userId: '88002', card: '同名路人' },
+      { userId: '88003', card: '同名路人' },
+    ],
+  }, { now: () => time, random: () => 0, maxSocialStateBytes: 16 });
+
+  pg.flushPersistedState();
+  const saved = stored().userPokeTimes;
+  assert.equal(saved[key + '::uid:88001'].length, 1);
+  assert.equal(saved[key + '::name:同名路人'].length, 1);
+  assert.equal(saved[key + '::uid:88002'], undefined);
+});
+
+test('与 5.0 内置 #333 连续提及/戳一戳共用冷却同时启用时串行互补、无状态冲突', async () => {
+  // 按 5.0 src/v5/mention-guard.js + createPokeFilter 同款规则模拟入站层前置过滤
+  const policy = { enabled: true, threshold: 4, windowSec: 15, cooldownSec: 120, warning: '请不要连续刷屏', exemptOwner: true };
+  const counters = new Map();
+  const warnings = [];
+  function checkMentionGuard333({ userId, isOwner, nowMs }) {
+    if (!policy.enabled || isOwner) return null;
+    const row = counters.get(userId) ?? { count: 0, start: nowMs, until: 0 };
+    if (row.until > nowMs) return '';
+    if (row.until || nowMs - row.start > policy.windowSec * 1000) {
+      row.count = 0; row.start = nowMs; row.until = 0;
+    }
+    counters.set(userId, row);
+    if (++row.count < policy.threshold) return null;
+    row.until = nowMs + policy.cooldownSec * 1000;
+    return policy.warning;
+  }
+
+  let pokeGuardCalls = 0;
+  async function simulateGroupPoke({ userId, name, isOwner = false, nowMs }) {
+    // 1. 宿主 5.0 入站层先走 #333 rejectPoke；拦截后直接 return，不写 unread、不进 onBeforeWake
+    const w = checkMentionGuard333({ userId, isOwner, nowMs });
+    if (w !== null) {
+      if (w) warnings.push({ userId, text: w });
+      return { stage: 'mention-guard-333', blocked: true, warned: Boolean(w) };
+    }
+    // 2. 放行后才进入 poke-guard onBeforeWake
+    pokeGuardCalls += 1;
+    const ev = actor(name, userId, { isOwner, time: nowMs });
+    const res = await pg.evaluatePokeWakeAsync({
+      ...context(request),
+      recentUserText: ev.plain,
+      conversation: { unread: [ev] },
+    }, { now: () => nowMs, random: () => 0 });
+    return { stage: 'poke-guard', ...res };
+  }
+
+  // 场景 A：先纯 @ 2 次 + 15 秒内连续戳 3 次（第 4 次触发 #333，第 5 次在 #333 冷却期内静默拦截）
+  assert.equal(checkMentionGuard333({ userId: '301', isOwner: false, nowMs: time }), null);
+  assert.equal(checkMentionGuard333({ userId: '301', isOwner: false, nowMs: time + 1000 }), null);
+  const p1 = await simulateGroupPoke({ userId: '301', name: '甲', nowMs: time + 2000 });
+  assert.equal(p1.stage, 'poke-guard');
+  assert.equal(p1.pokeBack, true); // 第 3 次未达 #333 阈值，由 poke-guard 首戳回戳
+  const p2 = await simulateGroupPoke({ userId: '301', name: '甲', nowMs: time + 3000 });
+  assert.equal(p2.stage, 'mention-guard-333');
+  assert.equal(p2.warned, true);   // 第 4 次由 #333 截断并警告，不进入 poke-guard
+  const p3 = await simulateGroupPoke({ userId: '301', name: '甲', nowMs: time + 5000 });
+  assert.equal(p3.stage, 'mention-guard-333');
+  assert.equal(p3.warned, false);  // #333 冷却期内静默拦截
+  assert.equal(pokeGuardCalls, 1);
+  assert.equal(warnings.length, 1);
+
+  // 场景 B：多人轮流跟风戳（每人只戳 1 次，均不触发 #333）仍由 poke-guard 全群冷却兜底
+  for (let i = 1; i <= 7; i += 1) {
+    const r = await simulateGroupPoke({ userId: String(400 + i), name: '跟风' + i, nowMs: time + 10_000 + i * 100 });
+    assert.equal(r.stage, 'poke-guard');
+  }
+  assert.ok((await snapshot()).stats.triggeredGroupCooldown >= 1);
+
+  // 场景 C：主人豁免在两层均放行
+  const own = await simulateGroupPoke({ userId: '999', name: '主人', isOwner: true, nowMs: time + 12_000 });
+  assert.equal(own.stage, 'poke-guard');
+  assert.equal(own.skip, false);
+  assert.equal((await snapshot()).stats.exemptedOwner, 1);
 });

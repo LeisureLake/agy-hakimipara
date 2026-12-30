@@ -32,6 +32,7 @@ const MAX_PERSIST_WINDOW_MS = 120 * 60 * 1000;
 const MAX_POKEBACK_PERSIST_MS = 24 * 60 * 60 * 1000;
 const MAX_CUSTOM_PRESETS = 20;
 const MAX_COOLDOWN_MS = 60 * 60 * 1000;
+const MAX_SOCIAL_STATE_READ_BYTES = 4 * 1024 * 1024; // 大存档体积熔断上限（4 MiB），超出跳过全量 JSON 解析
 
 let persistTimer = null;
 let persistSuspended = false;
@@ -42,7 +43,7 @@ const EXTENSION_META = Object.freeze({
   id: 'poke-guard',
   name: '群聊防狂戳节流',
   capsuleLabel: '防狂戳',
-  version: '1.5.0',
+  version: '1.5.1',
 });
 
 export const BUILTIN_PRESETS = Object.freeze([
@@ -99,8 +100,9 @@ const userCooldownUntil = new Map();
 const groupLastUserAnnounceAt = new Map();
 const userLastPokeBackAt = new Map();
 
-// Lightweight mtime+size cache for social-v2.json to avoid redundant full parses on burst pokes
+// Lightweight mtime+size slim cache + single-flight promise for social-v2.json
 let diskStateCache = null;
+let diskStateInFlight = null;
 
 const recentLogs = [];
 
@@ -350,7 +352,75 @@ function extractPokeActorFromText(recentUserText) {
   return '';
 }
 
-function readConversation(sessionKey) {
+function slimPokeMessage(m) {
+  if (!m || typeof m !== 'object') return null;
+  const out = {
+    kind: m.kind,
+    isPoke: m.isPoke === true,
+    isSelf: m.isSelf === true,
+    recalled: m.recalled === true,
+    userId: m.userId ?? null,
+    sender: m.sender ?? '',
+    isOwner: m.isOwner === true,
+    time: m.time,
+    plain: m.plain ?? '',
+    text: m.text ?? '',
+  };
+  if (m.poke && typeof m.poke === 'object') {
+    out.poke = { targetIsSelf: m.poke.targetIsSelf };
+  }
+  return out;
+}
+
+function projectSocialConversations(rawConversations) {
+  const out = Object.create(null);
+  if (!rawConversations || typeof rawConversations !== 'object') return out;
+  for (const [sk, conv] of Object.entries(rawConversations)) {
+    if (!isGroupSessionKey(sk) || !conv || typeof conv !== 'object') continue;
+    const unread = Array.isArray(conv.unread)
+      ? conv.unread.slice(-100).map(slimPokeMessage).filter(Boolean)
+      : [];
+    const recentPokes = Array.isArray(conv.recentMessages)
+      ? conv.recentMessages.filter(isPokeEvent).slice(-10).map(slimPokeMessage).filter(Boolean)
+      : [];
+    out[sk] = { unread, recentMessages: recentPokes };
+  }
+  return out;
+}
+
+function normalizeHostPokeMeta(rawPoke) {
+  if (!rawPoke || typeof rawPoke !== 'object') return null;
+  const targetIsSelf = rawPoke.targetIsSelf ?? rawPoke.poke?.targetIsSelf;
+  return {
+    kind: 'poke',
+    isPoke: true,
+    isSelf: rawPoke.isSelf === true,
+    recalled: rawPoke.recalled === true,
+    userId: rawPoke.userId ?? rawPoke.senderId ?? null,
+    sender: rawPoke.sender ?? rawPoke.senderName ?? '',
+    isOwner: rawPoke.isOwner === true,
+    time: rawPoke.time ?? rawPoke.ts ?? null,
+    plain: rawPoke.plain ?? rawPoke.text ?? '',
+    text: rawPoke.text ?? rawPoke.plain ?? '',
+    poke: { targetIsSelf: targetIsSelf !== false },
+  };
+}
+
+function extractHostConversationSnapshot(ctx) {
+  if (!ctx || typeof ctx !== 'object') return null;
+  const snap = [ctx.conversation, ctx.sessionSnapshot, ctx.snapshot]
+    .find((v) => v && typeof v === 'object' && (Array.isArray(v.unread) || Array.isArray(v.recentMessages)));
+  const unreadSrc = Array.isArray(snap?.unread) ? snap.unread : (Array.isArray(ctx.unread) ? ctx.unread : null);
+  const recentSrc = Array.isArray(snap?.recentMessages) ? snap.recentMessages
+    : (Array.isArray(ctx.recentMessages) ? ctx.recentMessages : null);
+  const pokeMeta = normalizeHostPokeMeta(ctx.poke || ctx.trigger);
+  if (!unreadSrc && !recentSrc && !pokeMeta) return null;
+  const unread = unreadSrc ? unreadSrc.map(slimPokeMessage).filter(Boolean) : [];
+  const recentMessages = recentSrc ? recentSrc.filter(isPokeEvent).slice(-10).map(slimPokeMessage).filter(Boolean) : [];
+  return { unread, recentMessages, pokeMeta, fromHost: true };
+}
+
+function readConversation(sessionKey, maxBytes = MAX_SOCIAL_STATE_READ_BYTES) {
   try {
     const st = fs.statSync(SOCIAL_V2_STATE_FILE, { throwIfNoEntry: false });
     if (!st) {
@@ -358,14 +428,94 @@ function readConversation(sessionKey) {
       return null;
     }
     const stamp = [st.ino, st.size, st.mtimeMs, st.ctimeMs].join(':');
-    if (stamp !== diskStateCache?.stamp) {
-      const raw = fs.readFileSync(SOCIAL_V2_STATE_FILE, 'utf8').replace(/^\uFEFF/, '');
-      diskStateCache = { stamp, conversations: JSON.parse(raw)?.conversations };
+    if (st.size > maxBytes) {
+      diskStateCache = { stamp, skippedLargeFile: true, conversations: null };
+      return null;
     }
-    return diskStateCache.conversations?.[sessionKey];
+    if (stamp !== diskStateCache?.stamp || diskStateCache?.skippedLargeFile) {
+      const raw = fs.readFileSync(SOCIAL_V2_STATE_FILE, 'utf8').replace(/^\uFEFF/, '');
+      diskStateCache = {
+        stamp,
+        skippedLargeFile: false,
+        conversations: projectSocialConversations(JSON.parse(raw)?.conversations),
+      };
+    }
+    return diskStateCache.conversations?.[sessionKey] || null;
   } catch {
     diskStateCache = null;
     return null;
+  }
+}
+
+async function readConversationAsync(sessionKey, { signal = null, maxBytes = MAX_SOCIAL_STATE_READ_BYTES } = {}) {
+  if (signal?.aborted) return null;
+  try {
+    let st;
+    try {
+      st = await fs.promises.stat(SOCIAL_V2_STATE_FILE);
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        diskStateCache = null;
+        return null;
+      }
+      throw err;
+    }
+    if (!st || signal?.aborted) return null;
+    const stamp = [st.ino, st.size, st.mtimeMs, st.ctimeMs].join(':');
+    if (st.size > maxBytes) {
+      diskStateCache = { stamp, skippedLargeFile: true, conversations: null };
+      return null;
+    }
+    if (stamp === diskStateCache?.stamp && !diskStateCache?.skippedLargeFile) {
+      return diskStateCache.conversations?.[sessionKey] || null;
+    }
+    if (diskStateInFlight?.stamp === stamp) {
+      const conversations = await diskStateInFlight.promise;
+      return conversations?.[sessionKey] || null;
+    }
+    const promise = fs.promises.readFile(SOCIAL_V2_STATE_FILE, 'utf8')
+      .then((raw) => {
+        const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+        const conversations = projectSocialConversations(parsed?.conversations);
+        diskStateCache = { stamp, skippedLargeFile: false, conversations };
+        return conversations;
+      })
+      .catch(() => {
+        diskStateCache = null;
+        return null;
+      })
+      .finally(() => {
+        if (diskStateInFlight?.stamp === stamp) diskStateInFlight = null;
+      });
+    diskStateInFlight = { stamp, promise };
+    const conversations = await promise;
+    return conversations?.[sessionKey] || null;
+  } catch {
+    diskStateCache = null;
+    return null;
+  }
+}
+
+async function resolveFallbackGroupMemberUid(ctx, parsedName) {
+  const target = String(parsedName || '').trim().toLowerCase();
+  if (!target || typeof ctx?.getGroupMembers !== 'function' || ctx?.signal?.aborted) return '';
+  try {
+    const members = await ctx.getGroupMembers();
+    if (!Array.isArray(members) || members.length === 0) return '';
+    const matchedIds = new Set();
+    for (const m of members) {
+      if (!m || typeof m !== 'object') continue;
+      const uid = String(m.userId ?? m.user_id ?? m.id ?? '').trim();
+      if (!uid) continue;
+      const names = [m.card, m.groupCard, m.displayName, m.nickname, m.nick, m.name]
+        .map((v) => String(v ?? '').trim().toLowerCase())
+        .filter(Boolean);
+      if (names.includes(target)) matchedIds.add(uid);
+      if (matchedIds.size > 1) return '';
+    }
+    return matchedIds.size === 1 ? [...matchedIds][0] : '';
+  } catch {
+    return '';
   }
 }
 
@@ -387,14 +537,19 @@ function matchesUnreadSummary(unread, ctx) {
 
 function resolvePokeActor(ctx, deps, nowMs) {
   const { sessionKey, recentUserText = '' } = ctx;
-  const conv = deps.readPokeMeta ? null : readConversation(sessionKey);
+  const hostSnap = deps.readPokeMeta ? null : extractHostConversationSnapshot(ctx);
+  const conv = deps.readPokeMeta
+    ? null
+    : (hostSnap || (Object.hasOwn(deps, 'resolvedConv')
+      ? deps.resolvedConv
+      : readConversation(sessionKey, deps.maxSocialStateBytes ?? MAX_SOCIAL_STATE_READ_BYTES)));
   const unread = Array.isArray(conv?.unread) ? conv.unread : [];
   const recent = Array.isArray(conv?.recentMessages) ? conv.recentMessages : [];
   const hasUnreadPoke = unread.some(isPokeEvent);
   const source = hasUnreadPoke ? unread : recent;
   const meta = deps.readPokeMeta
     ? deps.readPokeMeta(sessionKey)
-    : source.findLast(isIncomingPoke);
+    : (conv?.pokeMeta || source.findLast(isIncomingPoke));
   if (meta && (meta.isSelf || meta.recalled || meta.poke?.targetIsSelf === false)) return null;
   // 不能让文本兜底把明确排除的事件重新认作对机器人的戳。
   const lines = String(recentUserText || '').split('\n');
@@ -404,19 +559,22 @@ function resolvePokeActor(ctx, deps, nowMs) {
     !excluded.some(m => (m.plain || m.text) === line)).join('\n') : recentUserText;
   const parsedName = extractPokeActorFromText(eligibleText);
   const diskName = String(meta?.sender || '').trim();
-  const fresh = meta && ((deps.readPokeMeta && meta.time == null) || isFresh(meta));
+  const trustedMetaSource = Boolean(deps.readPokeMeta) || Boolean(conv?.fromHost);
+  const fresh = meta && ((trustedMetaSource && meta.time == null) || isFresh(meta));
   const sameActor = parsedName
     ? !diskName || diskName.toLowerCase() === parsedName.toLowerCase()
     : !recentUserText || Boolean(meta?.plain && eligibleText.split('\n').includes(meta.plain));
   const matched = fresh && sameActor;
-  const uid = matched ? String(meta.userId ?? '').trim() : '';
+  const fallbackUid = !matched && deps.fallbackUid ? String(deps.fallbackUid).trim() : '';
+  const uid = (matched ? String(meta.userId ?? '').trim() : '') || fallbackUid;
   const name = (matched && diskName) || parsedName;
   if (!name && !uid) return null;
   const lower = name.toLowerCase();
   // 昵称只是临时桶，不能据此迁移已有 UID 的冷却或恢复角色权限。
   const actorKey = uid ? 'uid:' + uid : 'name:' + lower;
   const current = matched && hasUnreadPoke && matchesUnreadSummary(unread, ctx);
-  const trustedOwner = matched && meta.isOwner === true && (Boolean(deps.readPokeMeta) || current);
+  const hostDirectOwner = Boolean(conv?.fromHost && conv?.pokeMeta && matched && meta.isOwner === true);
+  const trustedOwner = matched && meta.isOwner === true && (Boolean(deps.readPokeMeta) || current || hostDirectOwner);
   return { uid, name, lower, actorKey, isOwner: trustedOwner,
     unread: current ? unread : [], unreadVerified: current };
 }
@@ -640,9 +798,35 @@ export function resetInternalState({ persist = false } = {}) {
   groupLastUserAnnounceAt.clear();
   userLastPokeBackAt.clear();
   diskStateCache = null;
+  diskStateInFlight = null;
   recentLogs.length = 0;
   Object.assign(stats, EMPTY_STATS);
   return true;
+}
+
+export async function evaluatePokeWakeAsync(ctx = {}, deps = {}) {
+  if (String(ctx?.reason || '').toLowerCase() !== 'poke' || ctx?.isOwnerSession || !isGroupSessionKey(ctx?.sessionKey)) {
+    return { skip: false };
+  }
+  if (deps.readPokeMeta) {
+    return evaluatePokeWake(ctx, deps);
+  }
+  const hostSnap = extractHostConversationSnapshot(ctx);
+  const resolvedConv = hostSnap || (Object.hasOwn(deps, 'resolvedConv')
+    ? deps.resolvedConv
+    : await readConversationAsync(ctx.sessionKey, {
+      signal: ctx.signal,
+      maxBytes: deps.maxSocialStateBytes ?? MAX_SOCIAL_STATE_READ_BYTES,
+    }));
+  const nowMs = typeof deps.now === 'function' ? deps.now() : Date.now();
+  let fallbackUid = deps.fallbackUid || '';
+  if (!fallbackUid && typeof ctx?.getGroupMembers === 'function') {
+    const preview = resolvePokeActor(ctx, { ...deps, resolvedConv }, nowMs);
+    if (preview && !preview.uid && preview.name) {
+      fallbackUid = await resolveFallbackGroupMemberUid(ctx, preview.name);
+    }
+  }
+  return evaluatePokeWake(ctx, { ...deps, resolvedConv, fallbackUid });
 }
 
 export function evaluatePokeWake(ctx = {}, deps = {}) {
@@ -2044,7 +2228,7 @@ export default {
   id: 'poke-guard',
   name: '群聊防狂戳节流',
   capsuleLabel: '防狂戳',
-  version: '1.5.0',
+  version: '1.5.1',
   description: '群聊戳一戳节流。按个人与全群近期次数计算唤醒概率，达到阈值时优先执行冷却。可选首戳 0-Token 请求回戳、有效未读放行和昵称豁免，内置曲线模拟与预设管理面板。',
   author: 'evencyan',
   license: 'MIT',
@@ -2215,6 +2399,6 @@ export default {
     },
   },
   hooks: {
-    onBeforeWake: async (ctx) => evaluatePokeWake(ctx),
+    onBeforeWake: async (ctx) => evaluatePokeWakeAsync(ctx),
   },
 };
