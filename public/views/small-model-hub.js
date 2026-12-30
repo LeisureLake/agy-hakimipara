@@ -319,7 +319,7 @@
             setVal('smhThresholdSlider', thPct);
             if (thLabel)
                 thLabel.textContent = (thPct / 100).toFixed(2);
-            setVal('smhLlmStrictness', hubState.silenceJudge.llmStrictness);
+            setVal('smhLlmStrictness', hubState.silenceJudge.llmStrictness ?? 'relaxed');
             setVal('smhLlmCustomHint', hubState.silenceJudge.llmCustomHint);
             setChk('smhCleanupSemantic', hubState.semanticAux.deleteCompletedSemanticTurn === true);
             renderMemorySettings(hubState.semanticAux);

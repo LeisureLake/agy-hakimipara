@@ -35,13 +35,21 @@ export function normalizeSilenceJudgeConfig(raw = {}) {
     const llmCustomHint = typeof src.llmCustomHint === 'string'
         ? src.llmCustomHint.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 200)
         : DEFAULT_SILENCE_JUDGE_CONFIG.llmCustomHint;
-    return {
+    const config = {
         mode: pickOption(src.mode, MODE_SET, DEFAULT_SILENCE_JUDGE_CONFIG.mode),
         threshold,
         judgeDriver: pickOption(src.judgeDriver, DRIVER_SET, DEFAULT_SILENCE_JUDGE_CONFIG.judgeDriver),
         llmStrictness: pickOption(src.llmStrictness, STRICTNESS_SET, DEFAULT_SILENCE_JUDGE_CONFIG.llmStrictness),
         llmCustomHint,
     };
+    // The judge reads effective defaults. JSON, snapshots and partial updates must
+    // only carry options actually supplied by the caller, even after re-normalizing.
+    for (const key of ['llmStrictness', 'llmCustomHint']) {
+        if (!Object.prototype.propertyIsEnumerable.call(src, key)) {
+            Object.defineProperty(config, key, { enumerable: false });
+        }
+    }
+    return config;
 }
 const NOISE_ONLY_RE = /^(?:[哈啊哦嗯哼啧呃额呵嘿嘻呀哇草艹卧槽牛批nb6？?！!。.、,~～]+|\[(?:表情|动画表情|图片|语音|视频)[^\]]*\]|\d{1,6}|[a-zA-Z]{1,3}|[+＋]1|确实|好耶|收到|行吧|可以|懂了|乐|典|绷|急|寄|笑死|哈哈+|[123456]+)$/i;
 // 只用完整词组。疑问词可以跟在话题之后，求助则要求起句线索，排除“他帮我”“我来推荐一下”。
@@ -97,7 +105,7 @@ function hasEngagingTopic(text) {
         return false;
     });
 }
-function createSilenceState(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG) {
+function createSilenceState(initialConfig) {
     let config = normalizeSilenceJudgeConfig(initialConfig);
     const stats = {
         totalEvaluated: 0,
@@ -117,7 +125,7 @@ function createSilenceState(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG) {
             stats.recentDecisions.shift();
     }
     function getConfig() {
-        return { ...config };
+        return normalizeSilenceJudgeConfig(config);
     }
     function updateConfig(next = {}) {
         config = normalizeSilenceJudgeConfig({ ...config, ...(next || {}) });
@@ -337,7 +345,7 @@ function createSilenceReview(store, { evaluate }) {
     }
     return { evaluateAsync };
 }
-export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG) {
+export function createSilenceJudge(initialConfig = {}) {
     const store = createSilenceState(initialConfig);
     const silenceEvaluation = createSilenceEvaluation(store);
     const silenceReview = createSilenceReview(store, silenceEvaluation);
@@ -347,11 +355,7 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
     function getStats() {
         const evalCnt = stats.totalEvaluated || 0;
         return {
-            mode: store.config.mode,
-            threshold: store.config.threshold,
-            judgeDriver: store.config.judgeDriver,
-            llmStrictness: store.config.llmStrictness,
-            llmCustomHint: store.config.llmCustomHint,
+            ...store.config,
             totalEvaluated: evalCnt,
             directBypassed: stats.directBypassed,
             wouldSkip: stats.wouldSkip,
