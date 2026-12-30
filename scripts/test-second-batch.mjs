@@ -205,21 +205,22 @@ test('memory-sqlite: L0/L1/L2 分层存储、质量门控、去重合并、FTS5+
 test('memory-sqlite backfillFromSocialV2: 冷启动回填历史对话与昵称印象并保持幂等', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-cat-mem-bf-'));
   const mem = createSqliteMemoryEngine({ stateDir: tmpDir });
+  const baseTs = Date.now() - 60_000;
   try {
     const convs = new Map([
       ['group:3001', {
         recentMessages: [
-          { sender: '小明', userId: '88001', plain: '今晚打 瓦罗兰特 上分吗，瓦罗兰特 排位缺一个', isSelf: false, quoteTargetIsSelf: true, time: 1796000001000 },
-          { sender: '小明', userId: '88001', plain: '我还买了新的 瓦罗兰特 皮肤', isSelf: false, quoteTargetIsSelf: false, time: 1796000002000 },
-          { sender: '老张', plain: '最近在追 鬼灭之刃 新番，鬼灭之刃 真好看', isSelf: false, quoteTargetIsSelf: false, time: 1796000003000 },
-          { sender: '我', plain: '好呀一起', isSelf: true, time: 1796000004000 },
+          { sender: '小明', userId: '88001', plain: '今晚打 瓦罗兰特 上分吗，瓦罗兰特 排位缺一个', isSelf: false, quoteTargetIsSelf: true, time: baseTs + 1000 },
+          { sender: '小明', userId: '88001', plain: '我还买了新的 瓦罗兰特 皮肤', isSelf: false, quoteTargetIsSelf: false, time: baseTs + 2000 },
+          { sender: '老张', plain: '最近在追 鬼灭之刃 新番，鬼灭之刃 真好看', isSelf: false, quoteTargetIsSelf: false, time: baseTs + 3000 },
+          { sender: '我', plain: '好呀一起', isSelf: true, time: baseTs + 4000 },
         ],
         memberImpressions: {
-          '小明': { traits: ['FPS 玩家', '话很多'], interactionCount: 5, lastSeenAt: 1796000005000 },
-          '小红': { note: '夜猫子画手', interactionCount: 2, lastSeenAt: 1796000006000 },
+          '小明': { traits: ['FPS 玩家', '话很多'], interactionCount: 5, lastSeenAt: baseTs + 5000 },
+          '小红': { note: '夜猫子画手', interactionCount: 2, lastSeenAt: baseTs + 6000 },
         },
         activeTopics: [
-          { text: '群里这周末准备约瓦罗兰特五排开黑', lastMentionAt: 1796000007000 },
+          { text: '群里这周末准备约瓦罗兰特五排开黑', lastMentionAt: baseTs + 7000 },
         ],
       }],
     ]);
@@ -269,8 +270,8 @@ test('memory-sqlite backfillFromSocialV2: 冷启动回填历史对话与昵称�
     const withPrivate = new Map([
       ['private:99001', {
         recentMessages: [
-          { sender: '好友小王', userId: '99001', plain: '周末去 咖啡馆 坐坐，那个 咖啡馆 很安静', isSelf: false, time: 1796000010000 },
-          { sender: '我', plain: '好呀', isSelf: true, time: 1796000011000 },
+          { sender: '好友小王', userId: '99001', plain: '周末去 咖啡馆 坐坐，那个 咖啡馆 很安静', isSelf: false, time: baseTs + 10_000 },
+          { sender: '我', plain: '好呀', isSelf: true, time: baseTs + 11_000 },
         ],
       }],
     ]);
