@@ -84,7 +84,6 @@ function renderMarketSourcePanel(t) {
   t.panelSource.querySelector?.("#sourceDeveloper")?.addEventListener?.("click", () => void openDeveloperCenter());
   upgradeMarketDynamicControls(t.panelSource);
 }
-ensureMarketTabsMounted();
 function restoreDeveloperPage() {
   try {
     if (location.hash === "#market" && sessionStorage.getItem("market.developer") === "1")

@@ -859,6 +859,7 @@ window.refreshExtensionMarket = refreshExtensionMarket;
 window.uninstallMarketExtension = uninstallMarketExtension;
 window.renderMarketPage = renderMarketPage;
 window.setMarketTab = setMarketTab;
+ensureMarketTabsMounted();
 document.getElementById('marketRefreshBtn')?.addEventListener?.('click', () => {
     void refreshExtensionMarket({ force: true });
 });
