@@ -484,9 +484,8 @@ function createPostApply({ ROOT, discoverClientLanguageServer, callClientLsRpc, 
     };
     return schedulePostApply;
 }
-function createPipeline({ ROOT, log, performOnlineUpdate, CODE_ROOT, appendActivity }, { targetPluginDir, target, updCfg, shouldRecycle }, setProgress) {
+function createPipeline({ performOnlineUpdate, CODE_ROOT, appendActivity }, { targetPluginDir, target, updCfg, shouldRecycle }, setProgress) {
     const executeUpdatePipeline = async () => {
-        await backupUserDataBeforeUpdate(ROOT, log);
         const res = await performOnlineUpdate({
             codeRoot: CODE_ROOT,
             targetPluginDir,
@@ -556,6 +555,7 @@ async function handleUpdate(input) {
             return true;
         }
         host.__qqCatUpdateBusy = true;
+        let accepted = false;
         let handoffToBackground = false;
         const setProgress = (patch) => {
             const prev = host.__qqCatUpdateProgress || {};
@@ -575,6 +575,19 @@ async function handleUpdate(input) {
                 updatedAt: Date.now(),
             };
         };
+        const recordFailure = (caught) => {
+            const err = caught;
+            const error = err?.message ?? String(err);
+            log('[updater] 在线更新失败:', error);
+            setProgress({
+                running: false,
+                stage: 'error',
+                detail: '更新失败',
+                ok: false,
+                error,
+            });
+            return error;
+        };
         try {
             const plan = await prepareUpdate(input, setProgress);
             if (!plan)
@@ -593,25 +606,25 @@ async function handleUpdate(input) {
                     channel: target.channel,
                     branch: target.branch,
                 });
-                handoffToBackground = true;
-                void executeUpdatePipeline()
-                    .then(() => {
-                    if (!shouldRecycle) {
+                accepted = true;
+            }
+            // HTTP acceptance is immediate. Hand off only a complete, published snapshot.
+            await backupUserDataBeforeUpdate(input.ROOT, log);
+            if (runAsyncMode) {
+                setImmediate(() => {
+                    void executeUpdatePipeline()
+                        .then(() => {
+                        if (!shouldRecycle) {
+                            host.__qqCatUpdateBusy = false;
+                        }
+                        schedulePostApply();
+                    })
+                        .catch((err) => {
+                        recordFailure(err);
                         host.__qqCatUpdateBusy = false;
-                    }
-                    schedulePostApply();
-                })
-                    .catch((err) => {
-                    log('[updater] 在线更新失败:', err?.message ?? err);
-                    setProgress({
-                        running: false,
-                        stage: 'error',
-                        detail: '更新失败',
-                        ok: false,
-                        error: err?.message ?? String(err),
                     });
-                    host.__qqCatUpdateBusy = false;
                 });
+                handoffToBackground = true;
                 return true;
             }
             const res = await executeUpdatePipeline();
@@ -630,16 +643,9 @@ async function handleUpdate(input) {
             schedulePostApply();
         }
         catch (caught) {
-            const err = caught;
-            log('[updater] 在线更新失败:', err?.message ?? err);
-            setProgress({
-                running: false,
-                stage: 'error',
-                detail: '更新失败',
-                ok: false,
-                error: err?.message ?? String(err),
-            });
-            sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
+            const error = recordFailure(caught);
+            if (!accepted)
+                sendJson({ ok: false, error }, 500, { safeError: true });
             handoffToBackground = false;
         }
         finally {
