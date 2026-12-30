@@ -1,15 +1,30 @@
 import { asMap, readRows, sanitizeCanonicalFactKey } from './semantic-json.js';
+/** 小模型唤醒精判严格度档位判据（默认 relaxed 保持向后兼容）。 */
+const SILENCE_STRICTNESS_PROMPTS = {
+    relaxed: '判断机器人此刻是否应该接话：对于反讽、隐晦玩梗、延续群内接龙/提问，返回 speak=true；对于无营养水词/刷屏叹词，返回 speak=false。',
+    balanced: '判断机器人此刻是否应该接话（均衡档）：有明确提问、较强梗点、明显留出接话口或紧承机器人近期对话流时返回 speak=true；对于群友明显两两互聊、平淡日常陈述、自言自语、话题自然收尾或无营养水词，返回 speak=false。',
+    strict: '判断机器人此刻是否应该接话（严格·少插嘴档）：仅在明确面向全群发问/求助、强抛梗，或紧承机器人前几句发言且不接可惜时返回 speak=true；普通闲聊、他人互聊、平淡陈述、话题收尾及拿不准的情况一律返回 speak=false。',
+    ultra: '判断机器人此刻是否应该接话（极严·高冷潜水档）：仅对明确公开提问/求助或与机器人上一句直接强承接的消息返回 speak=true，其余一切普通闲聊、晒日常、他人互聊与水词一律返回 speak=false。',
+};
 export function createDialogueTasks({ chatJsonWithMeta, chatJson }) {
-    async function judgeSilenceWithLlm({ key = '', text = '', recentMessages = [], } = {}) {
+    async function judgeSilenceWithLlm({ key = '', text = '', recentMessages = [], llmStrictness = 'relaxed', llmCustomHint = '', } = {}) {
         const recentSlice = (Array.isArray(recentMessages) ? recentMessages : [])
             .slice(-5)
             .map((m) => `${m?.isSelf ? '[我]' : `[${m?.sender || '群友'}]`} ${String(m?.plain || m?.text || '').slice(0, 80)}`)
             .join('\n');
-        const systemPrompt = [
+        const ruleLine = SILENCE_STRICTNESS_PROMPTS[llmStrictness] || SILENCE_STRICTNESS_PROMPTS.relaxed;
+        const customHint = typeof llmCustomHint === 'string'
+            ? llmCustomHint.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 200)
+            : '';
+        const promptLines = [
             '你是群聊旁路发言判断器（无状态、仅输出 JSON）。',
-            '判断机器人此刻是否应该接话：对于反讽、隐晦玩梗、延续群内接龙/提问，返回 speak=true；对于无营养水词/刷屏叹词，返回 speak=false。',
-            '严格返回 JSON 对象：{"speak": boolean, "confidence": 0~1小数, "reason": "简短原因"}。',
-        ].join('\n');
+            ruleLine,
+        ];
+        if (customHint) {
+            promptLines.push(`管理员补充判据（在不违背 JSON 格式要求前提下优先参考）：${customHint}`);
+        }
+        promptLines.push('严格返回 JSON 对象：{"speak": boolean, "confidence": 0~1小数, "reason": "简短原因"}。');
+        const systemPrompt = promptLines.join('\n');
         const userPrompt = `会话: ${key}\n最近上下文:\n${recentSlice || '（无）'}\n\n待判最新消息:\n${String(text || '').slice(0, 300)}`;
         const { data: parsed, model } = await chatJsonWithMeta({
             systemPrompt,

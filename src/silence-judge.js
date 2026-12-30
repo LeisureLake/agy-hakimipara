@@ -17,20 +17,31 @@ export const DEFAULT_SILENCE_JUDGE_CONFIG = Object.freeze({
     mode: 'shadow', // 'off' | 'shadow' | 'active'
     threshold: 0.45,
     judgeDriver: 'hybrid', // 'hybrid' (0-Token 规则初筛 + 灰区小模型精判) | 'llm-all' (全量软触发直交小模型) | 'rule-only' (纯 0-Token 规则)
+    llmStrictness: 'relaxed',
+    llmCustomHint: '',
 });
+const STRICTNESS_SET = new Set(['relaxed', 'balanced', 'strict', 'ultra']);
+const MODE_SET = new Set(['off', 'shadow', 'active']);
+const DRIVER_SET = new Set(['hybrid', 'llm-all', 'rule-only']);
+function pickOption(value, allowed, fallback) {
+    return typeof value === 'string' && allowed.has(value) ? value : fallback;
+}
 export function normalizeSilenceJudgeConfig(raw = {}) {
     const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-    const mode = src.mode === 'off' || src.mode === 'shadow' || src.mode === 'active'
-        ? src.mode
-        : DEFAULT_SILENCE_JUDGE_CONFIG.mode;
     const rawTh = Number(src.threshold);
     const threshold = Number.isFinite(rawTh)
         ? Math.min(0.95, Math.max(0.1, Number(rawTh.toFixed(2))))
         : DEFAULT_SILENCE_JUDGE_CONFIG.threshold;
-    const judgeDriver = src.judgeDriver === 'hybrid' || src.judgeDriver === 'llm-all' || src.judgeDriver === 'rule-only'
-        ? src.judgeDriver
-        : DEFAULT_SILENCE_JUDGE_CONFIG.judgeDriver;
-    return { mode, threshold, judgeDriver };
+    const llmCustomHint = typeof src.llmCustomHint === 'string'
+        ? src.llmCustomHint.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 200)
+        : DEFAULT_SILENCE_JUDGE_CONFIG.llmCustomHint;
+    return {
+        mode: pickOption(src.mode, MODE_SET, DEFAULT_SILENCE_JUDGE_CONFIG.mode),
+        threshold,
+        judgeDriver: pickOption(src.judgeDriver, DRIVER_SET, DEFAULT_SILENCE_JUDGE_CONFIG.judgeDriver),
+        llmStrictness: pickOption(src.llmStrictness, STRICTNESS_SET, DEFAULT_SILENCE_JUDGE_CONFIG.llmStrictness),
+        llmCustomHint,
+    };
 }
 const NOISE_ONLY_RE = /^(?:[哈啊哦嗯哼啧呃额呵嘿嘻呀哇草艹卧槽牛批nb6？?！!。.、,~～]+|\[(?:表情|动画表情|图片|语音|视频)[^\]]*\]|\d{1,6}|[a-zA-Z]{1,3}|[+＋]1|确实|好耶|收到|行吧|可以|懂了|乐|典|绷|急|寄|笑死|哈哈+|[123456]+)$/i;
 // 只用完整词组。疑问词可以跟在话题之后，求助则要求起句线索，排除“他帮我”“我来推荐一下”。
@@ -267,7 +278,13 @@ function createSilenceReview(store, { evaluate }) {
         stats.llmEvaluated += 1;
         let decision;
         try {
-            const llmRes = await llmJudge({ key, text, recentMessages });
+            const llmRes = await llmJudge({
+                key,
+                text,
+                recentMessages,
+                llmStrictness: store.config.llmStrictness,
+                llmCustomHint: store.config.llmCustomHint,
+            });
             const conf = Number(llmRes?.confidence);
             if (typeof llmRes?.speak === 'boolean' && (!Number.isFinite(conf) || conf >= 0.6)) {
                 decision = {
@@ -333,6 +350,8 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
             mode: store.config.mode,
             threshold: store.config.threshold,
             judgeDriver: store.config.judgeDriver,
+            llmStrictness: store.config.llmStrictness,
+            llmCustomHint: store.config.llmCustomHint,
             totalEvaluated: evalCnt,
             directBypassed: stats.directBypassed,
             wouldSkip: stats.wouldSkip,

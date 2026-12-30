@@ -46,12 +46,14 @@ export async function telegramImage(api, config, signal, fileId, avatar = false)
     return botImage(url, config, signal, avatar);
 }
 export function telegramPhoto(media) {
-    const fits = (p) => Boolean(p.file_id) && (p.file_size ?? 0) <= 4194304;
+    const fits = (p) => Boolean(p?.file_id) && (p.file_size ?? 0) <= 4194304;
     const { photo, sticker, document } = media;
     if (photo)
         return photo.filter(fits).at(-1);
-    if (sticker && sticker.is_video === false && sticker.is_animated === false && fits(sticker))
-        return sticker;
+    if (sticker) {
+        const candidate = sticker.is_video || sticker.is_animated ? sticker.thumbnail || sticker.thumb : sticker;
+        return fits(candidate) ? candidate : undefined;
+    }
     if (document && /^image\/(?:jpeg|png|webp)$/i.test(document.mime_type ?? '') && fits(document))
         return document;
     return;

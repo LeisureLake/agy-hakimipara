@@ -319,6 +319,8 @@
             setVal('smhThresholdSlider', thPct);
             if (thLabel)
                 thLabel.textContent = (thPct / 100).toFixed(2);
+            setVal('smhLlmStrictness', hubState.silenceJudge.llmStrictness);
+            setVal('smhLlmCustomHint', hubState.silenceJudge.llmCustomHint);
             setChk('smhCleanupSemantic', hubState.semanticAux.deleteCompletedSemanticTurn === true);
             renderMemorySettings(hubState.semanticAux);
             setChk('smhTaskSleepChk', hubState.tasks.sleepLlmEnabled);
@@ -413,6 +415,12 @@
             hubState.saving = false;
         }
     });
+    function readStrictnessConfig() {
+        return {
+            llmStrictness: byId('smhLlmStrictness')?.value || 'relaxed',
+            llmCustomHint: (byId('smhLlmCustomHint')?.value || '').trim().slice(0, 200),
+        };
+    }
     function buildSavePayloadFromDom() {
         var modelVal = byId('smhModelSelect')?.value || 'off';
         var stratVal = byId('smhStrategySelect')?.value || 'hybrid_active';
@@ -484,6 +492,7 @@
                 mode: sjMode,
                 threshold: threshold,
                 judgeDriver: judgeDriver,
+                ...readStrictnessConfig(),
             },
             semanticAux: semPatch,
             tasks: {
@@ -633,9 +642,9 @@
         byId('smhThresholdSlider')?.addEventListener('change', function () {
             void saveSmallModelHub('✅ 预判严格度已更新');
         });
-        ['smhCleanupSemantic', 'smhTaskSleepChk', 'smhTaskRolloverChk', 'smhTaskAffectionChk'].forEach(function (cid) {
+        ['smhCleanupSemantic', 'smhTaskSleepChk', 'smhTaskRolloverChk', 'smhTaskAffectionChk', 'smhLlmStrictness', 'smhLlmCustomHint'].forEach(function (cid) {
             byId(cid)?.addEventListener('change', function () {
-                void saveSmallModelHub('✅ 小模型后台任务开关已同步');
+                void saveSmallModelHub('✅ 小模型与唤醒精判设置已同步');
             });
         });
         byId('smhOpenaiSaveBtn')?.addEventListener('click', function () {

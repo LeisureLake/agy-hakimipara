@@ -612,6 +612,21 @@
                   <strong class="u-accent" id="smhThresholdVal">0.45</strong>
                   <span class="meta">（越往右拦水话越严格）</span>
                 </div>
+                <div class="smh-grid-2col" style="margin-top:8px">
+                  <div class="smh-col">
+                    <label class="smh-label" for="smhLlmStrictness">小模型精判严格度</label>
+                    <select id="smhLlmStrictness" data-no-autosave="1" aria-label="选择小模型精判严格度档位">
+                      <option value="relaxed">宽松（兼容默认 · 仅拦明显水词）</option>
+                      <option value="balanced">均衡（略过他人互聊与话题收尾）</option>
+                      <option value="strict">严格 · 少插嘴（仅强提问/抛梗/紧承前文）</option>
+                      <option value="ultra">极严 · 高冷潜水（仅明确公开求助/直承上一句）</option>
+                    </select>
+                  </div>
+                  <div class="smh-col">
+                    <label class="smh-label" for="smhLlmCustomHint">自定义补充判据（可选，最多 200 字）</label>
+                    <input type="text" id="smhLlmCustomHint" data-no-autosave="1" maxlength="200" placeholder="如：聊游戏/动漫可放宽，晒日常/他人互聊尽量不插嘴">
+                  </div>
+                </div>
               </div>
             </details>
               </div>
