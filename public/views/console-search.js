@@ -48,7 +48,10 @@ if (typeof window !== 'undefined') {
     window.addEventListener('scroll', window.__catConsoleSearchReposition, { passive: true, capture: true });
 }
 const featureIndex = [];
-const searchControlLabels = indexConsoleLabels();
+// Standalone search views can load without the router.
+const searchControlLabels = typeof indexConsoleLabels === 'function' ? indexConsoleLabels() : {
+    get: (control) => control.labels?.[0],
+};
 document.querySelectorAll('section[data-page]').forEach((section) => {
     if (section.style.display === 'none')
         return;
