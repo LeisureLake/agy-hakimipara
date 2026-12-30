@@ -1,6 +1,6 @@
 # HakimiPara 5.0 插件开发指南 · AI 单文件版
 
-宿主 5.0.0-beta.1 · SDK 5.0.0 · API 1 · Node.js 24 · TypeScript
+宿主 5.0.0-rc.1 · SDK 5.0.0 · API 1 · Node.js 24 · TypeScript
 
 把本文件交给能编写代码的 AI，再说出想做的插件。无需另找模板。示例「帮我写一个按群独立计分的签到插件」。
 
