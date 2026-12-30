@@ -1,5 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import {} from '../plugin-host.js';
 import { SKIP_DIR_NAMES, readJsonFileSafe, computeDirStamp, prepareDirectoryEntrySnapshot, normalizeExtensionDef, errorMessage, fallbackChannel, } from './extension-definition.js';
 import { normalizeExtensionModule, normalizeCapabilities } from '../extension-modules.js';
@@ -363,7 +364,11 @@ async function loadFile(fn, { extDir, nextMap, prevStats, disabledIds, log }) {
         fallbackChannel.publish('extensions.loader-helpers:lookup:reloadExtensionsInProcess.statSync', cause);
     }
     try {
-        const href = `${pathToFileURL(fullPath).href}?t=${mtimeMs}`;
+        // Rapid rewrites can share a timestamp and size. Hash only on load, never on watcher polls.
+        const hash = createHash('sha256');
+        for await (const chunk of fs.createReadStream(fullPath))
+            hash.update(chunk);
+        const href = `${pathToFileURL(fullPath).href}?t=${mtimeMs}&content=${hash.digest('hex')}`;
         const mod = await import(href);
         const norm = normalizeExtensionDef(mod, fn);
         if (!norm)
