@@ -9,7 +9,7 @@ import { fallbackChannel } from '../runtime-error-telemetry.js';
  * - enqueueTrace / flushTraces / listRecentRecalls：异步微批落盘最近 300 条召回追踪记录。
  */
 import { createRecallTraces } from './recall-traces.js';
-import { computeMemoryDecayFactor, isShortTermStateFact, formatFactByClarity, tokenizeMultilingual, } from '../bm25-search.js';
+import { computeMemoryClarity, computeMemoryDecayFactor, isShortTermStateFact, formatFactByClarity, tokenizeMultilingual, } from '../bm25-search.js';
 import { buildProactiveMemoryRecallHint, buildConflictConfirmationHint } from './memory-v3-intelligence.js';
 import { formatSelfFactLine, isAskingAboutCatSelf, needsContextCorefExpansion } from '../cat-memory-v20.js';
 import { getUpcomingMajorFestival } from '../lunar-days.js';
@@ -232,6 +232,7 @@ function resolveSpeakers({ createIdentitySnapshot, findIdentityLink, db, buildCl
 }
 function formatFacts({ db, recall, peerInjectionCooldown, expandQqCompatibleScopes, getQuerySlangFn, resolveWechatUid, getIdentityLinks, lookupFriendRemark, lookupGroupCard, }, { facts, resolveFactOwnerLabel, cleanSpeaker, speakerPeerUid, isPrivate, nowMs, renderedFacts, sc, linkedGroups, query, maxChars, canonTrackScope, }) {
     const lines = [];
+    const clearMemoryFacts = [];
     for (const f of facts) {
         const fOwner = String(f.owner_uid || '').trim();
         const dmTag = f.visibility === 'dm' ? '[私聊] ' : '';
@@ -241,8 +242,12 @@ function formatFacts({ db, recall, peerInjectionCooldown, expandQqCompatibleScop
             const isCurrentSpeaker = fOwner === cleanSpeaker || Boolean(speakerPeerUid && fOwner === speakerPeerUid);
             ownerTag = !isPrivate && cleanSpeaker && !isCurrentSpeaker ? `[群友 ${nick}] ` : `[${nick}] `;
         }
-        const renderedLine = formatFactByClarity(f, nowMs, { dmTag, ownerTag });
+        const clarity = computeMemoryClarity(f, nowMs);
+        const renderedLine = formatFactByClarity(f, clarity, { dmTag, ownerTag });
         if (renderedLine) {
+            // A graph card must never reconstruct details hidden by the clarity renderer.
+            if (clarity.tier === 'vivid' || clarity.tier === 'clear')
+                clearMemoryFacts.push(f);
             lines.push(renderedLine);
             renderedFacts.push({ line: renderedLine, id: f.id, updated_at: f.updated_at, quoted: !!f.quote });
         }
@@ -272,7 +277,7 @@ function formatFacts({ db, recall, peerInjectionCooldown, expandQqCompatibleScop
             lookupGroupCard,
         });
     }
-    return lines;
+    return { lines, clearMemoryFacts };
 }
 function appendPersonalContext({ listSelfFacts, listPromises, listUpcomingSpecialDays }, { query, sc, lines, isPrivate, resolvedOwnerUid, cleanSpeaker, nowMs }) {
     const qTrim = String(query || '').trim();
@@ -340,7 +345,7 @@ function appendPersonalContext({ listSelfFacts, listPromises, listUpcomingSpecia
         }
     }
 }
-function appendRelationshipHints({ buildRoleBondPromptLines, proactiveRecallCooldowns, conflictHintCooldowns, graphCardSelector, db, recheckFacts, }, { promptProfile, roleName, sc, isPrivate, resolvedOwnerUid, cleanSpeaker, ownerInterop, query, lines, facts, nowMs, renderedFacts, isWechatScope, }) {
+function appendRelationshipHints({ buildRoleBondPromptLines, proactiveRecallCooldowns, conflictHintCooldowns, graphCardSelector, db, recheckFacts, }, { promptProfile, roleName, sc, isPrivate, resolvedOwnerUid, cleanSpeaker, ownerInterop, query, lines, clearMemoryFacts, nowMs, isWechatScope, }) {
     const onlyRelBond = promptProfile === 'on_demand' || promptProfile === 'thin_shell';
     let proactiveLine = '', conflictLine = '';
     let diaryReminderLine = '';
@@ -359,37 +364,28 @@ function appendRelationshipHints({ buildRoleBondPromptLines, proactiveRecallCool
         else
             lines.push(bl);
     }
-    if (lines.length > 0 && Array.isArray(facts) && facts.length > 0) {
-        const lastProactive = proactiveRecallCooldowns.get(sc) || 0;
-        if (nowMs - lastProactive >= 12 * 3600_000) {
-            const renderedById = new Map(renderedFacts.map((rf) => [rf.id, String(rf.line || '')]));
-            const clearFacts = facts.filter((r) => {
-                const line = renderedById.get(r.id) || '';
-                const head = String(r.content || '')
-                    .trim()
-                    .slice(0, 8);
-                return Boolean(line && head && line.includes(head) && !/隐约|模糊|淡忘|残影/.test(line));
-            });
-            const proactive = buildProactiveMemoryRecallHint({
-                facts: clearFacts.map((r) => ({
-                    id: r.id,
-                    content: r.content,
-                    scope: r.scope,
-                    visibility: r.visibility === 'dm' ? 'private' : r.visibility,
-                    importance: r.importance,
-                    hooks: r.hooks,
-                    quote: r.quote,
-                    updatedAt: r.updated_at || r.created_at,
-                })),
-                currentScope: sc,
-                isPrivateSession: isPrivate,
-                queryText: query,
-                nowMs,
-            });
-            if (proactive?.hint && proactive.phase === 'future_plan') {
-                proactiveLine = `- ${proactive.hint}`;
-                lines.push(proactiveLine);
-            }
+    const lastProactive = proactiveRecallCooldowns.get(sc) || 0;
+    if (clearMemoryFacts.length && nowMs - lastProactive >= 12 * 3600_000) {
+        const clearFacts = clearMemoryFacts.filter(r => !/隐约|模糊|淡忘|残影/.test(r.content));
+        const proactive = buildProactiveMemoryRecallHint({
+            facts: clearFacts.map((r) => ({
+                id: r.id,
+                content: r.content,
+                scope: r.scope,
+                visibility: r.visibility === 'dm' ? 'private' : r.visibility,
+                importance: r.importance,
+                hooks: r.hooks,
+                quote: r.quote,
+                updatedAt: r.updated_at || r.created_at,
+            })),
+            currentScope: sc,
+            isPrivateSession: isPrivate,
+            queryText: query,
+            nowMs,
+        });
+        if (proactive?.hint && proactive.phase === 'future_plan') {
+            proactiveLine = `- ${proactive.hint}`;
+            lines.push(proactiveLine);
         }
     }
     const conflictKey = JSON.stringify([sc, resolvedOwnerUid]);
@@ -418,10 +414,11 @@ function appendRelationshipHints({ buildRoleBondPromptLines, proactiveRecallCool
             }
         }
     }
-    const graphCardIds = graphCardSelector.appendToLines(lines, sc, query, facts);
-    return { conflictLine, diaryReminderLine, proactiveLine, conflictKey, graphCardIds };
+    const cards = graphCardSelector.select({ scope: sc, query, facts: clearMemoryFacts });
+    lines.push(...cards.lines);
+    return { conflictLine, diaryReminderLine, proactiveLine, conflictKey, cards };
 }
-function deliverPrompt({ isClosed, markHintDelivered, proactiveRecallCooldowns, conflictHintCooldowns, graphCardSelector, metrics, recentInjectionTracker, enqueueTrace, }, { lines, diaryReminderLine, isPrivate, maxChars, proactiveLine, sc, nowMs, conflictLine, conflictKey, graphCardIds, renderedFacts, suppressRecentRepeats, canonTrackScope, recordTrace, speakerId, query, delivery, }) {
+function deliverPrompt({ isClosed, markHintDelivered, proactiveRecallCooldowns, conflictHintCooldowns, graphCardSelector, metrics, recentInjectionTracker, enqueueTrace, }, { lines, diaryReminderLine, isPrivate, maxChars, proactiveLine, sc, nowMs, conflictLine, conflictKey, cards, renderedFacts, suppressRecentRepeats, canonTrackScope, recordTrace, speakerId, query, delivery, }) {
     if (!lines.length && !diaryReminderLine)
         return '';
     const header = isPrivate ? '【L1/L2 私聊与跨场景记忆召回】' : '【L1/L2 分层长期记忆召回】';
@@ -442,7 +439,7 @@ function deliverPrompt({ isClosed, markHintDelivered, proactiveRecallCooldowns, 
             markHintDelivered(proactiveRecallCooldowns, sc, nowMs);
         if (conflictLine && finalText.includes(conflictLine))
             markHintDelivered(conflictHintCooldowns, conflictKey, nowMs);
-        graphCardSelector.markDelivered(sc, graphCardIds);
+        graphCardSelector.markDelivered(sc, cards.ids.filter((_, i) => finalText.includes(cards.lines[i])));
         const shown = renderedFacts.filter((row) => finalText.includes(row.line));
         metrics.delivered += shown.length;
         metrics.quoted += shown.filter((row) => row.quoted).length;
@@ -473,8 +470,8 @@ export function createPromptInjectionMethods(ports) {
             return '';
         const facts = { ...request, ...collectFacts(services, request) };
         const speakers = { ...facts, ...resolveSpeakers(services, facts) };
-        const lines = formatFacts(services, speakers);
-        const prompt = { ...speakers, lines };
+        const prompt = { ...speakers, ...formatFacts(services, speakers) };
+        const { lines } = prompt;
         appendPersonalContext(services, prompt);
         appendProfile(services, prompt, lines);
         lines.push(...mentionedMemberHints(services.db, prompt));
