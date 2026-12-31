@@ -69,13 +69,12 @@ export function createImageCache(deps) {
             pendingFc.targetMessageRefs.length > 0
             ? new Set(pendingFc.targetMessageRefs.map((r) => String(r)))
             : null;
-        const jobs = [];
+        const batches = new Map();
         let remaining = maxImages;
         for (let i = msgs.length - 1; i >= 0 && remaining > 0; i--) {
             if (fcLockedRefs) {
-                const msgIdStr = msgs[i]?.messageId != null ? String(msgs[i].messageId) : '';
-                const seqStr = msgs[i]?.seq != null ? String(msgs[i].seq) : '';
-                if (!fcLockedRefs.has(msgIdStr) && !fcLockedRefs.has(seqStr))
+                const refs = [msgs[i]?.messageId, msgs[i]?.seq];
+                if (!refs.some(ref => ref != null && fcLockedRefs.has(String(ref))))
                     continue;
             }
             const ref = msgs[i]?.messageId ?? msgs[i]?.seq;
@@ -89,15 +88,24 @@ export function createImageCache(deps) {
                 .slice(0, remaining);
             if (!items.length)
                 continue;
-            jobs.push(loadSnapshotImages(key, ref, items));
-            remaining -= items.length;
+            const id = sourceKey(items, ref);
+            const batch = batches.get(id);
+            if (batch)
+                batch.refs.push(ref);
+            else {
+                batches.set(id, { ref, items, refs: [ref] });
+                remaining -= items.length;
+            }
         }
-        if (!jobs.length)
+        if (!batches.size)
             return [];
+        const jobs = Array.from(batches.values(), ({ ref, items, refs }) => ({
+            ref, job: loadSnapshotImages(key, ref, items, false, refs),
+        }));
         let timer;
         try {
             await Promise.race([
-                Promise.all(jobs.map((job) => job.done)),
+                Promise.all(jobs.map(({ job }) => job.done)),
                 new Promise((resolve) => {
                     timer = setTimeout(() => {
                         if (timing)
@@ -106,7 +114,7 @@ export function createImageCache(deps) {
                     }, Math.max(1, Number(timeoutMs) || 2200));
                 }),
             ]);
-            return jobs.flatMap((job) => job.ready).slice(0, maxImages);
+            return jobs.flatMap(({ ref, job }) => job.ready.map(row => ({ ...row, messageId: ref }))).slice(0, maxImages);
         }
         finally {
             clearTimeout(timer);
@@ -114,23 +122,39 @@ export function createImageCache(deps) {
     }
     return { warmIncomingMediaForWake, preCacheWakeSnapshotImages };
 }
+// A quoted single picture may carry a different QQ message ID. Keep opaque
+// attachments message-bound and preserve batch ordering and aggregate limits.
+function sourceKey(items, messageId) {
+    const image = items.length === 1 ? items[0] : undefined;
+    if (image?.kind === 'image' && !image.base64 && !image.resolvedFile && (image.url || image.file)) {
+        return JSON.stringify([image.url || '', image.file || '', image.subType]);
+    }
+    return JSON.stringify([String(messageId), items]);
+}
 function createImageLoader({ preferAnimatedVideo, STATE_DIR, fetchMediaData, imageExtensions, imageLoads, warmedImages, imageWrites, trimImageCache, }) {
-    function loadSnapshotImages(key, messageId, items, warm = false) {
+    function findWarm(id, refs) {
+        for (const ref of refs) {
+            const cacheKey = id + ':' + ref;
+            const cached = warmedImages.get(cacheKey);
+            if (cached && cached.until > Date.now())
+                return cached.ready;
+            warmedImages.delete(cacheKey);
+        }
+        return undefined;
+    }
+    function loadSnapshotImages(key, messageId, items, warm = false, refs = [messageId]) {
         const video = preferAnimatedVideo?.() === true;
         const id = crypto
             .createHash('sha256')
-            .update(JSON.stringify([key, messageId, items, video]))
+            .update(JSON.stringify([key, sourceKey(items, messageId), video]))
             .digest('hex');
         if (imageLoads.has(id))
             return imageLoads.get(id);
-        const cached = warmedImages.get(id);
-        if (cached && cached.until > Date.now()) {
-            return {
-                ready: cached.ready.map(row => ({ ...row })),
-                done: Promise.resolve(),
-            };
-        }
-        warmedImages.delete(id);
+        // Completed entries belong only to the same message. A duplicate in this
+        // snapshot may use its original only after the source and lock filters match.
+        const cached = findWarm(id, refs);
+        if (cached)
+            return { ready: cached, done: Promise.resolve() };
         const dir = path.join(STATE_DIR, 'media-cache');
         const entry = { ready: [], done: Promise.resolve() };
         const seen = new Set();
@@ -172,7 +196,7 @@ function createImageLoader({ preferAnimatedVideo, STATE_DIR, fetchMediaData, ima
             if (warm && entry.ready.length === items.length) {
                 if (warmedImages.size >= 128)
                     warmedImages.delete(warmedImages.keys().next().value);
-                warmedImages.set(id, {
+                warmedImages.set(id + ':' + messageId, {
                     until: Date.now() + 3000,
                     ready: entry.ready.map(row => ({ ...row })),
                 });

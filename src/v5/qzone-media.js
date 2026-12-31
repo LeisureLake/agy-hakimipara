@@ -7,6 +7,11 @@ import { mimeFromBuffer } from './media-formats.js';
 import { executeClientLsTurn } from '../client-ls-runner.js';
 import { withLocalImages } from './studio-fallback.js';
 import { parseStrictJsonObject } from './semantic-json.js';
+// The CLI print executor cannot restrict tool access to these untrusted feed inputs.
+export function qzoneCliOnly(agy) {
+    return !!agy && typeof agy === 'object' && 'backendMode' in agy &&
+        String(agy.backendMode).trim().toLowerCase() === 'agy-cli';
+}
 export const allowPhotoHost = (host) => /(?:^|\.)(?:qpic\.cn|photo\.store\.qq\.com|qzone(?:pic|style)\.gtimg\.cn)$/i.test(host);
 function validPhoto(src) {
     if (!URL.canParse(src))

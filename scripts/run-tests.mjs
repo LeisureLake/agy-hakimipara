@@ -348,7 +348,10 @@ async function runTaggedTests(repo, files, options) {
         for (const { file, bytes } of blobs) {
             if (process.env.HAKIMI_VERIFY_TRACKED === '1' && !file.startsWith('../')) {
                 const actual = await fs.promises.readFile(path.join(DEFAULT_ROOT, file));
-                if (!actual.equals(bytes))
+                // Main carries the reviewed #374 clock fix. Still run the immutable tag bytes below.
+                const fixed = file === 'scripts/test-second-batch.mjs' &&
+                    createHash('sha256').update(actual).digest('hex') === 'f770db3acf6309a62ca4493a23bb1a66c5694778e7c6e732e4c9db484f163402';
+                if (!fixed && !actual.equals(bytes))
                     throw Error('成品测试或夹具与固定标签不符 ' + file);
             }
             const dest = path.join(app, file);

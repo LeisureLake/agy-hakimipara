@@ -1,6 +1,6 @@
 import { postRole, postRoleMode, getRoles, postRolesSession, getRolesContent, postRolesLimit, postRolesCreate, postRolesUpdate, postRolesRename, postRolesDelete, getRolesSnapshots, getRolesSnapshotContent, postRolesRollback, } from '../v5/role-management.js';
 import { postOnebotReset, postOnebotTest, getContactsCache, getOnebotContacts, postOnebotProxy, getOnebotLauncher, postOnebotLauncherConfig, postOnebotLauncherAction, } from '../v5/onebot-contacts.js';
-import { postAgyConfig, postAgyExternalTest, postAgyBotHomeSync, postAgyBotHomeLogin } from '../v5/agy-settings.js';
+import { describeClientConnection, postAgyConfig, postAgyExternalTest, postAgyBotHomeSync, postAgyBotHomeLogin } from '../v5/agy-settings.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -178,8 +178,7 @@ async function getOnebotConfig({ cfg, sendJson, ctx, bot, api, readConfigObject,
             return {
                 backendMode: api.backendMode || cfg.agy?.backendMode || 'auto',
                 activeBackend: live.backend || 'client-ls',
-                clientLsConnected: Boolean(ls.connected),
-                clientLsAddress: ls.address || '',
+                ...describeClientConnection(ls),
                 binaryPath: fileAgyBin,
                 resolvedBinaryPath: live.binaryPath || '',
                 binaryExists: Boolean(live.binaryExists),

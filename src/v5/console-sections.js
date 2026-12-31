@@ -84,6 +84,9 @@ const MCP_SLIM_SECTIONS = [
     'section-generic-channel',
     'section-douyin-browser',
     'section-douyin-config',
+    'section-config-migration',
+    'section-bot-permissions',
+    'section-onboarding-checklist',
 ];
 /**
  * 将非首屏面板的 <section> innerHTML 使用 deflateRawSync + Base64 无损压缩，

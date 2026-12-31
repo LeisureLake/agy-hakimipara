@@ -49,7 +49,7 @@ function inspectWakeMedia({ cfg, getStickerEntries, refImageStore, getSelfNickCa
         isPrivate: isPrivWakeNow,
         isOwner: Boolean(checkOwnerChat(key)),
         directedWake: isPrivWakeNow || /^(?:atMention|nameMention|bootstrap|direct)/i.test(String(reason || '')),
-        lazyEnabled: onDemandActive || (cfg.socialV2?.fastPath?.lazyToolGuides !== false && studioCfg.proactiveStrategy !== 'contextual'),
+        lazyEnabled: onDemandActive || cfg.socialV2?.fastPath?.lazyToolGuides !== false,
     });
     const localMemeHit = Boolean(intentSniff.needsMemeCheck &&
         typeof confirmedSlangListV2 === 'function' &&
@@ -119,33 +119,63 @@ function managedProviders(config, support) {
     const current = support(config);
     return { ...current, available: current.hasOpenAiStudio || current.hasComfyUiStudio };
 }
-function buildImagePlan({ refImageStore, checkOwnerChat, studioSupport, v2ToolEnabled }, { key, onDemandActive, reason }, { intentSniff, studioCfg }) {
-    const imagegenAllowedForSession = refImageStore?.imagegenGuard?.isSessionWhitelisted
-        ? refImageStore.imagegenGuard.isSessionWhitelisted({
-            sessionKey: key,
-            isOwner: checkOwnerChat(key),
-        })?.allowed !== false
-        : true;
-    const effectiveNeedsImageGen = Boolean(intentSniff.needsImageGen && imagegenAllowedForSession && (!onDemandActive || reason !== 'bootstrap'));
-    const effectiveDeliveryOnly = Boolean(!intentSniff.needsImageGen && intentSniff.needsImageDelivery && imagegenAllowedForSession && (!onDemandActive || reason !== 'bootstrap'));
+function allowContextualImage({ v2ToolEnabled }, { key, reason, triggerUserId, providerActive }, { intentSniff, studioCfg }) {
+    // Keep unrelated tools folded and never expand a random group wake.
+    const directed = isPrivateSessionKey(key) || /^(?:atMention|nameMention|quote|direct)\b/i.test(reason);
+    return directed && !!triggerUserId && !providerActive && studioCfg.proactiveStrategy === 'contextual' &&
+        !intentSniff.needsImageGen && !intentSniff.needsImageDelivery &&
+        (v2ToolEnabled('sendGeneratedImage') || v2ToolEnabled('codexGenerateImage'));
+}
+function preflightImage(sources, media, hints) {
+    const { key, triggerUserId = '' } = media;
+    const { intentSniff } = hints;
+    const guard = sources.refImageStore.imagegenGuard;
+    const actor = { sessionKey: key, isOwner: sources.checkOwnerChat(key) };
+    const whitelisted = guard?.isSessionWhitelisted?.(actor)?.allowed !== false;
+    const soft = allowContextualImage(sources, media, hints);
+    const requested = soft || intentSniff.needsImageGen || intentSniff.needsImageDelivery;
+    const ids = intentSniff.needsImageDelivery && !intentSniff.needsImageGen
+        ? intentSniff.imageDeliveryUserIds : intentSniff.imageGenUserIds;
+    const actors = new Set(ids);
+    if (triggerUserId || !actors.size)
+        actors.add(triggerUserId);
+    const allowed = whitelisted && (!requested || [...actors].every(callerUserId => guard?.check?.({ ...actor, callerUserId })?.allowed !== false));
+    if (!allowed) {
+        intentSniff.needsImageGen = false;
+        intentSniff.needsImageDelivery = false;
+    }
+    else if (soft) {
+        intentSniff.needsImageGen = true;
+        intentSniff.imageGenUserIds = [triggerUserId];
+    }
+    return { allowed, softImageGen: allowed && soft, blocked: requested && !allowed };
+}
+function buildImagePlan({ studioSupport, v2ToolEnabled }, { onDemandActive, reason }, { intentSniff, studioCfg }, { allowed: imagegenAllowedForSession, softImageGen, blocked }) {
+    const active = imagegenAllowedForSession && (!onDemandActive || reason !== 'bootstrap');
+    const effectiveNeedsImageGen = Boolean(active && !softImageGen && intentSniff.needsImageGen);
+    const effectiveDeliveryOnly = Boolean(active && !intentSniff.needsImageGen && intentSniff.needsImageDelivery);
     const { isAgyNativeStudio, available } = managedProviders(studioCfg, studioSupport);
     const hasCodexOrApi = effectiveNeedsImageGen &&
         v2ToolEnabled('codexGenerateImage') &&
         (available || (!(isAgyNativeStudio && v2ToolEnabled('sendGeneratedImage')) && Boolean(resolveCodexBinary())));
     const proactiveImageHint = studioCfg.proactiveStrategy === 'contextual' ? '；当聊到穿搭、自拍或适合配图的场景时，可主动调画图或自拍工具分享一张图（保持克制，不刷屏）' : '';
-    const imageGenLine = effectiveDeliveryOnly
-        ? v2ToolEnabled('sendGeneratedImage')
-            ? '【成图补发】本轮仅放行投递当前会话中与原请求者绑定且仍在有效期内的近期成图（qq_send_generated_image）；若无匹配成图任务或被拦截，请明确告知需先说明想画的内容，勿触发新生图。\n\n'
-            : ''
-        : !effectiveNeedsImageGen
-            ? ''
-            : isAgyNativeStudio && v2ToolEnabled('sendGeneratedImage')
-                ? `【AI 画图与改图（AGY 原生生图）】当有人让你画图、发自拍或参考图片二创时：若当前环境提供同步 \`generate_image\` 工具请优先同步生图（命中下方本地参考图时**必须**在 \`ImagePaths: [...]\` 参数中传入对应本地路径；画自己时外貌严格以「⭐本人」参考图为准，勿照抄冲突的角色卡外貌文字）；若使用 \`invoke_subagent(TypeName="image-generator")\` 异步生图，可先调 \`qq_send_message\` 回一句简短等待（如“稍等我画一下～”），若需要先自检，可调用 qq_send_generated_image 并传 previewOnly=true，仅预览、不发送。**确认成图后必须调用 \`qq_send_generated_image(key, imagePath, token, caption?, replyToMessageId?)\` 把图实际发到 QQ（如需随图配文请传 caption 或另调 qq_send_message，不要只写在最终正文里），绝对不能只口头回复“画好了”而不发图！**${proactiveImageHint}。\n\n`
-                : hasCodexOrApi
-                    ? `【AI 画图与改图】当有人让你用画图/生图，或参考群内某张图改图/二创时，直接调用 qq_codex_generate_image(key, prompt, token, caption?, referenceMessageIds?, shape?, replyToMessageId?) 即可生成并发出（宿主会自动挂载生图工作室参考图，无需再调 qq_send_generated_image；如需随图配文请传 caption 或另调 qq_send_message，不要只写在最终正文里）${proactiveImageHint}；若用 image-generator 子代理画图，收到成图路径后必须紧接着调用 \`qq_send_generated_image\` 发出，绝对不能只说“画好了”而不发图。\n\n`
-                    : v2ToolEnabled('sendGeneratedImage')
-                        ? `【AI 画图与改图】需要画图或生成图片时，若用同步 \`generate_image\` 或异步 \`image-generator\` 子代理画完后，收到成图路径必须立即调用 \`qq_send_generated_image(key, imagePath, token)\` 实际发到 QQ，绝对不能只说“画好了”而不发图${proactiveImageHint}。\n\n`
-                        : '';
+    const imageGenLine = blocked
+        ? '【生图限制】本轮未通过授权或额度检查，禁止调用 generate_image、image-generator 或其他生图与投递工具。\n\n'
+        : softImageGen
+            ? '【按需制图】仅在上下文确有制图或重画需求时生成并投递，普通问答只回复文字。\n\n'
+            : effectiveDeliveryOnly
+                ? v2ToolEnabled('sendGeneratedImage')
+                    ? '【成图补发】本轮仅放行投递当前会话中与原请求者绑定且仍在有效期内的近期成图（qq_send_generated_image）；若无匹配成图任务或被拦截，请明确告知需先说明想画的内容，勿触发新生图。\n\n'
+                    : ''
+                : !effectiveNeedsImageGen
+                    ? ''
+                    : isAgyNativeStudio && v2ToolEnabled('sendGeneratedImage')
+                        ? `【AI 画图与改图（AGY 原生生图）】当有人让你画图、发自拍或参考图片二创时：若当前环境提供同步 \`generate_image\` 工具请优先同步生图（命中下方本地参考图时**必须**在 \`ImagePaths: [...]\` 参数中传入对应本地路径；画自己时外貌严格以「⭐本人」参考图为准，勿照抄冲突的角色卡外貌文字）；若使用 \`invoke_subagent(TypeName="image-generator")\` 异步生图，可先调 \`qq_send_message\` 回一句简短等待（如“稍等我画一下～”），若需要先自检，可调用 qq_send_generated_image 并传 previewOnly=true，仅预览、不发送。**确认成图后必须调用 \`qq_send_generated_image(key, imagePath, token, caption?, replyToMessageId?)\` 把图实际发到 QQ（如需随图配文请传 caption 或另调 qq_send_message，不要只写在最终正文里），绝对不能只口头回复“画好了”而不发图！**${proactiveImageHint}。\n\n`
+                        : hasCodexOrApi
+                            ? `【AI 画图与改图】当有人让你用画图/生图，或参考群内某张图改图/二创时，直接调用 qq_codex_generate_image(key, prompt, token, caption?, referenceMessageIds?, shape?, replyToMessageId?) 即可生成并发出（宿主会自动挂载生图工作室参考图，无需再调 qq_send_generated_image；如需随图配文请传 caption 或另调 qq_send_message，不要只写在最终正文里）${proactiveImageHint}；若用 image-generator 子代理画图，收到成图路径后必须紧接着调用 \`qq_send_generated_image\` 发出，绝对不能只说“画好了”而不发图。\n\n`
+                            : v2ToolEnabled('sendGeneratedImage')
+                                ? `【AI 画图与改图】需要画图或生成图片时，若用同步 \`generate_image\` 或异步 \`image-generator\` 子代理画完后，收到成图路径必须立即调用 \`qq_send_generated_image(key, imagePath, token)\` 实际发到 QQ，绝对不能只说“画好了”而不发图${proactiveImageHint}。\n\n`
+                                : '';
     return { effectiveNeedsImageGen, imagegenAllowedForSession, hasCodexOrApi, imageGenLine };
 }
 function buildImageReferences({ v2ToolEnabled, agyDailySchedule, refImageStore, resolveSelfAvatarPath }, { providerActive, contextQuery }, { selfNameCandidates, studioCfg }, { effectiveNeedsImageGen }) {
@@ -248,8 +278,9 @@ function buildDeliveryHints({ cfg, v2ToolEnabled, resolveSessionRole, botPermiss
 }
 export function createWakeMediaHints(deps, checkOwnerChat, studioSupport) {
     const sources = captureMediaSources(deps, checkOwnerChat, studioSupport);
-    return function buildWakeMediaHints({ key, reason, st, providerActive, scopedSt, activeRole, useDiet, onDemandActive, thinShellActive, contextQuery, specBundle, hasNativeSearchWeb, }) {
+    return function buildWakeMediaHints({ triggerUserId = '', key, reason, st, providerActive, scopedSt, activeRole, useDiet, onDemandActive, thinShellActive, contextQuery, specBundle, hasNativeSearchWeb, }) {
         const media = {
+            triggerUserId,
             key,
             reason,
             st,
@@ -266,14 +297,15 @@ export function createWakeMediaHints(deps, checkOwnerChat, studioSupport) {
         const hints = inspectWakeMedia(sources, media);
         const { stickerGate, selfNameCandidates, intentSniff, suspectedMemeLine } = hints;
         const { stickerLine, kaomojiLine, qqFaceLine } = buildStickerLines(sources, media, hints);
-        const plan = buildImagePlan(sources, media, hints);
+        const gate = preflightImage(sources, media, hints);
+        const plan = buildImagePlan(sources, media, hints, gate);
         const { imagegenAllowedForSession, hasCodexOrApi, imageGenLine } = plan;
         const { turnRefs, refImageLine } = buildImageReferences(sources, media, hints, plan);
         const { unreadImgIds, collectStickerHintLine, ttsSpontaneous, ttsLine, reminderLine, composerLine } = buildDeliveryHints(sources, media, hints);
         return {
             stickerGate,
             selfNameCandidates,
-            intentSniff,
+            intentSniff: { ...intentSniff, softImageGen: gate.softImageGen },
             suspectedMemeLine,
             stickerLine,
             kaomojiLine,

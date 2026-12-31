@@ -202,6 +202,19 @@ studioNode("refImageResetSelfBtn")?.addEventListener("click", async function() {
     this.disabled = false;
   }
 });
+studioNode("studioIgSavingsBtn")?.addEventListener("click", () => {
+  const e = { CooldownSec: 180, HourlyLimit: 3, MemberDailyLimit: 2, GlobalDailyLimit: 10 };
+  for (const [t, a] of Object.entries(e)) {
+    const i = studioNode(`studioIg${t}`);
+    if (!i)
+      continue;
+    const o = Number(i.value);
+    const n = t === "CooldownSec" ? o > a : o > 0 && o < a;
+    if (!n)
+      i.value = String(a);
+  }
+  showConsoleToast("已填入节省预设，点击「保存工作室设置」后生效");
+});
 studioNode("studioSaveCfgBtn")?.addEventListener("click", async function() {
   const e = studioNode("studioCfgMsg");
   this.disabled = true;
@@ -236,6 +249,9 @@ studioNode("studioSaveCfgBtn")?.addEventListener("click", async function() {
         perGroupUserLimits: studioNode("studioIgPerGroupUserLimits")?.value || ""
       }
     };
+    if (t.provider === "vertex-gemini") {
+      t.vertexModel = studioNode("studioVertexModel")?.value?.trim() || "gemini-3.1-flash-image";
+    }
     const a = studioNode("studioApiKey")?.value?.trim() || "";
     if (a)
       t.apiKey = a;

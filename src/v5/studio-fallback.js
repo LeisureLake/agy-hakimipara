@@ -1,3 +1,4 @@
+import { vertexImage } from './vertex-image.js';
 import fs from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import crypto from 'node:crypto';
@@ -9,9 +10,11 @@ import { generateImageViaOpenAiCompat } from './ref-image-studio.js';
 import { looksLikeImageBuffer } from '../safe-fetch.js';
 import { mimeFromBuffer } from './media-formats.js';
 export function managedStudio(cfg = {}) {
-    return ['agy-native', 'codex'].includes(cfg.provider || '') && (cfg.fallbackCli === true || cfg.fallbackApi === true);
+    return cfg.provider === 'vertex-gemini' || ['agy-native', 'codex'].includes(cfg.provider || '') && (cfg.fallbackCli === true || cfg.fallbackApi === true);
 }
 function attempts(config) {
+    if (config.provider === 'vertex-gemini')
+        return ['vertex-gemini'];
     const first = config.provider === 'agy-native' ? 'agy-native' : 'codex';
     const order = [first];
     if (config.fallbackCli === true)
@@ -34,7 +37,7 @@ export async function runStudioChain(config, render, active = () => true) {
         if (!active())
             throw new DOMException('生图授权已变化', 'AbortError');
         try {
-            return { ...await render(name), engine: name };
+            return { ...await render(name, active), engine: name };
         }
         catch (err) {
             if (!transient(err) || name === order.at(-1))
@@ -112,7 +115,9 @@ export async function renderNative(job, turn = executeClientLsTurn, home = os.ho
     throw new Error('AGY 未返回成图');
 }
 export function renderStudio(config = {}, job, active, read) {
-    return runStudioChain(config, async (name) => {
+    return runStudioChain(config, async (name, allowed) => {
+        if (name === 'vertex-gemini')
+            return vertexImage(job, config.vertexModel, fetch, allowed);
         if (name === 'agy-native')
             return renderNative(job);
         if (name === 'codex')
@@ -128,6 +133,6 @@ export function renderStudio(config = {}, job, active, read) {
         const current = read();
         return !!current && current.provider === config.provider && current.fallbackCli === config.fallbackCli &&
             current.fallbackApi === config.fallbackApi && current.apiBaseUrl === config.apiBaseUrl &&
-            current.apiKey === config.apiKey && current.model === config.model;
+            current.apiKey === config.apiKey && current.model === config.model && current.vertexModel === config.vertexModel;
     });
 }

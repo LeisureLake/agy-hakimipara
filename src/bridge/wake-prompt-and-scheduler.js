@@ -253,6 +253,7 @@ function composeWakeHints(services, turn, render) {
     reminderLine,
     composerLine,
   } = buildWakeMediaHints({
+    triggerUserId: String(lastIncomingMsg?.userId ?? lastIncomingMsg?.senderId ?? ''),
     key,
     reason,
     st,

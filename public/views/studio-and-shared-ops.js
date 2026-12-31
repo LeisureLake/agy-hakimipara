@@ -611,6 +611,9 @@ function syncStudioProviderUi() {
     const row = studioNode('studioOpenAiFields');
     if (row)
         row.hidden = prov !== 'openai-compat' && !studioNode('studioFallbackApi')?.checked;
+    const vertexBox = studioNode('studioVertexFields');
+    if (vertexBox)
+        vertexBox.hidden = prov !== 'vertex-gemini';
     const comfyBox = studioNode('studioComfyUiFields');
     if (comfyBox)
         comfyBox.hidden = prov !== 'comfyui';
@@ -640,6 +643,7 @@ async function loadAgyStudioConfig() {
         const fields = [
             ['studioProactiveStrategy', c.proactiveStrategy || 'on_request'],
             ['studioApiBaseUrl', c.apiBaseUrl || ''],
+            ['studioVertexModel', c.vertexModel || 'gemini-3.1-flash-image'],
             ['studioModel', c.model || 'gpt-image-2.6-flare'],
             ['studioComfyBaseUrl', c.comfyuiBaseUrl || 'http://127.0.0.1:8188'],
             ['studioComfyCheckpoint', c.comfyuiCheckpoint || ''],

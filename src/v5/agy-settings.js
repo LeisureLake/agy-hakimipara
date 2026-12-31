@@ -1,9 +1,17 @@
 import fs from 'node:fs';
+import { getClientLsHostStatus } from '../client-ls-runner.js';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn as spawnDetached } from 'node:child_process';
 import { AGY_BACKEND_MODES, buildIsolatedAgyLoginCommand, buildWindowsDetachedLoginSpawnSpec, DEFAULT_AGY_MODEL, inspectBotAgyHomeCredentials, normalizeMaxConcurrentTurns, resolveDefaultBotAgyHome, resolveEffectiveBotAgyHome, syncBotAgyHomeCredentials, validateSafeAgyBinaryPath, validateSafeBotAgyHomePath, } from '../agy-client.js';
 import { isExternalChatBackendMode, maskExternalApiConfig, normalizeExternalApiConfig, probeExternalChatModels, testExternalChatConnectivity, } from '../external-chat-backend.js';
+export function describeClientConnection(ls) {
+    return {
+        hostStatus: getClientLsHostStatus(),
+        clientLsConnected: Boolean(ls.connected),
+        clientLsAddress: ls.address || '',
+    };
+}
 function describeQuota(live) {
     return {
         quotaFallbackActive: Boolean(live.quotaFallbackActive),
@@ -109,8 +117,7 @@ export async function postAgyConfig(route) {
         ok: true,
         backendMode: nextBackendMode,
         activeBackend: live.backend,
-        clientLsConnected: Boolean(ls.connected),
-        clientLsAddress: ls.address || '',
+        ...describeClientConnection(ls),
         binaryPath: rawBin,
         resolvedBinaryPath: live.binaryPath || resolvedBin,
         configuredPath: rawBin,

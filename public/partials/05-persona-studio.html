@@ -469,9 +469,14 @@
             <select id="studioProvider" style="width:min(255px,100%)">
               <option value="agy-native" selected>AGY 原生生图（内置 image-generator，零 Key）</option>
               <option value="codex">本机 Codex CLI（内置 image_gen，支持直传参考图）</option>
+              <option value="vertex-gemini">Vertex AI · Gemini 生图（Google Cloud 计费）</option>
               <option value="openai-compat">OpenAI 兼容接口 (/v1/images)</option>
               <option value="comfyui">本地 ComfyUI（127.0.0.x · 零 API 费 · 支持自定义工作流）</option>
             </select>
+            <div id="studioVertexFields" hidden>
+              <label>Vertex 模型 ID <input id="studioVertexModel" maxlength="100" placeholder="gemini-3.1-flash-image"></label>
+              <p class="meta">使用桥接进程的 GOOGLE_APPLICATION_CREDENTIALS 服务账号和 global 区域。提示词及最多三张参考图会提交给 Google Cloud，按项目计费。此通道不使用下方回退选项。</p>
+            </div>
             <label><input type="checkbox" id="studioFallbackCli"> AGY 与 Codex CLI 故障时互相回退</label>
             <label><input type="checkbox" id="studioFallbackApi"> 允许最后将提示词和参考图提交至下方 OpenAI 兼容接口（可能计费）</label>
             <label class="meta u-m-0" for="studioProactiveStrategy">发图策略：</label>
@@ -544,6 +549,10 @@
                 <input type="text" id="studioIgAllowGroups" class="u-flex-1-min240" placeholder="多个群号用逗号分隔，如 123456, wechat:group:765432" aria-label="允许生图群号">
                 <label class="meta u-m-0" for="studioIgAllowPrivate">允许生图私聊：</label>
                 <input type="text" id="studioIgAllowPrivate" class="u-flex-1-min240" placeholder="多个私聊号用逗号分隔，如 654321, wechat:private:234567" aria-label="允许生图私聊号">
+              </div>
+              <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
+                <button type="button" class="small" id="studioIgSavingsBtn">填入节省预设</button>
+                <span class="meta">会话冷却 180 秒，每小时 3 张，群成员每日 2 张，全局每日 10 张。保留更严格限制，保存后生效。</span>
               </div>
               <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
                 <label class="meta u-m-0" for="studioIgCooldownSec">单会话冷却(秒)：</label>

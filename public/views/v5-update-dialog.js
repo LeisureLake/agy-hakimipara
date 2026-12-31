@@ -81,7 +81,7 @@ class UpdateDialog {
       this.betaActiveBadgeEl.hidden = !e;
     }
     if (this.channelBranchHintEl) {
-      this.channelBranchHintEl.innerHTML = e ? `已开启 Beta 尝鲜版更新（当前跟踪分支：<code>${esc(a)}</code>）；关闭此开关即可随时切回正式版 <code>${esc(this.stableBranchName)}</code>。` : `默认关闭（当前跟随稳定正式版 <code>${esc(a)}</code>）；单独打开后将检查并升级 Beta 分支的抢先测试更新。`;
+      this.channelBranchHintEl.innerHTML = e ? `5.0 独立版需由桌面宿主授权启动桥接，网页升级不会授予连接权限。无授权时请提前配置 agy CLI 或外部 API。已开启 Beta 尝鲜版更新（当前跟踪分支：<code>${esc(a)}</code>）；关闭此开关即可随时切回正式版 <code>${esc(this.stableBranchName)}</code>。` : `默认关闭（当前跟随稳定正式版 <code>${esc(a)}</code>）；单独打开后将检查并升级 Beta 分支的抢先测试更新。`;
     }
     if (this.betaBranchRowEl) {
       this.betaBranchRowEl.hidden = !e;

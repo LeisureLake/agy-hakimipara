@@ -8,7 +8,7 @@ import { getBeijingDateParts } from '../douyin-watch.js';
 import { DEFAULT_QZONE_CONFIG, createQzoneClient, filterPublicSafeMemoriesForQzone, normalizeQzoneConfig, } from '../qzone-client.js';
 import { generateImageViaComfyUi, generateImageViaOpenAiCompat } from '../ref-image-lib.js';
 import { managedStudio, renderStudio } from '../v5/studio-fallback.js';
-import { qzoneAgent, recentPosts } from '../v5/qzone-media.js';
+import { qzoneAgent, qzoneCliOnly, recentPosts } from '../v5/qzone-media.js';
 import { describeBrowseError, } from './v5-companion-contracts.js';
 export function setupQzoneClient(ports, cfgInit) {
     const { ROOT, CODE_ROOT, STATE_DIR, getCfg, getSemanticAux, getBot, getSelfUserId, proxyAwareFetch, hasKnownTokenFragment, rememberProtectedCredential, atomicWriteJson, log, } = ports;
@@ -117,6 +117,33 @@ function createQzoneImages(ports) {
         }
         return [];
     }
+    async function readReferenceImages() {
+        const refBuffers = [];
+        try {
+            const refs = typeof refImageStore?.list === 'function' ? refImageStore.list() : [];
+            const selfRef = refs.find((r) => r?.isSelf || /本人|自设|头像/.test(`${r?.name || ''} ${(r?.tags || []).join(' ')}`));
+            if (selfRef?.id && typeof refImageStore.readFileBuffer === 'function') {
+                const fd = await refImageStore.readFileBuffer(selfRef.id, { async: true });
+                if (fd?.buffer)
+                    refBuffers.push({
+                        buffer: fd.buffer,
+                        mimeType: fd.mimeType || 'image/png',
+                        label: selfRef.name,
+                        note: selfRef.note,
+                    });
+            }
+        }
+        catch (cause) {
+            fallbackChannel.publish('bridge.companion-and-slow-runtime:lookup:resolveDynamicQzoneImages.readFileBuffer', cause);
+        }
+        return refBuffers;
+    }
+    function canGenerate(native) {
+        if (!native || !qzoneCliOnly(getCfg().agy))
+            return true;
+        log('[qzone] agy-cli 模式不支持 AGY 原生配图，按已配置的生图失败策略处理');
+        return false;
+    }
     async function resolveDynamicQzoneImages({ qCfg, content = '', imagePrompt = '', forceDynamic = false, current = () => true, slot = {}, studioText = '', roleName = '', } = {}, allowGalleryFallback = false) {
         const mode = forceDynamic
             ? 'dynamic'
@@ -126,12 +153,12 @@ function createQzoneImages(ports) {
         if (mode === 'selfie') {
             return selfieImages();
         }
-        if (mode === 'dynamic') {
+        const native = qCfg?.postNativeImage === true;
+        if (mode === 'dynamic' && canGenerate(native)) {
             const currentStudio = () => (typeof refImageStore?.getStudioConfig === 'function'
                 ? refImageStore.getStudioConfig({ maskSecret: false })
                 : null) || getCfg()?.studioImage;
             const studioCfg = currentStudio() || {};
-            const native = qCfg?.postNativeImage === true;
             const useComfy = !native && studioCfg?.provider === 'comfyui';
             const useOpenAi = !native && studioCfg?.provider === 'openai-compat';
             {
@@ -143,25 +170,8 @@ function createQzoneImages(ports) {
                     '自然构图，高质量无水印，无文字气泡。',
                 ].filter(Boolean);
                 const promptText = promptParts.join('，');
-                const refBuffers = [];
-                try {
-                    const refs = typeof refImageStore?.list === 'function' ? refImageStore.list() : [];
-                    const selfRef = refs.find((r) => r?.isSelf || /本人|自设|头像/.test(`${r?.name || ''} ${(r?.tags || []).join(' ')}`));
-                    if (selfRef?.id && typeof refImageStore.readFileBuffer === 'function') {
-                        const fd = await refImageStore.readFileBuffer(selfRef.id, { async: true });
-                        if (fd?.buffer)
-                            refBuffers.push({
-                                buffer: fd.buffer,
-                                mimeType: fd.mimeType || 'image/png',
-                                label: selfRef.name,
-                                note: selfRef.note,
-                            });
-                    }
-                }
-                catch (cause) {
-                    fallbackChannel.publish('bridge.companion-and-slow-runtime:lookup:resolveDynamicQzoneImages.readFileBuffer', cause);
-                }
-                if (!current())
+                const refBuffers = await readReferenceImages();
+                if (!current() || !canGenerate(native))
                     return [];
                 const outDir = path.join(ROOT, 'cat-workspace', 'codex-out');
                 try {
@@ -211,9 +221,9 @@ function createQzoneImages(ports) {
                     log('[qzone] 动态配图生成失败');
                 }
             }
-            if (!allowGalleryFallback || !current())
-                return [];
         }
+        if (mode === 'dynamic' && (!allowGalleryFallback || !current()))
+            return [];
         // A failed generation can use the selected gallery, never the separate avatar fallback.
         const fallbackImg = await pickGalleryQzoneImage({ content, slot, roleName }, mode !== 'dynamic');
         return fallbackImg ? [fallbackImg] : [];
@@ -268,12 +278,15 @@ export function createQzonePosting(ports, qzoneClient, companionState, agyDailyS
         if (!force && (!qCfg.allowAutoSchedulePost || getSocialV2().paused)) {
             return { ok: false, skipped: true, error: '未开启日程联动自主发说说或全局暂停中' };
         }
+        if (qCfg.postAgent && qzoneCliOnly(getCfg().agy))
+            return { ok: false, skipped: true, error: 'agy-cli 模式不支持桌面主模型撰写，请取消主模型撰写或切换桌面引擎' };
         const ledger = qzoneClient.getLedgerSummary();
         const { hour } = getBeijingDateParts();
         if (!force && (ledger.autoPostedToday || ledger.pausedReason || hour !== qCfg.autoPostHour)) {
             return { ok: false, skipped: true, error: '未到定时窗口或今日已发布' };
         }
         const current = () => isCurrent() && getCfg().liteRuntime !== true &&
+            !(qCfg.postAgent && qzoneCliOnly(getCfg().agy)) &&
             JSON.stringify(normalizeQzoneConfig(getCfg().qzone)) === JSON.stringify(qCfg) &&
             (force || !getSocialV2().paused);
         if (!current())

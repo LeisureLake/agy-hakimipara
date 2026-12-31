@@ -83,6 +83,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -c "import os; assert os.name == 'nt'"
       - run: npm ci
+      - name: Verify the shipped main regression in addition to the fixed tag
+        if: github.ref == 'refs/heads/main'
+        run: node scripts/run-tests.mjs scripts/test-second-batch.mjs
       - name: Run all 196 immutable suites and reject missing or skipped results
         run: npm test
         env:

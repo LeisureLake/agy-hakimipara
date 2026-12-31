@@ -177,11 +177,13 @@ export function isStandaloneTokenMatch(textLower, tokenLower) {
  */
 function studioProviders(src, base) {
     const rawProv = String(src.provider !== undefined ? src.provider : base.provider || 'agy-native').trim();
-    const provider = ['agy-native', 'codex', 'openai-compat', 'comfyui'].includes(rawProv)
+    const provider = ['agy-native', 'codex', 'openai-compat', 'vertex-gemini', 'comfyui'].includes(rawProv)
         ? rawProv
         : 'agy-native';
+    const vertexModel = sanitizeRefText(src.vertexModel ?? base.vertexModel, 100);
     return {
         provider,
+        ...(vertexModel ? { vertexModel } : {}),
         ...((src.fallbackCli ?? base.fallbackCli) === true ? { fallbackCli: true } : {}),
         ...((src.fallbackApi ?? base.fallbackApi) === true ? { fallbackApi: true } : {}),
     };

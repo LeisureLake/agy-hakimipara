@@ -98,7 +98,7 @@ export function resolveTurnReadOnlyPolicy({ isGroup = false, isOwnerSession = fa
             allowedCategories: [],
         };
     }
-    const sniff = intentSniff && typeof intentSniff === 'object' ? intentSniff : {};
+    const sniff = intentSniff ?? {};
     const allowedCategories = [];
     if (sniff.needsImageGen)
         allowedCategories.push('imageGen');
@@ -143,7 +143,7 @@ export function resolveTurnReadOnlyPolicy({ isGroup = false, isOwnerSession = fa
     // 'auto' 默认智能模式：群聊日常闲聊锁死文本写工具，仅在异步生图/合并转发需要时放宽文本过渡通知；
     // 拍一拍（sendPoke）本身受群成员校验 + 60 秒群冷却 + 权限矩阵硬门控，在 auto 模式下默认放行以便自然回应或随手拍人。
     if (isGroup) {
-        const allowTextForAsyncMedia = Boolean(sniff.needsImageGen || sniff.needsImageDelivery || sniff.needsForward);
+        const allowTextForAsyncMedia = Boolean((!sniff.softImageGen && sniff.needsImageGen) || sniff.needsImageDelivery || sniff.needsForward);
         const autoAllowedCategories = allowedCategories.includes('poke')
             ? allowedCategories
             : [...allowedCategories, 'poke'];
