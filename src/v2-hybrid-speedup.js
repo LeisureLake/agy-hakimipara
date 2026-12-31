@@ -19,5 +19,5 @@ export { evaluateReplyGuard, sanitizeInterceptPreview, notifyInterceptedReply, d
 export { resolveTurnReadOnlyPolicy, computeTurnReadOnlyLeaseMs, evaluateScopedMcpAccess, } from './v5/turn-access-policy.js';
 export { parseV2FastEnvelope, extractSafeSentencePrefix, ALLOWED_DEFERRED_STREAM_ATTRS, extractStreamableFastReplyPrefix, } from './v5/fast-envelope.js';
 export { executeHostLookup, executeHostLookupAsync } from './v5/host-lookup.js';
-export { BILI_DIGEST_REQUEST_RE, hasExplicitBiliWatchIntent, hasExplicitBiliDigestIntent, hasLocalVideoInMessages, hasExplicitLocalVideoWatchIntent, buildLocalVideoTurnPromptLine, COMPOSE_MUSIC_INTENT_RE, sniffWakePromptIntents, syncWakeImageTaskLease, } from './v5/wake-intents.js';
+export { BILI_DIGEST_REQUEST_RE, hasExplicitBiliWatchIntent, hasExplicitBiliDigestIntent, hasLocalVideoInMessages, hasExplicitLocalVideoWatchIntent, buildLocalVideoTurnPromptLine, COMPOSE_MUSIC_INTENT_RE, sniffWakePromptIntents, syncWakeImageTaskLease, wakeSpeaker, } from './v5/wake-intents.js';
 export { buildLocalPreWashSummary, createElasticRolloverManager, createAsyncAtomicJsonWriter, extractAndStripHakimiScoreBlocks, resolveTurnComposerOwnerContext, } from './v5/turn-rollover.js';
