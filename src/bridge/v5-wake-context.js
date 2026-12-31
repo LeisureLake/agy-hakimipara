@@ -1,6 +1,6 @@
 import { isExternalChatBackendMode } from '../external-chat-backend.js';
 import { resolveTurnReadOnlyPolicy, computeTurnReadOnlyLeaseMs } from '../v5/turn-access-policy.js';
-import { syncWakeImageTaskLease } from '../v5/wake-intents.js';
+import { syncWakeImageTaskLease, wakeSpeaker } from '../v5/wake-intents.js';
 import { looksLikeUnfinished } from '../v2-wait.js';
 import { isPrivateSessionKey } from '../platform-key.js';
 import { createHash } from 'node:crypto';
@@ -215,13 +215,10 @@ export function selectWakeMemories(services, turn) {
   if (isFreshRotation || reason === 'bootstrap') {
     sqliteMemory.clearRecentInjections?.(key);
   }
-  const humans = scopedSt.recentMessages?.filter((m) => m && !m.isSelf) ?? [];
-  const target = (m) => m && !m.isSelf && m.seq === turn.triggerSeq;
-  const lastIncomingMsg = humans.find(target) ?? (providerActive ? undefined : st.unread?.find(target)) ?? humans.at(-1);
-  const recentHumanLines = humans.slice(-4).map((m) => String(m.plain || m.text || ''));
+  const { lastIncomingMsg, recentHumanLines, speakerId, signature } = wakeSpeaker(scopedSt.recentMessages, providerActive ? [] : st.unread, turn.triggerSeq);
   const specBundle =
     !providerActive && !onDemandActive && !isFreshRotation && reason !== 'bootstrap'
-      ? consumeSpeculativeWakeBundleV2(key, st, contextQuery, activeRole, Boolean(useDiet), Boolean(precomputedFacts), activeOwnerInterop)
+      ? consumeSpeculativeWakeBundleV2(key, st, contextQuery, activeRole, Boolean(useDiet), Boolean(precomputedFacts), activeOwnerInterop, signature)
       : null;
   if (specBundle && dietMeta && typeof dietMeta === 'object') {
     dietMeta.speculativePrebuildHit = true;
@@ -235,7 +232,7 @@ export function selectWakeMemories(services, turn) {
         : sqliteMemory.buildPromptInjection({
             scope: key,
             query: contextQuery,
-            speakerId: lastIncomingMsg ? String(lastIncomingMsg.userId ?? lastIncomingMsg.senderId ?? '') : '',
+            speakerId,
             ownerInterop: activeOwnerInterop,
             maxChars: Number(cfg.socialV2?.memoryV2?.injectMaxChars) || 420,
             linkedGroups: cfg.socialV2?.memoryV2?.linkedGroups || [],

@@ -1,3 +1,4 @@
+import { wakeSpeaker } from '../v5/wake-intents.js';
 import { buildStickerContext } from '../sticker-lib.js';
 import {} from './v5-scheduler-contracts.js';
 export function createBusyChecks(ports) {
@@ -84,19 +85,7 @@ function createPromptBuilder(ports, cache) {
         const isOwnerMemorySession = typeof isOwnerPrivateSessionKey === 'function' ? Boolean(isOwnerPrivateSessionKey(key)) : Boolean(isOwnerQqSessionKey(key));
         const rawOwnerInterop = isOwnerMemorySession && typeof getOwnerInteropContext === 'function' ? getOwnerInteropContext() : null;
         const activeOwnerInterop = rawOwnerInterop && rawOwnerInterop.syncEnabled !== false ? rawOwnerInterop : null;
-        const recentHumanMessages = () => {
-            const recent = Array.isArray(st.recentMessages) ? st.recentMessages : [];
-            const result = [];
-            for (let i = recent.length - 1; i >= 0 && result.length < 4; i--) {
-                const message = recent[i];
-                if (message && !message.isSelf)
-                    result.push(message);
-            }
-            return result;
-        };
-        const humanMessages = recentHumanMessages();
-        const lastIncomingMsg = humanMessages[0];
-        const recentHumanLines = humanMessages.reverse().map((m) => String(m.plain || m.text || ''));
+        const { lastIncomingMsg, speakerId, recentHumanLines, signature } = wakeSpeaker(st.recentMessages, st.unread, st.pendingWakeTriggerSeq);
         const useDietGuess = Boolean(cfg.socialV2?.fastPath?.promptDiet !== false &&
             st._promptDietCursor?.convId &&
             (Number(st._promptDietCursor.turnsSinceFull) || 0) < 8);
@@ -112,7 +101,7 @@ function createPromptBuilder(ports, cache) {
             ? sqliteMemory.buildPromptInjection({
                 scope: key,
                 query: contextQuery,
-                speakerId: String(lastIncomingMsg?.userId ?? lastIncomingMsg?.senderId ?? ''),
+                speakerId,
                 ownerInterop: activeOwnerInterop,
                 maxChars: Number(memory?.injectMaxChars) || 420,
                 linkedGroups: memory?.linkedGroups || [],
@@ -163,7 +152,7 @@ function createPromptBuilder(ports, cache) {
         }
         bundleSources.set(bundle, {
             state: new WeakRef(st),
-            context: bundleContext(st, activeOwnerInterop),
+            context: bundleContext(st, activeOwnerInterop, signature),
             asyncRecall: wantAsyncEmbed,
             revision,
             delivery,
@@ -179,9 +168,10 @@ function createPromptCache(ports) {
     const SPECULATIVE_PREBUILD_TTL_MS = 1500;
     const speculativePromptBundles = new Map();
     const bundleSources = new WeakMap();
-    function bundleContext(st, owner) {
+    function bundleContext(st, owner, signature) {
         return JSON.stringify([
             st.agentToken,
+            signature,
             !!owner,
             owner?.ownerQq ?? owner?.ownerQQ,
             owner?.ownerWechatId,
@@ -199,7 +189,7 @@ export function createSpeculativePrompts(ports) {
     const cache = createPromptCache(ports);
     const { SPECULATIVE_PREBUILD_TTL_MS, speculativePromptBundles, bundleSources, bundleContext } = cache;
     const prebuildWakePromptBundleV2 = createPromptBuilder(ports, cache);
-    function consumeSpeculativeWakeBundleV2(key, st, contextQuery, activeRole, useDiet, hasFacts = false, owner = null) {
+    function consumeSpeculativeWakeBundleV2(key, st, contextQuery, activeRole, useDiet, hasFacts = false, owner = null, signature = wakeSpeaker(st.recentMessages, st.unread, st.pendingWakeTriggerSeq).signature) {
         const bundle = speculativePromptBundles.get(key);
         if (!bundle)
             return null;
@@ -213,7 +203,7 @@ export function createSpeculativePrompts(ports) {
         if (bundle.useDietGuess !== Boolean(useDiet))
             return null;
         const source = bundleSources.get(bundle);
-        if (!source || source.state.deref() !== st || source.context !== bundleContext(st, owner))
+        if (!source || source.state.deref() !== st || source.context !== bundleContext(st, owner, signature))
             return null;
         // Async prebuild never contains authoritative SQLite text, even on timeout.
         if (source.asyncRecall || hasFacts || source.revision !== sqliteMemory?.getRecallRevision?.()) {

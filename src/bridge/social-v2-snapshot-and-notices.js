@@ -493,54 +493,93 @@ function resolveWakeTriggerIdx({ st, opts, maxUnread, deps }) {
     }
     return -1;
 }
-function fillAnchoredUnreadWindow(window, targetTriggerIdx) {
-    const { st, maxUnread, packet, cursor, modelMsgOpts, maxChars, deps } = window;
-    const { compactModelMessage, createReadCursor } = deps;
-    // Reserve the question first. Grow a contiguous window right, then left.
-    const end = Math.min(st.unread.length, targetTriggerIdx + maxUnread);
-    const first = Math.max(0, end - maxUnread);
-    const picked = [];
-    let actualStart = targetTriggerIdx;
-    let endExclusive = targetTriggerIdx;
-    const fits = (from, to, messages) => {
-        const preview = createReadCursor(st);
-        for (let i = 0; i < to; i++)
-            preview.add(st.unread[i]?.seq);
-        return JSON.stringify({
-            ...packet, messages, includedUnreadCount: messages.length, readThroughSeq: preview.through,
-            partial: to < st.unread.length, ...(from ? { skippedOlderUnreadCount: from } : {}),
-        }).length <= maxChars;
-    };
-    while (endExclusive < end) {
-        const item = compactModelMessage(st.unread[endExclusive], modelMsgOpts);
-        if (!fits(actualStart, endExclusive + 1, [...picked, item]))
-            break;
-        picked.push(item);
-        endExclusive++;
+// A snapshot may be speculative, truncated or in flight. Only confirmed model
+// visibility releases an anchor. Keep the guard scoped to the live unread buffer.
+const pendingTriggers = new WeakMap();
+function protectWakeTrigger(st, index) {
+    const pending = pendingTriggers.get(st) ?? new Set();
+    if (pending.size) {
+        const buffered = new Set(st.unread.map(m => m.seq));
+        for (const seq of pending) {
+            if (!buffered.has(seq) || st.modelSeenSeqs?.has(seq))
+                pending.delete(seq);
+        }
     }
-    if (!picked.length)
+    const trigger = st.unread[index];
+    if (trigger && !st.modelSeenSeqs?.has(trigger.seq))
+        pending.add(trigger.seq);
+    pendingTriggers.set(st, pending);
+    return pending;
+}
+function planAnchoredWindow(window, target, pending) {
+    const { st, packet, modelMsgOpts, maxChars, deps } = window;
+    const preview = deps.createReadCursor(st);
+    const older = st.unread.slice(0, target);
+    const deferred = [];
+    for (const [i, row] of older.entries()) {
+        if (pending.has(row.seq))
+            deferred.push(i);
+        else
+            preview.add(row.seq);
+    }
+    const picked = new Map();
+    let skipped = older.length - deferred.length;
+    let chars = 0;
+    function include(index) {
+        const row = st.unread[index];
+        const item = deps.compactModelMessage(row, modelMsgOpts);
+        const through = preview.preview(item.seq);
+        const remaining = index < target && !pending.has(row.seq) ? skipped - 1 : skipped;
+        const nextChars = chars + JSON.stringify([item]).length - 2 + (picked.size ? 1 : 0);
+        const header = JSON.stringify({
+            ...packet, includedUnreadCount: picked.size + 1, readThroughSeq: through,
+            partial: through < st.lastUnreadSeq, ...(remaining ? { skippedOlderUnreadCount: remaining } : {}),
+        });
+        if (header.length + nextChars > maxChars)
+            return false;
+        preview.add(item.seq);
+        picked.set(index, item);
+        skipped = remaining;
+        chars = nextChars;
+        return true;
+    }
+    return { picked, older, deferred, include };
+}
+function fillAnchoredUnreadWindow(window, target, pending) {
+    const { st, maxUnread, packet, cursor } = window;
+    const { picked, older, deferred, include } = planAnchoredWindow(window, target, pending);
+    if (!include(target))
         return false;
-    while (actualStart > first) {
-        const item = compactModelMessage(st.unread[actualStart - 1], modelMsgOpts);
-        if (!fits(actualStart - 1, endExclusive, [item, ...picked]))
+    // Spend spare capacity on previously omitted questions before ordinary context.
+    for (const index of deferred) {
+        if (picked.size >= maxUnread)
             break;
-        picked.unshift(item);
-        actualStart--;
+        include(index);
     }
-    const skippedOlder = actualStart > 0 ? st.unread.slice(0, actualStart) : [];
-    for (const sm of skippedOlder)
-        cursor.add(sm?.seq);
-    const chronMsgs = picked;
-    for (const m of chronMsgs)
-        cursor.add(m?.seq);
-    packet.messages = chronMsgs;
-    packet.includedUnreadCount = chronMsgs.length;
+    for (let i = target + 1; i < st.unread.length && picked.size < maxUnread; i++) {
+        if (!include(i))
+            break;
+    }
+    for (let i = target - 1; i >= 0 && picked.size < maxUnread; i--) {
+        if (pending.has(older[i].seq))
+            continue;
+        if (!include(i))
+            break;
+    }
+    const skipped = older.filter((row, i) => !picked.has(i) && !pending.has(row.seq));
+    for (const row of skipped)
+        cursor.add(row.seq);
+    packet.messages = [...picked.keys()].sort((a, b) => a - b).map(i => picked.get(i));
+    for (const item of packet.messages)
+        cursor.add(item.seq);
+    packet.includedUnreadCount = packet.messages.length;
     packet.readThroughSeq = cursor.through;
-    packet.partial = endExclusive < st.unread.length;
-    if (actualStart > 0) {
-        packet.skippedOlderUnreadCount = actualStart;
+    packet.partial = cursor.through < st.lastUnreadSeq;
+    if (skipped.length) {
+        packet.skippedOlderUnreadCount = skipped.length;
         Object.defineProperty(packet, '_skippedUnreadMsgs', {
-            value: skippedOlder,
+            // Another wake can claim a trigger before this delivery is confirmed.
+            get: () => skipped.filter(row => !pending.has(row.seq)),
             enumerable: false,
             configurable: true,
         });
@@ -552,10 +591,11 @@ function collectUnread(window) {
     const { st, packet, maxUnread, tryAdd, deps: { v2ToolEnabled, createReadCursor }, } = window;
     if (v2ToolEnabled('getUnread')) {
         const triggerIdx = resolveWakeTriggerIdx(window);
+        const pending = protectWakeTrigger(st, triggerIdx);
         const shouldFocusTail = triggerIdx >= maxUnread;
         let anchoredOk = false;
         if (shouldFocusTail) {
-            anchoredOk = fillAnchoredUnreadWindow(window, triggerIdx);
+            anchoredOk = fillAnchoredUnreadWindow(window, triggerIdx, pending);
         }
         if (!anchoredOk) {
             for (const msg of st.unread.slice(0, maxUnread))
@@ -572,7 +612,7 @@ function collectUnread(window) {
                     packet.partial = st.unread.length > 0;
                     // 重建干净游标后再聚焦窗口
                     window.resetCursor();
-                    if (!fillAnchoredUnreadWindow(window, triggerIdx)) {
+                    if (!fillAnchoredUnreadWindow(window, triggerIdx, pending)) {
                         window.recount();
                         for (const msg of st.unread.slice(0, maxUnread))
                             if (!tryAdd('messages', msg))

@@ -14,6 +14,7 @@
  *    - 仅在长对话轮次、对方诱导变客服/列点/写代码、或猫猫连续 3 句同开头/同句尾复读时，于提示词末尾附 1 行极短锚点。
  */
 const SAD_OR_STRESSED_RE = /(?:难过|伤心|委屈|想哭|崩溃|好烦|烦死|心累|焦虑|抑郁|失眠|受不了|压力好大|被骂了|搞砸了|考砸了|挂科|分手|失业|裁员|不舒服|好难受)/;
+const TECHNICAL_CRASH_RE = /(?:系统|客户端|服务端|服务器|游戏|软件|应用|程序|浏览器|电脑|手机|app)(?:又|总是|突然|直接|一直|频繁|老是){0,2}崩溃/gi;
 const ASKS_ADVICE_RE = /(?:怎么办|该怎么|咋办|你说我该|我该不该|有什么办法|给我点建议|帮我想想|你觉得我应该|要不要)/;
 const PUSHBACK_RE = /(?:你确定(?:吗|么|[？?])|真的假的[？?]*$|不对吧|不是吧|你(?:说|记)错了|你错了|瞎说|胡说|乱说|才不是|你(?:刚才|之前|上次)(?:不是|明明|可)?(?:说|讲)|怎么又变了|你记反了)/;
 const RELIANCE_RE = /(?:只有你(?:懂我|对我好|陪我|理我|了)|我只有你了?|离不开你|没有你我|有你就够了|没人(?:懂我|陪我|理我|在乎我)|朋友都不(?:理|懂|要)我|(?:只想|只愿意)(?:跟|和)你(?:说话|聊))/;
@@ -21,7 +22,9 @@ const MENTION_OTHERS_RE = /(?:朋友|同学|同事|室友|闺蜜|兄弟|哥们|�
 const SINCERE_AI_ASK_RE = /(?:(?:说真的|认真的?|认真问|老实说|老实告诉我|别骗我|说实话|不开玩笑).{0,12}(?:真人|真的人|AI|人工智能|机器人|程序|活人)|你(?:到底|究竟)是不是(?:真人|人|AI|机器人|人工智能))/i;
 const ROAST_OR_TEASE_RE = /(?:笨猫|蠢猫|傻猫|人工智障|真笨|好菜|菜鸡|屑猫|呆子|傻瓜|笨蛋|略略略|就这[？?]*$)/;
 const MEH_SHORT_RE = /^(?:嗯+|哦+|噢+|喔+|好+的?|行|彳亍|ok|啊对对对|对对对|随便|是吧|也是|还行|一般般?)[。.!！~～]?$/i;
-const SERIOUS_HELP_RE = /(?:怎么(?!样了|了|回事)|如何|为什么|为啥|推荐一下|帮我看看|教教我|哪个好|区别是什么|有什么办法|求助|能不能帮)/;
+const HOW_TO_RE = /(?:怎么|如何|咋)(?:打|修|配装|出装|过关|解决|设置|安装|操作|使用|恢复|选装备)/;
+const DIRECT_HELP_RE = /(?:帮我(?:看看|选装备|配装|出装)|教教我|推荐一下|求助|能不能帮)/;
+const SERIOUS_HELP_RE = /(?:怎么(?!样(?:[啊呀呢啦嘛了吧哦？?！!，,。~～]|$)|了|回事)|如何|为什么|为啥|哪个好|区别是什么|有什么办法)/;
 const PULLS_ASSISTANT_RE = /(?:你是(?:不是)?(?:个|一个)?(?:AI|人工智能|机器人|程序|bot|语言模型|chatgpt|gpt)|(?:分点|列(?:一下|个|出)|按点|列表|表格|markdown)|(?:帮我|给我|替我)(?:写|翻译|总结|解释|科普)|(?:私人)?助理|助手|客服|别装了|正常(?:点|说话)|system\s*prompt)/i;
 /**
  * 0-Token 单轮接话微策略评估：普通日常返回空串，特殊语境返回 1 行 <= 75 字的心里分寸提示。
@@ -29,8 +32,14 @@ const PULLS_ASSISTANT_RE = /(?:你是(?:不是)?(?:个|一个)?(?:AI|人工智�
 const helpTactic = Object.freeze({
     mode: 'help', line: '【接话分寸】对方在认真问事：收起过度卖萌，保留人设口吻的同时简明直接说清重点，拿不准的不硬编。',
 });
+// 只排除设备或软件本身的崩溃，保留同一句中人的情绪。
+function hasDistress(text) {
+    return SAD_OR_STRESSED_RE.test(text.replace(TECHNICAL_CRASH_RE, ' '));
+}
 function isSeriousQuestion(text) {
-    return text.length >= 6 && SERIOUS_HELP_RE.test(text);
+    if (DIRECT_HELP_RE.test(text) || text.search(TECHNICAL_CRASH_RE) >= 0)
+        return true;
+    return text.length >= 6 && SERIOUS_HELP_RE.test(text) && !ROAST_OR_TEASE_RE.test(text);
 }
 export function evaluateTurnMicroTactic({ latestText = '', recentHumanTexts = [], isGroup = false, affectionScore = 20, } = {}) {
     const raw = String(latestText ?? '').trim();
@@ -54,12 +63,12 @@ export function evaluateTurnMicroTactic({ latestText = '', recentHumanTexts = []
                 : '【接话分寸】对方流露孤独依赖：先稳稳接住他的情绪，认真听他说，不说教、不生硬劝他去找别人，也别制造离别焦虑。',
         };
     }
-    if (/(?:怎么|如何)(?:打|修|配装|过关|解决|设置|安装|操作|使用)/.test(compact))
+    if (HOW_TO_RE.test(compact))
         return helpTactic;
     // 3) ESConv 分阶段情绪支持（难过/崩溃/焦虑）
-    if (SAD_OR_STRESSED_RE.test(compact)) {
+    if (hasDistress(compact)) {
         const askedAdvice = ASKS_ADVICE_RE.test(compact);
-        const prevSadCount = (Array.isArray(recentHumanTexts) ? recentHumanTexts.slice(-4, -1) : []).filter((s) => SAD_OR_STRESSED_RE.test(String(s || ''))).length;
+        const prevSadCount = (Array.isArray(recentHumanTexts) ? recentHumanTexts.slice(-4, -1) : []).filter((s) => hasDistress(String(s || '').replace(/\s+/g, ''))).length;
         if (askedAdvice) {
             return {
                 mode: 'sad_advice',
@@ -87,6 +96,8 @@ export function evaluateTurnMicroTactic({ latestText = '', recentHumanTexts = []
                 : '【接话分寸】对方在质疑你刚说的话：先核对事实，若印象无误就温和说明“我印象里是这样”，不必条件反射秒认错；若确实错了再坦率更正。',
         };
     }
+    if (isSeriousQuestion(compact))
+        return helpTactic;
     // 5) 熟人调侃/损猫猫
     if (ROAST_OR_TEASE_RE.test(compact)) {
         return {
@@ -101,8 +112,6 @@ export function evaluateTurnMicroTactic({ latestText = '', recentHumanTexts = []
             line: `【接话分寸】对方回得很简短敷衍：${isGroup ? '没话接可直接 <cat-silent/> 潜水，或' : ''}回 10 字以内轻巧收住/顺手换个小话题，别追问。`,
         };
     }
-    if (isSeriousQuestion(compact))
-        return helpTactic;
     return { mode: 'chat', line: '' };
 }
 // ─────────────────────────────── 2. 黑话接梗冷场反馈闭环

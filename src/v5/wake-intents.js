@@ -1,6 +1,28 @@
 import { sniffOptionalChatToolIntents } from '../optional-chat-tool-intents.js';
 import { authorizeGeneratedImageTask } from '../generated-preview.js';
 import { detectSuspectedMeme } from '../meme-suspect.js';
+function speakerOf(row) {
+    return String(row?.userId ?? row?.senderId ?? '').trim();
+}
+// Preserve the latest-message fallback for stale sequence numbers. An existing
+// recalled or self-authored target cannot identify a human speaker.
+export function wakeSpeaker(recent = [], unread = [], triggerSeq = 0) {
+    const human = (m) => m && !m.isSelf && !m.recalled;
+    const matches = (m) => m && m.seq === triggerSeq;
+    const explicit = triggerSeq > 0 ? unread.find(matches) ?? recent.find(matches) : undefined;
+    const target = explicit ?? unread.findLast(human) ?? recent.findLast(human);
+    const lastIncomingMsg = target && human(target) ? target : undefined;
+    const speakerId = speakerOf(lastIncomingMsg);
+    const index = recent.findLastIndex(m => m === target || (target?.seq != null && m?.seq === target.seq));
+    const before = (m, i) => human(m) && speakerId && speakerOf(m) === speakerId &&
+        (m.seq != null && target?.seq != null ? m.seq < target.seq : i < index);
+    const history = lastIncomingMsg ? [...recent.filter(before).slice(-3), lastIncomingMsg] : [];
+    const recentHumanLines = history.map(m => String(m.plain || m.text || ''));
+    const signature = JSON.stringify([
+        triggerSeq || lastIncomingMsg?.seq, lastIncomingMsg?.messageId, speakerId, recentHumanLines,
+    ]);
+    return { lastIncomingMsg, speakerId, recentHumanLines, signature };
+}
 const BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|看片|刷视频|UP主|弹幕/i;
 const BILI_VIDEO_TARGET_RE = /bilibili\.com\/video\/|b23\.tv\/|bili2233\.cn\/|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|哔哩哔哩/i;
 const BILI_WATCH_REQUEST_RE = /(?:看(?:一?[下眼]|看|完|片|视频|这个|这[条个段])|帮我?看|总结|省(?:个|一?下)?流|帮省流|概括|剧透|速览|课代表|讲(?:了|的)?啥|什么内容|好(?:不好)?看|好笑|评价|锐评|点评|解析|分析|瞅一?[眼下]|品鉴|鉴赏|测评|听一?[下听]|怎么看|咋样|怎么样|啥意思|什么情况|发个?评论|说说|聊聊|点播)/i;

@@ -108,21 +108,31 @@ function prepareHook(deps, checkOwnerChat, st, { key, retry, triggerSeqArg, reas
     }
     return { trigger, recentUserText, ownerWake, heartSnapshot, replySource, voiceDelivery };
 }
+function retryTargetExists(st, seq) {
+    return st.unread.some(row => row?.seq === seq && !row.isSelf && !('recalled' in row && row.recalled));
+}
 async function finishWake(deps, runtime, wakeRateLimitV2, onQueued, sendWakePromptV2, request, st, replyDelivery) {
     const { pendingWakeKeys, saveSocialV2State, wakeReasonSeq, rollbackFactCheckAutoCooldown, clearPendingFactCheckCooldown, armPendingWakeLease, disarmPendingWakeLease, deliverPrompt, log, } = deps;
     const { key, reason, scheduledAt, retry, prepTicket, triggerSeqArg, promptText, wakeAt } = request;
+    const effectiveTriggerSeq = Number(retry?.triggerSeq || triggerSeqArg || wakeReasonSeq?.(reason)) || 0;
     if (runtime().isConversationBusyV2(key, st)) {
-        runtime().queueBusyWakeV2(key, st, reason, scheduledAt);
+        runtime().queueBusyWakeV2(key, st, reason, scheduledAt, effectiveTriggerSeq);
         return;
     }
     const now = Date.now();
     const { waitMs, isDirectWake } = wakeRateLimitV2(key, reason, st, now);
     if (waitMs) {
         if (!st.rateLimitRetryTimer) {
-            const triggerSeq = retry?.triggerSeq ??
+            const triggerSeq = effectiveTriggerSeq ||
                 st.unread?.findLast((msg) => msg && !msg.isSelf && Number(msg.receivedAt) <= scheduledAt)?.seq;
             st.rateLimitRetryTimer = setTimeout(() => {
                 st.rateLimitRetryTimer = null;
+                if (deps.getSocialV2State(key) !== st)
+                    return;
+                if (triggerSeq && !isTimerWakeReason(reason) && !retryTargetExists(st, triggerSeq)) {
+                    rollbackFactCheckAutoCooldown(key, reason);
+                    return;
+                }
                 if (!isTimerWakeReason(reason) &&
                     !deps.isDirectedWakeReason(reason) &&
                     !(Array.isArray(st.unread) && st.unread.length > 0)) {
@@ -185,9 +195,6 @@ async function finishWake(deps, runtime, wakeRateLimitV2, onQueued, sendWakeProm
         let result;
         try {
             armPendingWakeLease(key);
-            const effectiveTriggerSeq = Number(retry?.triggerSeq ||
-                triggerSeqArg ||
-                (typeof wakeReasonSeq === 'function' ? wakeReasonSeq(reason) : 0)) || 0;
             result = await deliverPrompt(key, promptText, {
                 wakeReason: reason,
                 ownsLease,

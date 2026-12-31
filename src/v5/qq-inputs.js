@@ -1,9 +1,13 @@
+import { wakeSpeaker } from './wake-intents.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { MAX_CLIENT_LS_PROMPT_CHARS } from '../agy-client.js';
 import { canBackfillVision, classifyWakeVision } from '../async-vision-backfill.js';
 import { passesMemoryQueryGate } from '../bm25-search.js';
 import { isGroupSessionKey, isPrivateSessionKey, parsePlatformKey } from '../platform-key.js';
 import {} from './qq-context.js';
+export function wakeInputTrigger(opts, wakeReasonSeq) {
+    return Number(opts.triggerSeq || opts.retry?.triggerSeq || wakeReasonSeq?.(opts.wakeReason) || 0) || 0;
+}
 function createInputPlan(base) {
     const { cfg, semanticAux, deps, isActiveExternalBackend } = base;
     // 预热和正式唤醒都走同一个 recallAsync，让 3.4.6 的缓存命中、超时降级和迟到向量复用生效。
@@ -99,20 +103,18 @@ function createInputTasks(base) {
         });
         return { task, info };
     }
-    function recallWakeFacts(key, st, plan) {
-        return timedInput(plan, 'recall', (embedTimeoutMs, info) => {
+    function recallWakeFacts(key, st, plan, triggerSeq = 0) {
+        const { speakerId, recentHumanLines, signature } = wakeSpeaker(st.recentMessages, st.unread, triggerSeq);
+        const current = () => signature === wakeSpeaker(st.recentMessages, st.unread, triggerSeq).signature;
+        const facts = timedInput(plan, 'recall', (embedTimeoutMs, info) => {
             const isPriv = isPrivateSessionKey(key) || key === 'desktop:pet';
-            const lastIn = st.recentMessages?.findLast((m) => m && !m.isSelf);
-            const speaker = String(lastIn?.userId ?? lastIn?.senderId ?? '').replace(/\D/g, '');
+            const speaker = speakerId.replace(/\D/g, '');
             return sqliteMemory.recallAsync({
                 scope: key,
                 query: plan.recallQuery,
                 limit: 4,
                 includeDm: isPriv,
-                recentContext: (st.recentMessages || [])
-                    .filter((m) => m && !m.isSelf)
-                    .slice(-4)
-                    .map((m) => String(m.plain || m.text || '')),
+                recentContext: recentHumanLines,
                 ownerUid: speaker || (isPriv ? parsePlatformKey(key)?.id : '') || '',
                 historyBudgetMs: 30,
                 ownerInterop: plan.ownerInterop,
@@ -122,6 +124,7 @@ function createInputTasks(base) {
                 timing: info,
             });
         }, null);
+        return { ...facts, current };
     }
     function cacheWakeImages(key, snapshot, plan) {
         return timedInput(plan, 'image', (timeoutMs, timing) => preCacheWakeSnapshotImages(key, snapshot, { timeoutMs, timing }), []);
@@ -154,11 +157,13 @@ function createPrewarmer(base) {
         const defaultBudget = typeof MAX_CLIENT_LS_PROMPT_CHARS === 'number' ? MAX_CLIENT_LS_PROMPT_CHARS : 28000;
         const limit = Math.min(defaultBudget, Math.max(8000, Number(cfg.agy?.maxPromptChars) || defaultBudget));
         const snapshotLimit = isAgyBackend || isActiveExternalBackend() ? limit - 2400 : Infinity;
-        const inputs = startWakeInputs(key, reason, st, snapshotLimit);
+        const triggerSeq = st.pendingWakeTriggerSeq || base.wakeReasonSeq?.(reason) || 0;
+        const inputs = startWakeInputs(key, reason, st, snapshotLimit, triggerSeq);
         if (inputs)
             preparedByTimer.set(ticket, { key, reason, inputs, startedAt: Date.now() });
     }
     function takeWakeInputs(key, opts, st, snapshotLimit) {
+        const triggerSeq = wakeInputTrigger(opts, base.wakeReasonSeq);
         const slot = opts.prepTicket && preparedByTimer.get(opts.prepTicket);
         if (slot && opts.prepTicket)
             preparedByTimer.delete(opts.prepTicket);
@@ -166,14 +171,15 @@ function createPrewarmer(base) {
             slot.key === key &&
             slot.reason === opts.wakeReason &&
             Date.now() - slot.startedAt < 2000 &&
+            slot.inputs.triggerSeq === triggerSeq &&
             slot.inputs.st === st &&
             slot.inputs.seq === st.lastUnreadSeq &&
             slot.inputs.token === st.agentToken &&
             slot.inputs.query === extractContextQueryV2(st))
             return slot.inputs;
-        return startWakeInputs(key, opts.wakeReason, st, snapshotLimit);
+        return startWakeInputs(key, opts.wakeReason, st, snapshotLimit, triggerSeq);
     }
-    function startWakeInputs(key, reason, st, snapshotLimit) {
+    function startWakeInputs(key, reason, st, snapshotLimit, triggerSeq) {
         const recall = !ownerContext?.isTargetKey?.(key) &&
             cfg.semanticAux?.enabled &&
             cfg.semanticAux?.embeddingEnabled &&
@@ -187,12 +193,12 @@ function createPrewarmer(base) {
         const wantImage = hasMedia && !plan.deferVision;
         if (!recall && !wantImage)
             return null;
-        const facts = recall ? recallWakeFacts(key, st, plan) : null;
+        const facts = recall ? recallWakeFacts(key, st, plan, triggerSeq) : null;
         const snapshot = wantImage
             ? buildWakeSnapshotV2(key, {
                 snapshotLimit,
                 wakeReason: reason,
-                ...(Number(st.pendingWakeTriggerSeq) > 0 ? { triggerSeq: Number(st.pendingWakeTriggerSeq) } : {}),
+                ...(triggerSeq > 0 ? { triggerSeq } : {}),
             })
             : null;
         const images = snapshot && typeof preCacheWakeSnapshotImages === 'function'
@@ -200,6 +206,7 @@ function createPrewarmer(base) {
             : null;
         return {
             st,
+            triggerSeq,
             access: plan.access,
             token: st.agentToken,
             seq: st.lastUnreadSeq,

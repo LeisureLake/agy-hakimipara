@@ -5,7 +5,7 @@ import { canBudgetHistory, classifyTurnComplexity } from './simple-question-budg
 import { truncateText } from '../md-to-plain.js';
 import { isPrivateSessionKey } from '../platform-key.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
-import {} from './qq-inputs.js';
+import { wakeInputTrigger } from './qq-inputs.js';
 import {} from './qq-turn.js';
 function selectSnapshot(base, turn, opts) {
     const { getSocialV2State, cfg, wakeReasonSeq, buildWakeSnapshotV2 } = base;
@@ -43,10 +43,7 @@ function selectSnapshot(base, turn, opts) {
         opts.wakeReason !== 'bootstrap' &&
         wakeState?.modelSeenSeqs instanceof Set &&
         wakeState.modelSeenSeqs.size > 0);
-    const effectiveWakeTriggerSeq = Number(opts.triggerSeq ||
-        opts.retry?.triggerSeq ||
-        (typeof wakeReasonSeq === 'function' ? wakeReasonSeq(opts.wakeReason) : 0) ||
-        0) || 0;
+    const effectiveWakeTriggerSeq = wakeInputTrigger(opts, wakeReasonSeq);
     let deltaAnchorRecent = 2;
     const only = wakeState.unread?.length === 1 ? wakeState.unread[0] : null;
     const fast = cfg.socialV2?.fastPath;
@@ -140,6 +137,7 @@ function startRecall(base, turn, opts, snapshot) {
     const plan = inputPlan(key, wakeState, wakeContextQuery, opts.wakeReason, visionRows);
     const deferVision = !wakeSnapshot || plan.deferVision;
     const reuse = early &&
+        early.triggerSeq === snapshot.effectiveWakeTriggerSeq &&
         early.access === plan.access &&
         early.st === wakeState &&
         early.seq === wakeState.lastUnreadSeq &&
@@ -148,7 +146,7 @@ function startRecall(base, turn, opts, snapshot) {
     const recallTask = wantRecallAsync
         ? reuse && early.facts
             ? early.facts
-            : recallWakeFacts(key, wakeState, plan)
+            : recallWakeFacts(key, wakeState, plan, snapshot.effectiveWakeTriggerSeq)
         : null;
     const preCacheTask = !deferVision && wakeSnapshot && typeof preCacheWakeSnapshotImages === 'function'
         ? reuse &&
@@ -166,7 +164,7 @@ function finishRecall(base, turn, tasks, values) {
     const { key, sessionStartAt, sessionReadyAt, early } = turn;
     const { recallTask, preCacheTask, plan, wakeTiming, reuse } = tasks;
     const [facts, rawPreCachedImages] = values;
-    const precomputedFacts = recallTask && plan.access === accessKey(wakeAccess(key)) ? facts : null;
+    const precomputedFacts = recallTask?.current() && plan.access === accessKey(wakeAccess(key)) ? facts : null;
     if (wakeTiming)
         Object.assign(wakeTiming, {
             sessionStartAt,
