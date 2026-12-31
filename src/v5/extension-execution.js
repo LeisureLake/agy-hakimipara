@@ -140,8 +140,7 @@ export function createExtensionActions(base) {
             return null;
         }
     }
-    async function runAction(id, actionId, payload = {}) {
-        await waitForPlugin(id);
+    function resolveAction(id, actionId) {
         const clean = String(id || '').trim();
         const actKey = String(actionId || '').trim();
         const rec = registry.get(clean);
@@ -155,12 +154,22 @@ export function createExtensionActions(base) {
         if (!action) {
             return { ok: false, status: 404, error: `未知调试动作: ${actKey}` };
         }
+        return { rec, action, clean, actKey };
+    }
+    async function runAction(id, actionId, payload = {}, current) {
+        await waitForPlugin(id);
+        if (current && !current())
+            return { ok: false, status: 409, error: '插件已换代' };
+        const resolved = resolveAction(id, actionId);
+        if (!resolved.rec)
+            return { ok: false, status: resolved.status, error: resolved.error };
+        const { rec, action, clean, actKey } = resolved;
         if (clean === 'quota-sense') {
             await maybeSyncQuotaSense({ force: actKey === 'refreshNow', maxAgeMs: 30_000 });
         }
         const startedAt = Date.now();
         const cfg = getConfig(clean, { maskSecrets: false });
-        const actionBudget = Math.max(3000, Math.min(180_000, Number(action.timeoutMs) || ACTION_TIMEOUT_MS));
+        const actionBudget = Math.max(3000, Math.min(current ? 3000 : 180_000, Number(action.timeoutMs) || ACTION_TIMEOUT_MS));
         if (sandboxHost) {
             try {
                 const res = await sandboxHost.runAction(clean, actKey, {
@@ -497,6 +506,19 @@ function createCommandDispatch(runtime, attachVoiceDeliveryOffer) {
             if (!hasActiveCandidate())
                 return { handled: false };
         }
+        const snapshot = runtime.services.capture();
+        async function serviceReply(id, result) {
+            const request = result.hostRequest;
+            if (!request || !id)
+                return commandReply(result, id);
+            const rec = registry.get(id);
+            if (!rec?.hostAccess?.length)
+                return commandReply(result, id);
+            if (!rec?.commands[cmdToken] || (cleanTargetId && id !== cleanTargetId))
+                return { handled: true, reply: '' };
+            const response = await runtime.services.execute(id, request, ctx.sessionKey, snapshot);
+            return { handled: true, extensionId: id, ...response };
+        }
         const selected = cleanTargetId ? new Set([cleanTargetId]) : null;
         const menuCatalog = hasMatchingMenuConsumer('commands', cmdToken, selected) ? getMenuCatalog() : null;
         ctx = attachVoiceDeliveryOffer({ ...ctx, verifiedOwnerInput: verifiedOwnerInput(input(ctx), replySource) }, cleanTargetId || 'cmd');
@@ -526,7 +548,7 @@ function createCommandDispatch(runtime, attachVoiceDeliveryOffer) {
                     }
                 }
                 if (res?.handled || res?.matched) {
-                    return commandReply(res, res.extensionId || res.pluginId);
+                    return serviceReply(res.pluginId || res.extensionId, res);
                 }
             }
             catch (err) {
@@ -554,7 +576,7 @@ function createCommandDispatch(runtime, attachVoiceDeliveryOffer) {
                 }), HOOK_TIMEOUT_MS, `ext:${rec.id}:${cmdToken}`);
                 rec.hitCount = (rec.hitCount || 0) + 1;
                 if (isPlainObject(res) && (res.handled || res.reply)) {
-                    return commandReply(res, rec.id);
+                    return serviceReply(rec.id, res);
                 }
             }
             catch (err) {

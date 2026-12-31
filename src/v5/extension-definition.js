@@ -1,3 +1,4 @@
+import { requestedAccess } from './plugin-services.js';
 import fs from 'node:fs';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { normalizeSettingField, ALLOWED_HOOK_NAMES, VALID_SETTING_TYPES, SNAPSHOT_DIR_NAME, MARKET_SOURCE_FILE, isPlainObject, normalizeSettingOptions, inferSettingsFromDefaultConfig, normalizeActionDefs, collectExtFiles as collectExtFilesShared, computeDirStamp as computeDirStampShared, copyDirSnapshot as copyDirSnapshotShared, prepareDirectoryEntrySnapshot as prepareDirectoryEntrySnapshotShared, isPluginCallback, extractAllowedExtensionHooks, } from '../extensions/manifest-utils.js';
@@ -291,6 +292,7 @@ export function normalizeExtensionDef(rawMod, fileName, manifest = null) {
             capsuleLabel,
             tags,
             capabilities,
+            hostAccess: requestedAccess(manifest?.hostAccess, def.hostAccess),
             menuGroup,
             menuAliases,
             menuCommands,

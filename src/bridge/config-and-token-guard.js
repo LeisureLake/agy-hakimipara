@@ -7,11 +7,11 @@ import { normalizeOneBotConfig } from '../onebot-client.js';
 import { DEFAULT_ONEBOT_LAUNCHER_CONFIG, normalizeOneBotLauncherConfig } from '../onebot-launcher.js';
 import { AGY_BACKEND_MODES, normalizeMaxConcurrentTurns, resolveEffectiveBotAgyHome, validateSafeBotAgyHomePath } from '../agy-client.js';
 import { isExternalChatBackendMode, normalizeExternalApiConfig } from '../external-chat-backend.js';
-import { normalizeBiliConfig } from '../bili-client.js';
+import { normalizeBiliConfig } from '../bili/helpers-and-wbi.js';
 import { normalizeCompanionConfig } from '../companion-state.js';
 import { normalizeGroupStyleConfig } from '../group-style.js';
-import { DEFAULT_DOUYIN_CONFIG, normalizeDouyinConfig } from '../douyin-watch.js';
-import { DEFAULT_QZONE_CONFIG, normalizeQzoneConfig } from '../qzone-client.js';
+import { DEFAULT_DOUYIN_CONFIG, normalizeDouyinConfig } from '../v5/douyin-policy.js';
+import { normalizeQzoneConfig } from '../v5/qzone-client-services.js';
 import { normalizeSharedMemoryConfig } from '../shared-memory.js';
 import { normalizeGenericChannelConfig } from '../generic-adapter.js';
 import { normalizeNcmConfig } from '../ncm-together.js';
@@ -579,7 +579,7 @@ function loadConfig() {
   const groupStyle = normalizeGroupStyleConfig(file.groupStyle);
   const updater = normalizeUpdaterConfig(file.updater);
   const desktopPet = normalizeDesktopPetConfig(file.desktopPet);
-  const qzone = normalizeQzoneConfig(file.qzone ?? DEFAULT_QZONE_CONFIG);
+  const qzone = normalizeQzoneConfig(file.qzone);
   attachSections(cfg, {
     semanticAux,
     douyin,

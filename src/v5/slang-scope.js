@@ -1,4 +1,13 @@
+import { SENSITIVE_RE } from '../sensitive.js';
 import { parseStoredSessionScope } from '../platform-key.js';
+export function unsafeSlang(content, risk = content) {
+    return SENSITIVE_RE.test(content) || HIGH_RISK_SLANG_RE.test(risk);
+}
+// Check all user-supplied parts together before either manual or pending storage.
+export function unsafeSlangTeaching(term, fields) {
+    return unsafeSlang([term, fields.meaning, fields.replyHint, fields.usage].join(' ').trim());
+}
+export const HIGH_RISK_SLANG_RE = /(?:高风险|严重敏感|涉政|色情|暴力|攻击|辱骂|违法|诈骗)/i;
 export const SLANG_STATUS = Object.freeze({
     CANDIDATE: 'candidate',
     CONFIRMED: 'confirmed',

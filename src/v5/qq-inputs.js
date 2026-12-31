@@ -43,7 +43,7 @@ function createInputPlan(base) {
     function accessKey(owner) {
         return JSON.stringify([!!owner, owner?.ownerQq ?? owner?.ownerQQ, owner?.ownerWechatId]);
     }
-    function inputPlan(key, st, context, reason, visionRows = st?.unread) {
+    function inputPlan(key, st, context, reason, visionRows = st?.unread, triggerSeq = 0) {
         // Context includes sender names and earlier replies. Classify only new user text.
         const incoming = (st?.unread || []).filter((m) => m && !m.isSelf).slice(-8);
         const texts = incoming.map((m) => String(m.plain || m.text || '').trim());
@@ -61,6 +61,10 @@ function createInputPlan(base) {
             !hasAnyMedia &&
             query.length > 0 &&
             query.length <= 24);
+        // Later interjections cannot change the trigger's vision deadline.
+        const trigger = triggerSeq > 0 ? visionRows.findIndex(row => row.seq === triggerSeq) : -1;
+        if (trigger >= 0 && trigger < visionRows.length - 1)
+            visionRows = visionRows.slice(0, trigger + 1);
         const { explicit, defer } = classifyWakeVision({
             isGroup: isGroupSessionKey(key),
             wakeReason: reason,
@@ -134,7 +138,14 @@ function createInputTasks(base) {
         }, null);
         return { ...facts, current };
     }
-    function cacheWakeImages(key, snapshot, plan) {
+    function cacheWakeImages(key, snapshot, plan, triggerSeq = 0) {
+        // The loader walks backwards. Give the trigger and preceding image first
+        // choice without changing model text order, read watermarks or fact locks.
+        const rows = snapshot.messages;
+        const index = triggerSeq > 0 ? rows.findIndex(row => row.seq === triggerSeq) : -1;
+        if (index >= 0 && index < rows.length - 1) {
+            snapshot = { ...snapshot, messages: [...rows.slice(index + 1), ...rows.slice(0, index + 1)] };
+        }
         return timedInput(plan, 'image', (timeoutMs, timing) => preCacheWakeSnapshotImages(key, snapshot, { timeoutMs, timing }), []);
     }
     return { recallWakeFacts, cacheWakeImages };
@@ -197,7 +208,7 @@ function createPrewarmer(base) {
         if (!recall && !hasMedia)
             return null;
         const query = extractContextQueryV2(st);
-        const plan = inputPlan(key, st, query, reason);
+        const plan = inputPlan(key, st, query, reason, st.unread, triggerSeq);
         const wantImage = hasMedia && !plan.deferVision;
         if (!recall && !wantImage)
             return null;
@@ -210,7 +221,7 @@ function createPrewarmer(base) {
             })
             : null;
         const images = snapshot && typeof preCacheWakeSnapshotImages === 'function'
-            ? cacheWakeImages(key, snapshot, plan)
+            ? cacheWakeImages(key, snapshot, plan, triggerSeq)
             : null;
         return {
             st,

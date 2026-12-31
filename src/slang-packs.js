@@ -9,13 +9,10 @@ function isRecord(value) {
  * 2. 外部梗库自由导入：支持 JSON 数组、JSON 键值映射表 (`{"词条":"含义"}`)、TSV/CSV 表格、Markdown 列表及 `词条：含义` 纯文本一键批量粘贴或文件导入。
  */
 import { fallbackChannel } from './runtime-error-telemetry.js';
-import { SENSITIVE_RE } from './sensitive.js';
+import { unsafeSlang } from './v5/slang-scope.js';
+export { unsafeSlang, HIGH_RISK_SLANG_RE } from './v5/slang-scope.js';
 import { SLANG_STATUS, createSlangEntry, normalizeSlangEntry, normalizeSlangScope, } from './slang-learner.js';
 export const SLANG_IMPORT_MAX_BATCH = 1500;
-export function unsafeSlang(content, risk = content) {
-    return SENSITIVE_RE.test(content) || HIGH_RISK_SLANG_RE.test(risk);
-}
-export const HIGH_RISK_SLANG_RE = /(?:高风险|严重敏感|涉政|色情|暴力|攻击|辱骂|违法|诈骗)/i;
 export const BUILTIN_SLANG_PACKS = Object.freeze([
     {
         id: 'hakimi_cat',

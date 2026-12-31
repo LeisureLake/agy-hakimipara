@@ -6,8 +6,8 @@
  * 2. 轻量词形与凝聚度过滤：拦截纯数字、纯标点、单字及助词起止的半截碎词；
  * 3. 跨发言人数门槛：防止单人刷屏触发黑话研究（要求 ≥2 位不同群友用过，或累计高频 ≥4 次）。
  */
-import { unsafeSlang } from '../slang-packs.js';
-import { SLANG_STATUS } from './slang-scope.js';
+import { SLANG_STATUS, slangScopeVisible } from './slang-scope.js';
+import { shouldReinferSlangEntry } from './slang-matching.js';
 const PUBLIC_SLANG_DICT = {
     yyds: { meaning: '“永远的神”拼音缩写，夸人或事物极强。', usage: '夸赞高光操作或极品体验时使用；严肃讨论慎用。' },
     xswl: { meaning: '“笑死我了”拼音缩写。', usage: '被逗笑或群友抖机灵时顺手接梗。' },
@@ -131,7 +131,30 @@ export function precheckResearchCandidates(candidates, opts = {}) {
         logSuffix: suffix,
     };
 }
-// Check all user-supplied parts together before either manual or pending storage.
-export function unsafeSlangTeaching(term, fields) {
-    return unsafeSlang([term, fields.meaning, fields.replyHint, fields.usage].join(' ').trim());
+export { unsafeSlangTeaching } from './slang-scope.js';
+// Local research is optional. Do not load the public dictionary for prompt
+// retrieval, inline teaching or empty extractions.
+export function planSlangResearch(entries, researchable, scope, settings) {
+    const policy = { thresholds: settings?.inferenceThresholds };
+    const researchCandidates = researchable.filter((entry) => !String(entry.meaning || '').trim() && shouldReinferSlangEntry(entry, policy));
+    const queuedIds = new Set(researchCandidates.map((e) => e.id || e.content));
+    const reinferCandidates = [];
+    for (const entry of entries || []) {
+        if (!entry || !slangScopeVisible(entry.scope, scope))
+            continue;
+        const k = entry.id || entry.content;
+        if (queuedIds.has(k))
+            continue;
+        if (shouldReinferSlangEntry(entry, policy)) {
+            reinferCandidates.push(entry);
+            queuedIds.add(k);
+            if (reinferCandidates.length >= 3)
+                break;
+        }
+    }
+    const allResearchCandidates = [...researchCandidates, ...reinferCandidates];
+    const pre = precheckResearchCandidates(allResearchCandidates, {
+        autoConfirm: settings?.autoConfirm === true,
+    });
+    return { ...pre, reinferCount: reinferCandidates.length };
 }

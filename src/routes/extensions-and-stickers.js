@@ -88,6 +88,7 @@ function readJsonBodyWithLimit(req, maxBytes = 20 * 1024 * 1024, timeoutMs = 30_
  * 创建热插拔扩展与表情包运维路由处理器。
  * @param {object} ctx
  */
+import { extensionHostControls } from '../extensions-loader.js';
 export function createExtensionsAndStickersRoutes(ctx) {
     const state = createRouteState(ctx, readJsonBodyWithLimit);
     return async function handleExtensionsAndStickersRoutes(req, res, url, { readBody, sendJson }) {
@@ -176,19 +177,26 @@ async function handleExtensions(request) {
             fallbackChannel.publish('routes.extensions-and-stickers:fallback:maybeSyncQqFileBridgeMcp.syncQqFileBridgeMcpRegistration', cause);
         }
     };
-    if (req.method === 'POST' && url.pathname === '/api/extensions/reload')
+    const post = req.method === 'POST' ? url.pathname : '';
+    if (post === '/api/extensions/reload')
         return postExtensionsReload({ extensionManager, maybeSyncQqFileBridgeMcp, log, sendJson });
-    if (req.method === 'POST' && url.pathname === '/api/extensions/toggle')
+    if (post === '/api/extensions/toggle')
         return postExtensionsToggle({ readBody, extensionManager, sendJson, maybeSyncQqFileBridgeMcp, log });
-    if (req.method === 'POST' && url.pathname === '/api/extensions/config')
+    if (post === '/api/extensions/access') {
+        const body = await readBody();
+        const result = await extensionHostControls(extensionManager).setHostAccess(String(body?.id ?? ''), body?.granted, String(body?.fingerprint ?? ''));
+        sendJson({ ...result, extensions: extensionManager.list(), stats: extensionManager.getStats() }, result.ok ? 200 : 400);
+        return true;
+    }
+    if (post === '/api/extensions/config')
         return postExtensionsConfig({ readBody, sendJson, extensionManager, log });
-    if (req.method === 'POST' && url.pathname === '/api/extensions/action')
+    if (post === '/api/extensions/action')
         return postExtensionsAction({ readBody, sendJson, extensionManager });
     if (req.method === 'GET' && url.pathname === '/api/extensions/setup-guide')
         return getExtensionsSetupGuide({ url, sendJson, extensionManager });
-    if (req.method === 'POST' && url.pathname === '/api/extensions/test-command')
+    if (post === '/api/extensions/test-command')
         return postExtensionsTestCommand({ readBody, sendJson, extensionManager });
-    if (req.method === 'POST' && url.pathname === '/api/extensions/scaffold')
+    if (post === '/api/extensions/scaffold')
         return postExtensionsScaffold({ readBody, extensionManager, sendJson, log });
     if (url.pathname.startsWith('/api/extensions/market/')) {
         return handleExtensionMarket({ ...request, maybeSyncQqFileBridgeMcp });

@@ -70,8 +70,9 @@ export function settings(platform, input, previous = {}) {
         preview: input.preview === true,
     };
 }
-async function telegramApi(config) {
+async function telegramApi(config, signal) {
     const { Api } = await import('grammy');
+    signal.throwIfAborted();
     return new Api(config.token, {
         fetch: (url, init) => proxyAwareFetch(url, init, {
             proxyUrl: config.proxy,
@@ -84,7 +85,7 @@ export async function probe(platform, config) {
         throw Error('请填写 Token');
     const signal = AbortSignal.timeout(12000);
     if (platform === 'telegram')
-        return (await (await telegramApi(config)).getMe(signal)).username;
+        return (await (await telegramApi(config, signal)).getMe(signal)).username;
     const r = await fetch('https://discord.com/api/v10/users/@me', {
         headers: { Authorization: 'Bot ' + config.token },
         signal,
@@ -153,17 +154,20 @@ export function telegramMessage(message, bot, images = false, voice = false) {
     };
 }
 async function telegram(config, signal, receive, status, cursor) {
-    const api = await telegramApi(config);
+    const api = await telegramApi(config, signal);
     const bot = await api.getMe(signal);
+    signal.throwIfAborted();
     if ((await api.getWebhookInfo(signal)).url) {
         status('已有 Webhook，请使用独立 Bot');
         return;
     }
+    signal.throwIfAborted();
     status('已认证 · 等待首轮轮询');
     const albums = telegramAlbums(signal, receive);
     try {
         while (!signal.aborted) {
             const updates = await api.getUpdates({ offset: cursor.offset, timeout: 20, allowed_updates: ['message'] }, signal);
+            signal.throwIfAborted();
             status('在线 · @' + bot.username);
             for (const update of updates) {
                 const m = telegramMessage(update.message, bot, config.images, config.voice);
@@ -190,6 +194,7 @@ async function telegram(config, signal, receive, status, cursor) {
                         if (!media)
                             return api.sendMessage(m.chat, text, opts, signal);
                         const { InputFile } = await import('grammy');
+                        signal.throwIfAborted();
                         const file = new InputFile(media.buffer, media.name);
                         return api[media.method](m.chat, file, opts, signal);
                     }, update.message?.media_group_id);
@@ -238,31 +243,46 @@ async function discord(config, signal, receive, status) {
         partials: [Partials.Channel],
         allowedMentions: { parse: [], repliedUser: false },
     });
+    const ended = Promise.withResolvers();
+    let retired = false;
+    const stop = () => ended.resolve();
+    signal.addEventListener('abort', stop, { once: true });
     try {
-        await new Promise((resolve, reject) => {
-            signal.addEventListener('abort', resolve, { once: true });
-            const online = () => status('在线 · ' + client.user.username);
-            client.on(Events.ClientReady, online);
-            client.on(Events.ShardResume, online);
-            client.on(Events.ShardReconnecting, () => status('重连中'));
-            client.on(Events.Error, () => status('连接异常'));
-            client.on(Events.ShardDisconnect, (e) => {
-                if ([4004, 4013, 4014].includes(e.code))
-                    reject(Error('Gateway'));
-            });
-            client.on(Events.MessageCreate, (m) => {
-                const event = discordMessage(m, client.user, config.images, config.voice);
-                if (event)
-                    receive(event, (content, quote, media) => m.channel.send({
-                        ...(media ? { files: [{ attachment: media.buffer, name: media.name }] } : { content }),
-                        ...(quote ? { reply: { messageReference: m.id, failIfNotExists: false } } : {}),
-                    }));
-            });
-            client.login(config.token).catch(reject);
+        const online = () => status('在线 · ' + client.user.username);
+        client.on(Events.ClientReady, online);
+        client.on(Events.ShardResume, online);
+        client.on(Events.ShardReconnecting, () => status('重连中'));
+        client.on(Events.Error, () => status('连接异常'));
+        client.on(Events.ShardDisconnect, (e) => {
+            if ([4004, 4013, 4014].includes(e.code))
+                ended.reject(Error('Gateway'));
         });
+        client.on(Events.MessageCreate, (m) => {
+            const event = discordMessage(m, client.user, config.images, config.voice);
+            if (!event)
+                return;
+            receive(event, (content, quote, media) => {
+                if (retired || signal.aborted)
+                    throw Error('Discord 连接已关闭');
+                return m.channel.send({
+                    ...(media ? { files: [{ attachment: media.buffer, name: media.name }] } : { content }),
+                    ...(quote ? { reply: { messageReference: m.id, failIfNotExists: false } } : {}),
+                });
+            });
+        });
+        client.login(config.token).catch(ended.reject);
+        await ended.promise;
     }
     finally {
-        await client.destroy();
+        retired = true;
+        signal.removeEventListener('abort', stop);
+        client.removeAllListeners(Events.MessageCreate);
+        try {
+            await client.destroy();
+        }
+        finally {
+            client.removeAllListeners();
+        }
     }
 }
 export function watchBotTurn(api, sessionId, row, onTurn) {
@@ -324,6 +344,7 @@ function createBotServices({ reply, predict, archive, stickers, transcribe, synt
         redact,
         connect,
         running,
+        transports: new Map(),
         reserve,
         stop,
         owner: {
@@ -417,7 +438,13 @@ function createConnection(key, config, { archive, running, history }) {
         }
         return entry.pending;
     }
-    signal.addEventListener('abort', () => timers.forEach(clearTimeout), { once: true });
+    signal.addEventListener('abort', () => {
+        timers.forEach(clearTimeout);
+        timers.clear();
+        active.clear();
+        senders.clear();
+        avatars.clear();
+    }, { once: true });
     function setRates(rates) {
         for (const id of new Set([...Object.keys(config.rates), ...Object.keys(rates)])) {
             if (JSON.stringify(config.rates[id]) === JSON.stringify(rates[id]))
@@ -700,7 +727,7 @@ async function processReply({ state, config, signal, active, dirty }, services, 
 }
 function startBot(connection, services) {
     const { queues, active, dirty, state, signal, key, config, status, cursor } = connection;
-    const { connect } = services;
+    const { connect, transports } = services;
     function receive(m, send, proactive = false) {
         const accepted = acceptInbound(connection, services, m, send, proactive, receive);
         if (!accepted)
@@ -726,7 +753,14 @@ function startBot(connection, services) {
         });
         queues.set(sessionKey, task);
     }
+    // Serialize transport retirement per platform. Preserve synchronous first
+    // registration, including connectors which call back during startup.
+    const previous = transports.get(key);
+    const retired = Promise.withResolvers();
+    transports.set(key, retired.promise);
     void (async () => {
+        if (previous)
+            await previous;
         let backoff = 3000;
         while (!signal.aborted) {
             try {
@@ -738,11 +772,18 @@ function startBot(connection, services) {
                 if (signal.aborted)
                     return;
                 status('连接失败，自动重试中 · 请检查网络、Token 和权限');
-                await delay(backoff, undefined, { signal, ref: false }).catch((cause) => fallbackChannel.publish('chat-bots:fallback:startBot.delay', cause));
+                await delay(backoff, undefined, { signal, ref: false }).catch((cause) => {
+                    if (!signal.aborted)
+                        fallbackChannel.publish('chat-bots:fallback:startBot.delay', cause);
+                });
                 backoff = Math.min(60000, backoff * 2);
             }
         }
-    })();
+    })().finally(() => {
+        if (transports.get(key) === retired.promise)
+            transports.delete(key);
+        retired.resolve();
+    });
 }
 export function createChatBots(options) {
     const services = createBotServices(options);
@@ -751,7 +792,7 @@ export function createChatBots(options) {
         if (!allowsBackground())
             return stop(key);
         const current = running.get(key);
-        if (current && !current.finished) {
+        if (config.enabled && current && !current.finished) {
             const { images, quote, preview, persist, voice, speak } = config;
             const toggles = { images, quote, preview, persist, voice, speak };
             if (JSON.stringify({ ...current.config, ...toggles }) === JSON.stringify(config)) {
@@ -765,7 +806,7 @@ export function createChatBots(options) {
             archive?.clear(key);
         if (!config.enabled)
             return;
-        startBot(createConnection(key, config, services), services);
+        startBot(createConnection(key, structuredClone(config), services), services);
     }
     async function manageSticker(key, { scope, action, id, data, keyword, }) {
         const state = running.get(key);

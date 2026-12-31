@@ -245,6 +245,23 @@ function createHistoryWriter({ getCurrentMode, recordExtensionHistoryV2, key, bu
 }
 async function dispatchSlash(input) {
     const { plainContent, extensionManager, extCtx, ticket, sendToQQ, key, writeExtensionHistory, formatExtActivity, appendActivity, extSenderLabel, } = input;
+    async function deliver(result) {
+        const checkCurrentTarget = result.checkCurrentTarget;
+        if (checkCurrentTarget && !checkCurrentTarget())
+            return;
+        if (result.image && checkCurrentTarget) {
+            await sendToQQ(key, '', { checkCurrentTarget, segments: [{ type: 'image', data: { file: result.image } }] });
+        }
+        else if (result.face !== undefined && checkCurrentTarget) {
+            await sendToQQ(key, '', { checkCurrentTarget, segments: [{ type: 'face', data: { id: result.face } }] });
+        }
+        else if (result.reply) {
+            if (checkCurrentTarget)
+                await sendToQQ(key, result.reply, { checkCurrentTarget });
+            else
+                await sendToQQ(key, result.reply);
+        }
+    }
     const scopedExt = resolveScopedExtensionCommand(plainContent, extensionManager);
     if (scopedExt && typeof extensionManager.runCommand === 'function') {
         const scopedRes = await extensionManager.runCommand(scopedExt.innerCommand, extCtx, {
@@ -253,8 +270,7 @@ async function dispatchSlash(input) {
             extensionId: scopedExt.extensionId,
         });
         if (scopedRes?.handled) {
-            if (scopedRes.reply)
-                await sendToQQ(key, scopedRes.reply);
+            await deliver(scopedRes);
             if (scopedRes.recordToHistory === true) {
                 writeExtensionHistory([
                     {
@@ -274,8 +290,7 @@ async function dispatchSlash(input) {
         admitEpoch: ticket.admitEpoch,
     });
     if (cmdRes?.handled) {
-        if (cmdRes.reply)
-            await sendToQQ(key, cmdRes.reply);
+        await deliver(cmdRes);
         if (cmdRes.recordToHistory === true) {
             writeExtensionHistory([
                 {

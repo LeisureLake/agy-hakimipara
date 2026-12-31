@@ -3,11 +3,10 @@ import { hasOnlyTextSegments, pickInbound } from './incoming-preprocess.js';
 import { liveReplyInput } from './reply-ticket.js';
 import { handleBuiltinCommands } from './incoming-builtin-commands.js';
 import { rewriteUnifiedSlashForBuiltin } from '../command-hub.js';
-import { normalizeIdiomAnalyzerConfig, stripLeadingAtMentions } from '../idiom-analyzer.js';
-import { parseDirectVideoExtractCommand } from '../v5/social-video-format.js';
+import { normalizeIdiomAnalyzerConfig } from '../idiom-analyzer.js';
 import { createRuntime } from './v5-incoming-services.js';
 import { recordIncoming, resolveTurnState, wakeSocialTurn } from './v5-incoming-state.js';
-import { handleIdiomAdmin, tryVideo, tryIdiom } from './v5-incoming-commands.js';
+import { reserveBuiltinCommands, handleIdiomAdmin, tryVideo, tryIdiom } from './v5-incoming-commands.js';
 import { routeFactCheck } from './v5-incoming-facts.js';
 const inboundKeys = {
   inboundRuntime: [
@@ -324,14 +323,8 @@ async function runConversation(runtime, message) {
     quotedMessageId,
     isOwner,
     resolvedAtNames,
-    idiomCfgEarly,
   } = message;
-  const strippedIdiomText = stripLeadingAtMentions(plainContent);
-  const isBuiltinIdiomSlash =
-    idiomCfgEarly.enabled &&
-    /^\/(?:成语|idiom)(?:\s|$|[\u4e00-\u9fff])/iu.test(strippedIdiomText) &&
-    !/^\/成语(?:加白|移白|白名单)(?:\s|$)/u.test(strippedIdiomText);
-  const isBuiltinVideoSlash = cfg.socialV2?.tools?.sendExtractedVideo !== false && Boolean(parseDirectVideoExtractCommand(strippedIdiomText));
+  const { isBuiltinIdiomSlash, isBuiltinVideoSlash } = reserveBuiltinCommands(message);
   const extensionStage = await runExtensions({
     kind,
     id,

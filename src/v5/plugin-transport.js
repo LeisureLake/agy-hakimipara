@@ -1,6 +1,7 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { createPluginWorkQuota } from '../extensions/work-quota.js';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { parsePlatformKey } from '../platform-key.js';
@@ -305,6 +306,20 @@ function handleDownload(proc, msg, { sandboxHomeDir, targetDir, fetchImpl, downl
         }
     });
 }
+// Only retain known categories. Third-party stderr can contain credentials or private paths.
+const sandboxFailure = /\b(?:ERR_ACCESS_DENIED|ERR_MODULE_NOT_FOUND|ERR_REQUIRE_ESM|ERR_DLOPEN_FAILED|ERR_WORKER_OUT_OF_MEMORY|MODULE_NOT_FOUND|EACCES|ENOENT|EPERM|EBUSY|EMFILE|EPIPE|ENOMEM|SyntaxError|RangeError|ReferenceError|TypeError|heap out of memory)\b/;
+function observeWorkerErrors(proc, log) {
+    let category = 'none';
+    proc.stderr.setEncoding('utf8');
+    proc.stderr.on('data', (chunk) => {
+        const next = sandboxFailure.exec(chunk)?.[0] ?? (category === 'none' ? 'unclassified' : category);
+        if (category !== next) {
+            category = next;
+            log(`[plugin-host] stderr: ${category}`);
+        }
+    });
+    return () => category;
+}
 function createWorker(host, options, services, lifecycle) {
     const { spawnWorker, log, getGroupMemberName, getGroupMembers } = options;
     const { canonicalGroupLeaseKey, activeGroupSessions, pending, releaseGroupSessionLease, recordTimings } = services;
@@ -394,26 +409,51 @@ function createWorker(host, options, services, lifecycle) {
                     waiter.reject(new Error(msg.error || 'plugin rpc error'));
             }
         });
-        proc.stderr.setEncoding('utf8');
-        proc.stderr.on('data', (chunk) => {
-            const text = String(chunk || '').trim();
-            if (text)
-                log(`[plugin-host] stderr: ${text.slice(0, 300)}`);
-        });
-        proc.on('exit', (code) => {
+        const started = Date.now();
+        const stderr = observeWorkerErrors(proc, log);
+        proc.on('exit', (code, signal) => {
             if (host.child === proc) {
-                killChild(`plugin sandbox exited (${code ?? 'signal'})`);
+                const methods = new Set(Array.from(pending.values(), entry => entry.method));
+                const detail = `rpc=${[...methods].join(',')} pending=${pending.size} stderr=${stderr()} elapsedMs=${Date.now() - started}`;
+                killChild(`plugin sandbox exited (${code ?? signal}) ${detail}`);
             }
         });
         proc.on('error', (err) => {
             if (host.child === proc) {
-                killChild(`plugin sandbox error: ${err?.message ?? err}`);
+                killChild(`plugin sandbox error: ${err.code ?? 'unknown'}`);
             }
         });
         host.child = proc;
         return proc;
     }
     return ensureChild;
+}
+// Recovery must not silently reuse a previous grant for a replacement entry.
+async function recoveryIdentity(list, targetDir) {
+    const rows = [];
+    for (const item of list) {
+        if (item.loadFailed || item.skippedDisabled)
+            continue;
+        const grants = item.hostAccess ?? [];
+        let digest = '';
+        if (grants.length) {
+            const file = path.resolve(targetDir, item.fileName);
+            const rel = path.relative(targetDir, file);
+            if (!rel || rel.startsWith('..') || path.isAbsolute(rel))
+                return null;
+            try {
+                const hash = createHash('sha256');
+                for await (const bytes of fs.createReadStream(file))
+                    hash.update(bytes);
+                digest = hash.digest('hex');
+            }
+            catch {
+                return null; // An unreadable entry may only be re-admitted by explicit reload.
+            }
+        }
+        rows.push(JSON.stringify([item.id, item.version, item.marketSource?.sha256, item.fileName, grants, digest]));
+    }
+    return JSON.stringify(rows.sort());
 }
 export function createPluginRuntime(options) {
     const host = createHostState();
@@ -423,21 +463,24 @@ export function createPluginRuntime(options) {
     const { callTimeoutMs, log } = options;
     const { extractActiveGroupSessionKey, pending, releaseGroupSessionLease, acquireGroupSessionLease } = services;
     const { killChild, syncChildRefState, writeChildStdin } = lifecycle;
+    const identities = new WeakMap();
     async function restore(plan) {
         await host.lastExitPromise;
         if (host.closed || plan !== host.loadPlan)
             throw new Error('插件加载计划已变更');
         try {
+            const manifest = host.cachedManifests;
+            const expected = identities.get(manifest);
+            if (!expected || await recoveryIdentity(manifest, options.targetDir) !== expected) {
+                throw new Error('插件恢复清单不一致，请手动重载');
+            }
+            if (host.closed || plan !== host.loadPlan)
+                throw new Error('插件加载计划已变更');
             const loaded = await dispatch('load', plan);
             if (host.closed || plan !== host.loadPlan)
                 throw new Error('插件加载计划已变更');
-            const ids = (list) => list
-                .filter((m) => !m.loadFailed && !m.skippedDisabled)
-                .map((m) => JSON.stringify([m.id, m.version, m.marketSource?.sha256]))
-                .sort();
-            if (JSON.stringify(ids(loaded)) !== JSON.stringify(ids(host.cachedManifests))) {
+            if (identities.get(loaded) !== expected)
                 throw new Error('插件恢复清单不一致，请手动重载');
-            }
             host.recoveries++;
             host.retryAt = 0;
         }
@@ -475,7 +518,7 @@ export function createPluginRuntime(options) {
         const id = ++host.rpcSeq;
         const budget = Math.max(200, Number(timeoutMs) || callTimeoutMs);
         const leasedGroupKey = extractActiveGroupSessionKey(method, params);
-        return new Promise((resolve, reject) => {
+        const result = new Promise((resolve, reject) => {
             const label = method === 'runAction' && params?.actionId ? `${method}:${params.actionId}` : method;
             const timer = setTimeout(() => {
                 pending.delete(id);
@@ -493,6 +536,7 @@ export function createPluginRuntime(options) {
             timer.unref?.();
             acquireGroupSessionLease(leasedGroupKey);
             pending.set(id, {
+                method,
                 resolve: (value) => resolve(value),
                 reject,
                 timer,
@@ -507,6 +551,13 @@ export function createPluginRuntime(options) {
                 killChild(err.message);
                 reject(err);
             }
+        });
+        if (method !== 'load')
+            return result;
+        return result.then(async (rows) => {
+            if (Array.isArray(rows))
+                identities.set(rows, await recoveryIdentity(rows, options.targetDir));
+            return rows;
         });
     }
     return { host, dispatch, callRpc, killChild, diagnostics: services.diagnostics, workQuota: services.workQuota };

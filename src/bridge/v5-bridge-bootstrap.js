@@ -18,7 +18,7 @@ import { createTrpgStore, } from '../trpg-dice.js';
 import { createFactCheckStore, } from '../fact-check.js';
 import { createIdiomHistoryStore, initCustomIdiomDict, } from '../idiom-analyzer.js';
 import { createReminderStore, } from '../reminders.js';
-import { createExtensionManager, } from '../extensions-loader.js';
+import { createExtensionManager, extensionHostControls } from '../extensions-loader.js';
 import { createExtensionMarket, } from '../extension-market.js';
 import { createIdentityResolver, } from '../identity-links.js';
 import { loadSlang, } from '../slang-learner.js';
@@ -241,6 +241,7 @@ export async function wireBackend(ctx) {
         getSocialV2State: (k) => getSocialV2State(k), getMessageMediaStore: () => messageMediaStore, extractMediaFromSegments, log,
     });
     return {
+        pluginControls: extensionHostControls(extensionManager),
         provider, api, isAgyBackend, extensionManager, fetchMediaData, resolveMediaList, MAX_MEDIA_BYTES,
         MEDIA_FETCH_ALLOW_PORTS, MAX_MEDIA_PIXELS, fetchOneBotImage, fetchFaceMedia, mediaHintFor, findMessageMedia,
         toModelMedia, MAX_MEDIA_COUNT, extensionMarket, fetchOneBotAvBuffer, MAX_MEDIA_STORE_PER_KEY,
@@ -299,7 +300,7 @@ export function wireIdentity(ctx) {
         getExtraRoots: () => [cfg.wechat?.whaleWebhook?.managedLauncher?.installDir || ''],
     });
     const musicClient = createMusicClient({ dataDir: ROOT, log });
-    const repeatChain = createRepeatChainTracker();
+    const repeatChain = createRepeatChainTracker(ctx.backend.pluginControls.repeatRules);
     const groupWelcomeTracker = createGroupWelcomeTracker();
     const trpgStore = createTrpgStore(STATE_DIR);
     const factCheckStore = createFactCheckStore(STATE_DIR);

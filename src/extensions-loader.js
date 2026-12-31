@@ -1,3 +1,5 @@
+import { createPluginModel } from './v5/plugin-model.js';
+import { createPluginServices } from './v5/plugin-services.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,21 +13,13 @@ import { syncQuotaSenseSnapshots as defaultSyncQuotaSenseSnapshots } from './quo
 export { MARKET_SOURCE_FILE };
 import { createExecution, createExtensionActions, createObservations } from './v5/extension-execution.js';
 import { createExtensionAdmin, createExtensionWatch, createReloadQueue } from './v5/extension-management.js';
-/**
- * 统一热插拔扩展加载器 (src/extensions-loader.js)
- *
- * 允许用户在 `<DATA_DIR>/extensions/` 放入独立 `.mjs` / `.js` 扩展插件文件，
- * 实现自动热重载、自定义 `/` 命令拦截（0-Token 秒回）、消息/唤醒/回复生命周期钩子，
- * 以及控制台可视化设置表单（settings）、自定义调试动作（actions）与指令试跑。
- *
- * 安全升级（对标 `qq-bot-hakimi` `plugin_host.py`）：
- * 默认通过 `createSandboxedPluginHost` 在剥离全部宿主密钥环境变量的独立子进程中加载并执行扩展代码，
- * 单次超时自动熔断重启沙箱，彻底阻断恶意/缺陷脚本窃取宿主 Token 或卡死 `bridge.js` 主事件循环。
- */
-/**
- * 创建热插拔扩展管理器（默认运行于无密钥子进程沙箱）。
- * @param {object} opts
- */
+const controls = new WeakMap();
+export function extensionHostControls(manager) {
+    const control = controls.get(manager);
+    if (!control)
+        throw Error('扩展宿主未初始化或已关闭');
+    return control;
+}
 export function createExtensionManager(options = {}) {
     const base = createExtensionBase(options);
     const { extDir, stateDir, registry, disabledIds, useSandbox, sandboxHost, list, getMenuCatalog, getConfig, lifecycle, } = base;
@@ -47,6 +41,8 @@ export function createExtensionManager(options = {}) {
     function close() {
         subscriptions.reset();
         lifecycle.closed = true;
+        base.services.close();
+        controls.delete(manager);
         registry.clear();
         for (const id of observers.keys())
             discardObservations(id);
@@ -71,7 +67,7 @@ export function createExtensionManager(options = {}) {
             chatDiagnostics: chatDiagnostics(),
         };
     }
-    return {
+    const manager = {
         extensionsDir: extDir,
         stateDir: stateDir ? path.resolve(stateDir) : '',
         getExtensionsDir: () => extDir,
@@ -109,6 +105,13 @@ export function createExtensionManager(options = {}) {
         },
         getStats,
     };
+    base.services.bindPolicies(manager, runAction);
+    controls.set(manager, {
+        repeatRules: () => base.services.repeatRules(base.configsById),
+        setHostAccess: base.services.setHostAccess,
+        bindPluginAccounting(...args) { base.services.bindModel(createPluginModel(...args)); },
+    });
+    return manager;
 }
 function createExtensionBase({ extensionsDir = '', stateDir = '', sandboxHomeDir = '', sandbox = true, baseEnv = process.env, watchImpl = fs.watch, watchRetryBaseMs = 200, quotaSyncFn = defaultSyncQuotaSenseSnapshots, getCfg = null, getGroupMemberName = null, getGroupMembers = null, getIdentityLinks = null, getPublicContacts = null, log = () => { }, } = {}) {
     const extDir = path.resolve(extensionsDir || path.join(stateDir || process.cwd(), 'extensions'));
@@ -160,11 +163,13 @@ function createExtensionBase({ extensionsDir = '', stateDir = '', sandboxHomeDir
         extDir,
     });
     const { getConfig, getSecretConfiguredMap } = storage;
-    const list = () => [...registry.values()].map((r) => formatExtensionRegistryEntry(r, { disabledIds, useSandbox, getConfig, getSecretConfiguredMap }));
+    const services = createPluginServices(stateDir, rec => !lifecycle.closed && registry.get(rec.id) === rec && !disabledIds.has(rec.id));
+    const list = () => [...registry.values()].map((r) => ({ ...formatExtensionRegistryEntry(r, { disabledIds, useSandbox, getConfig, getSecretConfiguredMap }), ...services.describe(r.id) }));
     const getMenuCatalog = () => buildMenuCatalogFromRegistry(registry, disabledIds, typeof getCfg === 'function' ? getCfg() : null);
     const hasMatchingMenuConsumer = (field, name, selected = null) => hasMatchingMenuConsumerInRegistry(registry, disabledIds, field, name, selected);
     return {
         ...storage,
+        services,
         list,
         getMenuCatalog,
         hasMatchingMenuConsumer,

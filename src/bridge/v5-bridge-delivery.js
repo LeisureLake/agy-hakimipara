@@ -192,6 +192,7 @@ export function wireDelivery(ctx) {
         sessionStorage,
         dispatchLifecycle,
     });
+    ctx.backend.pluginControls.bindPluginAccounting(() => cfg.semanticAux, recordSessionUsage);
     return {
         isSessionAllowedInCurrentMode, QUEUE_MAX, queued, sessionPolicy, disarmPendingWakeLease, enqueueForRetry,
         isCurrentSession, retireSession, resolvePresetName, stopRetiredSessionWork, modeAllowed, armPendingWakeLease,

@@ -1,5 +1,5 @@
 import { isSlangColdDemoted } from '../turn-micro-tactics.js';
-import { SLANG_KIND, SLANG_STATUS, SLANG_REINFER_MILESTONES, slangScopeVisible, escapeLearnerText, } from './slang-scope.js';
+import { SLANG_KIND, SLANG_STATUS, SLANG_REINFER_MILESTONES, slangScopeVisible, unsafeSlangTeaching, escapeLearnerText, } from './slang-scope.js';
 /**
  * 渲染黑话注入块。
  * @param {string} [currentKey] 当前会话 key；给了就只注入「全局 + 当前会话」的条目。
@@ -195,7 +195,13 @@ export function shouldReinferSlangEntry(entry, options) {
  * - "不对，坐牢在我们群是指打本一直卡关"
  * - "教个暗号 叮咚鸡 接 大狗叫"
  */
-export function parseInlineSlangTeaching(rawText = '') {
+export function parseInlineSlangTeaching(rawText = '', checkSafety = false) {
+    const parsed = parseTeaching(rawText);
+    return parsed && checkSafety && unsafeSlangTeaching(parsed.content, parsed)
+        ? { ...parsed, blocked: true }
+        : parsed;
+}
+function parseTeaching(rawText) {
     const s = String(rawText ?? '')
         .replace(/\[CQ:[^\]]*\]/gi, ' ')
         .replace(/\s+/g, ' ')

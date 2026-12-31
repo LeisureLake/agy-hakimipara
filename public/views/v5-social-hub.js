@@ -10,7 +10,7 @@ function v2HubToolFeatures() {
       id: "tool:" + n,
       cat: "tools",
       tool: true,
-      name: t?.querySelector("b")?.textContent?.trim() || n,
+      name: (n === "sendExtractedVideo" ? "内置插件 · 视频提取 · " : "") + (t?.querySelector("b")?.textContent?.trim() || n),
       cost: n === "setStickerRemark" ? "high" : "low",
       desc: t?.querySelector(".meta")?.textContent?.trim() || "",
       input: e,

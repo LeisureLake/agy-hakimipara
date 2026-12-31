@@ -112,6 +112,7 @@ async function runCommand({ params, plugins, measure, attachWorkerGroupHelpers, 
                             result: {
                                 matched: true,
                                 handled: true,
+                                hostRequest: output.hostRequest,
                                 pluginId: pid,
                                 extensionId: pid,
                                 reply: isStr ? out : typeof output?.reply === 'string' ? output.reply : '',

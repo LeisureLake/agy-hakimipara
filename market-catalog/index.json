@@ -134,6 +134,82 @@
       "sha256": "33df98c0d16a9da04a8c34f3799fdd3988da2ca94f2be54d758a09e8ef155eac",
       "sizeBytes": 2608,
       "publishedAt": "2026-12-10"
+    },
+    {
+      "id": "idiom-analyzer",
+      "name": "成语解析",
+      "version": "1.0.0",
+      "api": 1,
+      "minPluginVersion": "5.0.0-rc.2",
+      "description": "按原有成语设置规划词典和模型查询，支持完整或简洁释义。",
+      "author": "HakimiPara contributors",
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "module": "daily",
+      "capabilities": [],
+      "hostAccess": [
+        "policy"
+      ],
+      "path": "packages/idiom-analyzer-v1.0.0.zip",
+      "capsuleId": "idiom-analyzer",
+      "capsuleLabel": "成语解析",
+      "sizeBytes": 9402,
+      "sha256": "1c8bb033e5c42efbd40598809caaf01919aeb05411a6cb27a149eff02a70f6e4",
+      "requires": [],
+      "tags": [
+        "官方",
+        "可选"
+      ]
+    },
+    {
+      "id": "video-extractor",
+      "name": "外链视频提取",
+      "description": "按命令与引用选择视频候选，生成 QQ 说明与微信文件名。下载和投递仍由宿主控制。",
+      "api": 1,
+      "minPluginVersion": "5.0.0-rc.2",
+      "version": "1.0.0",
+      "author": "HakimiPara",
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "entry": "index.mjs",
+      "module": "daily",
+      "capabilities": [],
+      "hostAccess": [
+        "policy"
+      ],
+      "path": "packages/video-extractor-v1.0.0.zip",
+      "capsuleId": "video-extractor",
+      "capsuleLabel": "外链视频提取",
+      "sizeBytes": 8628,
+      "sha256": "cc4d909373756aa15ce982d94622189fc67bd7ee35792a08e8e3937edb48aa59",
+      "requires": [],
+      "tags": [
+        "官方",
+        "可选"
+      ]
+    },
+    {
+      "id": "repeat-chain",
+      "name": "群聊复读规则",
+      "version": "1.0.0",
+      "api": 1,
+      "minPluginVersion": "5.0.0-rc.2",
+      "description": "沿用原群聊复读配置，可只跟读纯文字或要求至少三人参与。",
+      "author": "HakimiPara contributors",
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "module": "daily",
+      "capabilities": [],
+      "hostAccess": [
+        "policy"
+      ],
+      "path": "packages/repeat-chain-v1.0.0.zip",
+      "capsuleId": "repeat-chain",
+      "capsuleLabel": "群聊复读规则",
+      "sizeBytes": 6380,
+      "sha256": "f15a22c094ed43f8ec0c288941f625c9143ce2da7c2bd625661578bbf5c25bbd",
+      "requires": [],
+      "tags": [
+        "官方",
+        "可选"
+      ]
     }
   ],
   "revoked": []

@@ -317,7 +317,7 @@ function syncIdiomStatusPill() {
   const n = document.getElementById("v2IdiomWhitelist")?.value || "";
   const o = n.split(/[\r\n,，;；、\s]+/).map((i) => i.replace(/[^\d]/g, "")).filter(Boolean).length;
   if (e) {
-    e.textContent = t ? `🟢 已启用 · 白名单 ${o} 人` : "⏸ 未启用";
+    e.textContent = t ? `内置插件 · 已启用 · 白名单 ${o} 人` : "内置插件 · 未启用";
     e.className = t ? "pill g" : "pill";
   }
 }

@@ -68,6 +68,7 @@ export function createReloadQueue(runtime) {
         for (const [k, v] of nextMap.entries()) {
             registry.set(k, v);
         }
+        await runtime.services.refresh(registry);
         return list();
     }
     let initialized = false;
@@ -449,8 +450,10 @@ export function createExtensionAdmin(runtime, reload, watch, getStats) {
         if (!persistEnabled(clean, enabled)) {
             return { ok: false, error: '扩展启停状态保存失败，请检查文件或权限' };
         }
-        if (!enabled)
+        if (!enabled) {
+            runtime.services.invalidate(clean);
             discardObservations(clean);
+        }
         const wasEnabled = rec.enabled;
         rec.enabled = Boolean(enabled) && !rec.loadFailed;
         if ((enabled && rec.skippedDisabled) ||

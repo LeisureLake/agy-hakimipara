@@ -1,4 +1,5 @@
 import { isPluginCallback } from '../extensions/manifest-utils.js';
+import { requestedAccess } from './plugin-services.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeMenuAliases, normalizeMenuCommands, normalizeMenuGroup } from '../extensions/menu-metadata.js';
@@ -127,6 +128,7 @@ function normalizeLoadedModule(rawMod, fileName, manifest = null) {
             capsuleLabel,
             tags,
             capabilities,
+            hostAccess: requestedAccess(manifest?.hostAccess, def.hostAccess),
             menuGroup,
             menuAliases,
             menuCommands,
@@ -287,6 +289,7 @@ async function loadDirectory(plugins, loaded, disabledSet, dirPath, fn) {
             capsuleLabel: norm.capsuleLabel,
             tags: norm.tags,
             capabilities: norm.capabilities,
+            hostAccess: norm.hostAccess,
             menuGroup: norm.menuGroup,
             menuAliases: norm.menuAliases,
             menuCommands: norm.menuCommands,
@@ -351,6 +354,7 @@ async function loadFile(plugins, loaded, disabledSet, dirPath, fn) {
             capsuleLabel: norm.capsuleLabel,
             tags: norm.tags,
             capabilities: norm.capabilities,
+            hostAccess: norm.hostAccess,
             menuGroup: norm.menuGroup,
             menuAliases: norm.menuAliases,
             menuCommands: norm.menuCommands,
