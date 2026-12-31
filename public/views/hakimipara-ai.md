@@ -22,7 +22,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 const lines=fs.readFileSync(process.argv[2],'utf8').replaceAll('\r\n','\n').split('\n');
-const names=["extension.json","index.ts","sdk.d.ts","README.md","LICENSE","tools.mjs","dev.mjs","examples.mjs","session-counter.mjs","developer-check.mjs","developer-zip.mjs","package.json","package-lock.json","REQUEST.md","docs/QUICKSTART.md","docs/API.md","docs/PERMISSIONS.md","docs/AI-DEVELOPMENT-GUIDE.md","docs/MIGRATION.md","docs/SUBMIT.md","docs/AUTHORING.md"];
+const names=["extension.json","index.ts","sdk.d.ts","README.md","LICENSE","tools.mjs","dev.mjs","examples.mjs","developer-check.mjs","developer-zip.mjs","package.json","package-lock.json","REQUEST.md","docs/QUICKSTART.md","docs/API.md","docs/PERMISSIONS.md","docs/AI-DEVELOPMENT-GUIDE.md","docs/MIGRATION.md","docs/SUBMIT.md","docs/AUTHORING.md"];
 const fence="~~~~~";
 const files=new Map();
 let i=0;
@@ -292,41 +292,6 @@ assert.equal((await services.model()).length,4);
 assert.equal((await services.media()).length,1);
 assert.equal((await plugin.commands['/hello-kit']({config:{},rawText:'/hello-kit'})).handled,true);
 console.log('示例通过 · 命令、定时、设置面板、模拟 AI 和媒体');
-
-~~~~~
-
-### FILE session-counter.mjs
-
-~~~~~js
-// Optional first-party sample. Copy this single file into extensions/.
-export default {
-  id: 'session-counter',
-  name: '会话计数器',
-  version: '1.1.0',
-  module: 'daily',
-  description: '只记录当前会话的计数。可选每日给主人发送一条提醒。',
-  hostAccess: ['storage'],
-  capabilities: [],
-  settings: [
-    {key:'remind',type:'boolean',label:'每天本地时间 09:00 提醒主人（需另开定时白名单）',default:false},
-  ],
-  menuCommands: [
-    {command:'/计数',description:'为当前会话加一'},
-    {command:'/查数',description:'查看当前会话的计数'},
-  ],
-  commands: {
-    '/计数':()=>({handled:true,hostRequest:{kind:'increment',key:'count',previousKey:'total'}}),
-    '/查数':()=>({handled:true,hostRequest:{kind:'get',key:'count',previousKey:'total'}}),
-  },
-  hooks: {
-    onTick:({config,nowMs})=>{
-      const at=new Date(nowMs);
-      return config.remind===true && at.getHours()===9 && at.getMinutes()===0
-        ? {deliveries:[{target:'owner_private',text:'今天可以用 /计数 记录一次进度。'}]}
-        : {deliveries:[]};
-    },
-  },
-};
 
 ~~~~~
 
@@ -804,6 +769,40 @@ export default {
 宿主仅接受可解析的 QQ 和微信会话键。媒体只在 QQ 命令通路可用。模型服务不回传用量时无法准确记账，会拒绝返回生成文本，但服务商仍可能计费。不要向模型提交隐私信息。
 
 旧版升级沿用相同 id 和设置键。get 或 increment 可给 previousKey，缺少新键时从同一插件、同一会话的旧键读取，首次递增时写入新键。旧键保留供回退，回退不会重放升级后的新增计数。入口、版本或权限声明改变后需重新核准授权。默认不启用试点插件。
+
+### 会话计数器示例
+如需单独安装，可将以下完整代码保存为 session-counter.mjs。
+```js
+// Optional first-party sample. Copy this single file into extensions/.
+export default {
+  id: 'session-counter',
+  name: '会话计数器',
+  version: '1.1.0',
+  module: 'daily',
+  description: '只记录当前会话的计数。可选每日给主人发送一条提醒。',
+  hostAccess: ['storage'],
+  capabilities: [],
+  settings: [
+    {key:'remind',type:'boolean',label:'每天本地时间 09:00 提醒主人（需另开定时白名单）',default:false},
+  ],
+  menuCommands: [
+    {command:'/计数',description:'为当前会话加一'},
+    {command:'/查数',description:'查看当前会话的计数'},
+  ],
+  commands: {
+    '/计数':()=>({handled:true,hostRequest:{kind:'increment',key:'count',previousKey:'total'}}),
+    '/查数':()=>({handled:true,hostRequest:{kind:'get',key:'count',previousKey:'total'}}),
+  },
+  hooks: {
+    onTick:({config,nowMs})=>{
+      const at=new Date(nowMs);
+      return config.remind===true && at.getHours()===9 && at.getMinutes()===0
+        ? {deliveries:[{target:'owner_private',text:'今天可以用 /计数 记录一次进度。'}]}
+        : {deliveries:[]};
+    },
+  },
+};
+```
 
 ~~~~~
 
