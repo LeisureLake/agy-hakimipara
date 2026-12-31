@@ -108,13 +108,28 @@ function prepareHook(deps, checkOwnerChat, st, { key, retry, triggerSeqArg, reas
     }
     return { trigger, recentUserText, ownerWake, heartSnapshot, replySource, voiceDelivery };
 }
-function retryTargetExists(st, seq) {
-    return st.unread.some(row => row?.seq === seq && !row.isSelf && !('recalled' in row && row.recalled));
+// Bind before awaiting extension hooks. A removed target cannot become a later speaker's retry.
+function pinWakeTarget(st, seq, reason) {
+    if (!seq || isTimerWakeReason(reason))
+        return undefined;
+    const row = st.unread.find(m => m.seq === seq);
+    if (!row)
+        return () => false;
+    const sender = row.userId ?? row.senderId;
+    const messageId = row.messageId;
+    return () => st.unread.some(m => m.seq === seq && !m.isSelf && !('recalled' in m && m.recalled) &&
+        (m.userId ?? m.senderId) === sender && m.messageId === messageId);
+}
+function resolveTriggerSeq(retry, explicit, reason, lookup) {
+    return Number(retry?.triggerSeq || explicit || lookup?.(reason)) || 0;
 }
 async function finishWake(deps, runtime, wakeRateLimitV2, onQueued, sendWakePromptV2, request, st, replyDelivery) {
-    const { pendingWakeKeys, saveSocialV2State, wakeReasonSeq, rollbackFactCheckAutoCooldown, clearPendingFactCheckCooldown, armPendingWakeLease, disarmPendingWakeLease, deliverPrompt, log, } = deps;
-    const { key, reason, scheduledAt, retry, prepTicket, triggerSeqArg, promptText, wakeAt } = request;
-    const effectiveTriggerSeq = Number(retry?.triggerSeq || triggerSeqArg || wakeReasonSeq?.(reason)) || 0;
+    const { pendingWakeKeys, saveSocialV2State, rollbackFactCheckAutoCooldown, clearPendingFactCheckCooldown, armPendingWakeLease, disarmPendingWakeLease, deliverPrompt, log, } = deps;
+    const { key, reason, scheduledAt, retry, prepTicket, triggerSeqArg: effectiveTriggerSeq, promptText, wakeAt } = request;
+    if (retry && request.targetValid?.() === false) {
+        rollbackFactCheckAutoCooldown(key, reason);
+        return;
+    }
     if (runtime().isConversationBusyV2(key, st)) {
         runtime().queueBusyWakeV2(key, st, reason, scheduledAt, effectiveTriggerSeq);
         return;
@@ -125,11 +140,12 @@ async function finishWake(deps, runtime, wakeRateLimitV2, onQueued, sendWakeProm
         if (!st.rateLimitRetryTimer) {
             const triggerSeq = effectiveTriggerSeq ||
                 st.unread?.findLast((msg) => msg && !msg.isSelf && Number(msg.receivedAt) <= scheduledAt)?.seq;
+            const targetValid = request.targetValid ?? pinWakeTarget(st, triggerSeq ?? 0, reason);
             st.rateLimitRetryTimer = setTimeout(() => {
                 st.rateLimitRetryTimer = null;
                 if (deps.getSocialV2State(key) !== st)
                     return;
-                if (triggerSeq && !isTimerWakeReason(reason) && !retryTargetExists(st, triggerSeq)) {
+                if (targetValid?.() === false) {
                     rollbackFactCheckAutoCooldown(key, reason);
                     return;
                 }
@@ -235,11 +251,13 @@ export function createWakeDelivery(deps, runtime, checkOwnerChat, wakeRateLimitV
     const { STATE_DIR = '', cfg, extensionManager, botPermissions = null, getBotForKey, captureSendGuard = null, getSocialV2State, saveSocialV2State, isGroupMutedNow, v2ToolEnabled, rollbackFactCheckAutoCooldown, isSessionAllowedInCurrentMode, ownerContext = null, log, } = deps;
     return async function sendWakePromptV2(key, reason, scheduledAt = 0, retry = null, prepTicket = null, triggerSeqArg = 0, promptText = '') {
         const wakeAt = Date.now();
-        const request = { key, reason, scheduledAt, retry, prepTicket, triggerSeqArg, promptText, wakeAt };
         const ready = prepareWake(deps, runtime, checkOwnerChat, key, reason);
         if (!ready)
             return;
         const { canWake, st } = ready;
+        triggerSeqArg = resolveTriggerSeq(retry, triggerSeqArg, reason, deps.wakeReasonSeq);
+        const targetValid = pinWakeTarget(st, triggerSeqArg, reason);
+        const request = { key, reason, scheduledAt, retry, prepTicket, triggerSeqArg, promptText, wakeAt, targetValid };
         let replyDelivery;
         if (extensionManager) {
             const { trigger, recentUserText, ownerWake, heartSnapshot, replySource, voiceDelivery } = prepareHook(deps, checkOwnerChat, st, request);
