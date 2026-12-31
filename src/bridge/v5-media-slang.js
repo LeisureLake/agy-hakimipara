@@ -79,7 +79,7 @@ export function createSlangResearch(ports) {
         const targets = candidates.filter((e) => e && !slangResearchingIds.has(e.id));
         if (!targets.length)
             return;
-        const MAX_RESEARCH_BATCH = 3;
+        const MAX_RESEARCH_BATCH = 6;
         if (targets.length > MAX_RESEARCH_BATCH) {
             for (let i = 0; i < targets.length; i += MAX_RESEARCH_BATCH) {
                 await runSlangResearch(targets.slice(i, i + MAX_RESEARCH_BATCH));

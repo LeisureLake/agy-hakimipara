@@ -15,6 +15,7 @@ import {
   buildExtractionPrompt,
   normalizeSlangExtractMinMessages,
   parseExtractionJson,
+  precheckResearchCandidates,
   normalizeSlangScope,
   slangScopeVisible,
   shouldReinferSlangEntry,
@@ -380,11 +381,16 @@ function createExtraction(
         }
       }
       const allResearchCandidates = [...researchCandidates, ...reinferCandidates];
+      const pre = precheckResearchCandidates(allResearchCandidates, {
+        autoConfirm: cfg.slang?.autoConfirm === true,
+      });
       discardExtractedSlangMessages(key, messages);
-      if (added || updated) saveSlangStore();
-      log(`黑话提取：${key} 新增 ${added} 条，更新 ${updated} 条${reinferCandidates.length ? `，触发阶梯纠偏重修 ${reinferCandidates.length} 条` : ''}`);
-      if (allResearchCandidates.length) {
-        maybeQueueSlangResearch(allResearchCandidates);
+      if (added || updated || pre.resolvedLocally.length) saveSlangStore();
+      log(
+        `黑话提取：${key} 新增 ${added} 条，更新 ${updated} 条${pre.logSuffix}${reinferCandidates.length ? `，触发阶梯纠偏重修 ${reinferCandidates.length} 条` : ''}`,
+      );
+      if (pre.toResearch.length) {
+        maybeQueueSlangResearch(pre.toResearch);
       }
     } catch (error) {
       const errMsg = String(error?.message ?? error);

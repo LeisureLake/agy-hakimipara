@@ -1,4 +1,5 @@
 import { SLANG_KIND, SLANG_STATUS, SCOPE_QUARANTINE, escapeLearnerText, normalizeSlangScope, slangScopeVisible } from './v5/slang-scope.js';
+export { precheckResearchCandidates } from './v5/slang-precheck.js';
 export { SLANG_KIND, SLANG_STATUS, SLANG_REINFER_MILESTONES, normalizeSlangScope, slangScopeVisible, } from './v5/slang-scope.js';
 export { extractSlangQueryTerms, scoreSlangContextMatch, shouldReinferSlangEntry, parseInlineSlangTeaching, selectConfirmedSlangForPrompt, buildSlangContext, } from './v5/slang-matching.js';
 function isRow(value) {
