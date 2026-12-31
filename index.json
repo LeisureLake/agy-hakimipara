@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-27T08:57:30.469Z",
+  "generatedAt": "2026-12-31T05:39:01.523Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -109,9 +109,39 @@
       }
     },
     {
+      "id": "book-companion-bridge",
+      "name": "猫猫共读书房",
+      "version": "1.0.0",
+      "description": "配合 AGY 插件 book-companion 使用：在主人私聊中自动感知书架与阅读进度，支持 .epub / .txt / .md 同步共读与防剧透讨论，群聊自动隔离不泄露书架。",
+      "module": "daily",
+      "capsuleId": "book-companion-bridge",
+      "capsuleLabel": "猫猫共读书房",
+      "tags": [
+        "共读",
+        "电子书",
+        "EPUB",
+        "TXT",
+        "私聊专属"
+      ],
+      "author": "C0rn",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "4.0.0",
+      "requires": [],
+      "capabilities": [
+        "filesystem"
+      ],
+      "path": "packages/book-companion-bridge-v1.0.0.zip",
+      "sha256": "e8259b5cf26e1bd754210c2942f6b886297bcda46dbfbc72625ad829b31846a6",
+      "sizeBytes": 22960,
+      "publishedAt": "2026-12-31",
+      "updatedAt": "2026-12-31"
+    },
+    {
       "id": "buckshot-dealer",
       "name": "自定义恶魔轮盘（PVE 角色对决）",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "description": "与角色卡庄家单挑，支持群聊和管理员私聊、战况图、台词模板和回合提醒。与「恶魔轮盘 (group-duel)」同时启用时，部分菜单别名或触发词可能重叠，默认要求 / 前缀以减少误触。感谢「恶魔轮盘 (group-duel)」原作者提供创意灵感与插件基础框架，本插件在此基础上改编扩展为 PVE 角色卡庄家对决模式。",
       "module": "daily",
       "capsuleId": "buckshot-dealer",
@@ -135,11 +165,11 @@
         "onebot",
         "plugin-config"
       ],
-      "path": "packages/buckshot-dealer-v2.0.0.zip",
-      "sha256": "519ddf9486caacd1d012bb252263297427aa027d76bee6fa4e199fba313f01c7",
-      "sizeBytes": 2614204,
+      "path": "packages/buckshot-dealer-v2.0.1.zip",
+      "sha256": "978f1da5ed05e51264ff4489dded219beeded8edb7a570c4f10d17853c2f09a8",
+      "sizeBytes": 2615018,
       "publishedAt": "2026-12-27",
-      "updatedAt": "2026-12-27",
+      "updatedAt": "2026-12-31",
       "menuCommands": [
         {
           "cmd": "/恶魔轮盘 /开始游戏 /开始轮盘 /挑战庄家",
@@ -176,13 +206,7 @@
           "scope": "all",
           "ownerOnly": false
         }
-      ],
-      "downloads": 0,
-      "stats": {
-        "likes": 0,
-        "comments": 0,
-        "downloads": 0
-      }
+      ]
     },
     {
       "id": "cat-farm",
@@ -336,6 +360,35 @@
         "comments": 0,
         "downloads": 0
       }
+    },
+    {
+      "id": "followup-judge",
+      "name": "对话保持意图判官",
+      "version": "1.0.0",
+      "description": "仅在群聊对话保持（direct:followup）期间介入：用外接非思考模型（默认 DeepSeek）快速判断对方新消息是否仍在跟猫猫聊或延续上个话题，无关则 0 Token 拦截；@ 唤醒本身免判。超时或未配 Key 时自动降级本地启发式兜底。",
+      "module": "behavior",
+      "capsuleId": "followup-judge",
+      "capsuleLabel": "对话保持意图判官",
+      "tags": [
+        "对话保持",
+        "判官模型",
+        "DeepSeek",
+        "省流"
+      ],
+      "author": "C0rn",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "4.0.0",
+      "requires": [],
+      "capabilities": [
+        "network"
+      ],
+      "path": "packages/followup-judge-v1.0.0.zip",
+      "sha256": "40f958b8916352ad14043fda4de20f0f737e23d65f8df8ab4b24c17a6fdba0cf",
+      "sizeBytes": 13655,
+      "publishedAt": "2026-12-31",
+      "updatedAt": "2026-12-31"
     },
     {
       "id": "game-watch",
@@ -633,6 +686,143 @@
       }
     },
     {
+      "id": "hachioji-vocal-studio",
+      "name": "Hachioji Vocal Studio · 猫猫歌姬工坊",
+      "version": "3.2.1",
+      "description": "极简纯本地 AI 猫猫歌姬翻唱与原创工坊：自动同步 AGY 哈基米控制台猫猫原声，内置 6 步录音棚级防破音翻唱流水线（Seed-VC 44.1kHz F0 + 去混响 + 舒适音域适配 + Spotify pedalboard 母带精修）、一键原创写歌、统一可视化多轨舞台与分类音频文件管理，支持 QQ 语音条与 MP3 自动投递。",
+      "module": "daily",
+      "capsuleId": "hachioji-vocal-studio",
+      "capsuleLabel": "猫猫歌姬",
+      "tags": [
+        "music",
+        "ai-cover",
+        "vocal",
+        "seed-vc",
+        "mastering"
+      ],
+      "author": "hachioji-vocal-studio",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "4.1.6",
+      "requires": [],
+      "capabilities": [
+        "process",
+        "filesystem",
+        "network",
+        "onebot"
+      ],
+      "path": "packages/hachioji-vocal-studio-v3.2.1.zip",
+      "sha256": "57e76830fddba0d0995c895845bdf67bbd808886a7ba4b63990eeba0dea2a0cc",
+      "sizeBytes": 111975,
+      "publishedAt": "2026-12-31",
+      "updatedAt": "2026-12-31",
+      "menuCommands": [
+        {
+          "cmd": "/唱歌",
+          "usage": "/唱歌 <歌名或链接> [全曲] [清唱]",
+          "desc": "点歌开唱，默认用猫猫原声智能唱一段副歌并带原曲伴奏",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/清唱",
+          "usage": "/清唱 <歌名或链接> [全曲]",
+          "desc": "无伴奏纯人声清唱模式，附自然房间空间感",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/翻唱",
+          "usage": "/翻唱 <歌名或链接> [参数]",
+          "desc": "/唱歌 的经典别名指令",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/写歌",
+          "usage": "/写歌 <主题或提示词>",
+          "desc": "一键生成原创词曲与分轨编曲，并用猫猫原声亲自演唱",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/编曲",
+          "usage": "/编曲 <主题或提示词>",
+          "desc": "/写歌 的编曲别名指令",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/学歌进度",
+          "usage": "/学歌进度",
+          "desc": "查看当前翻唱/写歌进度与最近生成的作品",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/翻唱取消",
+          "usage": "/翻唱取消",
+          "desc": "取消当前正在进行的翻唱或写歌任务",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/翻唱重发",
+          "usage": "/翻唱重发 [语音|文件]",
+          "desc": "将最近一首已完成作品重新投递到当前 QQ 会话",
+          "scope": "all",
+          "ownerOnly": false
+        }
+      ]
+    },
+    {
+      "id": "haidou-hex",
+      "name": "大乱斗海克斯推荐",
+      "version": "1.3.0",
+      "description": "基于 haidoubang.com 统计数据，0-Token 秒回海克斯大乱斗：支持单英雄、单海克斯、英雄×海克斯、多英雄胜率对比、多海克斯胜率对比，并后台自动预热防冷超时。",
+      "module": "daily",
+      "capsuleId": "haidou-hex",
+      "capsuleLabel": "大乱斗海克斯推荐",
+      "tags": [
+        "LOL",
+        "海克斯大乱斗",
+        "海斗榜",
+        "省流"
+      ],
+      "author": "C0rn",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "4.0.0",
+      "requires": [],
+      "capabilities": [
+        "filesystem",
+        "network"
+      ],
+      "path": "packages/haidou-hex-v1.3.0.zip",
+      "sha256": "32856943d08540e395496811d78a8b04871b80c575c9ac1827ae54f55d60adf0",
+      "sizeBytes": 45322,
+      "publishedAt": "2026-12-31",
+      "updatedAt": "2026-12-31",
+      "menuCommands": [
+        {
+          "cmd": "@猫猫 英雄名/海克斯名",
+          "usage": "@猫猫 <英雄名 | 海克斯名 | 英雄 海克斯>",
+          "desc": "群聊 @机器人：查单英雄出装、单海克斯 Top10 英雄，或「英雄 海克斯」胜率与偏向出装",
+          "scope": "group",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/海克斯",
+          "usage": "/海克斯 <英雄名 | 海克斯名 | 英雄 海克斯> 或 /hx <参数>",
+          "desc": "手动指令查询（支持全拼/缩写）",
+          "scope": "all",
+          "ownerOnly": false
+        }
+      ]
+    },
+    {
       "id": "hakimi-autostart-launcher",
       "name": "伴随自启 · 全家桶极速启动器",
       "version": "1.2.3",
@@ -674,9 +864,84 @@
       }
     },
     {
+      "id": "hakimi-chess-club",
+      "name": "实时聊天网页棋社 · AGY 棋室",
+      "version": "1.4.3",
+      "description": "云端 Cloudflare Workers / 本地双模实时聊天网页棋社，支持五子棋、国际象棋、中国象棋与围棋（9×9 / 13×13 / 19×19）及 456+ 经典残局联网题库。采用移动端优先的液态玻璃极简界面，常驻哈基米猫猫原生直连控制台 genericChannel，支持本地+云端双端同时上班、模型与棋力免重启热控、双层完整逐手棋谱归档与离场战报回传、好友在场自动隐私降级，内置 /chess 双路线 0-Token 命令与 Antigravity 一句话全自动部署指南。",
+      "module": "daily",
+      "capsuleId": "hakimi-chess-club",
+      "capsuleLabel": "网页棋社",
+      "tags": [
+        "棋社",
+        "五子棋",
+        "国际象棋",
+        "中国象棋",
+        "围棋",
+        "残局题库",
+        "常驻猫猫",
+        "genericChannel",
+        "Cloudflare",
+        "WebSocket"
+      ],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "https://github.com/LeisureLake/agy-hakimipara",
+      "api": 1,
+      "minPluginVersion": "4.1.6",
+      "requires": [],
+      "capabilities": [
+        "process",
+        "filesystem",
+        "network",
+        "onebot",
+        "external-mcp"
+      ],
+      "path": "packages/hakimi-chess-club-v1.4.3.zip",
+      "sha256": "c3acc18d57d69c297d29e6b7d25d3ab4a586424b2ecad894136a017146927af9",
+      "sizeBytes": 65739,
+      "publishedAt": "2026-12-31",
+      "updatedAt": "2026-12-31"
+    },
+    {
+      "id": "hakimi-miyoushe",
+      "name": "哈基米·米游社助手",
+      "version": "1.0.0",
+      "description": "自动识别系统 Python（64 位 3.11+），按 QQ 独立扫码绑定、多游戏一键签到，并支持原神/星铁/绝区零单角色圣遗物·遗器·驱动盘双暴评分一图流及崩坏3舰长总览/女武神圣痕/记忆战场/超弦空间高清卡片。内置双通道回图，开箱兼容官方 4.9.10。",
+      "module": "daily",
+      "capsuleId": "hakimi-miyoushe",
+      "capsuleLabel": "米游社助手",
+      "tags": [
+        "米游社",
+        "多游戏",
+        "扫码登录",
+        "原神",
+        "星铁",
+        "绝区零",
+        "崩坏3",
+        "角色一图流"
+      ],
+      "author": "seele",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "3.5.0",
+      "requires": [],
+      "capabilities": [
+        "network",
+        "filesystem",
+        "process",
+        "onebot"
+      ],
+      "path": "packages/hakimi-miyoushe-v1.0.0.zip",
+      "sha256": "07d4c46a876a951f2f46d911f675d27f6f965c1782977b0161341fb4dd06477c",
+      "sizeBytes": 298879,
+      "publishedAt": "2026-12-31",
+      "updatedAt": "2026-12-31"
+    },
+    {
       "id": "hakimi-qq-call",
       "name": "哈基米·QQ 语音电话",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "description": "Windows QQ 实验版，支持白名单来电接听与主人私聊回拨。依赖 QQ 通话控件兼容性及双虚拟声卡。",
       "module": "channels",
       "capsuleId": "hakimi-qq-call",
@@ -693,17 +958,11 @@
         "filesystem",
         "network"
       ],
-      "path": "packages/hakimi-qq-call-v0.2.1.zip",
-      "sha256": "580baeb7793e9eb282595dba254d57d58c27024c77f9f7d00df3fb2b65410154",
-      "sizeBytes": 17687,
+      "path": "packages/hakimi-qq-call-v0.2.2.zip",
+      "sha256": "877521862128e8c36d54b43d20611368fd4350e13d923ad89edd8999287093c4",
+      "sizeBytes": 29800,
       "publishedAt": "2026-12-25",
-      "updatedAt": "2026-12-25",
-      "downloads": 0,
-      "stats": {
-        "likes": 0,
-        "comments": 0,
-        "downloads": 0
-      }
+      "updatedAt": "2026-12-31"
     },
     {
       "id": "hakimi-scrapbook",
@@ -779,6 +1038,40 @@
         "comments": 0,
         "downloads": 0
       }
+    },
+    {
+      "id": "kurobbs-query",
+      "name": "库街区查询与签到",
+      "version": "1.6.0",
+      "description": "《鸣潮》库街区练度查询（角色总览 / 单角色详情 / 地图探索度）+ 全游戏每日签到（鸣潮、战双帕弥什等）与社区打卡。支持多用户独立绑定、每天 00:01 自动签到、纯 JS 零依赖 PNG 卡片渲染、DPAPI 加密凭据落盘与本机 OneBot HTTP 发图。",
+      "module": "daily",
+      "capsuleId": "kurobbs-query",
+      "capsuleLabel": "库街区查询与签到",
+      "tags": [
+        "库街区",
+        "鸣潮",
+        "战双",
+        "游戏",
+        "练度",
+        "签到"
+      ],
+      "author": "seele",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "3.5.0",
+      "requires": [],
+      "capabilities": [
+        "network",
+        "filesystem",
+        "process",
+        "onebot"
+      ],
+      "path": "packages/kurobbs-query-v1.6.0.zip",
+      "sha256": "aacf5266dc4e734c58262901aa63c8031ee6845b4eb06ba30d7ad6d8a8805a28",
+      "sizeBytes": 78727,
+      "publishedAt": "2026-12-31",
+      "updatedAt": "2026-12-31"
     },
     {
       "id": "life-scheduler",
@@ -876,6 +1169,57 @@
         "comments": 0,
         "downloads": 0
       }
+    },
+    {
+      "id": "local-ncm-sense",
+      "name": "本地一起听",
+      "version": "1.2.0",
+      "description": "自动识别电脑上主流音乐播放器与选定浏览器窗口正在播放的歌曲（支持 Windows SMTC 与窗口标题双通道识别），内置音源/窗口选择器、「本地一起听」陪听模式、实时滚动歌词、进度校准与切歌遥控。",
+      "module": "channels",
+      "capsuleId": "local-ncm-sense",
+      "capsuleLabel": "本地一起听",
+      "tags": [
+        "本地一起听",
+        "多平台",
+        "网易云音乐",
+        "QQ音乐",
+        "Spotify",
+        "SMTC",
+        "听歌感知",
+        "Windows"
+      ],
+      "author": "zxc6458",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "4.2.0",
+      "requires": [],
+      "capabilities": [
+        "process",
+        "network",
+        "filesystem"
+      ],
+      "path": "packages/local-ncm-sense-v1.2.0.zip",
+      "sha256": "0e396abbea9a3e157cd946cbabf80ecbe62f4b4ce0362f8b989d909f106a42fe",
+      "sizeBytes": 28787,
+      "publishedAt": "2026-12-31",
+      "updatedAt": "2026-12-31",
+      "menuCommands": [
+        {
+          "cmd": "/一起听",
+          "usage": "/一起听 [开启|退出|状态]",
+          "desc": "开启或退出本地「一起听」陪听模式，让猫猫实时同步当前歌词陪你听歌",
+          "scope": "private",
+          "ownerOnly": true
+        },
+        {
+          "cmd": "/本机听歌",
+          "usage": "/本机听歌 [历史|刷新|一起听|退出]",
+          "desc": "查看当前识别到的电脑网易云播放曲目与最近听歌记录",
+          "scope": "private",
+          "ownerOnly": true
+        }
+      ]
     },
     {
       "id": "media-parser",
@@ -1055,7 +1399,7 @@
     {
       "id": "owner-quiet",
       "name": "哈基米·主人特权",
-      "version": "1.5.4",
+      "version": "1.5.5",
       "description": "主人可用自然语言管理 QQ 和审批申请。群管确认、新群邀请待审、画图及名单写入需配套控制台。",
       "module": "ops",
       "capsuleId": "owner-quiet",
@@ -1071,17 +1415,11 @@
         "filesystem",
         "network"
       ],
-      "path": "packages/owner-quiet-v1.5.4.zip",
-      "sha256": "fc5faf068ae29cd174ce408544164858bb051d059f38f16d4565c64777fc9c76",
-      "sizeBytes": 33114,
+      "path": "packages/owner-quiet-v1.5.5.zip",
+      "sha256": "269b03defeda9c2a151021a80fa05163e9983ceb88ea5a07b78c8360ede48ee5",
+      "sizeBytes": 36481,
       "publishedAt": "2026-12-25",
-      "updatedAt": "2026-12-27",
-      "downloads": 0,
-      "stats": {
-        "likes": 0,
-        "comments": 0,
-        "downloads": 0
-      }
+      "updatedAt": "2026-12-31"
     },
     {
       "id": "persona-fortune",
@@ -1113,6 +1451,41 @@
         "comments": 0,
         "downloads": 0
       }
+    },
+    {
+      "id": "poke-guard",
+      "name": "群聊防狂戳节流",
+      "version": "1.5.1",
+      "description": "群聊戳一戳节流。按个人与全群近期次数计算唤醒概率，达到阈值时优先执行冷却。可选首戳 0-Token 请求回戳、有效未读放行和昵称豁免，内置曲线模拟与预设管理面板。",
+      "module": "behavior",
+      "capsuleId": "poke-guard",
+      "capsuleLabel": "防狂戳",
+      "tags": [
+        "戳一戳",
+        "拍一拍",
+        "防刷屏",
+        "节流",
+        "省Token",
+        "面板"
+      ],
+      "author": "evencyan",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "4.9.10",
+      "requires": [],
+      "capabilities": [
+        "filesystem"
+      ],
+      "path": "packages/poke-guard-v1.5.1.zip",
+      "sha256": "de62288cf4e7c6415b5fedb4fcbcc004c5de0124afd76c066d71522e801e8a6e",
+      "sizeBytes": 341154,
+      "publishedAt": "2026-12-31",
+      "updatedAt": "2026-12-31",
+      "icon": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/extensions/poke-guard/assets/icon.png",
+      "screenshots": [
+        "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/extensions/poke-guard/assets/preview-panel.png"
+      ]
     },
     {
       "id": "qq-file-bridge",
@@ -1189,6 +1562,37 @@
         "comments": 0,
         "downloads": 0
       }
+    },
+    {
+      "id": "seele-image-search",
+      "name": "哈基米·全网搜图",
+      "version": "1.0.0",
+      "description": "QQ 关键词搜图与 SauceNAO 溯源。下载后按聊天限制转 PNG，支持切换大图压缩；内置双通道回图，优先宿主原生 replyToCommand，自动兼容官方 4.9.10 本机 OneBot HTTP。",
+      "module": "daily",
+      "capsuleId": "seele-image-search",
+      "capsuleLabel": "哈基米·全网搜图",
+      "tags": [
+        "搜图",
+        "Pixiv",
+        "SauceNAO"
+      ],
+      "author": "seele",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "3.5.0",
+      "requires": [],
+      "capabilities": [
+        "network",
+        "process",
+        "filesystem",
+        "onebot"
+      ],
+      "path": "packages/seele-image-search-v1.0.0.zip",
+      "sha256": "07e436468ebcd88e73985b684db9b51128c394dcbc05fdd5fa74b89af7909dee",
+      "sizeBytes": 23932,
+      "publishedAt": "2026-12-31",
+      "updatedAt": "2026-12-31"
     },
     {
       "id": "sing-cover",
@@ -1446,8 +1850,100 @@
         "comments": 0,
         "downloads": 0
       }
+    },
+    {
+      "id": "wisdom-graph",
+      "name": "知识智慧图谱",
+      "version": "2.0.0",
+      "description": "面向 Agent 的三层情景-策略记忆路由插件：22 项受控意图、共现词图配平、边级负反馈与反讽三态闭环、日记世界书幂等入图，唤醒前零 Token 轻量注入决策卡。",
+      "module": "daily",
+      "capsuleId": "wisdom-graph",
+      "capsuleLabel": "智慧图谱",
+      "tags": [
+        "记忆",
+        "图谱",
+        "零Token",
+        "策略路由"
+      ],
+      "author": "Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "4.1.6",
+      "requires": [],
+      "capabilities": [
+        "filesystem"
+      ],
+      "path": "packages/wisdom-graph-v2.0.0.zip",
+      "sha256": "3db03fc2174c0aa8bde732859f44ec0ec0cce4ca8e8eebf5e28dd7486f41a59b",
+      "sizeBytes": 21348,
+      "publishedAt": "2026-12-31",
+      "updatedAt": "2026-12-31",
+      "menuCommands": [
+        {
+          "cmd": "/图谱状态",
+          "usage": "",
+          "desc": "查看情景元组、具体节点、路由边、策略与负反馈队列统计",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/图谱查询",
+          "usage": "/图谱查询 <问题或关键词>",
+          "desc": "预览意图路由、共现扩词与桥接决策卡输出",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/图谱重建",
+          "usage": "",
+          "desc": "幂等重建全量情景图谱、日记入图与二刷反馈",
+          "scope": "all",
+          "ownerOnly": true
+        },
+        {
+          "cmd": "/图谱扣分",
+          "usage": "/图谱扣分 <node_id> [意图名] [原因]",
+          "desc": "支持边级负反馈（指定意图时不连坐其他高层意图）或节点级扣分",
+          "scope": "all",
+          "ownerOnly": true
+        }
+      ]
+    },
+    {
+      "id": "yihuan-panel",
+      "name": "异环练度与签到",
+      "version": "1.8.2",
+      "description": "《异环》练度查询、抽卡分析、角色攻略一图流、塔吉多社区+游戏自动签到插件（支持多用户隔离、DPAPI 加密登录态、无头浏览器卡片渲染与 OneBot 发图）。",
+      "module": "daily",
+      "capsuleId": "yihuan-panel",
+      "capsuleLabel": "异环练度与签到",
+      "tags": [
+        "异环",
+        "游戏",
+        "练度",
+        "抽卡",
+        "攻略",
+        "签到"
+      ],
+      "author": "seele",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "4.6.1",
+      "requires": [],
+      "capabilities": [
+        "network",
+        "filesystem",
+        "process",
+        "onebot"
+      ],
+      "path": "packages/yihuan-panel-v1.8.2.zip",
+      "sha256": "6e69c370731212502ccd774d1aad6954aebc67fbbd0b5a134a9eaa2338c44f32",
+      "sizeBytes": 97539,
+      "publishedAt": "2026-12-31",
+      "updatedAt": "2026-12-31"
     }
   ],
-  "revoked": [],
-  "statsUpdatedAt": "2026-12-30T11:34:06.908Z"
+  "revoked": []
 }
