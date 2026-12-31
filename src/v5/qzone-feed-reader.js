@@ -303,7 +303,7 @@ function createFeedComments({ invalidateCookieCache, getConfig, fetchImpl, resol
             format: 'json',
             g_tk: String(creds.gtk),
         });
-        const url = `${QZONE_PROXY_BASE}/taotao.qzone.qq.com/cgi-bin/emotion_cgi_msgdetail_v6?${qs.toString()}`;
+        const url = `${QZONE_PROXY_BASE}/taotao.qq.com/cgi-bin/emotion_cgi_msgdetail_v6?${qs.toString()}`;
         try {
             const resp = await fetchImpl(url, {
                 method: 'GET',
