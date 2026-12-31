@@ -39,7 +39,7 @@ const label = shell => shell === 'live' ? '实弹' : '空弹'
 
 function reload(s, rand, lines) {
   const { shells, live, blank } = buildChamber(++s.round, rand)
-  Object.assign(s, { shells, initial: { live, blank }, ejectedShells: [], saw: false, dealerPeek: null })
+  Object.assign(s, { shells, initial: { live, blank }, ejectedShells: [], dealerPeek: null })
   lines.push(`第${s.round}轮装填 ${live}实 ${blank}空`)
   if (s.round === 1) return
   for (const who of sides) {
@@ -53,7 +53,7 @@ function reload(s, rand, lines) {
 export function newMatch(rand = randomInt) {
   const state = {
     player: fresh(), dealer: fresh(), round: 0, turn: 'player', cuffed: null,
-    cooling: false, leadSide: null, maxDeficit: { player: 0, dealer: 0 },
+    saw: false, cooling: false, leadSide: null, maxDeficit: { player: 0, dealer: 0 },
     comebackSeen: { player: false, dealer: false }, result: null,
   }
   const lines = ['庄家入座。你先手，发送「/射击庄家」或「/射击自己」。']
@@ -83,7 +83,6 @@ function itemError(s, id) {
   const me = s[s.turn]
   if (!Object.hasOwn(rules.items, id)) return '行动无效'
   if (!me.items.includes(id)) return '没有' + aliases[id][0]
-  if (id === 'cig' && !me.wireCut && me.hp >= rules.hp) return '已满血，香烟保留'
   if (id === 'saw' && s.saw) return '枪管已锯短'
   if (id === 'cuffs' && s.cuffed) return '对方已被铐住'
   if (id === 'cuffs' && s.cooling) return '手铐冷却中，须间隔一个回合'
@@ -149,6 +148,7 @@ export function step(state, action, rand = randomInt) {
     switch (action) {
       case 'cig':
         if (me.wireCut) lines.push('线路已剪断，香烟无效，空耗 1 盒香烟')
+        else if (me.hp >= rules.hp) lines.push('已满血，空耗 1 盒香烟')
         else {
           out.hpChanged = true
           me.hp++

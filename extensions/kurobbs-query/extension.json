@@ -1,0 +1,30 @@
+{
+  "id": "kurobbs-query",
+  "name": "库街区查询与签到",
+  "description": "《鸣潮》库街区练度查询（角色总览 / 单角色详情 / 地图探索度）+ 全游戏每日签到（鸣潮、战双帕弥什等）与社区打卡。支持多用户独立绑定、每天 00:01 自动签到、纯 JS 零依赖 PNG 卡片渲染、DPAPI 加密凭据落盘与本机 OneBot HTTP 发图。",
+  "version": "1.6.0",
+  "api": 1,
+  "module": "daily",
+  "menuGroup": "游戏查询",
+  "tags": [
+    "库街区",
+    "鸣潮",
+    "战双",
+    "游戏",
+    "练度",
+    "签到"
+  ],
+  "minPluginVersion": "3.5.0",
+  "author": "seele",
+  "license": "MIT",
+  "capabilities": [
+    "network",
+    "filesystem",
+    "process",
+    "onebot"
+  ],
+  "capsuleId": "kurobbs-query",
+  "capsuleLabel": "库街区查询与签到",
+  "homepage": "",
+  "requires": []
+}

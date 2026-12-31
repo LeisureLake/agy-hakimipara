@@ -1,0 +1,26 @@
+{
+  "id": "seele-image-search",
+  "name": "哈基米·全网搜图",
+  "version": "1.0.0",
+  "description": "QQ 关键词搜图与 SauceNAO 溯源。下载后按聊天限制转 PNG，支持切换大图压缩；内置双通道回图，优先宿主原生 replyToCommand，自动兼容官方 4.9.10 本机 OneBot HTTP。",
+  "author": "seele",
+  "license": "MIT",
+  "module": "daily",
+  "api": 1,
+  "minPluginVersion": "3.5.0",
+  "tags": [
+    "搜图",
+    "Pixiv",
+    "SauceNAO"
+  ],
+  "capabilities": [
+    "network",
+    "process",
+    "filesystem",
+    "onebot"
+  ],
+  "capsuleId": "seele-image-search",
+  "capsuleLabel": "哈基米·全网搜图",
+  "homepage": "",
+  "requires": []
+}

@@ -11,6 +11,10 @@ export function createDelivery({ bot, draw, enabled }) {
       return false
     }
     const queue = queues.get(key) ?? { depth: 0 }
+    if (queue.depth >= 16 || jobs.size >= 128) {
+      log?.('恶魔轮盘投递队列已满')
+      return false
+    }
     const busy = queue.depth >= 6 || jobs.size >= 32
     if (busy) {
       log?.('恶魔轮盘媒体繁忙，已保留文字战报')
@@ -27,10 +31,13 @@ export function createDelivery({ bot, draw, enabled }) {
       for (const frame of frames) {
         if (!valid()) return false
         try {
-          const jpg = await draw(frame)
+          const jpg = await draw(frame, signal)
           if (!jpg?.startsWith('/9j/')) throw Error('不是 JPEG')
           segments.push({ type: 'image', data: { file: 'base64://' + jpg } })
-        } catch { log?.('恶魔轮盘渲染失败，已保留文字战报') }
+        } catch {
+          if (signal.aborted) return false
+          log?.('恶魔轮盘渲染失败，已保留文字战报')
+        }
       }
       if (!valid() || !segments.length) return false
       if (forwardText) {

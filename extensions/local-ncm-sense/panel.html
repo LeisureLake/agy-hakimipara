@@ -1,0 +1,876 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>本地一起听 · 音乐舞台</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.6 system-ui, 'Microsoft YaHei', sans-serif;
+      color: #2f2a3a;
+      background: linear-gradient(135deg, #f6f3ff 0%, #f1f6ff 55%, #fff5f7 100%);
+      min-height: 100vh;
+    }
+    main {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 16px 18px 24px;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .title-wrap h2 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(114, 102, 168, 0.12);
+      color: #55477e;
+    }
+    .badge.ok { background: rgba(34, 160, 107, 0.14); color: #16794f; }
+    .badge.warn { background: rgba(217, 119, 6, 0.14); color: #a15206; }
+    .badge.together { background: linear-gradient(90deg, #ff6b9d, #7c5cff); color: #fff; }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    button {
+      font: inherit;
+      font-size: 13px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1px solid #d9d3e8;
+      background: #fff;
+      color: #463a64;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    button:hover { background: #5a4b81; color: #fff; border-color: #5a4b81; }
+    button.primary { background: #4f6ef7; color: #fff; border-color: #4f6ef7; }
+    button.primary:hover { background: #3b58db; }
+    button.together-on {
+      background: linear-gradient(90deg, #ff6b9d, #7c5cff);
+      color: #fff;
+      border-color: transparent;
+      font-weight: 600;
+      box-shadow: 0 4px 14px rgba(124, 92, 255, 0.28);
+    }
+    button.together-on:hover { filter: brightness(1.06); }
+    button.together-off {
+      background: #fff1f5;
+      color: #c22b5b;
+      border-color: #f6c2d3;
+      font-weight: 600;
+    }
+    button.together-off:hover { background: #e13b6d; color: #fff; border-color: #e13b6d; }
+    button.mini {
+      padding: 3px 10px;
+      font-size: 12px;
+    }
+    button:disabled { opacity: 0.55; cursor: wait; }
+
+    .together-banner {
+      margin-bottom: 12px;
+      padding: 11px 16px;
+      border-radius: 16px;
+      background: linear-gradient(95deg, rgba(255, 107, 157, 0.12), rgba(124, 92, 255, 0.12));
+      border: 1px solid rgba(124, 92, 255, 0.22);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      color: #423368;
+    }
+    .together-banner strong { color: #6741d9; }
+    .together-banner[hidden] { display: none; }
+
+    .source-bar {
+      margin-bottom: 12px;
+      padding: 8px 14px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.78);
+      border: 1px solid rgba(130, 120, 180, 0.16);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      color: #463a64;
+    }
+    .source-bar label {
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .source-bar select {
+      flex: 1;
+      min-width: 190px;
+      max-width: 520px;
+      font: inherit;
+      font-size: 13px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid #d9d3e8;
+      background: #fff;
+      color: #2f2a3a;
+      outline: none;
+    }
+
+    .stage-card {
+      background: rgba(255, 255, 255, 0.88);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(130, 120, 180, 0.16);
+      border-radius: 22px;
+      padding: 20px 22px;
+      display: grid;
+      grid-template-columns: 260px minmax(0, 1fr);
+      gap: 24px;
+      box-shadow: 0 10px 30px rgba(80, 70, 130, 0.07);
+    }
+    @media (max-width: 680px) {
+      .stage-card { grid-template-columns: 1fr; }
+    }
+
+    .vinyl-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+    .vinyl {
+      width: 166px;
+      height: 166px;
+      border-radius: 50%;
+      background: radial-gradient(circle at center, #2d2d34 0 28%, #15151a 29% 58%, #26262e 59% 61%, #141418 62% 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 14px 28px rgba(20, 18, 35, 0.24);
+      position: relative;
+      overflow: hidden;
+    }
+    .vinyl.playing { animation: spin 16s linear infinite; }
+    @keyframes spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    .cover {
+      width: 106px;
+      height: 106px;
+      border-radius: 50%;
+      object-fit: cover;
+      border: 3px solid rgba(255, 255, 255, 0.88);
+      background: #2b2738;
+    }
+    .vinyl-hole {
+      position: absolute;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #f5f3ff;
+      border: 2px solid #222;
+    }
+    .track-title {
+      margin: 12px 0 3px;
+      font-size: 17px;
+      font-weight: 700;
+      color: #241e33;
+      word-break: break-word;
+    }
+    .track-artist {
+      font-size: 12.5px;
+      color: #6b6380;
+      word-break: break-word;
+    }
+    .progress-wrap {
+      width: 100%;
+      margin-top: 12px;
+    }
+    .progress-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      color: #7c7494;
+    }
+    .progress-bar {
+      flex: 1;
+      height: 6px;
+      border-radius: 999px;
+      background: #e6e1f4;
+      cursor: pointer;
+      position: relative;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #5e72eb, #ff6b9d);
+      transition: width 0.25s linear;
+    }
+    .media-controls {
+      margin-top: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .calib-row {
+      margin-top: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .lyrics-col {
+      display: flex;
+      flex-direction: column;
+      min-height: 270px;
+    }
+    .section-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: #776d92;
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .lyrics-box {
+      flex: 1;
+      max-height: 280px;
+      overflow-y: auto;
+      background: rgba(244, 241, 255, 0.58);
+      border: 1px solid rgba(125, 110, 180, 0.12);
+      border-radius: 14px;
+      padding: 14px 16px;
+      color: #6b6380;
+      font-size: 13.5px;
+      line-height: 2;
+      scroll-behavior: smooth;
+    }
+    .lyric-line {
+      padding: 2px 6px;
+      border-radius: 8px;
+      transition: all 0.2s ease;
+      cursor: pointer;
+    }
+    .lyric-line:hover {
+      background: rgba(124, 92, 255, 0.08);
+    }
+    .lyric-line.is-current {
+      color: #4f46e5;
+      font-weight: 700;
+      font-size: 15px;
+      background: rgba(99, 102, 241, 0.1);
+    }
+    .lyrics-box .empty {
+      color: #8d85a3;
+      padding-top: 32px;
+      text-align: center;
+    }
+
+    .history-card {
+      margin-top: 14px;
+      background: rgba(255, 255, 255, 0.84);
+      border: 1px solid rgba(130, 120, 180, 0.14);
+      border-radius: 18px;
+      padding: 14px 18px;
+    }
+    .history-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .tabs {
+      display: flex;
+      gap: 6px;
+    }
+    .tabs button.active {
+      background: #4f6ef7;
+      color: #fff;
+      border-color: #4f6ef7;
+    }
+    .history-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+      gap: 8px;
+    }
+    .hist-item {
+      padding: 8px 12px;
+      border-radius: 12px;
+      background: #f8f6ff;
+      border: 1px solid rgba(120, 110, 175, 0.1);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+    }
+    .hist-name {
+      font-weight: 600;
+      color: #2f2842;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .hist-sub {
+      color: #7c7494;
+      font-size: 11.5px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .hist-time {
+      color: #968eb0;
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+    .notice {
+      margin-top: 8px;
+      font-size: 12px;
+      color: #6b6380;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="topbar">
+      <div class="title-wrap">
+        <h2>本地一起听 · 音乐舞台</h2>
+        <span id="statusBadge" class="badge">检测中…</span>
+        <span id="sourceBadge" class="badge" hidden></span>
+      </div>
+      <div class="controls">
+        <button id="togetherBtn" class="together-on">🎧 开启一起听</button>
+        <button id="refreshBtn" class="primary">立即识别</button>
+      </div>
+    </div>
+
+    <div class="source-bar">
+      <label for="sourceSelect">音源 / 窗口：</label>
+      <select id="sourceSelect" title="选择要监听的音乐软件或浏览器窗口">
+        <option value="auto">自动（优先音乐播放器）</option>
+      </select>
+      <button id="refreshSourcesBtn" class="mini" title="重新扫描正在运行的音乐软件与浏览器窗口">刷新列表</button>
+    </div>
+
+    <div id="togetherBanner" class="together-banner" hidden>
+      <div>
+        <strong>🎧 正在和猫猫本机一起听</strong> ·
+        <span id="togetherStats">已陪听 0 分钟 · 共听 0 首</span>
+      </div>
+      <div>直接去 QQ 找猫猫聊天，她会实时同步你此刻唱到的歌词～</div>
+    </div>
+
+    <section class="stage-card">
+      <div class="vinyl-col">
+        <div id="vinylDisc" class="vinyl">
+          <img id="coverImg" class="cover" alt="封面" hidden />
+          <div class="vinyl-hole"></div>
+        </div>
+        <div id="trackTitle" class="track-title">等待识别当前播放曲目…</div>
+        <div id="trackArtist" class="track-artist">播放任意歌曲后会自动显示</div>
+
+        <div class="progress-wrap">
+          <div class="progress-row">
+            <span id="timeCur">00:00</span>
+            <div id="progressBar" class="progress-bar" title="点击进度条校准当前播放时间">
+              <div id="progressFill" class="progress-fill"></div>
+            </div>
+            <span id="timeDur">00:00</span>
+          </div>
+        </div>
+
+        <div class="media-controls">
+          <button class="mini" id="prevBtn" title="上一首">⏮ 上一首</button>
+          <button class="mini" id="playPauseBtn" title="播放/暂停">⏯ 暂停/播放</button>
+          <button class="mini" id="nextBtn" title="下一首">⏭ 下一首</button>
+        </div>
+
+        <div class="calib-row">
+          <button class="mini" id="seekBackBtn" title="歌词慢了/往回调 5 秒">-5s</button>
+          <button class="mini" id="seekZeroBtn" title="从头对齐歌词">从头对齐</button>
+          <button class="mini" id="seekFwdBtn" title="歌词快了/往前调 5 秒">+5s</button>
+        </div>
+        <div id="ctrlFeedback" class="notice" style="min-height:18px;margin-top:6px"></div>
+      </div>
+
+      <div class="lyrics-col">
+        <div class="section-label">
+          <span>实时歌词（点击任意一行可校准进度）</span>
+          <span id="lyricMeta"></span>
+        </div>
+        <div id="lyricsBox" class="lyrics-box">
+          <div class="empty">正在等待歌曲歌词匹配…</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="history-card">
+      <div class="history-head">
+        <div class="tabs">
+          <button id="tabTogether" class="mini active">本次一起听歌单</button>
+          <button id="tabHistory" class="mini">全部听歌历史</button>
+        </div>
+        <button id="clearBtn" class="mini">清空历史</button>
+      </div>
+      <div id="historyList" class="history-list"></div>
+      <div id="notice" class="notice"></div>
+    </section>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let seq = 0;
+    let lastSnap = null;
+    let activeTab = 'together';
+    let lastRenderedTrackKey = '';
+    let lastActiveLyricIdx = -1;
+    const waits = new Map();
+
+    window.addEventListener('message', (e) => {
+      const m = e.data;
+      if (e.source !== parent || m?.type !== 'hakimi-ext-result' || !waits.has(m.reqId)) return;
+      waits.get(m.reqId)(m);
+      waits.delete(m.reqId);
+    });
+
+    function call(action, payload = {}) {
+      return new Promise((resolve, reject) => {
+        const reqId = 'lncm_' + ++seq;
+        const timer = setTimeout(() => {
+          waits.delete(reqId);
+          reject(new Error('请求超时，请点击立即识别重试'));
+        }, 12000);
+        waits.set(reqId, (m) => {
+          clearTimeout(timer);
+          m.ok ? resolve(m.result) : reject(new Error(m.error || '操作失败'));
+        });
+        parent.postMessage({ type: 'hakimi-ext-action', reqId, action, payload }, '*');
+      });
+    }
+
+    function fmtHm(ts) {
+      if (!ts) return '';
+      const d = new Date(Number(ts) + 8 * 3600 * 1000);
+      const pad = (n) => String(n).padStart(2, '0');
+      return pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes());
+    }
+
+    function fmtMmSs(sec) {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    }
+
+    function livePosSec(cur) {
+      if (!cur) return 0;
+      let pos = Number(cur.positionSec) || 0;
+      if (cur.playing && cur.positionSyncedAt) {
+        pos += Math.max(0, (Date.now() - cur.positionSyncedAt) / 1000);
+      }
+      const dur = Number(cur.durationSec) || 0;
+      if (dur > 0) pos = Math.min(dur, pos);
+      return Math.max(0, pos);
+    }
+
+    function updateProgressAndHighlight() {
+      const cur = lastSnap?.current;
+      if (!cur) return;
+      const pos = livePosSec(cur);
+      const dur = Number(cur.durationSec) || 0;
+      $('timeCur').textContent = fmtMmSs(pos);
+      $('timeDur').textContent = fmtMmSs(dur);
+      $('progressFill').style.width = dur > 0 ? Math.min(100, (pos / dur) * 100).toFixed(1) + '%' : '0%';
+
+      const timed = Array.isArray(cur.timedLyrics) ? cur.timedLyrics : [];
+      if (!timed.length) return;
+      let idx = 0;
+      for (let i = 0; i < timed.length; i++) {
+        if (Number(timed[i].timeSec) <= pos + 0.4) idx = i;
+        else break;
+      }
+      if (idx !== lastActiveLyricIdx) {
+        const box = $('lyricsBox');
+        const oldEl = box.querySelector('.lyric-line.is-current');
+        if (oldEl) oldEl.classList.remove('is-current');
+        const nextEl = box.querySelector('[data-lidx="' + idx + '"]');
+        if (nextEl) {
+          nextEl.classList.add('is-current');
+          const targetTop = nextEl.offsetTop - box.offsetTop - (box.clientHeight - nextEl.clientHeight) / 2;
+          box.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+        }
+        lastActiveLyricIdx = idx;
+      }
+    }
+
+    function renderList(snap) {
+      const histEl = $('historyList');
+      histEl.replaceChildren();
+      const list = activeTab === 'together'
+        ? (Array.isArray(snap.together?.tracks) ? snap.together.tracks : [])
+        : (Array.isArray(snap.history) ? snap.history : []);
+
+      if (!list.length) {
+        const p = document.createElement('div');
+        p.className = 'notice';
+        p.textContent = activeTab === 'together'
+          ? (snap.together?.active ? '正在记录本次一起听歌单…' : '开启「一起听」后，这里会记录你们一起听过的歌')
+          : '暂无听歌记录';
+        histEl.append(p);
+        return;
+      }
+      for (const h of list.slice(0, 12)) {
+        const item = document.createElement('div');
+        item.className = 'hist-item';
+        const left = document.createElement('div');
+        left.style.minWidth = '0';
+        const name = document.createElement('div');
+        name.className = 'hist-name';
+        name.textContent = h.title || '未知歌曲';
+        const sub = document.createElement('div');
+        sub.className = 'hist-sub';
+        sub.textContent = [h.artist, h.album].filter(Boolean).join(' · ') || '—';
+        left.append(name, sub);
+        const tm = document.createElement('span');
+        tm.className = 'hist-time';
+        tm.textContent = fmtHm(h.startedAt || h.detectedAt);
+        item.append(left, tm);
+        histEl.append(item);
+      }
+    }
+
+    function render(snap) {
+      if (!snap) return;
+      lastSnap = snap;
+      const cur = snap.current;
+      const inTogether = Boolean(snap.together?.active);
+
+      const statusBadge = $('statusBadge');
+      const sourceBadge = $('sourceBadge');
+      const togetherBtn = $('togetherBtn');
+      const banner = $('togetherBanner');
+
+      if (inTogether) {
+        togetherBtn.textContent = '⏹ 退出一起听';
+        togetherBtn.className = 'together-off';
+        banner.hidden = false;
+        $('togetherStats').textContent =
+          '已陪听 ' + (snap.together.elapsedMin || 0) + ' 分钟 · 共听 ' + (snap.together.trackCount || 0) + ' 首';
+      } else {
+        togetherBtn.textContent = '🎧 开启一起听';
+        togetherBtn.className = 'together-on';
+        banner.hidden = true;
+      }
+
+      if (!snap.running) {
+        statusBadge.textContent = snap.sourceTarget && snap.sourceTarget !== 'auto'
+          ? '所选音源未运行'
+          : '未检测到播放中的音源';
+        statusBadge.className = 'badge warn';
+        sourceBadge.hidden = true;
+      } else if (cur) {
+        statusBadge.textContent = inTogether
+          ? (cur.playing ? '一起听 · 播放中' : '一起听 · 已暂停')
+          : (cur.playing ? '正在识别 · 播放中' : '已识别 · 已暂停');
+        statusBadge.className = inTogether ? 'badge together' : 'badge ok';
+        sourceBadge.hidden = false;
+        const appName = cur.sourceLabel || '';
+        const modeTxt = cur.source === 'smtc' ? 'SMTC' : '窗口标题';
+        sourceBadge.textContent = appName ? `${appName} · ${modeTxt}` : `${modeTxt}识别`;
+      } else {
+        statusBadge.textContent = '音源运行中 · 暂未播放';
+        statusBadge.className = 'badge';
+        sourceBadge.hidden = true;
+      }
+
+      if (Array.isArray(snap.sources)) {
+        renderSourceOptions(snap.sources, snap.sourceTarget || 'auto');
+      }
+
+      $('vinylDisc').classList.toggle('playing', Boolean(cur && cur.playing));
+
+      const coverImg = $('coverImg');
+      if (cur && cur.coverDataUrl) {
+        if (coverImg.src !== cur.coverDataUrl) coverImg.src = cur.coverDataUrl;
+        coverImg.hidden = false;
+      } else {
+        coverImg.hidden = true;
+      }
+
+      $('trackTitle').textContent = cur ? cur.title : (snap.running ? '暂未识别到播放曲目' : '未检测到网易云客户端');
+      $('trackArtist').textContent = cur
+        ? [cur.artist, cur.album ? '专辑：' + cur.album : ''].filter(Boolean).join(' · ') || '未知歌手'
+        : '打开电脑上的网易云音乐并播放歌曲后会自动识别';
+
+      const trackKey = cur ? (cur.title + '::' + cur.artist + '::' + (cur.timedLyrics?.length || 0)) : '';
+      if (trackKey !== lastRenderedTrackKey) {
+        lastRenderedTrackKey = trackKey;
+        lastActiveLyricIdx = -1;
+        const box = $('lyricsBox');
+        box.replaceChildren();
+        const timed = Array.isArray(cur?.timedLyrics) ? cur.timedLyrics : [];
+        const plain = Array.isArray(cur?.lyrics) ? cur.lyrics : [];
+        $('lyricMeta').textContent = timed.length
+          ? timed.length + ' 行（时间戳同步）'
+          : (plain.length ? plain.length + ' 行' : '');
+
+        if (timed.length) {
+          timed.forEach((line, idx) => {
+            const div = document.createElement('div');
+            div.className = 'lyric-line';
+            div.dataset.lidx = String(idx);
+            div.textContent = line.text;
+            div.title = '点击将播放进度校准到 ' + fmtMmSs(line.timeSec);
+            div.onclick = async () => {
+              const s = await call('seekPosition', { positionSec: line.timeSec });
+              render(s);
+              $('notice').textContent = '已将歌词进度校准到 ' + fmtMmSs(line.timeSec);
+            };
+            box.append(div);
+          });
+        } else if (plain.length) {
+          plain.forEach((line) => {
+            const div = document.createElement('div');
+            div.className = 'lyric-line';
+            div.textContent = line;
+            box.append(div);
+          });
+        } else {
+          const empty = document.createElement('div');
+          empty.className = 'empty';
+          empty.textContent = cur ? '暂无匹配歌词（纯音乐或未开启联网匹配）' : '等待识别本机正在播放的歌曲…';
+          box.append(empty);
+        }
+      }
+
+      if (cur) {
+        updateProgressAndHighlight();
+      } else {
+        $('timeCur').textContent = '00:00';
+        $('timeDur').textContent = '00:00';
+        $('progressFill').style.width = '0%';
+      }
+
+      renderList(snap);
+    }
+
+    let lastSourcesKey = '';
+    function renderSourceOptions(sources, selected) {
+      const sel = $('sourceSelect');
+      if (!sel) return;
+      const key = JSON.stringify([selected, sources.map((s) => [s.id, s.playing, s.title])]);
+      if (key === lastSourcesKey) {
+        if (sel.value !== selected) sel.value = selected;
+        return;
+      }
+      lastSourcesKey = key;
+      const list = Array.isArray(sources) ? sources : [];
+      const curVal = selected || 'auto';
+      sel.replaceChildren();
+      const autoOpt = document.createElement('option');
+      autoOpt.value = 'auto';
+      autoOpt.textContent = '自动（优先音乐播放器）';
+      sel.append(autoOpt);
+      let matched = curVal === 'auto';
+      for (const s of list) {
+        const opt = document.createElement('option');
+        opt.value = s.id;
+        const prefix = s.playing ? '▶ ' : '';
+        const tail = s.title ? ` — ${s.title}${s.artist ? ' - ' + s.artist : ''}` : '';
+        opt.textContent = `${prefix}${s.label}${tail}`.slice(0, 80);
+        if (s.id === curVal) matched = true;
+        sel.append(opt);
+      }
+      if (!matched && curVal !== 'auto') {
+        const customOpt = document.createElement('option');
+        customOpt.value = curVal;
+        customOpt.textContent = `已固定：${curVal.replace(/^(?:smtc|win):/i, '')}（当前未运行）`;
+        sel.append(customOpt);
+      }
+      sel.value = curVal;
+    }
+
+    async function refreshSources() {
+      const btn = $('refreshSourcesBtn');
+      if (btn) btn.disabled = true;
+      try {
+        const snap = await call('listSources');
+        render(snap);
+        if (btn) $('notice').textContent = `已扫描到 ${(snap?.sources || []).length} 个可选音源 / 窗口`;
+      } catch (err) {
+        $('notice').textContent = err.message;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    $('sourceSelect').onchange = async (e) => {
+      const target = e.target.value || 'auto';
+      try {
+        const snap = await call('selectSource', { sourceTarget: target });
+        render(snap);
+        $('notice').textContent = snap.message || '已切换监听音源';
+      } catch (err) {
+        $('notice').textContent = err.message;
+      }
+    };
+    $('refreshSourcesBtn').onclick = () => void refreshSources();
+
+    async function loadStatus() {
+      try {
+        const snap = await call('status');
+        render(snap);
+      } catch (err) {
+        $('notice').textContent = err.message;
+      }
+    }
+
+    $('togetherBtn').onclick = async () => {
+      const btn = $('togetherBtn');
+      btn.disabled = true;
+      try {
+        const snap = await call('toggleTogether', { active: !lastSnap?.together?.active });
+        render(snap);
+        $('notice').textContent = snap.message || '';
+      } catch (err) {
+        $('notice').textContent = err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    $('refreshBtn').onclick = async () => {
+      const btn = $('refreshBtn');
+      btn.disabled = true;
+      btn.textContent = '识别中…';
+      try {
+        const snap = await call('refreshNow');
+        render(snap);
+        $('notice').textContent = snap.message || '已刷新';
+      } catch (err) {
+        $('notice').textContent = err.message;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '立即识别';
+      }
+    };
+
+    $('progressBar').onclick = async (e) => {
+      const dur = Number(lastSnap?.current?.durationSec) || 0;
+      if (!dur) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+      const targetSec = Math.round(dur * ratio);
+      const snap = await call('seekPosition', { positionSec: targetSec });
+      render(snap);
+      $('notice').textContent = '已校准进度到 ' + fmtMmSs(targetSec);
+    };
+
+    function showFeedback(msg) {
+      const text = String(msg || '');
+      $('ctrlFeedback').textContent = text;
+      $('notice').textContent = text;
+    }
+
+    $('seekBackBtn').onclick = async () => {
+      const snap = await call('seekPosition', { deltaSec: -5 });
+      render(snap);
+      if (snap?.current) showFeedback('进度已调至 ' + fmtMmSs(snap.current.positionSec));
+    };
+    $('seekFwdBtn').onclick = async () => {
+      const snap = await call('seekPosition', { deltaSec: 5 });
+      render(snap);
+      if (snap?.current) showFeedback('进度已调至 ' + fmtMmSs(snap.current.positionSec));
+    };
+    $('seekZeroBtn').onclick = async () => {
+      const snap = await call('seekPosition', { positionSec: 0, playing: true });
+      render(snap);
+      showFeedback('已从 00:00 重新对齐歌词');
+    };
+
+    async function doMedia(action, btnEl) {
+      if (btnEl) btnEl.disabled = true;
+      try {
+        const snap = await call('mediaControl', { action });
+        render(snap);
+        showFeedback(snap.message || '');
+      } catch (err) {
+        showFeedback(err.message);
+      } finally {
+        if (btnEl) btnEl.disabled = false;
+      }
+    }
+    $('prevBtn').onclick = () => void doMedia('prev', $('prevBtn'));
+    $('playPauseBtn').onclick = () => void doMedia('playpause', $('playPauseBtn'));
+    $('nextBtn').onclick = () => void doMedia('next', $('nextBtn'));
+
+    $('tabTogether').onclick = () => {
+      activeTab = 'together';
+      $('tabTogether').classList.add('active');
+      $('tabHistory').classList.remove('active');
+      if (lastSnap) renderList(lastSnap);
+    };
+    $('tabHistory').onclick = () => {
+      activeTab = 'history';
+      $('tabHistory').classList.add('active');
+      $('tabTogether').classList.remove('active');
+      if (lastSnap) renderList(lastSnap);
+    };
+
+    $('clearBtn').onclick = async () => {
+      try {
+        const res = await call('clearHistory');
+        if (res?.snapshot) render(res.snapshot);
+        $('notice').textContent = '已清空听歌历史';
+      } catch (err) {
+        $('notice').textContent = err.message;
+      }
+    };
+
+    setInterval(() => {
+      if (!document.hidden && lastSnap?.current?.playing) {
+        updateProgressAndHighlight();
+      }
+    }, 1000);
+
+    setInterval(() => {
+      if (!document.hidden) void loadStatus();
+    }, 4000);
+
+    void loadStatus().then(() => void refreshSources());
+  </script>
+</body>
+</html>

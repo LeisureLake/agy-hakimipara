@@ -1,0 +1,47 @@
+{
+  "id": "wisdom-graph",
+  "name": "知识智慧图谱",
+  "version": "2.0.0",
+  "api": 1,
+  "description": "面向 Agent 的三层情景-策略记忆路由插件：22 项受控意图、共现词图配平、边级负反馈与反讽三态闭环、日记世界书幂等入图，唤醒前零 Token 轻量注入决策卡。",
+  "author": "Community",
+  "license": "MIT",
+  "module": "daily",
+  "capsuleId": "wisdom-graph",
+  "capsuleLabel": "智慧图谱",
+  "tags": ["记忆", "图谱", "零Token", "策略路由"],
+  "minPluginVersion": "4.1.6",
+  "capabilities": ["filesystem"],
+  "menuGroup": "长期记忆",
+  "menuAliases": ["图谱", "记忆图谱", "智慧图谱"],
+  "menuCommands": [
+    {
+      "cmd": "/图谱状态",
+      "command": "/图谱状态",
+      "desc": "查看情景元组、具体节点、路由边、策略与负反馈队列统计",
+      "description": "查看图谱统计与转正策略"
+    },
+    {
+      "cmd": "/图谱查询",
+      "command": "/图谱查询",
+      "usage": "/图谱查询 <问题或关键词>",
+      "desc": "预览意图路由、共现扩词与桥接决策卡输出",
+      "description": "查询图谱并预览决策卡"
+    },
+    {
+      "cmd": "/图谱重建",
+      "command": "/图谱重建",
+      "desc": "幂等重建全量情景图谱、日记入图与二刷反馈",
+      "description": "幂等重建图谱（仅主人）",
+      "ownerOnly": true
+    },
+    {
+      "cmd": "/图谱扣分",
+      "command": "/图谱扣分",
+      "usage": "/图谱扣分 <node_id> [意图名] [原因]",
+      "desc": "支持边级负反馈（指定意图时不连坐其他高层意图）或节点级扣分",
+      "description": "写入边级或节点级负样本（仅主人）",
+      "ownerOnly": true
+    }
+  ]
+}

@@ -1,13 +1,15 @@
 import {sessionActions} from './session.mjs';
 import {drawActions} from './drawing.mjs';
+import {videoActions} from './groups.mjs';
 
 const slashOnly = ['确认执行','取消执行','智能控制'];
-export const names = [...sessionActions,...drawActions,'安静','出来','取消安静','只听我的','取消只听我的','无视','解除无视',
+export const names = [...sessionActions,...drawActions,...videoActions,'安静','出来','取消安静','只听我的','取消只听我的','无视','解除无视',
   '全体安静','全体恢复','群状态','主人菜单','白名单','黑名单','加白','加黑',
   '运行状态','当前模型','当前角色','今日用量','今日花费','今日日程','重置会话','全局静默','全局恢复',
   '全局模型','全局角色','思考强度','本群恢复默认','待审列表','同意申请','拒绝申请','成长管理','功能介绍','同意邀群并加白',...slashOnly];
 const aliases = {本群角色卡:'本群角色',角色卡列表:'角色列表',查看白名单:'白名单',查看黑名单:'黑名单',加入白名单:'加白',加入黑名单:'加黑',
-  查看群状态:'群状态',查看主人菜单:'主人菜单',群列表:'群状态',恢复正常:'出来'};
+  查看群状态:'群状态',查看主人菜单:'主人菜单',群列表:'群状态',恢复正常:'出来',
+  关闭看视频:'禁止看视频',禁用看视频:'禁止看视频',开启看视频:'允许看视频',打开看视频:'允许看视频',恢复看视频:'允许看视频',开放看视频:'允许看视频',查看看视频状态:'看视频状态'};
 export const commands = [...names,...Object.keys(aliases)].map(n=>'/'+n);
 
 function numberOf(text) {
@@ -93,6 +95,13 @@ function management(sentence, s) {
   if (/^(?:所有|全部)群恢复(?:正常)?$/.test(s)) return ['全体恢复',''];
   if (/^你?先?只听我(?:一个人)?的$/.test(s)) return ['只听我的',''];
   if (/^(?:本群|这个群)?只允许(?:我|主人)画图$/.test(s)) return ['仅主人画图',''];
+  const videoPrefix = /^(?:(?:把|让|将)?(?:群聊?|群号)\s*(\d+)|(?:本群|这个群))\s*/.exec(s);
+  const videoGid = videoPrefix?.[1] || '';
+  const videoRest = videoPrefix ? s.slice(videoPrefix[0].length) : s;
+  if (/^(?:只(?:允许|准|许)(?:我|主人)|仅(?:我|主人))看视频$/.test(videoRest)) return ['仅主人看视频',videoGid];
+  if (/^(?:全员)?(?:禁止|关闭|禁用|停止)看视频(?:功能|权限)?$/.test(videoRest)) return ['禁止看视频',videoGid];
+  if (/^(?:允许|开启|打开|恢复|开放)看视频(?:功能|权限)?$/.test(videoRest)) return ['允许看视频',videoGid];
+  if (/^(?:查看|看看|查询)?看视频(?:状态|权限|设置)$/.test(videoRest)) return ['看视频状态',videoGid];
   const grant = /^(?:以后)?允许\s*(他|她|@\S+|\d+)\s*画图$/.exec(s);
   if (grant) return ['画图授权',/^[他她]$/.test(grant[1]) ? '' : grant[1]];
   const ban = /^(?:把|将)(?:这个)?QQ号?\s*(\d*)\s*拉黑$/i.exec(s);
@@ -140,9 +149,16 @@ export function parse(text, { allowNaturalLanguage = true } = {}) {
     const time = duration(quiet[1]);
     return time ? ['安静',time] : null;
   }
+  const noVideo = /^(?:(?:本群|这个群|(?:群聊?|群号)\s*(\d+))\s*)?(?:不要|别|不许|不能)(?:在(?:本群|这个群))?看视频了?$/.exec(s);
+  if (noVideo) return ['禁止看视频',noVideo[1] || ''];
   if (/不要|别|不用|不想|不能|不许/.test(s)) return null;
   const operation = management(sentence,s);
   if (operation) return operation;
+  const videoCmd = /^(仅主人看视频|禁止看视频|允许看视频|关闭看视频|禁用看视频|开启看视频|打开看视频|恢复看视频|开放看视频|(?:查看)?看视频状态)(?:\s*(\d+))?$/.exec(s);
+  if (videoCmd) {
+    const act = videoCmd[1].replace(/^查看/,'');
+    return [aliases[act] || act, videoCmd[2] || ''];
+  }
   const draw = /^(仅主人画图|禁止画图|允许画图|(?:查看)?画图白名单|取消画图授权|画图授权|画图限额)(?:\s*(\d+(?:\s+\d+)?|@\S+))?$/u.exec(s);
   if (draw) return [draw[1].replace(/^查看/,''),draw[2] || ''];
   if (names.includes(s) && !slashOnly.includes(s)) return [s,''];

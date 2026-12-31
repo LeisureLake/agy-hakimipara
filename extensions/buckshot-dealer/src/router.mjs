@@ -45,7 +45,7 @@ const guide = [
   '【恶魔轮盘 · 游戏规则】双方各 6 血，你先手。',
   '首轮无道具热身；第 2 轮起每次换弹各发 4 件道具（最多持 6 格，满格按序溢出丢弃）。空弹打自己保留回合，开枪打空弹仓后新一轮由你先手。跌至 ≤2 血起搏器剪断电缆，永久禁回血。',
   '支持连招（最多 8 步）：/手铐 /手锯 /放大镜 或 /香烟/手锯/射击庄家。',
-  '道具：/放大镜 验当前这 1 发｜/啤酒 退掉当前这 1 发｜/手锯 下枪实弹 2 伤（未开枪前退弹保留）｜/手铐 跳过庄家下回合（庄家下次行动后冷却，换弹不保留手铐）｜/香烟 回 1 血（断线后空耗无效）。',
+  '道具：/放大镜 验当前这 1 发｜/啤酒 退掉当前这 1 发｜/手锯 下枪实弹 2 伤（未开枪前退弹保留）｜/手铐 跳过庄家下回合（庄家下次行动后冷却，换弹不保留手铐）｜/香烟 回 1 血（满血或断线时仍消耗 1 盒，不回血）。',
   '开局：/恶魔轮盘 或 /开始游戏。私聊限机器人管理员，群聊按设置直接发送或 @ 我。',
   '指令：/射击庄家｜/射击自己｜/战局｜/规则｜/认输；管理员可 /终止轮盘。',
 ].join('\n')
@@ -73,7 +73,7 @@ function status(s, actor) {
 export function createPlugin({ rand, onMatchEnd, now = Date.now, draw = render,
   schedule = setTimeout, cancel = clearTimeout, seenFile = '', bot, readRole = () => '',
   enabled = () => true, onActivity = () => {}, deliver } = {}) {
-  const active = new Map(), expired = new Map()
+  const active = new Map(), outbox = new Map()
   const wakes = createVoiceWakes({ now, schedule, cancel, onEmpty: () => {
     if (!active.size) onActivity(false)
   } })
@@ -97,13 +97,39 @@ export function createPlugin({ rand, onMatchEnd, now = Date.now, draw = render,
     wakes.clear('停用或清桌丢弃')
     for (const room of active.values()) clearTimers(room)
     active.clear()
-    expired.clear()
+    outbox.clear()
     delivery.clear()
     onActivity(false)
   }
   function dispose() {
     closed = true
     clear()
+  }
+  // Store only text, never commands. A completion owns exactly its batch,
+  // even if another match times out in the same session while it is sending.
+  function remember(key, entry) {
+    const entries = outbox.get(key) ?? new Set()
+    entries.add(entry)
+    outbox.delete(key)
+    outbox.set(key, entries)
+    if (outbox.size > 256) outbox.delete(outbox.keys().next().value)
+    return entry
+  }
+  function ready(key) {
+    return [...(outbox.get(key) ?? [])].filter(entry => !entry.pending)
+  }
+  function acknowledge(key, batch) {
+    const entries = outbox.get(key)
+    if (!entries) return
+    for (const entry of batch) entries.delete(entry)
+    if (!entries.size) outbox.delete(key)
+  }
+  function track(key, batch, deliveryResult) {
+    for (const entry of batch) entry.pending = true
+    Promise.resolve(deliveryResult).catch(() => false).then(sent => {
+      if (sent) acknowledge(key, batch)
+      else for (const entry of batch) entry.pending = false
+    })
   }
   async function announce(key, room, text) {
     const forward = key.startsWith('group:') && room.cfg.forwardCard
@@ -119,14 +145,9 @@ export function createPlugin({ rand, onMatchEnd, now = Date.now, draw = render,
       text: room.actor.describe(out.lines.join('\n')) + '\n本局已清桌。',
       historySummary: buildHistorySummary(out.state, out.events),
     }
-    expired.set(key, notice)
-    if (expired.size > 256) expired.delete(expired.keys().next().value)
+    remember(key, notice)
     if (proactive && bot?.available(key, room.ob)) {
-      notice.pending = true
-      void announce(key, room, notice.text).then(sent => {
-        notice.pending = false
-        if (sent && expired.get(key) === notice) expired.delete(key)
-      })
+      track(key, [notice], announce(key, room, notice.text))
     }
   }
   function arm(key, room) {
@@ -174,21 +195,39 @@ export function createPlugin({ rand, onMatchEnd, now = Date.now, draw = render,
     const ob = ctx.onebot ?? ctx.config?.onebot
     const senderUin = ctx.selfId || ob?.selfId || room?.senderUin ||
       (group && action && cfg.forwardCard && bot?.readSelfId?.(ob)) || '10000'
-    function report(text, frames = [], narration = null, summary = '', release = false) {
+    function report(original, frames = [], { narration = null, summary = '', release = false, committed = false } = {}) {
+      const batch = action ? ready(key) : []
+      let text = original
+      if (batch.length) {
+        text = [...batch.map(entry => entry.text), text].filter(Boolean).join('\n')
+        const notice = batch.find(entry => entry.historySummary)
+        if (!summary && notice) {
+          summary = notice.historySummary
+          delete notice.historySummary
+        }
+      }
       const result = say(text, summary)
+      let accepted = false
       const endpoint = ob ?? room?.ob
       const forward = group && key.startsWith('group:') && cfg.forwardCard && bot?.available(key, endpoint)
-      if (forward || release || frames.length || narration) {
+      if ((outbox.get(key)?.size ?? 0) < 16 && (forward || release || frames.length || narration)) {
         const actor = room?.actor ?? persona(cfg)
         const completed = Boolean(room?.match.current.state.result)
         const current = () => !closed && (completed ? !active.has(key) : active.get(key) === room)
-        delivery.publish({ key, ob: endpoint, log: ctx.log, current, narration,
+        accepted = delivery.publish({ key, ob: endpoint, log: ctx.log, current, narration,
           senderName: actor.dealer, senderUin,
           forwardText: forward ? text : undefined,
           directText: release && !forward ? text : undefined,
           frames: cfg.images ? frames.map(frame => ({ ...frame, code: actor.code })) : [] })
       }
-      if (forward || release) delete result.reply
+      if ((forward || release) && accepted) {
+        delete result.reply
+        if (committed) batch.push(remember(key, { text: original }))
+        if (batch.length) track(key, batch, accepted)
+      } else if (batch.length) {
+        // The host takes ownership of the synchronous text reply.
+        acknowledge(key, batch)
+      }
       if (release) result.block = false
       return result
     }
@@ -212,12 +251,9 @@ export function createPlugin({ rand, onMatchEnd, now = Date.now, draw = render,
     }
     if (room) expire(key, room)
     room = active.get(key)
-    // A queued timeout card already contains the notice. Only replay after failure.
-    const notice = expired.get(key)
-    const prior = notice?.pending ? undefined : notice
-    if (prior || action === 'start') expired.delete(key)
-    if (!room && prior && (action !== 'start' || actions.length > 1)) {
-      return report(prior.text, [], null, prior.historySummary)
+    if (!room && (action !== 'start' || actions.length > 1) &&
+        ready(key).length) {
+      return report('')
     }
     if (actions.length > 1) {
       if (actions.length > 8) return report('连招最多 8 步，请拆分发送')
@@ -311,7 +347,6 @@ export function createPlugin({ rand, onMatchEnd, now = Date.now, draw = render,
     if (fired) dialogue.push(actor.line('shot', s.round))
     if (s.result?.winner) dialogue.push(actor.line(s.result.winner === 'dealer' ? 'win' : 'loss', s.round))
     const reportLines = lines.map(actor.describe)
-    if (prior) reportLines.unshift(prior.text)
     for (const line of dialogue.filter(Boolean)) reportLines.push(actor.dealer + '「' + line + '」')
     room.cfg = cfg
     room.ob = ob ?? room.ob
@@ -327,7 +362,9 @@ export function createPlugin({ rand, onMatchEnd, now = Date.now, draw = render,
     }
     if (!out.loaded && !s.result) frames.push(snapshot(s))
     if (hpChanged || s.result) frames.push(snapshot(s, 'defib'))
-    return report(reportLines.join('\n'), frames, narration, s.result ? buildHistorySummary(s, events) : prior?.historySummary, release)
+    return report(reportLines.join('\n'), frames, {
+      committed: true, narration, release, summary: s.result ? buildHistorySummary(s, events) : '',
+    })
   }
 
   function onBeforeWake(ctx = {}) {

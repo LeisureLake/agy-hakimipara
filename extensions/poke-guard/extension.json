@@ -1,0 +1,30 @@
+{
+  "id": "poke-guard",
+  "name": "群聊防狂戳节流",
+  "version": "1.5.1",
+  "description": "群聊戳一戳节流。按个人与全群近期次数计算唤醒概率，达到阈值时优先执行冷却。可选首戳 0-Token 请求回戳、有效未读放行和昵称豁免，内置曲线模拟与预设管理面板。",
+  "author": "evencyan",
+  "license": "MIT",
+  "module": "behavior",
+  "capsuleLabel": "防狂戳",
+  "icon": "assets/icon.png",
+  "screenshots": [
+    "assets/preview-panel.png"
+  ],
+  "tags": [
+    "戳一戳",
+    "拍一拍",
+    "防刷屏",
+    "节流",
+    "省Token",
+    "面板"
+  ],
+  "capabilities": [
+    "filesystem"
+  ],
+  "api": 1,
+  "minPluginVersion": "4.9.10",
+  "requires": [],
+  "capsuleId": "poke-guard",
+  "homepage": ""
+}

@@ -1,0 +1,37 @@
+{
+  "id": "hakimi-chess-club",
+  "name": "实时聊天网页棋社 · AGY 棋室",
+  "version": "1.4.3",
+  "description": "云端 Cloudflare Workers / 本地双模实时聊天网页棋社，支持五子棋、国际象棋、中国象棋与围棋（9×9 / 13×13 / 19×19）及 456+ 经典残局联网题库。采用移动端优先的液态玻璃极简界面，常驻哈基米猫猫原生直连控制台 genericChannel，支持本地+云端双端同时上班、模型与棋力免重启热控、双层完整逐手棋谱归档与离场战报回传、好友在场自动隐私降级，内置 /chess 双路线 0-Token 命令与 Antigravity 一句话全自动部署指南。",
+  "module": "daily",
+  "capsuleId": "hakimi-chess-club",
+  "capsuleLabel": "网页棋社",
+  "tags": [
+    "棋社",
+    "五子棋",
+    "国际象棋",
+    "中国象棋",
+    "围棋",
+    "残局题库",
+    "常驻猫猫",
+    "genericChannel",
+    "Cloudflare",
+    "WebSocket",
+    "MCP",
+    "小游戏"
+  ],
+  "author": "HAKIMI☆PARA Community",
+  "license": "MIT",
+  "homepage": "https://github.com/LeisureLake/agy-hakimipara",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "requires": [],
+  "capabilities": [
+    "process",
+    "filesystem",
+    "network",
+    "onebot",
+    "external-mcp"
+  ],
+  "entry": "index.mjs"
+}

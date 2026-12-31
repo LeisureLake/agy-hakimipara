@@ -1,0 +1,55 @@
+{
+  "id": "local-ncm-sense",
+  "name": "本地一起听",
+  "version": "1.2.0",
+  "entry": "index.mjs",
+  "module": "channels",
+  "capsuleId": "local-ncm-sense",
+  "capsuleLabel": "本地一起听",
+  "tags": [
+    "本地一起听",
+    "多平台",
+    "网易云音乐",
+    "QQ音乐",
+    "Spotify",
+    "SMTC",
+    "听歌感知",
+    "Windows"
+  ],
+  "author": "zxc6458",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "4.2.0",
+  "capabilities": [
+    "process",
+    "network",
+    "filesystem"
+  ],
+  "description": "自动识别电脑上主流音乐播放器与选定浏览器窗口正在播放的歌曲（支持 Windows SMTC 与窗口标题双通道识别），内置音源/窗口选择器、「本地一起听」陪听模式、实时滚动歌词、进度校准与切歌遥控。",
+  "menuGroup": "接入与频道",
+  "menuAliases": [
+    "本地一起听",
+    "本机网易云",
+    "一起听",
+    "在听什么",
+    "听歌识别"
+  ],
+  "menuCommands": [
+    {
+      "cmd": "/一起听",
+      "usage": "/一起听 [开启|退出|状态]",
+      "desc": "开启或退出本地「一起听」陪听模式，让猫猫实时同步当前歌词陪你听歌",
+      "scope": "private",
+      "ownerOnly": true
+    },
+    {
+      "cmd": "/本机听歌",
+      "usage": "/本机听歌 [历史|刷新|一起听|退出]",
+      "desc": "查看当前识别到的电脑网易云播放曲目与最近听歌记录",
+      "scope": "private",
+      "ownerOnly": true
+    }
+  ],
+  "homepage": "",
+  "requires": []
+}

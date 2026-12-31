@@ -1,0 +1,94 @@
+{
+  "id": "hachioji-vocal-studio",
+  "name": "Hachioji Vocal Studio · 猫猫歌姬工坊",
+  "version": "3.2.1",
+  "description": "极简纯本地 AI 猫猫歌姬翻唱与原创工坊：自动同步 AGY 哈基米控制台猫猫原声，内置 6 步录音棚级防破音翻唱流水线（Seed-VC 44.1kHz F0 + 去混响 + 舒适音域适配 + Spotify pedalboard 母带精修）、一键原创写歌、统一可视化多轨舞台与分类音频文件管理，支持 QQ 语音条与 MP3 自动投递。",
+  "author": "hachioji-vocal-studio",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "module": "daily",
+  "capabilities": [
+    "process",
+    "filesystem",
+    "network",
+    "onebot"
+  ],
+  "capsuleId": "hachioji-vocal-studio",
+  "capsuleLabel": "猫猫歌姬",
+  "tags": [
+    "music",
+    "ai-cover",
+    "vocal",
+    "seed-vc",
+    "mastering"
+  ],
+  "menuGroup": "音乐创作",
+  "menuAliases": [
+    "唱歌",
+    "清唱",
+    "翻唱",
+    "写歌",
+    "编曲",
+    "歌姬",
+    "hachioji"
+  ],
+  "menuCommands": [
+    {
+      "cmd": "/唱歌",
+      "usage": "/唱歌 <歌名或链接> [全曲] [清唱]",
+      "desc": "点歌开唱，默认用猫猫原声智能唱一段副歌并带原曲伴奏",
+      "scope": "all",
+      "ownerOnly": false
+    },
+    {
+      "cmd": "/清唱",
+      "usage": "/清唱 <歌名或链接> [全曲]",
+      "desc": "无伴奏纯人声清唱模式，附自然房间空间感",
+      "scope": "all",
+      "ownerOnly": false
+    },
+    {
+      "cmd": "/翻唱",
+      "usage": "/翻唱 <歌名或链接> [参数]",
+      "desc": "/唱歌 的经典别名指令",
+      "scope": "all",
+      "ownerOnly": false
+    },
+    {
+      "cmd": "/写歌",
+      "usage": "/写歌 <主题或提示词>",
+      "desc": "一键生成原创词曲与分轨编曲，并用猫猫原声亲自演唱",
+      "scope": "all",
+      "ownerOnly": false
+    },
+    {
+      "cmd": "/编曲",
+      "usage": "/编曲 <主题或提示词>",
+      "desc": "/写歌 的编曲别名指令",
+      "scope": "all",
+      "ownerOnly": false
+    },
+    {
+      "cmd": "/学歌进度",
+      "usage": "/学歌进度",
+      "desc": "查看当前翻唱/写歌进度与最近生成的作品",
+      "scope": "all",
+      "ownerOnly": false
+    },
+    {
+      "cmd": "/翻唱取消",
+      "usage": "/翻唱取消",
+      "desc": "取消当前正在进行的翻唱或写歌任务",
+      "scope": "all",
+      "ownerOnly": false
+    },
+    {
+      "cmd": "/翻唱重发",
+      "usage": "/翻唱重发 [语音|文件]",
+      "desc": "将最近一首已完成作品重新投递到当前 QQ 会话",
+      "scope": "all",
+      "ownerOnly": false
+    }
+  ]
+}

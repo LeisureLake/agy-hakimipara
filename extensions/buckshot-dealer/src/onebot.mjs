@@ -1,6 +1,6 @@
 import { isIP } from 'node:net'
 
-// Both HTTP and HTTPS are restricted to literal private/loopback addresses.
+// Only loopback may use plaintext HTTP.
 // Pin localhost so the request never depends on name resolution.
 export function localEndpoint(value) {
   try {
@@ -9,8 +9,11 @@ export function localEndpoint(value) {
     if (u.hostname === 'localhost') u.hostname = '127.0.0.1'
     const host = u.hostname.replace(/^\[|\]$/g, '')
     const [a, b] = host.split('.').map(Number)
-    if (!(isIP(host) === 4 && (a === 127 || a === 10 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168)
-      || isIP(host) === 6 && (host === '::1' || /^f[cd][\da-f]{2}:/.test(host)))) return null
+    const family = isIP(host)
+    const loopback = family === 4 && a === 127 || host === '::1'
+    if (!loopback && u.protocol !== 'https:') return null
+    if (!(loopback || family === 4 && (a === 10 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168)
+      || family === 6 && /^f[cd][\da-f]{2}:/.test(host))) return null
     return u.origin + u.pathname.replace(/\/+$/, '')
   } catch { return null }
 }

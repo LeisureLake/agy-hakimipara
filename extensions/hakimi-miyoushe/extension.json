@@ -1,0 +1,31 @@
+{
+  "id": "hakimi-miyoushe",
+  "name": "哈基米·米游社助手",
+  "version": "1.0.0",
+  "author": "seele",
+  "license": "MIT",
+  "description": "自动识别系统 Python（64 位 3.11+），按 QQ 独立扫码绑定、多游戏一键签到，并支持原神/星铁/绝区零单角色圣遗物·遗器·驱动盘双暴评分一图流及崩坏3舰长总览/女武神圣痕/记忆战场/超弦空间高清卡片。内置双通道回图，开箱兼容官方 4.9.10。",
+  "module": "daily",
+  "api": 1,
+  "minPluginVersion": "3.5.0",
+  "capsuleId": "hakimi-miyoushe",
+  "capsuleLabel": "米游社助手",
+  "tags": [
+    "米游社",
+    "多游戏",
+    "扫码登录",
+    "原神",
+    "星铁",
+    "绝区零",
+    "崩坏3",
+    "角色一图流"
+  ],
+  "capabilities": [
+    "network",
+    "filesystem",
+    "process",
+    "onebot"
+  ],
+  "homepage": "",
+  "requires": []
+}

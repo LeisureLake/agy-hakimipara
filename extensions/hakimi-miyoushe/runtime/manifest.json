@@ -1,0 +1,366 @@
+{
+    "schema":  2,
+    "version":  "1.0.0",
+    "api":  2,
+    "platform":  "win32",
+    "arch":  "x64",
+    "entry":  "bootstrap.py",
+    "python":  {
+                   "min":  [
+                               3,
+                               11
+                           ],
+                   "requirements":  "requirements.txt"
+               },
+    "capabilities":  [
+                         "qq-tenants",
+                         "png"
+                     ],
+    "files":  [
+                  {
+                      "path":  "bootstrap.py",
+                      "size":  771,
+                      "sha256":  "7a3300ebcd1d6199962079d68c1001d25a605707fe62d988fc2c8d9ec6e54486"
+                  },
+                  {
+                      "path":  "licenses/aiohappyeyeballs-2.7.1.dist-info/licenses/LICENSE",
+                      "size":  13936,
+                      "sha256":  "3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf"
+                  },
+                  {
+                      "path":  "licenses/aiohappyeyeballs-2.7.1.dist-info/METADATA",
+                      "size":  5939,
+                      "sha256":  "e68d1bf48aec9dcc2767343dedec25e12860085cba180e10bc3d3bdd031602ba"
+                  },
+                  {
+                      "path":  "licenses/aiohttp-3.14.5.dist-info/licenses/LICENSE.txt",
+                      "size":  11313,
+                      "sha256":  "2e4be5fc6c4c72a466fcb665d726e049a6891981fe536c4f04b6366749461d23"
+                  },
+                  {
+                      "path":  "licenses/aiohttp-3.14.5.dist-info/licenses/vendor/llhttp/LICENSE",
+                      "size":  1069,
+                      "sha256":  "628168d68bb5a8a17e0bbefb3bd74e326e1edc20583d76f52f457c82c921867d"
+                  },
+                  {
+                      "path":  "licenses/aiohttp-3.14.5.dist-info/METADATA",
+                      "size":  8534,
+                      "sha256":  "063c418f586e6e668be019ff7b8cc98ee08e7f836ef205686275c7bd1a6099d7"
+                  },
+                  {
+                      "path":  "licenses/aiosignal-1.4.0.dist-info/licenses/LICENSE",
+                      "size":  11332,
+                      "sha256":  "6fd5243e92dd7f98ec69c7ac377728e74905709ff527a5bf98d6d0263c04f5b6"
+                  },
+                  {
+                      "path":  "licenses/aiosignal-1.4.0.dist-info/METADATA",
+                      "size":  3662,
+                      "sha256":  "09247ef1da8bc696728d47130e702e4307f6f7d101d6c485bff9f3a71ce7008d"
+                  },
+                  {
+                      "path":  "licenses/annotated_doc-0.0.7.dist-info/licenses/LICENSE",
+                      "size":  1086,
+                      "sha256":  "fff170779a6acbf65abdb405c087f1cee1786691e4a96a4034517e4a504a0cdf"
+                  },
+                  {
+                      "path":  "licenses/annotated_doc-0.0.7.dist-info/METADATA",
+                      "size":  6449,
+                      "sha256":  "7b36072110a2525e9689d3acf2d2e88876cfe231a44512ceb584ca06267c0276"
+                  },
+                  {
+                      "path":  "licenses/annotated_types-0.9.0.dist-info/licenses/LICENSE",
+                      "size":  1083,
+                      "sha256":  "fe1049884b1a0d9342901e88e07f32925d24b3121d9972b6a6805fb9824b095d"
+                  },
+                  {
+                      "path":  "licenses/annotated_types-0.9.0.dist-info/METADATA",
+                      "size":  15336,
+                      "sha256":  "616ee65982f57fd71b1b38656646a51c2e0e6b955d5696d5b5bf806999b50960"
+                  },
+                  {
+                      "path":  "licenses/anyio-4.16.0.dist-info/licenses/LICENSE",
+                      "size":  1081,
+                      "sha256":  "5361ac9dc58f2ef5fd2e9b09c68297c17f04950909bbc8023bdb82eacf22c2b0"
+                  },
+                  {
+                      "path":  "licenses/anyio-4.16.0.dist-info/METADATA",
+                      "size":  4733,
+                      "sha256":  "b184ac9cd097e2bb7f90d42799346cc91c276095d000d95d7f7ddd407d0c887e"
+                  },
+                  {
+                      "path":  "licenses/attrs-26.1.0.dist-info/licenses/LICENSE",
+                      "size":  1109,
+                      "sha256":  "882115c95dfc2af1eeb6714f8ec6d5cbcabf667caff8729f42420da63f714e9f"
+                  },
+                  {
+                      "path":  "licenses/attrs-26.1.0.dist-info/METADATA",
+                      "size":  8754,
+                      "sha256":  "4cd40e690f23bf37cbcad34efd6758e062df1df07c86833f7e3ce95bf1fa38cc"
+                  },
+                  {
+                      "path":  "licenses/click-8.5.1.dist-info/licenses/LICENSE.txt",
+                      "size":  1475,
+                      "sha256":  "9a8ad106a394e853bfe21f42f4e72d592819a22805d991b5f3275029292b658d"
+                  },
+                  {
+                      "path":  "licenses/click-8.5.1.dist-info/METADATA",
+                      "size":  2567,
+                      "sha256":  "63d23e734a4c63191d956c85a399291729141377c9af847dcd2b4b450e0b81cc"
+                  },
+                  {
+                      "path":  "licenses/colorama-0.4.6.dist-info/licenses/LICENSE.txt",
+                      "size":  1491,
+                      "sha256":  "cac35c02686e5d04a5a7140bfb3b36e73aed496656e891102e428886d7930318"
+                  },
+                  {
+                      "path":  "licenses/colorama-0.4.6.dist-info/METADATA",
+                      "size":  17158,
+                      "sha256":  "7baed29eb50c3b29bdb33ff84e3177bf1bc05784f7685ecdcaa4471c7dd810cc"
+                  },
+                  {
+                      "path":  "licenses/fastapi-0.169.1.dist-info/licenses/LICENSE",
+                      "size":  1086,
+                      "sha256":  "4ec89ffc81485b97fec584b2d4a961032eeffe834453894fd9c1274906cc744e"
+                  },
+                  {
+                      "path":  "licenses/fastapi-0.169.1.dist-info/METADATA",
+                      "size":  27389,
+                      "sha256":  "87c1fd33d45d472a22829a712cc25ed8be3d1089a6bedbdf4bdc031b221f672c"
+                  },
+                  {
+                      "path":  "licenses/frozenlist-1.8.0.dist-info/licenses/LICENSE",
+                      "size":  11332,
+                      "sha256":  "6fd5243e92dd7f98ec69c7ac377728e74905709ff527a5bf98d6d0263c04f5b6"
+                  },
+                  {
+                      "path":  "licenses/frozenlist-1.8.0.dist-info/METADATA",
+                      "size":  21005,
+                      "sha256":  "4278aeb3d18f1f8b7e6af5b6771ba9a8f327012a42d64509f9d4087b55f71a94"
+                  },
+                  {
+                      "path":  "licenses/genshin-1.7.32.dist-info/METADATA",
+                      "size":  6304,
+                      "sha256":  "d1c634f69c2bfc1f1ec873cde940cfd60c06c4ecd909d737b2ff156ab71a005b"
+                  },
+                  {
+                      "path":  "licenses/h11-0.16.0.dist-info/licenses/LICENSE.txt",
+                      "size":  1124,
+                      "sha256":  "37db5bb85926db28a427a25867f10b1232003aea1be69ccb851138adb8e6f361"
+                  },
+                  {
+                      "path":  "licenses/h11-0.16.0.dist-info/METADATA",
+                      "size":  8348,
+                      "sha256":  "28f326098ac09fcba79b8f180f96087c841fe2456215cb7b872a9c7d5cd19d64"
+                  },
+                  {
+                      "path":  "licenses/HakimiMiyoushe-LICENSE.txt",
+                      "size":  1062,
+                      "sha256":  "d7968a105419f768c5552ed73cbe67ec5ce8da13774c2f061ba89d9c158e644d"
+                  },
+                  {
+                      "path":  "licenses/idna-3.22.dist-info/licenses/LICENSE.md",
+                      "size":  1541,
+                      "sha256":  "1a9a4f0e3d479a27240ddd59a9137a66ab4a0f9dfdc8ca6188cc0bfd85187f04"
+                  },
+                  {
+                      "path":  "licenses/idna-3.22.dist-info/METADATA",
+                      "size":  7159,
+                      "sha256":  "cd6f4b1f0b35d68da5da0e00fafbc5880c3624709bc4cf77759b34e3608e0416"
+                  },
+                  {
+                      "path":  "licenses/multidict-7.3.0.dist-info/licenses/LICENSE",
+                      "size":  11313,
+                      "sha256":  "2e4be5fc6c4c72a466fcb665d726e049a6891981fe536c4f04b6366749461d23"
+                  },
+                  {
+                      "path":  "licenses/multidict-7.3.0.dist-info/METADATA",
+                      "size":  6291,
+                      "sha256":  "c6045145fc0eceafbcd4ea9c3f6b8e5beeb5b71a911abe270d6ec324ba1d0e16"
+                  },
+                  {
+                      "path":  "licenses/opentelemetry_api-1.46.2.dist-info/licenses/LICENSE",
+                      "size":  11357,
+                      "sha256":  "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+                  },
+                  {
+                      "path":  "licenses/opentelemetry_api-1.46.2.dist-info/METADATA",
+                      "size":  1462,
+                      "sha256":  "3f0b13edb5653151761efab706b1d49bb0886d7c9e227283265b8c71a76702a2"
+                  },
+                  {
+                      "path":  "licenses/pillow-13.0.0.dist-info/licenses/LICENSE",
+                      "size":  78481,
+                      "sha256":  "988ffe8ab3480b0f4e9a0ab2702bffd73d9fb6b47198043fb3ba101a62fac236"
+                  },
+                  {
+                      "path":  "licenses/pillow-13.0.0.dist-info/METADATA",
+                      "size":  9300,
+                      "sha256":  "140f39cb31ec9b46109828a6286f034a4848621263d6aab38d2f142083dd06c5"
+                  },
+                  {
+                      "path":  "licenses/propcache-0.5.4.dist-info/licenses/LICENSE",
+                      "size":  11358,
+                      "sha256":  "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+                  },
+                  {
+                      "path":  "licenses/propcache-0.5.4.dist-info/licenses/NOTICE",
+                      "size":  609,
+                      "sha256":  "56d6ac6c8105c0a51304c21db060e361af9a8ea0af9a75c239c28b5d13693838"
+                  },
+                  {
+                      "path":  "licenses/propcache-0.5.4.dist-info/METADATA",
+                      "size":  25981,
+                      "sha256":  "30f8056d018d2771659b9389094ab2fbee28840e8ccf67ba2179effd2f588383"
+                  },
+                  {
+                      "path":  "licenses/pydantic_core-2.50.5.dist-info/licenses/LICENSE",
+                      "size":  1101,
+                      "sha256":  "fbe7f615f18d135c07000e5a86325db27f42c7729699ef166ac1f7a3f4586bf4"
+                  },
+                  {
+                      "path":  "licenses/pydantic_core-2.50.5.dist-info/METADATA",
+                      "size":  6703,
+                      "sha256":  "c8f389fc4f222a4eafa68f1c82b9c21cf522a80a26dc6bb4d49f05632a3f9abe"
+                  },
+                  {
+                      "path":  "licenses/pydantic-2.14.4.dist-info/licenses/LICENSE",
+                      "size":  1129,
+                      "sha256":  "a9e186f3ca16b5eef84318e7a701721351a00cb7b8ae3a4394b67b49e3529ef3"
+                  },
+                  {
+                      "path":  "licenses/pydantic-2.14.4.dist-info/METADATA",
+                      "size":  143988,
+                      "sha256":  "8f5e54d1880bfcdd9a002ae23f584484f73347b8e67b9c0697fd2a450dc2baae"
+                  },
+                  {
+                      "path":  "licenses/qrcode-8.3.1.dist-info/licenses/LICENSE",
+                      "size":  2143,
+                      "sha256":  "40dfb903c94ee3f789500131311186548ecba5cefd3557623d7700e2522ab994"
+                  },
+                  {
+                      "path":  "licenses/qrcode-8.3.1.dist-info/METADATA",
+                      "size":  26088,
+                      "sha256":  "bd469d7f9e478a7d3c6b6a16fc5c70d01a6cedcf35c6c1d2c0f6b5c88b5429b9"
+                  },
+                  {
+                      "path":  "licenses/starlette-1.11.2.dist-info/licenses/LICENSE.md",
+                      "size":  1518,
+                      "sha256":  "dcb95677a02240243187e964f941847d19b17821cf99e5afae684fab328c19bf"
+                  },
+                  {
+                      "path":  "licenses/starlette-1.11.2.dist-info/METADATA",
+                      "size":  6789,
+                      "sha256":  "fc72427d1adcb59fb3842d972c461cde6bc48cf37d7d9463b7dc36496a6fefda"
+                  },
+                  {
+                      "path":  "licenses/tenacity-9.2.1.dist-info/licenses/LICENSE",
+                      "size":  11357,
+                      "sha256":  "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+                  },
+                  {
+                      "path":  "licenses/tenacity-9.2.1.dist-info/METADATA",
+                      "size":  1450,
+                      "sha256":  "1d30f0b4cd3cf1ad585400f9ea9c424e64c630ea63e57209a1f16fce72e68eb7"
+                  },
+                  {
+                      "path":  "licenses/typing_extensions-4.16.0.dist-info/licenses/LICENSE",
+                      "size":  13936,
+                      "sha256":  "3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf"
+                  },
+                  {
+                      "path":  "licenses/typing_extensions-4.16.0.dist-info/METADATA",
+                      "size":  3310,
+                      "sha256":  "b05084ca1d50879865178d9fff9fabeab61bdfb1f361bfbde95421ffc8f9be46"
+                  },
+                  {
+                      "path":  "licenses/typing_inspection-0.4.5.dist-info/licenses/LICENSE",
+                      "size":  1090,
+                      "sha256":  "804b59b25f2c31bd278f9202a19ae49a3945aa2664387e2d0a128c7cacc61ec3"
+                  },
+                  {
+                      "path":  "licenses/typing_inspection-0.4.5.dist-info/METADATA",
+                      "size":  2554,
+                      "sha256":  "7306933907768b0098784e56dfd678242f52383ff3e35c10a4c150539393d6ec"
+                  },
+                  {
+                      "path":  "licenses/uvicorn-0.58.0.dist-info/licenses/LICENSE.md",
+                      "size":  1526,
+                      "sha256":  "efe1acf3e62fb99c288b0ec73e5a773b7268ef4320fe757ea994214e4b63c371"
+                  },
+                  {
+                      "path":  "licenses/uvicorn-0.58.0.dist-info/METADATA",
+                      "size":  6767,
+                      "sha256":  "df447d346914b0797271b2a379470e3840de6b2dc0d2a0336e4c92872162a63a"
+                  },
+                  {
+                      "path":  "licenses/yarl-1.25.1.dist-info/licenses/LICENSE",
+                      "size":  11358,
+                      "sha256":  "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+                  },
+                  {
+                      "path":  "licenses/yarl-1.25.1.dist-info/licenses/NOTICE",
+                      "size":  609,
+                      "sha256":  "56d6ac6c8105c0a51304c21db060e361af9a8ea0af9a75c239c28b5d13693838"
+                  },
+                  {
+                      "path":  "licenses/yarl-1.25.1.dist-info/METADATA",
+                      "size":  115008,
+                      "sha256":  "a6e8eb9810e93ee04f3159904ccec9d0780f4a9ed5181a59859b47d1b1e7afeb"
+                  },
+                  {
+                      "path":  "requirements.txt",
+                      "size":  618,
+                      "sha256":  "eeab267d8c3977838c398738f18e8d3da7cb2d1185e9437b9c34a89b47b9986c"
+                  },
+                  {
+                      "path":  "service/__init__.py",
+                      "size":  54,
+                      "sha256":  "9fe74784ae19c54b0931c6793b0d19d721c4620f3eef7743de06c805aa146963"
+                  },
+                  {
+                      "path":  "service/app.py",
+                      "size":  3765,
+                      "sha256":  "1a4b70c8073048314e43deca9d8deca6346f24d10b4d0a5eb110640f34786e63"
+                  },
+                  {
+                      "path":  "service/archive.py",
+                      "size":  1058,
+                      "sha256":  "b7f0f9b26c716833e22284b21e229fe67afdeb3670b55ef8c64745c2fc6c9b15"
+                  },
+                  {
+                      "path":  "service/bootstrap.py",
+                      "size":  771,
+                      "sha256":  "7a3300ebcd1d6199962079d68c1001d25a605707fe62d988fc2c8d9ec6e54486"
+                  },
+                  {
+                      "path":  "service/cards.py",
+                      "size":  2030,
+                      "sha256":  "7883281c41f95538fdcc9fbaa163deda0084039a8b1faa78bdbbef67462a0347"
+                  },
+                  {
+                      "path":  "service/core.py",
+                      "size":  10092,
+                      "sha256":  "0c99360944f206818796da9060c10bb6f9aa72d60805f218edddb5f3fb937372"
+                  },
+                  {
+                      "path":  "service/gateway.py",
+                      "size":  11626,
+                      "sha256":  "faba353631775b9fc1c02f474bcc6c9c22814e12c55cc6e35c27fa09a8b15ab3"
+                  },
+                  {
+                      "path":  "service/main.py",
+                      "size":  4379,
+                      "sha256":  "8718cb6fc3638ded5ca9fcc943ae878e4934c36299eed966caa9190915365b61"
+                  },
+                  {
+                      "path":  "service/tenants.py",
+                      "size":  1895,
+                      "sha256":  "2a9a479ebd445f53989251baddf5c35b16c605214e94a08f9a31e2dcfbe994f6"
+                  },
+                  {
+                      "path":  "service/vault.py",
+                      "size":  1753,
+                      "sha256":  "a8245653f76e18ee1e96568235ddd03cf6bc1c450440cd0eaf383825da444ef2"
+                  }
+              ]
+}
