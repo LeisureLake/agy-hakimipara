@@ -6,6 +6,7 @@
  * 2. 轻量词形与凝聚度过滤：拦截纯数字、纯标点、单字及助词起止的半截碎词；
  * 3. 跨发言人数门槛：防止单人刷屏触发黑话研究（要求 ≥2 位不同群友用过，或累计高频 ≥4 次）。
  */
+import { unsafeSlang } from '../slang-packs.js';
 import { SLANG_STATUS } from './slang-scope.js';
 const PUBLIC_SLANG_DICT = {
     yyds: { meaning: '“永远的神”拼音缩写，夸人或事物极强。', usage: '夸赞高光操作或极品体验时使用；严肃讨论慎用。' },
@@ -129,4 +130,8 @@ export function precheckResearchCandidates(candidates, opts = {}) {
         toResearch: buckets.research,
         logSuffix: suffix,
     };
+}
+// Check all user-supplied parts together before either manual or pending storage.
+export function unsafeSlangTeaching(term, fields) {
+    return unsafeSlang([term, fields.meaning, fields.replyHint, fields.usage].join(' ').trim());
 }

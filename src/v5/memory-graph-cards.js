@@ -48,15 +48,16 @@ function scoreOverlap(queryTokens, content) {
     return hits;
 }
 export function createGraphCardSelector({ cooldownTurns = 8, maxCards = 2, maxChars = 120, } = {}) {
-    const turnCounter = new Map();
-    const lastShown = new Map();
+    // A delivery timestamp is meaningful only for the clock that produced it.
+    const sessions = new Map();
     function bumpScopeTurn(scope) {
-        const next = (turnCounter.get(scope) || 0) + 1;
-        turnCounter.delete(scope);
-        if (turnCounter.size >= 1024)
-            turnCounter.delete(turnCounter.keys().next().value);
-        turnCounter.set(scope, next);
-        return next;
+        const state = sessions.get(scope) ?? { turn: 0 };
+        state.turn++;
+        sessions.delete(scope);
+        if (sessions.size >= 1024)
+            sessions.delete(sessions.keys().next().value);
+        sessions.set(scope, state);
+        return state;
     }
     function select({ scope, query, facts, }) {
         const q = String(query || '').trim();
@@ -66,8 +67,7 @@ export function createGraphCardSelector({ cooldownTurns = 8, maxCards = 2, maxCh
         const qTokens = extractBigrams(q);
         if (qTokens.size < 2)
             return { ids: [], lines: [] };
-        const turn = bumpScopeTurn(scope);
-        const seenMap = lastShown.get(scope);
+        const { turn, lastShown: seenMap } = bumpScopeTurn(scope);
         const ranked = facts
             .map((fact) => {
             const fid = String(fact.id ?? '');
@@ -109,14 +109,11 @@ export function createGraphCardSelector({ cooldownTurns = 8, maxCards = 2, maxCh
     function markDelivered(scope, ids) {
         if (!scope || !ids?.length)
             return;
-        const turn = turnCounter.get(scope) || 1;
-        let seenMap = lastShown.get(scope);
-        if (!seenMap) {
-            seenMap = new Map();
-            if (lastShown.size >= 1024)
-                lastShown.delete(lastShown.keys().next().value);
-            lastShown.set(scope, seenMap);
-        }
+        const state = sessions.get(scope);
+        if (!state)
+            return;
+        const { turn } = state;
+        const seenMap = state.lastShown ??= new Map();
         for (const id of ids) {
             seenMap.delete(id);
             if (seenMap.size >= 128)

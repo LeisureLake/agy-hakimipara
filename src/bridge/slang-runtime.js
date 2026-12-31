@@ -15,7 +15,6 @@ import {
   buildExtractionPrompt,
   normalizeSlangExtractMinMessages,
   parseExtractionJson,
-  precheckResearchCandidates,
   normalizeSlangScope,
   slangScopeVisible,
   shouldReinferSlangEntry,
@@ -25,7 +24,7 @@ import {
   SLANG_KIND,
   SLANG_MAX_ENTRIES,
 } from '../slang-learner.js';
-import { unsafeSlang } from '../slang-packs.js';
+import { precheckResearchCandidates, unsafeSlangTeaching } from '../v5/slang-precheck.js';
 import { createSlangVectorIndex } from '../slang-vector-index.js';
 import { createMemeWikiStore } from '../meme-wiki-store.js';
 import { evaluateSlangReaction } from '../turn-micro-tactics.js';
@@ -437,8 +436,7 @@ function createTeaching({ getCfg, canonicalV2Key, getSlangEntries, log, slangWin
     const parsed = parseInlineSlangTeaching(rawText);
     const term = String(parsed?.content ?? '').trim();
     if (!parsed || !term) return { captured: false };
-    const combinedCheck = `${term} ${parsed.meaning || ''} ${parsed.replyHint || ''}`;
-    if (unsafeSlang(combinedCheck)) {
+    if (unsafeSlangTeaching(term, parsed)) {
       return { captured: false, blocked: true };
     }
     const scope = normalizeSlangScope(canonicalV2Key(key) || key);

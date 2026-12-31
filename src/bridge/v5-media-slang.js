@@ -51,15 +51,13 @@ function applyResearchResults(ports, targets, liveSlang, results, normMatchKey) 
 export function createSlangResearch(ports) {
     const { cfg, getDshReady, slangResearchingIds, ensureSlangLearnerSession, log, api, isAgyBackend, waitLearnerTurn, getSlangEntries, invalidateSlangLearnerSession, } = ports;
     const slangEntries = [];
-    const dshReady = false;
     // 更新本地 AI 认知（含义/标签/用法）。
     async function runSlangResearch(candidates) {
         if (!candidates?.length)
             return;
         if (cfg.slang?.enabled === false)
             return;
-        const liveReady = typeof getDshReady === 'function' ? getDshReady() : dshReady;
-        if (!liveReady)
+        if (!getDshReady?.())
             return;
         const batches = new Map();
         for (const entry of candidates) {
@@ -79,10 +77,12 @@ export function createSlangResearch(ports) {
         const targets = candidates.filter((e) => e && !slangResearchingIds.has(e.id));
         if (!targets.length)
             return;
-        const MAX_RESEARCH_BATCH = 6;
-        if (targets.length > MAX_RESEARCH_BATCH) {
-            for (let i = 0; i < targets.length; i += MAX_RESEARCH_BATCH) {
-                await runSlangResearch(targets.slice(i, i + MAX_RESEARCH_BATCH));
+        // Automatic research can combine two batches after local pre-screening.
+        const MAX_RESEARCH_BATCH = 3;
+        const batchSize = cfg.slang?.autoResearch === true ? MAX_RESEARCH_BATCH * 2 : MAX_RESEARCH_BATCH;
+        if (targets.length > batchSize) {
+            for (let i = 0; i < targets.length; i += batchSize) {
+                await runSlangResearch(targets.slice(i, i + batchSize));
             }
             return;
         }
