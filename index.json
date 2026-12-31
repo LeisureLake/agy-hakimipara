@@ -136,7 +136,13 @@
       "sha256": "e8259b5cf26e1bd754210c2942f6b886297bcda46dbfbc72625ad829b31846a6",
       "sizeBytes": 22960,
       "publishedAt": "2026-12-31",
-      "updatedAt": "2026-12-31"
+      "updatedAt": "2026-12-31",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "buckshot-dealer",
@@ -206,7 +212,13 @@
           "scope": "all",
           "ownerOnly": false
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "cat-farm",
@@ -388,7 +400,13 @@
       "sha256": "40f958b8916352ad14043fda4de20f0f737e23d65f8df8ab4b24c17a6fdba0cf",
       "sizeBytes": 13655,
       "publishedAt": "2026-12-31",
-      "updatedAt": "2026-12-31"
+      "updatedAt": "2026-12-31",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "game-watch",
@@ -774,7 +792,13 @@
           "scope": "all",
           "ownerOnly": false
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "haidou-hex",
@@ -820,7 +844,13 @@
           "scope": "all",
           "ownerOnly": false
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "hakimi-autostart-launcher",
@@ -900,7 +930,13 @@
       "sha256": "c3acc18d57d69c297d29e6b7d25d3ab4a586424b2ecad894136a017146927af9",
       "sizeBytes": 65739,
       "publishedAt": "2026-12-31",
-      "updatedAt": "2026-12-31"
+      "updatedAt": "2026-12-31",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "hakimi-miyoushe",
@@ -936,7 +972,13 @@
       "sha256": "07d4c46a876a951f2f46d911f675d27f6f965c1782977b0161341fb4dd06477c",
       "sizeBytes": 298879,
       "publishedAt": "2026-12-31",
-      "updatedAt": "2026-12-31"
+      "updatedAt": "2026-12-31",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "hakimi-qq-call",
@@ -962,7 +1004,13 @@
       "sha256": "877521862128e8c36d54b43d20611368fd4350e13d923ad89edd8999287093c4",
       "sizeBytes": 29800,
       "publishedAt": "2026-12-25",
-      "updatedAt": "2026-12-31"
+      "updatedAt": "2026-12-31",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "hakimi-scrapbook",
@@ -1071,7 +1119,13 @@
       "sha256": "aacf5266dc4e734c58262901aa63c8031ee6845b4eb06ba30d7ad6d8a8805a28",
       "sizeBytes": 78727,
       "publishedAt": "2026-12-31",
-      "updatedAt": "2026-12-31"
+      "updatedAt": "2026-12-31",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "life-scheduler",
@@ -1219,7 +1273,13 @@
           "scope": "private",
           "ownerOnly": true
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "media-parser",
@@ -1419,7 +1479,13 @@
       "sha256": "269b03defeda9c2a151021a80fa05163e9983ceb88ea5a07b78c8360ede48ee5",
       "sizeBytes": 36481,
       "publishedAt": "2026-12-25",
-      "updatedAt": "2026-12-31"
+      "updatedAt": "2026-12-31",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "persona-fortune",
@@ -1485,7 +1551,13 @@
       "icon": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/extensions/poke-guard/assets/icon.png",
       "screenshots": [
         "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/extensions/poke-guard/assets/preview-panel.png"
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "qq-file-bridge",
@@ -1592,7 +1664,13 @@
       "sha256": "07e436468ebcd88e73985b684db9b51128c394dcbc05fdd5fa74b89af7909dee",
       "sizeBytes": 23932,
       "publishedAt": "2026-12-31",
-      "updatedAt": "2026-12-31"
+      "updatedAt": "2026-12-31",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "sing-cover",
@@ -1908,7 +1986,13 @@
           "scope": "all",
           "ownerOnly": true
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "yihuan-panel",
@@ -1942,8 +2026,15 @@
       "sha256": "6e69c370731212502ccd774d1aad6954aebc67fbbd0b5a134a9eaa2338c44f32",
       "sizeBytes": 97539,
       "publishedAt": "2026-12-31",
-      "updatedAt": "2026-12-31"
+      "updatedAt": "2026-12-31",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     }
   ],
-  "revoked": []
+  "revoked": [],
+  "statsUpdatedAt": "2026-12-31T11:56:18.553Z"
 }

@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "mode": "mods",
   "repository": "LeisureLake/agy-hakimipara",
-  "generatedAt": "2026-12-30T11:34:06.908Z",
+  "generatedAt": "2026-12-31T11:56:18.553Z",
   "totals": {
-    "items": 30,
+    "items": 42,
     "linkedDiscussions": 0,
     "likes": 0,
     "comments": 0,
@@ -17,6 +17,11 @@
       "downloads": 8
     },
     "bili-qq-parser": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "book-companion-bridge": {
       "likes": 0,
       "comments": 0,
       "downloads": 0
@@ -41,6 +46,11 @@
       "comments": 0,
       "downloads": 0
     },
+    "followup-judge": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
     "game-watch": {
       "likes": 0,
       "comments": 0,
@@ -61,7 +71,27 @@
       "comments": 0,
       "downloads": 0
     },
+    "hachioji-vocal-studio": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "haidou-hex": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
     "hakimi-autostart-launcher": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "hakimi-chess-club": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "hakimi-miyoushe": {
       "likes": 0,
       "comments": 0,
       "downloads": 0
@@ -81,12 +111,22 @@
       "comments": 0,
       "downloads": 0
     },
+    "kurobbs-query": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
     "life-scheduler": {
       "likes": 0,
       "comments": 0,
       "downloads": 0
     },
     "live-keyword-watch": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "local-ncm-sense": {
       "likes": 0,
       "comments": 0,
       "downloads": 0
@@ -126,12 +166,22 @@
       "comments": 0,
       "downloads": 0
     },
+    "poke-guard": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
     "qq-file-bridge": {
       "likes": 0,
       "comments": 0,
       "downloads": 0
     },
     "quota-sense": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "seele-image-search": {
       "likes": 0,
       "comments": 0,
       "downloads": 0
@@ -160,7 +210,17 @@
       "likes": 0,
       "comments": 0,
       "downloads": 0
+    },
+    "wisdom-graph": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
+    },
+    "yihuan-panel": {
+      "likes": 0,
+      "comments": 0,
+      "downloads": 0
     }
   },
-  "sha256": "8eb080683c7c0a5cc08f6bbc66ee2441d012be48005152a13b16d2dcf990fd15"
+  "sha256": "314dabbcf4769d74f044487759504791e71b32c705cad7ef744bb05d867c0490"
 }
