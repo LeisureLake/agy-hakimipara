@@ -1,19 +1,32 @@
 {
   "id": "wisdom-graph",
   "name": "知识智慧图谱",
-  "version": "2.0.0",
+  "version": "2.3.0",
   "api": 1,
-  "description": "面向 Agent 的三层情景-策略记忆路由插件：22 项受控意图、共现词图配平、边级负反馈与反讽三态闭环、日记世界书幂等入图，唤醒前零 Token 轻量注入决策卡。",
+  "description": "面向 Agent 的三层情景-策略记忆路由插件：22 项受控意图、人物/关系/事实/话题提炼卡与按需相关性注入、共现词图与 2 跳联想链、跨群隔离、边级负反馈与反讽三态裁决闭环。",
   "author": "Community",
   "license": "MIT",
   "module": "daily",
   "capsuleId": "wisdom-graph",
   "capsuleLabel": "智慧图谱",
-  "tags": ["记忆", "图谱", "零Token", "策略路由"],
+  "tags": [
+    "记忆",
+    "图谱",
+    "零Token",
+    "策略路由",
+    "联想链"
+  ],
   "minPluginVersion": "4.1.6",
-  "capabilities": ["filesystem"],
+  "capabilities": [
+    "filesystem",
+    "network"
+  ],
   "menuGroup": "长期记忆",
-  "menuAliases": ["图谱", "记忆图谱", "智慧图谱"],
+  "menuAliases": [
+    "图谱",
+    "记忆图谱",
+    "智慧图谱"
+  ],
   "menuCommands": [
     {
       "cmd": "/图谱状态",
@@ -25,8 +38,15 @@
       "cmd": "/图谱查询",
       "command": "/图谱查询",
       "usage": "/图谱查询 <问题或关键词>",
-      "desc": "预览意图路由、共现扩词与桥接决策卡输出",
+      "desc": "预览意图路由、共现扩词、2 跳联想与桥接决策卡输出",
       "description": "查询图谱并预览决策卡"
+    },
+    {
+      "cmd": "/图谱提炼",
+      "command": "/图谱提炼",
+      "desc": "增量提炼人物画像、关系、事实与话题脉络记忆卡（支持可选轻量 LLM）",
+      "description": "增量提炼记忆卡（仅主人）",
+      "ownerOnly": true
     },
     {
       "cmd": "/图谱重建",
@@ -42,6 +62,16 @@
       "desc": "支持边级负反馈（指定意图时不连坐其他高层意图）或节点级扣分",
       "description": "写入边级或节点级负样本（仅主人）",
       "ownerOnly": true
+    },
+    {
+      "cmd": "/图谱裁决",
+      "command": "/图谱裁决",
+      "usage": "/图谱裁决 <amb_id> <正|负>",
+      "desc": "将模糊/反讽待审队列中的条目裁决为正或负并回写边级权重",
+      "description": "裁决模糊/反讽反馈条目（仅主人）",
+      "ownerOnly": true
     }
-  ]
+  ],
+  "homepage": "",
+  "requires": []
 }
