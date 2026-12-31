@@ -282,7 +282,7 @@ function memoryCandidates(states, legacy, linked) {
     return ['qq:private:' + linked.ownerQq, 'wechat:private:' + linked.ownerWechatId]
         .map(k => [k, states.get(k)]);
 }
-export function buildWakeCrossSessionMemoryBlock({ legacyGroupContext = false, key, cfg, socialV2, allowed, canonicalV2Key, isOwnerQqSessionKey, isOwnerPrivateSessionKey, resolveLinkedPeer, isOwnerMemorySession, activeOwnerInterop, resolveSessionRole = null, ownerContext = null, contextQuery, shortHistory, }) {
+export function buildWakeCrossSessionMemoryBlock({ legacyGroupContext = false, identity, key, cfg, socialV2, allowed, canonicalV2Key, isOwnerQqSessionKey, isOwnerPrivateSessionKey, resolveLinkedPeer, isOwnerMemorySession, activeOwnerInterop, resolveSessionRole = null, ownerContext = null, contextQuery, shortHistory, }) {
     const ctxCfg = cfg.socialV2?.context ?? {};
     const resolveChannelPersona = typeof resolveSessionRole === 'function' || ownerContext
         ? (chKey) => resolveOwnerChannelPersonaSignature(chKey, { resolveSessionRole, ownerContext })
@@ -312,6 +312,7 @@ export function buildWakeCrossSessionMemoryBlock({ legacyGroupContext = false, k
             }
         }
         const crossText = buildPrivateCrossGroupMemory({
+            identity,
             privateKey: key,
             isOwner: isOwnerMemorySession,
             ownerQQ: activeOwnerInterop?.ownerQq || cfg.ownerQQ,
@@ -332,6 +333,7 @@ export function buildWakeCrossSessionMemoryBlock({ legacyGroupContext = false, k
     }
     if (isOwnerMemorySession && activeOwnerInterop) {
         const ownerRecent = buildOwnerRecentCrossChannelDialog({
+            identity,
             socialV2,
             currentKey: key,
             ownerQq: activeOwnerInterop.ownerQq || cfg.ownerQQ,
@@ -367,6 +369,7 @@ export function buildWakeCrossSessionMemoryBlock({ legacyGroupContext = false, k
                 })
                     .filter(Boolean);
                 if (lines.length) {
+                    identity?.push(JSON.stringify([canonPeerKey, peerMsgs.map(m => m.time), lines]));
                     crossGroupLine += `【同一好友在${peerPlatLabel}私聊的近期对话（已绑定同人身份，供跨平台无缝接续话题）】\n${truncateText(lines.join('\n'), 520)}\n\n`;
                 }
             }
@@ -408,7 +411,7 @@ function collectOwnerMemory(sqliteMemText, sharedMemLine, sqliteMemory, key, all
         : null;
     return { topic, memoryHint, duePromises, upcomingSpecialDays, claimedThought, dormantFact };
 }
-function buildScheduledAlarm(sched, op, combinedCtx, st, key, effBase) {
+function buildScheduledAlarm(companionState, sched, op, combinedCtx, st, key, effBase) {
     const nowTs = Date.now();
     const targetAlarm = (op.eventAlarms || []).find((a) => a.id === op.pendingAlarmId) ||
         (op.eventAlarms || []).find((a) => a.status === 'active') ||
@@ -417,7 +420,9 @@ function buildScheduledAlarm(sched, op, combinedCtx, st, key, effBase) {
     const effLastAiAt = Math.max(Number(combinedCtx?.lastAiAt) || 0, Number(st.lastAiReplyAt) || 0);
     const lastChatTime = Math.max(Number(op.lastChatTime) || 0, effLastOwnerAt, effLastAiAt);
     const effRecentMsgs = Array.isArray(combinedCtx?.recentMessages) && combinedCtx.recentMessages.length ? combinedCtx.recentMessages : st.recentMessages;
-    const alarmCirc = resolveCircadianPhase(nowTs, {
+    const companionSnapshot = companionState?.getSnapshot?.(nowTs, null) ?? null;
+    const config = companionSnapshot?.config;
+    const alarmCirc = config?.injectPrompt === false || config?.scheduleEnabled === false ? null : resolveCircadianPhase(nowTs, {
         sleepWindow: deriveOwnerSleepWindow(sched),
         isSleeping: Boolean(op?.isSleeping && targetAlarm.kind !== 'morning'),
         lastWokeUpAt: targetAlarm.kind === 'morning' ? nowTs : Number(op?.lastWokeUpAt) || 0,
@@ -431,6 +436,7 @@ function buildScheduledAlarm(sched, op, combinedCtx, st, key, effBase) {
         lastAiAt: effLastAiAt,
         recentMessages: effRecentMsgs,
         circadian: alarmCirc,
+        companionSnapshot,
     });
     return `${effBase}${alarmDirective}`;
 }
@@ -475,6 +481,7 @@ export function buildOwnerProactiveOrAlarmPromptV2({ key, reason, st, effBase, c
             if (proactiveEvent.specialDayGreetTag)
                 op.pendingSpecialDayGreetTag = proactiveEvent.specialDayGreetTag;
             const ownerDirective = buildOwnerProactivePrompt({
+                companionSnapshot: companionSnap,
                 sessionKey: key,
                 nowTs,
                 slotName: resolved.slot.name,
@@ -509,7 +516,7 @@ export function buildOwnerProactiveOrAlarmPromptV2({ key, reason, st, effBase, c
     const sched = getOwnerProactiveSchedule();
     const op = ensureOwnerProactiveState(st);
     const combinedCtx = ownerProactiveScheduler?.getCombinedOwnerContextV2?.() || null;
-    return buildScheduledAlarm(sched, op, combinedCtx, st, key, effBase);
+    return buildScheduledAlarm(companionState, sched, op, combinedCtx, st, key, effBase);
 }
 export function trimOverBudgetWakePromptV2({ resultPrompt, effBase, maxPromptChars, useDiet, identityLine, antiAiLine, effectiveTokenLine, effPreSleepLine, imageGenLine, refImageLine, turnRefs, hasCodexOrApi, v2ToolEnabled, episodeLine, roleLine, optionalSections, dietMeta, auditSections, }) {
     const sliceSurrogateSafe = (str, limit) => {

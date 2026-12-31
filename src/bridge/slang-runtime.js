@@ -123,10 +123,11 @@ function createSlangStore({
       return;
     }
     try {
-      const result = saveSlang(SLANG_FILE, getSlangEntries());
-      if (result?.dropped > 0) {
+      const result = saveSlang(SLANG_FILE, getSlangEntries(), { pruneStale: getCfg().slang?.pruneStale === true });
+      if (result.expired || result.dropped) {
         setSlangEntries(result.entries);
-        log(`黑话库超过 ${SLANG_MAX_ENTRIES} 条上限，已按「已确认优先」丢弃 ${result.dropped} 条最不活跃的词条`);
+        if (result.expired) log('已清理过期黑话 ' + result.expired + ' 条');
+        if (result.dropped) log(`黑话库超过 ${SLANG_MAX_ENTRIES} 条上限，已按「已确认优先」丢弃 ${result.dropped} 条最不活跃的词条`);
       }
       if (semanticAux && getCfg()?.semanticAux?.embeddingEnabled === true) {
         void slangVectorIndex
@@ -189,6 +190,12 @@ function createLearner(
     }
   }
   let nextLearnerWaiterId = 0;
+  async function applyLearnerModel(id, model) {
+    if (!model) return ensureChatModel(id);
+    const result = await ensureChatModel(id, '', model);
+    if (result !== 'applied') throw Error('黑话学习模型不可用，已暂停本次任务');
+    return result;
+  }
   async function ensureSlangLearnerSession(scope = 'global') {
     const cfg = getCfg();
     const api = getApi();
@@ -196,8 +203,10 @@ function createLearner(
     const learnerScope = normalizeSlangScope(scope);
     const preset = resolvePresetName(cfg.slang?.learnerPreset || cfg.agentPreset, { strict: true });
     if (!preset) throw new Error('黑话学习缺少已验证的安全 preset，拒绝创建或复用会话');
+    const learnerModel = String(cfg.slang?.learnerModel || '').trim();
     const saved = readJsonSafe(SLANG_SESSION_FILE, null);
-    if (saved?.preset !== preset || saved?.scope !== learnerScope) {
+    const compatible = saved?.preset === preset && saved.scope === learnerScope && (saved.learnerModel || '') === learnerModel;
+    if (!compatible) {
       const oldId = getSlangLearnerSessionId() || saved?.sessionId;
       invalidateSlangLearnerSession();
       if (oldId) {
@@ -207,15 +216,15 @@ function createLearner(
     }
     const generation = revision();
     const currentId = getSlangLearnerSessionId();
-    const reusable = saved?.preset === preset && saved.scope === learnerScope && saved.sessionId;
+    const reusable = compatible && saved.sessionId;
     if (currentId || reusable) {
       const id = String(currentId || reusable);
-      if (!currentId) setSlangLearnerSessionId(id);
       learnerSessions.add(id);
       api.events.follow(id);
       if (isAgyBackend) resetLearner(api, id);
-      if (!currentId) await ensureChatModel(id);
+      if (!currentId) await applyLearnerModel(id, learnerModel);
       if (revision() !== generation) throw new Error('黑话学习会话已撤销');
+      if (!currentId) setSlangLearnerSessionId(id);
       return id;
     }
     const dir = path.join(STATE_DIR, 'slang-agent');
@@ -231,19 +240,19 @@ function createLearner(
     }
     const params = { workspaceId: wsValue.workspace.workspaceId, agentPreset: preset };
     const value = unwrap(await api.sessions.create(params), 'slang session.create');
-    await registerSession(value.sessionId, preset, learnerScope, generation);
+    await registerSession(value.sessionId, preset, learnerScope, generation, learnerModel);
     setSlangLearnerSessionId(value.sessionId);
     learnerSessions.add(value.sessionId);
     api.events.follow(value.sessionId);
     log(`黑话学习会话已创建：${value.sessionId}`);
     return value.sessionId;
   }
-  async function registerSession(createdId, preset, learnerScope, generation) {
+  async function registerSession(createdId, preset, learnerScope, generation, learnerModel) {
     try {
-      await ensureChatModel(createdId);
+      await applyLearnerModel(createdId, learnerModel);
       await fs.promises.mkdir(STATE_DIR, { recursive: true });
       if (revision() !== generation) throw new Error('黑话学习会话已撤销');
-      await writeJsonAsync(atomicWriteJson, SLANG_SESSION_FILE, { sessionId: createdId, preset, scope: learnerScope });
+      await writeJsonAsync(atomicWriteJson, SLANG_SESSION_FILE, { sessionId: createdId, preset, scope: learnerScope, learnerModel });
       if (revision() !== generation) {
         await fs.promises.rm(SLANG_SESSION_FILE, { force: true });
         throw new Error('黑话学习会话已撤销');
@@ -354,20 +363,17 @@ function createExtraction(
         discardExtractedSlangMessages(key, messages);
         return;
       }
-      const thresholds = Array.isArray(cfg.slang?.inferenceThresholds) ? cfg.slang.inferenceThresholds.map(Number).filter(Boolean) : [2, 4, 8];
-      const minThreshold = cfg.slang?.autoConfirm === true ? 1 : thresholds.length ? Math.min(...thresholds) : 2;
+      const policy = { thresholds: cfg.slang?.inferenceThresholds };
       const entries = getSlangEntries();
       const { added, updated, researchable } = applySlangExtractionBatch(entries, items, messages, scope);
-      const researchCandidates = researchable.filter(
-        (entry) => !String(entry.meaning || '').trim() && entry.count >= minThreshold && entry.count > entry.lastInferenceCount,
-      );
+      const researchCandidates = researchable.filter((entry) => !String(entry.meaning || '').trim() && shouldReinferSlangEntry(entry, policy));
       const queuedIds = new Set(researchCandidates.map((e) => e.id || e.content));
       const reinferCandidates = [];
       for (const entry of entries || []) {
         if (!entry || !slangScopeVisible(entry.scope, scope)) continue;
         const k = entry.id || entry.content;
         if (queuedIds.has(k)) continue;
-        if (entry.count >= minThreshold && shouldReinferSlangEntry(entry)) {
+        if (shouldReinferSlangEntry(entry, policy)) {
           reinferCandidates.push(entry);
           queuedIds.add(k);
           if (reinferCandidates.length >= 3) break;

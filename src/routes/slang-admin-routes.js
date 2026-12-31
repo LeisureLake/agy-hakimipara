@@ -449,29 +449,24 @@ async function postSlangResearch({ cfg, sendJson, readBody, ctx }) {
 }
 async function postSlangConfig({ readBody, cfg, ROOT, readConfigObject, atomicWriteJson, ctx, log, sendJson, }) {
     const body = await readBody();
-    const oldPreset = cfg.slang?.learnerPreset;
-    const oldWorkspaceTitle = cfg.slang?.workspaceTitle;
+    const previous = cfg.slang;
     const configFile = path.join(ROOT, 'config.json');
     const file = readConfigObject(configFile);
     const merged = { ...(file.slang ?? {}), ...body };
-    if (typeof merged.enabled === 'boolean')
-        merged.enabled = merged.enabled;
-    else if (merged.enabled !== undefined)
-        merged.enabled = merged.enabled === true;
-    if (merged.autoExtract !== undefined)
-        merged.autoExtract = merged.autoExtract === true;
+    for (const flag of ['enabled', 'autoExtract', 'autoResearch', 'autoConfirm', 'pruneStale']) {
+        if (merged[flag] !== undefined)
+            merged[flag] = merged[flag] === true;
+    }
     if (merged.extractMinMessages !== undefined)
         merged.extractMinMessages = normalizeSlangExtractMinMessages(merged.extractMinMessages);
     if (merged.extractCooldownMs !== undefined)
         merged.extractCooldownMs = Math.max(0, Math.round(Number(merged.extractCooldownMs) || 0));
     if (merged.injectMax !== undefined)
         merged.injectMax = Math.min(30, Math.max(1, Math.round(Number(merged.injectMax) || 1)));
-    if (merged.autoResearch !== undefined)
-        merged.autoResearch = merged.autoResearch === true;
-    if (merged.autoConfirm !== undefined)
-        merged.autoConfirm = merged.autoConfirm === true;
     if (merged.onlineLookup !== undefined)
         merged.onlineLookup = merged.onlineLookup !== false;
+    if (body.learnerModel !== undefined)
+        merged.learnerModel = String(body.learnerModel ?? '').trim().slice(0, 128);
     if (merged.learnerPreset !== undefined)
         merged.learnerPreset = String(merged.learnerPreset ?? '').trim();
     if (merged.workspaceTitle !== undefined)
@@ -480,22 +475,17 @@ async function postSlangConfig({ readBody, cfg, ROOT, readConfigObject, atomicWr
         const raw = Array.isArray(body.inferenceThresholds)
             ? body.inferenceThresholds
             : String(body.inferenceThresholds).split(/[,，\s]+/);
-        merged.inferenceThresholds = [...new Set(raw.map((n) => Math.max(1, Math.round(Number(n) || 1))))].sort((a, b) => a - b);
+        merged.inferenceThresholds = [...new Set(raw.map(Number).filter(n => Number.isSafeInteger(n) && n > 0))].sort((a, b) => a - b);
         if (!merged.inferenceThresholds.length)
             merged.inferenceThresholds = [2, 4, 8];
     }
     file.slang = merged;
     atomicWriteJson(configFile, file);
     cfg.slang = { ...cfg.slang, ...merged };
-    if (body.learnerPreset !== undefined &&
-        String(body.learnerPreset ?? '').trim() !== String(oldPreset ?? '')) {
+    const changed = ['learnerModel', 'learnerPreset', 'workspaceTitle'].some(key => body[key] !== undefined && String(merged[key] ?? '').trim() !== String(previous?.[key] ?? '').trim());
+    if (changed) {
         ctx.invalidateSlangLearnerSession();
-        log('黑话学习 preset 已变更，已重置学习会话');
-    }
-    else if (body.workspaceTitle !== undefined &&
-        String(body.workspaceTitle ?? '').trim() !== String(oldWorkspaceTitle ?? '')) {
-        ctx.invalidateSlangLearnerSession();
-        log('黑话学习工作区名已变更，已重置学习会话');
+        log('黑话学习模型、预设或工作区变更，已重置学习会话');
     }
     log('控制台：黑话系统配置已更新');
     sendJson({ ok: true, config: cfg.slang });

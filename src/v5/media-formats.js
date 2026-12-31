@@ -1,3 +1,10 @@
+export function animationFields(item) {
+    if (!item.mediaType)
+        return {};
+    const { mediaType, recommendedFps, note, isContactSheet } = item;
+    return { mediaType, ...(note ? { note } : {}), ...(isContactSheet ? { isContactSheet } : {}),
+        ...(recommendedFps ? { recommendedFps } : {}) };
+}
 /**
  * QQ 媒体（图片 / 表情 / 音视频）抓取、校验与模型归一化管线 (src/bridge/media-pipeline.js)
  */
@@ -203,6 +210,7 @@ export function appendFace(prep, totalBytes, effectiveTotalCap, out, displayInde
             index: displayIndex,
             kind: 'face',
             faceId: media.faceId ? String(media.faceId) : undefined,
+            ...animationFields(prep),
             mimeType: prep.mimeType,
             data: prep.buffer.toString('base64'),
             sha8: createHash('sha256').update(prep.buffer).digest('hex').slice(0, 8),
@@ -239,6 +247,7 @@ export function appendImage(prep, totalBytes, effectiveTotalCap, out, displayInd
         totalBytes += prep.buffer.length;
         out.push({
             ...base,
+            ...animationFields(prep),
             mimeType: prep.mimeType,
             data: prep.buffer.toString('base64'),
             text: prep.note ? `（${prep.note}）` : '',

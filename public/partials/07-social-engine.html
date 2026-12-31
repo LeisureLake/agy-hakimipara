@@ -1577,7 +1577,7 @@
         <div style="flex:0 0 220px">
           <label for="qzPostImageMode">说说配图策略</label>
           <select id="qzPostImageMode">
-            <option value="dynamic">随文案动态生图 / 降级选图 (推荐)</option>
+            <option value="dynamic">随文案动态生图 (推荐)</option>
             <option value="gallery">图库按文案智能轮换 (0 生图成本)</option>
             <option value="selfie">固定附带本人主设图</option>
             <option value="none">纯文字不配图</option>
@@ -1605,11 +1605,12 @@
         <legend>空间素材与模型</legend>
         <label><input type="checkbox" id="qzPostAgent"> 反重力主模型撰写说说</label>
         <label><input type="checkbox" id="qzPostNativeImage"> 动态配图只用 AGY 原生生图</label>
+        <label><input type="checkbox" id="qzPostGalleryFallback"> 定时说说生图失败时允许从图库选图</label>
         <label><input type="checkbox" id="qzPostSchedule"> 允许参考今日日程与穿搭</label>
         <label><input type="checkbox" id="qzPostPublic"> 允许参考已公开的全局记忆</label>
         <label><input type="checkbox" id="qzBrowseVision"> 巡检附带图片（每条最多 2 张，每张 1 MiB）</label>
         <label><input type="checkbox" id="qzBrowseMain"> 巡检使用反重力主模型</label>
-        <p class="meta">仅使用已授权的素材。动态配图生成失败时只发文字。主模型需要桌面宿主，识图会向所选模型发送配图，可能额外计费。</p>
+        <p class="meta">仅使用已授权的素材。定时说说动态生图失败时默认只发文字。勾选后可从生图工作室图库选一张公开发布，图库无可用图片时仍只发文字。主模型需要桌面宿主，识图会向所选模型发送配图，可能额外计费。</p>
       </fieldset>
       <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap">
         <div style="flex:0 0 175px">

@@ -1,3 +1,4 @@
+import { slangResearchMinimum } from './slang-matching.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { buildSlangContext, createSlangEntry, mergeEvidence, normalizeSlangScope, SLANG_STATUS } from '../slang-learner.js';
 import { HIGH_RISK_SLANG_RE } from '../slang-packs.js';
@@ -160,11 +161,8 @@ export async function postSocialV2SlangSubmit(call) {
             return true;
         }
         {
-            const thresholds = Array.isArray(ctx.cfg.slang?.inferenceThresholds)
-                ? ctx.cfg.slang.inferenceThresholds.map(Number).filter(Boolean)
-                : [2, 4, 8];
-            const hitThreshold = ctx.cfg.slang?.autoConfirm === true || thresholds.includes(existing.count);
-            if (hitThreshold && existing.count > (Number(existing.lastInferenceCount) || 0)) {
+            if (existing.count >= slangResearchMinimum(ctx.cfg.slang?.inferenceThresholds) &&
+                existing.count > (Number(existing.lastInferenceCount) || 0)) {
                 ctx.maybeQueueSlangResearch([existing]);
             }
         }
@@ -190,7 +188,7 @@ export async function postSocialV2SlangSubmit(call) {
     });
     ctx.slangEntries.push(entry);
     ctx.saveSlangStore();
-    if (entry.status !== SLANG_STATUS.CONFIRMED) {
+    if (entry.status !== SLANG_STATUS.CONFIRMED && entry.count >= slangResearchMinimum(ctx.cfg.slang?.inferenceThresholds)) {
         ctx.maybeQueueSlangResearch([entry]);
     }
     ctx.log(`[reserved2] AI 提交黑话${entry.status === SLANG_STATUS.CONFIRMED ? '并免审自动转正' : '候选'}「${content}」(${key})`);

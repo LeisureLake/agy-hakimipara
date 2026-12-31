@@ -120,6 +120,16 @@ export function applySlangReactionFeedback(entries, usedIdsOrTerms = [], reactio
     }
     return changed;
 }
+function expiredSlang(entry, now) {
+    if (entry.source !== 'ai' || entry.count !== 1 || entry.goodCount > 0 || entry.kind === SLANG_KIND.CALL_RESPONSE)
+        return false;
+    const age = (now - Date.parse(entry.updatedAt)) / 86_400_000;
+    if (entry.status === SLANG_STATUS.CONFIRMED)
+        return age >= 21;
+    if (entry.status !== SLANG_STATUS.CANDIDATE || entry.meaning.trim())
+        return false;
+    return age >= (entry.lastInferenceCount >= 1 ? 1 : 3);
+}
 /**
  * 按上限裁剪黑话库：优先保留已确认的、出现次数多的、最近更新的。
  * @returns 被丢弃的条数
@@ -129,7 +139,7 @@ export function capSlangEntries(entries, max = SLANG_MAX_ENTRIES) {
     const limit = Math.max(1, Number(max) || SLANG_MAX_ENTRIES);
     if (list.length <= limit)
         return { entries: list, dropped: 0 };
-    const rank = (e) => e?.status === SLANG_STATUS.CONFIRMED ? 2 : e?.status === SLANG_STATUS.CANDIDATE ? 1 : 0;
+    const rank = (e) => e?.status === SLANG_STATUS.CONFIRMED ? (e.source === 'manual' ? 3 : 2) : e?.status === SLANG_STATUS.CANDIDATE ? 1 : 0;
     const kept = [...list]
         .sort((a, b) => rank(b) - rank(a) ||
         (Number(b?.count) || 0) - (Number(a?.count) || 0) ||
@@ -246,8 +256,11 @@ export function loadSlang(file, { onCorrupt } = {}) {
     }
     return entries;
 }
-export function saveSlang(file, entries, { max = SLANG_MAX_ENTRIES } = {}) {
-    const { entries: capped, dropped } = capSlangEntries((Array.isArray(entries) ? entries : []).map(normalizeSlangEntry).filter((e) => e?.content), max);
+export function saveSlang(file, entries, { max = SLANG_MAX_ENTRIES, pruneStale = false } = {}) {
+    const valid = (Array.isArray(entries) ? entries : []).map(normalizeSlangEntry).filter(e => e?.content);
+    const now = Date.now();
+    const active = pruneStale ? valid.filter(e => !expiredSlang(e, now)) : valid;
+    const { entries: capped, dropped } = capSlangEntries(active, max);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     try {
@@ -263,7 +276,7 @@ export function saveSlang(file, entries, { max = SLANG_MAX_ENTRIES } = {}) {
         }
         throw error;
     }
-    return { entries: capped, dropped };
+    return { entries: capped, dropped, ...(pruneStale ? { expired: valid.length - active.length } : {}) };
 }
 export function createSlangEntry({ content, meaning = '', usage = '', example = '', risk = '', kind = SLANG_KIND.TERM, replyHint = '', sources = [], status = SLANG_STATUS.CANDIDATE, source = 'ai', evidence = [], scope = 'global', } = {}) {
     return normalizeSlangEntry({

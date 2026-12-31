@@ -93,6 +93,25 @@ export function resolveWakeIdentity(services, turn) {
     episodeLine,
   });
 }
+function reuseHistory(turn, cfg) {
+  // Full role refreshes may share the same active conversation. Rotations may not.
+  return (
+    cfg.socialV2?.fastPath?.deltaSnapshot !== false &&
+    !turn.isFreshRotation &&
+    turn.reason !== 'bootstrap' &&
+    (turn.useDiet || turn.dietMeta?.sameDietSession === true)
+  );
+}
+function canReuseTopic(turn, keyed, reuse) {
+  // 旧记忆提供方缺少稳定话题标识，仍需周期刷新。
+  return keyed ? reuse : turn.useDiet && (turn.dietCursor?.legacySkips ?? 0) < 3;
+}
+function historyDigest(parts, fallback) {
+  if (!fallback) return '';
+  return createHash('sha256')
+    .update(parts.length ? JSON.stringify(parts) : fallback)
+    .digest('hex');
+}
 export function collectWakeHistory(services, turn, legacyGroupContext = false) {
   const {
     formatMemoryV2,
@@ -113,21 +132,20 @@ export function collectWakeHistory(services, turn, legacyGroupContext = false) {
   const direct = Number(directSeq) > 0;
   // 只为可省略的旧条目准备短版，原文仍用于既有指纹去重，完整快照不参与此预算。
   const shortHistory = compactHistory && useDiet && direct ? {} : null;
-  const rawMemoryText = providerActive ? '' : formatMemoryV2(st, contextQuery, shortHistory);
+  const topicIdentity = [];
+  const crossIdentity = [];
+  const reuse = reuseHistory(turn, cfg);
+  const rawMemoryText = providerActive ? '' : formatMemoryV2(st, contextQuery, shortHistory, topicIdentity);
   const memoryText = onlyRelevant && rawMemoryText && !hasQueryRelevanceOverlap(rawMemoryText, contextQuery) ? '' : rawMemoryText;
-  // Only ordinary, complete text wakes can reuse the previous topic block.
-  // Include the rendered timestamps, pending questions and member traits.
-  const legacySig = memoryText && dietMeta ? createHash('sha256').update(memoryText).digest('hex') : '';
-  // 短版指纹不能充当全文已送达。已发过全文时沿用原去重，连续短问仍按原周期刷新。
-  const shownMemory = shortHistory?.text ?? memoryText;
-  const shownSig = shortHistory?.text != null ? 'short:' + createHash('sha256').update(shownMemory).digest('hex') : legacySig;
+  const shownMemory = memoryText && (shortHistory?.text ?? memoryText);
+  const legacySig = historyDigest(topicIdentity, memoryText);
+  const shownSig = shortHistory?.text != null ? 'short:' + legacySig : legacySig;
   const legacySkipped = Boolean(
-    useDiet &&
     Number.isSafeInteger(directSeq) &&
     direct &&
     legacySig &&
-    (legacySig === dietCursor?.lastLegacySig || shownSig === dietCursor?.lastLegacySig) &&
-    (dietCursor?.legacySkips || 0) < 3,
+    canReuseTopic(turn, topicIdentity.length > 0, reuse) &&
+    (legacySig === dietCursor?.lastLegacySig || shownSig === dietCursor?.lastLegacySig),
   );
   if (dietMeta)
     Object.assign(dietMeta, {
@@ -142,6 +160,7 @@ export function collectWakeHistory(services, turn, legacyGroupContext = false) {
     ? ''
     : buildWakeCrossSessionMemoryBlock({
         legacyGroupContext,
+        identity: crossIdentity,
         key,
         cfg,
         socialV2,
@@ -168,7 +187,9 @@ export function collectWakeHistory(services, turn, legacyGroupContext = false) {
         contextQuery,
         onlyRelevant,
       });
-  return Object.assign(turn, { activeOwnerInterop, sharedMemLine, crossGroupLine, memoryLine });
+  const crossGroupSig = historyDigest(crossIdentity, crossGroupLine);
+  const crossExplicit = /(?:群里|群聊|群内|群中|群近况|群消息|查群|看看群)/.test(String(st.unread?.at(-1)?.plain || st.unread?.at(-1)?.text || ''));
+  return Object.assign(turn, { activeOwnerInterop, sharedMemLine, crossGroupLine, crossGroupSig, crossExplicit, reuse, memoryLine });
 }
 export function selectWakeMemories(services, turn) {
   const { sqliteMemory, consumeSpeculativeWakeBundleV2, cfg, hashDietTextSig, checkOwnerChat } = services;
@@ -331,7 +352,7 @@ export function describeWakeStatus(services, turn) {
         ownerCircContext ? { compact: useCompactLife, circadianContext: ownerCircContext } : { compact: useCompactLife },
       );
   const companionLine = companionText ? `${companionText}\n\n` : '';
-  const scheduleText = providerActive ? '' : agyDailySchedule.buildPromptInjection(key, undefined, { compact: useCompactLife });
+  const scheduleText = providerActive ? '' : agyDailySchedule.buildPromptInjection(key, undefined, { compact: useCompactLife, stableSlot: true });
   const scheduleLine = scheduleText ? `${scheduleText}\n\n` : '';
   const groupStyleText = isGroupSessionKey(key) ? groupStyleManager.buildPromptInjection(key) : '';
   const describeGroupActivity = () => {

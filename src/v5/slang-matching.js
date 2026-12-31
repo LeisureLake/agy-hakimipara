@@ -149,18 +149,34 @@ export function scoreSlangContextMatch(entry, rawContextQuery = '', precomputedT
     }
     return score >= 1.5 ? score : 0;
 }
+function nonnegativeCount(value) {
+    return Math.max(0, Number(value) || 0);
+}
+export function slangResearchMinimum(values) {
+    if (!Array.isArray(values))
+        return 2;
+    let minimum = Infinity;
+    for (const value of values) {
+        const n = Number(value);
+        if (Number.isSafeInteger(n) && n > 0 && n < minimum)
+            minimum = n;
+    }
+    return Number.isFinite(minimum) ? minimum : 2;
+}
 /**
  * 判断某条黑话是否需要触发阶梯式二次纠偏重修（借鉴 MaiBot jargon_miner）：
  * - 忽略人工录入与已拒绝条目；
  * - 首次无释义必查；已有释义时当出现次数跨过 3/8/20 阶梯，或冷场次数高于好评（理解跑偏）时重修。
  */
-export function shouldReinferSlangEntry(entry) {
+export function shouldReinferSlangEntry(entry, options) {
     if (!entry || typeof entry !== 'object')
         return false;
     if (entry.source === 'manual' || entry.status === SLANG_STATUS.REJECTED)
         return false;
-    const count = Math.max(0, Number(entry.count) || 0);
-    const lastInf = Math.max(0, Number(entry.lastInferenceCount) || 0);
+    const count = nonnegativeCount(entry.count);
+    if (options && count < slangResearchMinimum(options.thresholds))
+        return false;
+    const lastInf = nonnegativeCount(entry.lastInferenceCount);
     if (!String(entry.meaning || '').trim())
         return lastInf === 0 || count > lastInf;
     if (count <= lastInf)

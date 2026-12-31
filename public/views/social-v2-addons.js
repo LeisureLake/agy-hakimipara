@@ -87,6 +87,7 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
             setVal('qzDailyInteractLimit', cfg.dailyInteractLimit ?? 20);
             setChk('qzPostAgent', cfg.postAgent === true);
             setChk('qzPostNativeImage', cfg.postNativeImage === true);
+            setChk('qzPostGalleryFallback', cfg.postGalleryFallback === true);
             setChk('qzPostSchedule', cfg.postSchedule !== false);
             setChk('qzPostPublic', cfg.postPublic === true);
             setChk('qzBrowseVision', cfg.browseVision === true);
@@ -164,6 +165,7 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
             dailyInteractLimit: qzoneNumber('qzDailyInteractLimit', 20),
             postAgent: document.getElementById('qzPostAgent')?.checked === true,
             postNativeImage: document.getElementById('qzPostNativeImage')?.checked === true,
+            postGalleryFallback: document.getElementById('qzPostGalleryFallback')?.checked === true,
             postSchedule: document.getElementById('qzPostSchedule')?.checked === true,
             postPublic: document.getElementById('qzPostPublic')?.checked === true,
             browseVision: document.getElementById('qzBrowseVision')?.checked === true,
@@ -243,6 +245,7 @@ for (const id of [
     'qzDailyInteractLimit',
     'qzPostAgent',
     'qzPostNativeImage',
+    'qzPostGalleryFallback',
     'qzPostSchedule',
     'qzPostPublic',
     'qzBrowseVision',

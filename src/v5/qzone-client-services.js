@@ -68,6 +68,8 @@ function mediaPolicy(src, base) {
     return {
         ...((src.postAgent ?? base.postAgent) === true ? { postAgent: true } : {}),
         ...((src.postNativeImage ?? base.postNativeImage) === true ? { postNativeImage: true } : {}),
+        ...((src.postGalleryFallback === undefined ? base.postGalleryFallback : src.postGalleryFallback) === true
+            ? { postGalleryFallback: true } : {}),
         ...((src.postSchedule ?? base.postSchedule) === false ? { postSchedule: false } : {}),
         ...publicMaterialOption(src.postPublic ?? base.postPublic),
         ...((src.browseVision ?? base.browseVision) === true ? { browseVision: true } : {}),

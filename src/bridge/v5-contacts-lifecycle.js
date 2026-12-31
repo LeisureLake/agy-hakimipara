@@ -40,7 +40,7 @@ function createChatModelResolver({ getCfg, getApi, getModelSelectionEpoch, rever
         }
         return null;
     }
-    async function ensureChatModel(sessionId, keyHint = '') {
+    async function ensureChatModel(sessionId, keyHint = '', learnerModel = '') {
         const cfg = getCfg();
         const api = getApi();
         const selectionEpoch = getModelSelectionEpoch();
@@ -58,19 +58,18 @@ function createChatModelResolver({ getCfg, getApi, getModelSelectionEpoch, rever
                 ? extCfgNow.geminiModel
                 : extCfgNow.openaiModel
             : String((isAgy ? cfg.agy?.model : cfg.dsh?.model) || cfg.dsh?.model || 'deepseek-flash');
-        const model = override?.model || defaultGlobalModel;
+        const model = learnerModel || override?.model || defaultGlobalModel;
         const configuredEffort = isExtMode
             ? REASONING_EFFORT_NONE
             : override?.effort || String((isAgy ? cfg.agy?.effort : cfg.dsh?.reasoningEffort) || REASONING_EFFORT_DEFAULT);
         const effort = configuredEffort === REASONING_EFFORT_NONE ? '' : configuredEffort;
-        let lastError = null;
         const attemptPlans = effort
             ? [
                 { effort, label: `reasoningEffort=${effort}` },
                 { effort: '', label: '不带 reasoningEffort' },
             ]
             : [{ effort: '', label: '不带 reasoningEffort' }];
-        modelPlans: for (const plan of attemptPlans) {
+        for (const plan of attemptPlans) {
             const payload = { sessionId, provider, model };
             if (plan.effort)
                 payload.reasoningEffort = plan.effort;
@@ -82,22 +81,19 @@ function createChatModelResolver({ getCfg, getApi, getModelSelectionEpoch, rever
                     return 'applied';
                 }
                 catch (error) {
-                    lastError = error;
                     const reason = String(error instanceof Error ? error.message : error);
                     log(`设置会话模型失败 ${sessionId}（${plan.label}，第 ${attempt}/2 次）: ${reason}`);
-                    if (/not[- ]?found/i.test(reason))
-                        break modelPlans;
+                    if (/not[- ]?found/i.test(reason)) {
+                        if (!learnerModel)
+                            modelAppliedSessions.set(sessionId, selectionEpoch);
+                        return 'not-found';
+                    }
                     if (plan.effort && /does not support reasoning effort/i.test(reason))
                         break;
                     if (attempt < 2)
                         await sleep(1000);
                 }
             }
-        }
-        const message = String(lastError?.message ?? lastError ?? '');
-        if (/not[- ]?found/i.test(message)) {
-            modelAppliedSessions.set(sessionId, selectionEpoch);
-            return 'not-found';
         }
         return 'failed';
     }

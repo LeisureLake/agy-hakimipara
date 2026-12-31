@@ -311,7 +311,7 @@ function toolFailure(label, error) {
 }
 export function registerStickerImages({ cfg, server, agentApi, errorText, serializeModelData }) {
     if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.getStickerImage !== false) {
-        server.tool('qq_get_sticker_image', '获取指定收藏表情的图片内容并直接以图像返回给模型（视觉模型可“看懂”）。当 qq_list_stickers 返回的表情 desc/localNote 为空、或你想确认表情实际长什么样时调用。stickerId 可用 qq_list_stickers 返回的 id / md5 / url。动图表情会被抽帧拼成多格图（行优先：左上→右下），说明里会写帧数与网格尺寸；体积过大时会自动缩放，说明里会给出原始尺寸。', {
+        server.tool('qq_get_sticker_image', '获取指定收藏表情的图片内容并直接以图像返回给模型（视觉模型可“看懂”）。当 qq_list_stickers 返回的表情 desc/localNote 为空、或你想确认表情实际长什么样时调用。stickerId 可用 qq_list_stickers 返回的 id / md5 / url。动图表情是单张连续画面，按从左到右、从上到下理解动作，回复与备注禁止提及六格、几格、拼图、网格或抽帧。体积过大时会自动缩放，说明里会给出原始尺寸。', {
             ...sessionFields(z),
             stickerId: z.string().describe('表情标识：emoji_id / md5 / 图片 URL（来自 qq_list_stickers）'),
         }, async ({ key, token, stickerId }) => {

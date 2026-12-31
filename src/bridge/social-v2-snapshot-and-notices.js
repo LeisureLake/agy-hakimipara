@@ -12,7 +12,7 @@ function normalizeSnapshotDeps(services) {
     const { groupWelcomeTracker, parsePlatformKey, isGroupSessionKey, convKey, canonicalV2Key, allowed, modeAllowed, shouldBlockSilentReply, sanitizeDisplayName, isLiftBanEvent, shouldWelcomeGroupSession, } = services.noticeGroups;
     const { isOwnerQqSessionKey, isOwnerChatSessionKey = isOwnerQqSessionKey, onOwnerPrivateIncomingV2, onOwnerPrivateSentV2, onOwnerCrossChannelBubble = null, redactKnownTokensOnly, resolveSessionRole, ownerContext = null, } = services.noticeOwner;
     const { recordSmartChimeReply, clearSocialV2Timers, drainPromptQueue, appendSocialV2Message, scheduleWakeV2, captureSendGuard, text, withTimeout, rememberSelfSentMessageId, suggestQuietMsV2, } = services.noticeDelivery;
-    const { describeAge, compactModelMessage, findMessageMedia, fetchMediaData, v2ToolEnabled, } = services.noticeContext;
+    const { describeAge, compactModelMessage, findMessageMedia, fetchMediaData, preferAnimatedVideo = () => false, v2ToolEnabled, } = services.noticeContext;
     return {
         botLoopGuard,
         STATE_DIR,
@@ -70,6 +70,7 @@ function normalizeSnapshotDeps(services) {
         compactModelMessage,
         findMessageMedia,
         fetchMediaData,
+        preferAnimatedVideo,
         v2ToolEnabled,
         suggestQuietMsV2,
         isLiftBanEvent,

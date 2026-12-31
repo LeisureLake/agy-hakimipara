@@ -222,17 +222,19 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   if (isInteractiveSwitch && typeof window.__lgYieldWebglForTransition === 'function') {
     window.__lgYieldWebglForTransition(380);
   }
-  const gpPage = document.getElementById('v2GroupProactivePage');
-  if (currentConsolePage === 'social-v2' && page !== currentConsolePage && gpPage && !gpPage.hidden) {
-    if (typeof closeProactiveGroups === 'function') closeProactiveGroups(false);
-  }
-  const opPage = document.getElementById('v2OwnerProactivePage');
-  if (currentConsolePage === 'social-v2' && page !== currentConsolePage && opPage && !opPage.hidden) {
-    if (typeof closeOwnerProactivePage === 'function') closeOwnerProactivePage(false);
-  }
-  const mcPage = document.getElementById('v2MusicConfigPage');
-  if (currentConsolePage === 'social-v2' && page !== currentConsolePage && mcPage && !mcPage.hidden) {
-    if (typeof closeMusicConfigPage === 'function') closeMusicConfigPage(false);
+  if (currentConsolePage === 'social-v2' && page !== currentConsolePage) {
+    const gpPage = document.getElementById('v2GroupProactivePage');
+    if (gpPage && !gpPage.hidden) {
+      if (typeof closeProactiveGroups === 'function') closeProactiveGroups(false);
+    }
+    const opPage = document.getElementById('v2OwnerProactivePage');
+    if (opPage && !opPage.hidden) {
+      if (typeof closeOwnerProactivePage === 'function') closeOwnerProactivePage(false);
+    }
+    const mcPage = document.getElementById('v2MusicConfigPage');
+    if (mcPage && !mcPage.hidden) {
+      if (typeof closeMusicConfigPage === 'function') closeMusicConfigPage(false);
+    }
   }
   if (isInteractiveSwitch) {
     // 清理可能残留的旧页克隆层，保持与切入第一页一致的清透无重影级联弹簧入场

@@ -433,7 +433,7 @@ function collectOwnerCandidates({ isDesktopPetKey, rawPrivKey, targetPlat, targe
         }
     }
 }
-function renderCrossGroupMemory({ targetUid, ownerUidSet, resolvedOwnerUid, groupLimit, msgLimit, charBudget, candidates, contextQuery, sanitize, firstBlockOnly, nowMs, isOwner, }, neutralHeading = false) {
+function renderCrossGroupMemory({ targetUid, ownerUidSet, resolvedOwnerUid, groupLimit, msgLimit, charBudget, candidates, contextQuery, sanitize, firstBlockOnly, nowMs, isOwner, }, neutralHeading = false, identity) {
     if (candidates.length === 0)
         return '';
     // 结合 BM25 话题相关度与最近活跃时间筛选出最相关的前 N 个跨端会话/群聊
@@ -451,6 +451,7 @@ function renderCrossGroupMemory({ targetUid, ownerUidSet, resolvedOwnerUid, grou
             break;
         const age = formatAgeBrief(g.lastActiveAt, nowMs);
         const titlePrefix = g.kind === 'owner_dm' ? g.channelLabel : `${g.groupPlat === 'wechat' ? '微信群' : '群'} ${g.groupId}`;
+        const sourceTimes = [];
         const subLines = [`[${titlePrefix}${age ? ` · 最近活跃 ${age}` : ''}]`];
         // 1. 话题摘要（最多 2 条）
         if (g.topics.length > 0) {
@@ -461,6 +462,8 @@ function renderCrossGroupMemory({ targetUid, ownerUidSet, resolvedOwnerUid, grou
                 isPinned: () => false,
                 getTime: (t) => Number(t.lastMentionAt) || 0,
             });
+            for (const topic of topTopics)
+                sourceTimes.push(Number(topic.lastMentionAt));
             const topicStr = topTopics
                 .map((t) => compactOneLine(sanitize(t.text), 48))
                 .filter(Boolean)
@@ -534,6 +537,8 @@ function renderCrossGroupMemory({ targetUid, ownerUidSet, resolvedOwnerUid, grou
         };
         appendSelectedMessages();
         if (subLines.length > 1) {
+            identity?.push(JSON.stringify([g.kind, g.groupPlat, g.groupId, titlePrefix, g.lastActiveAt, sourceTimes,
+                pickedMsgs.map(m => m.time), subLines.slice(1)]));
             blocks.push(subLines.join('\n'));
         }
     }
@@ -553,5 +558,5 @@ export function buildPrivateCrossGroupMemory(options = {}) {
         return '';
     collectGroupCandidates(query);
     collectOwnerCandidates(query);
-    return renderCrossGroupMemory(query, options.neutralHeading);
+    return renderCrossGroupMemory(query, options.neutralHeading, options.identity);
 }

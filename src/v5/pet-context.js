@@ -41,7 +41,7 @@ export function resolveOwnerChannelPersonaSignature(channelKey, { resolveSession
     }
     return `role:${role || '__default_hakimi__'}`;
 }
-export function buildOwnerRecentCrossChannelDialog({ socialV2, currentKey = DESKTOP_PET_SESSION_KEY, ownerQq = '', ownerWechatId = '', isOwnerPrivateSessionKey = null, resolveChannelPersona = null, sanitize = (s) => String(s ?? ''), maxPerChannel = 5, maxTotal = 7, maxChars = 640, maxAgeMs = 48 * 3600 * 1000, nowMs = Date.now(), } = {}) {
+export function buildOwnerRecentCrossChannelDialog({ identity, socialV2, currentKey = DESKTOP_PET_SESSION_KEY, ownerQq = '', ownerWechatId = '', isOwnerPrivateSessionKey = null, resolveChannelPersona = null, sanitize = (s) => String(s ?? ''), maxPerChannel = 5, maxTotal = 7, maxChars = 640, maxAgeMs = 48 * 3600 * 1000, nowMs = Date.now(), } = {}) {
     if (!(socialV2?.conversations instanceof Map))
         return { lines: [], block: '' };
     const cur = String(currentKey || '').trim();
@@ -88,7 +88,7 @@ export function buildOwnerRecentCrossChannelDialog({ socialV2, currentKey = DESK
             const m = recent[idx];
             if (!m)
                 continue;
-            const ts = Number(m.ts ?? m.timestamp) || 0;
+            const ts = Number(m.ts ?? m.timestamp ?? m.time);
             if (ts > 0 && maxAgeMs > 0 && nowMs - ts > maxAgeMs)
                 continue;
             const rawText = String(m.plain ?? m.text ?? '')
@@ -104,7 +104,7 @@ export function buildOwnerRecentCrossChannelDialog({ socialV2, currentKey = DESK
             if (seenDedupe.has(dedupeKey))
                 continue;
             seenDedupe.add(dedupeKey);
-            items.push({ ts, order: items.length, line: `[近期跨端·${channelLabel}] ${who}：${clean}` });
+            items.push({ key: k, ts, order: items.length, line: `[近期跨端·${channelLabel}] ${who}：${clean}` });
         }
     }
     if (!items.length)
@@ -116,6 +116,7 @@ export function buildOwnerRecentCrossChannelDialog({ socialV2, currentKey = DESK
     for (const it of picked) {
         if (usedChars + it.line.length > maxChars && lines.length > 0)
             break;
+        identity?.push(JSON.stringify([it.key, it.ts, it.line]));
         lines.push(it.line);
         usedChars += it.line.length + 1;
     }

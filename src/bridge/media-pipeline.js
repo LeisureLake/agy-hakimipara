@@ -608,7 +608,8 @@ function createInlineMedia({ getMaxMediaCount, getMaxMediaBytes }, { getModelMed
             const remainingCount = Math.max(1, visualTotal - visualProcessed);
             visualProcessed += 1;
             const sliceOpts = {
-                ...(opts?.sliceIndex !== undefined && opts?.sliceIndex !== null ? { sliceIndex: opts.sliceIndex } : {}),
+                ...(opts.preferAnimatedVideo === true ? { preferAnimatedVideo: true } : {}),
+                ...(opts?.sliceIndex != null ? { sliceIndex: opts.sliceIndex } : {}),
                 ...(opts?.autoSliceLongImage === true ? { autoSliceLongImage: true } : {}),
             };
             const baseAdaptive = inlineTotalCap > 0

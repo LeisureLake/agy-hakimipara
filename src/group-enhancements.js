@@ -383,12 +383,12 @@ export function buildTurnTtsPromptAndAutoVoicePlan({ key = '', st = null, cfg = 
         if (intentSniff?.needsVoice) {
             baseTtsLine = expressive
                 ? '【语音条回复】你可以调用 qq_speak(key, token, text, throughSeq, instructions?) 把口语短句直接念成 QQ 语音条发出去并同步收尾（当前语音引擎支持动态情绪/语气演绎：建议结合当下人设与语境顺手传入简短自然的 instructions 表演指令，如“带着微醺慵懒的鼻音轻哼吐槽，尾音微微上扬”；每次 10~45 字口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n'
-                : '【语音条回复】你可以调用 qq_speak(key, token, text, throughSeq) 把口语短句直接念成 QQ 语音条发出去并同步收尾（适合撒娇、晚安、玩梗或对方要求发语音时偶尔使用，每次 10~45 字口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n';
+                : '【语音条回复】你可以调用 qq_speak(key, token, text, throughSeq) 把口语短句直接念成 QQ 语音条发出去并同步收尾（适合问候、表达惊讶、玩梗或对方要求发语音时偶尔使用，每次 10~45 字口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n';
         }
         else if (ttsSpontaneous) {
             baseTtsLine = expressive
-                ? '【自主语音条表达】已开启自主开口发语音：当聊到撒娇、早晚安、哄人、吐槽玩梗或情绪到位时，即使对方没提“发语音”，你也可以自主调用 qq_speak(key, token, text, throughSeq, instructions?) 直接用 QQ 语音条开口回复并一步收尾（当前语音引擎支持动态情绪/语气演绎，开口时可顺手传入贴合当下情绪与语调起伏的 instructions，如“小声委屈地撒娇”或“压低声音憋笑吐槽”；调过 qq_speak 后切勿再输出 <cat-reply> 重复发文字，仅输出「。」即可；挑气氛自然的时机偶尔开口，每次 10~45 字纯口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n'
-                : '【自主语音条表达】已开启自主开口发语音：当聊到撒娇、早晚安、哄人、吐槽玩梗或情绪到位时，即使对方没提“发语音”，你也可以自主调用 qq_speak(key, token, text, throughSeq) 直接用 QQ 语音条开口回复并一步收尾（调过 qq_speak 后切勿再输出 <cat-reply> 重复发文字，仅输出「。」即可；挑气氛自然的时机偶尔开口，每次 10~45 字纯口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n';
+                ? '【自主语音条表达】已开启自主开口发语音：当问候、表达惊讶、吐槽或玩梗时，即使对方没提“发语音”，你也可以自主调用 qq_speak(key, token, text, throughSeq, instructions?) 直接用 QQ 语音条开口回复并一步收尾（当前语音引擎支持动态情绪/语气演绎，开口时可顺手传入贴合当下情绪与语调起伏的 instructions，如“略带惊讶，语调上扬”或“压低声音憋笑吐槽”；调过 qq_speak 后切勿再输出 <cat-reply> 重复发文字，仅输出「。」即可；挑气氛自然的时机偶尔开口，每次 10~45 字纯口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n'
+                : '【自主语音条表达】已开启自主开口发语音：当问候、表达惊讶、吐槽或玩梗时，即使对方没提“发语音”，你也可以自主调用 qq_speak(key, token, text, throughSeq) 直接用 QQ 语音条开口回复并一步收尾（调过 qq_speak 后切勿再输出 <cat-reply> 重复发文字，仅输出「。」即可；挑气氛自然的时机偶尔开口，每次 10~45 字纯口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n';
         }
     }
     let voicePlan = {
@@ -406,7 +406,7 @@ export function buildTurnTtsPromptAndAutoVoicePlan({ key = '', st = null, cfg = 
             : null;
     }
     const autoToneLine = voicePlan.reserved && expressive && fastTagEnabled && !preSleepEnabled && reason !== 'idiom_analyze'
-        ? '【本轮自动语音语气】本轮单条短句回复将自动合成为 QQ 语音条：若输出 <cat-reply>，请顺手带上 tone="贴合当前语境的情绪、语速与语调起伏描述"（如 tone="带着刚睡醒的软糯鼻音小声撒娇，尾音微微上扬"），正文保持 10~45 字自然纯口语（勿写圆括号动作与表情符号）。\n\n'
+        ? '【本轮自动语音语气】本轮单条短句回复将自动合成为 QQ 语音条：若输出 <cat-reply>，请顺手带上 tone="贴合当前语境的情绪、语速与语调起伏描述"（如 tone="略带惊讶，尾音微微上扬"），正文保持 10~45 字自然纯口语（勿写圆括号动作与表情符号）。\n\n'
         : '';
     return baseTtsLine + autoToneLine;
 }

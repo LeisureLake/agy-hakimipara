@@ -575,7 +575,7 @@ registerMessage(services);
 registerAffection(services);
 registerActions(services);
 if (cfg.socialV2?.tools?.getImages !== false) {
-    server.tool('qq_get_message_images', '获取指定消息中的图片/表情，并直接以图像内容返回给模型（视觉模型可“看懂”）。当消息文本里出现 [图片]、[表情] 或 hasMedia=true 时调用。支持一条消息里的多张图片/表情（多图会自动按总体积预算紧凑压缩防落盘；若多图中某张小字细节需放大细看，可传 imageIndex=1..N 单独高清查看第 N 张）。**超长图（聊天记录/网页长截图，长宽比 > 3）会自动按 80~120px 防截字重叠切为多段**：首次调用自动高清返回第 1 段并标注总段数 `sliceCount`，继续往下阅读请传 `sliceIndex=2..sliceCount` 分页获取后续高清切片，切勿把第 1 段当成整张图或强行脑补。**动图（GIF/动态表情）会被桥接抽帧拼成多格图**（行优先 左上→右下）。', {
+    server.tool('qq_get_message_images', '获取指定消息中的图片/表情，并直接以图像内容返回给模型（视觉模型可“看懂”）。当消息文本里出现 [图片]、[表情] 或 hasMedia=true 时调用。支持一条消息里的多张图片/表情（多图会自动按总体积预算紧凑压缩防落盘；若多图中某张小字细节需放大细看，可传 imageIndex=1..N 单独高清查看第 N 张）。**超长图（聊天记录/网页长截图，长宽比 > 3）会自动按 80~120px 防截字重叠切为多段**：首次调用自动高清返回第 1 段并标注总段数 `sliceCount`，继续往下阅读请传 `sliceIndex=2..sliceCount` 分页获取后续高清切片，切勿把第 1 段当成整张图或强行脑补。动图是单张连续画面，按从左到右、从上到下的时间顺序理解，回复与备注禁止提及六格、几格、拼图、网格或抽帧。', {
         key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
         messageId: z.union([z.number(), z.string()]).describe('要查看的消息 id（QQ 消息 id 可为负数；二代也可用本地 seq）'),
         imageIndex: z
@@ -680,7 +680,7 @@ registerStickerList(services);
 registerStickerImages(services);
 registerStickerCollect(services);
 if (cfg.socialV2?.tools?.sendVoice !== false) {
-    server.tool('qq_speak', '把一句自然口语合成为 QQ 语音条直接发到当前会话（默认使用内置免费 Edge-TTS；传入 throughSeq 可一步完成发语音并标已读收尾；可选传入 instructions 自然语言语气/情绪表演指令，供阿里云百炼 DashScope / BreezeBlue / Fish Audio Drama 3 等表现力引擎按语境演绎）。适合撒娇、晚安、玩梗、安慰或对方要求发语音时偶尔使用；请写 10~45 字口语短句，不要写圆括号舞台动作或表情符号（Fish Audio Drama 3 模式下支持 [笑] 等方括号动作与 <whisper>...</whisper> 标签），也不要每轮刷屏。', {
+    server.tool('qq_speak', '把一句自然口语合成为 QQ 语音条直接发到当前会话（默认使用内置免费 Edge-TTS；传入 throughSeq 可一步完成发语音并标已读收尾；可选传入 instructions 自然语言语气/情绪表演指令，供阿里云百炼 DashScope / BreezeBlue / Fish Audio Drama 3 等表现力引擎按语境演绎）。适合问候、表达惊讶、玩梗、安慰或对方要求发语音时偶尔使用；请写 10~45 字口语短句，不要写圆括号舞台动作或表情符号（Fish Audio Drama 3 模式下支持 [笑] 等方括号动作与 <whisper>...</whisper> 标签），也不要每轮刷屏。', {
         key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
         token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
         text: z
@@ -692,7 +692,7 @@ if (cfg.socialV2?.tools?.sendVoice !== false) {
             .string()
             .max(300)
             .optional()
-            .describe('可选：自然语言语气/情绪表演指令（如“傲娇又懒洋洋地吐槽”、“小声委屈地撒娇”），供阿里云百炼 DashScope / BreezeBlue / Fish Audio Drama 3 等支持表演指令的引擎使用；不传则沿用控制台默认设置'),
+            .describe('可选：自然语言语气/情绪表演指令（如“傲娇又懒洋洋地吐槽”、“略带惊讶，语调上扬”），供阿里云百炼 DashScope / BreezeBlue / Fish Audio Drama 3 等支持表演指令的引擎使用；不传则沿用控制台默认设置'),
         throughSeq: z.number().int().positive().optional().describe('可选：顺手把该 seq 及之前的未读标为已读（一步收尾）'),
     }, async ({ key, token, text, instructions, throughSeq }) => {
         try {

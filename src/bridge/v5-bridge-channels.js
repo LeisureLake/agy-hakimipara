@@ -149,6 +149,8 @@ function noticeContext(ctx) {
     return {
         describeAge,
         compactModelMessage: (row, opts) => compactModelMessage(row, opts),
+        preferAnimatedVideo: () => ctx.backend.isAgyBackend && ctx.backend.api.backendMode === 'agy-cli' &&
+            !ctx.backend.api.isExternalBackendActive(),
         findMessageMedia, fetchMediaData, v2ToolEnabled
     };
 }

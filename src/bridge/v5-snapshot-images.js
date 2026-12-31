@@ -1,3 +1,4 @@
+import { animationFields } from '../v5/media-formats.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,6 +11,7 @@ export function createImageCache(deps) {
         ['image/jpg', 'jpg'],
         ['image/webp', 'webp'],
         ['image/gif', 'gif'],
+        ['video/mp4', 'mp4'],
     ]);
     const imageLoads = new Map();
     const warmedImages = new Map();
@@ -21,7 +23,7 @@ export function createImageCache(deps) {
         nextCleanupAt = Date.now() + 60_000;
         const rows = [];
         for (const name of await fs.promises.readdir(dir)) {
-            if (!/^img_[0-9a-f]{12,40}\.(?:png|jpe?g|webp|gif)$/i.test(name))
+            if (!/^img_[0-9a-f]{12,40}\.(?:png|jpe?g|webp|gif|mp4)$/i.test(name))
                 continue;
             const file = path.join(dir, name);
             const stat = await fs.promises.stat(file).catch(() => null);
@@ -36,6 +38,7 @@ export function createImageCache(deps) {
         }
     }
     const loadSnapshotImages = createImageLoader({
+        preferAnimatedVideo: deps.preferAnimatedVideo,
         STATE_DIR,
         fetchMediaData,
         imageExtensions,
@@ -111,18 +114,19 @@ export function createImageCache(deps) {
     }
     return { warmIncomingMediaForWake, preCacheWakeSnapshotImages };
 }
-function createImageLoader({ STATE_DIR, fetchMediaData, imageExtensions, imageLoads, warmedImages, imageWrites, trimImageCache, }) {
+function createImageLoader({ preferAnimatedVideo, STATE_DIR, fetchMediaData, imageExtensions, imageLoads, warmedImages, imageWrites, trimImageCache, }) {
     function loadSnapshotImages(key, messageId, items, warm = false) {
+        const video = preferAnimatedVideo?.() === true;
         const id = crypto
             .createHash('sha256')
-            .update(JSON.stringify([key, messageId, items]))
+            .update(JSON.stringify([key, messageId, items, video]))
             .digest('hex');
         if (imageLoads.has(id))
             return imageLoads.get(id);
         const cached = warmedImages.get(id);
         if (cached && cached.until > Date.now()) {
             return {
-                ready: cached.paths.map((filePath) => ({ messageId, filePath })),
+                ready: cached.ready.map(row => ({ ...row })),
                 done: Promise.resolve(),
             };
         }
@@ -135,7 +139,7 @@ function createImageLoader({ STATE_DIR, fetchMediaData, imageExtensions, imageLo
                 return;
             seen.add(item);
             const ext = imageExtensions.get(String(item.mimeType || '').toLowerCase());
-            if (!ext)
+            if (!ext || (ext === 'mp4' && (!video || item.mediaType !== 'animated_gif_video')))
                 return;
             const buf = Buffer.from(item.data, 'base64');
             if (!buf.length || buf.length > 4 * 1024 * 1024)
@@ -156,21 +160,21 @@ function createImageLoader({ STATE_DIR, fetchMediaData, imageExtensions, imageLo
                 imageWrites.set(filePath, write);
             }
             await imageWrites.get(filePath);
-            entry.ready.push({ messageId, filePath });
+            entry.ready.push({ messageId, filePath, ...animationFields(item) });
         };
         // 同一消息内仍由媒体管线统一执行张数、像素和总字节上限。
         entry.done = Promise.resolve()
             .then(async () => {
-            const fetched = await fetchMediaData(items, { sessionKey: key, onImage });
+            const fetched = await fetchMediaData(items, { sessionKey: key, onImage, preferAnimatedVideo: video });
             for (const item of fetched || [])
                 await onImage(item);
-            // Only retain paths from complete intake prefetches across the merge window.
+            // Only retain paths and model-facing animation metadata, never base64 bytes.
             if (warm && entry.ready.length === items.length) {
                 if (warmedImages.size >= 128)
                     warmedImages.delete(warmedImages.keys().next().value);
                 warmedImages.set(id, {
                     until: Date.now() + 3000,
-                    paths: entry.ready.map((row) => row.filePath),
+                    ready: entry.ready.map(row => ({ ...row })),
                 });
             }
         })

@@ -145,6 +145,12 @@
           <label class="u-flex-1">注入最大条数</label><input class="u-w-90" type="number" id="slangInjectMax" min="1" max="30">
         </div>
         <div class="row">
+          <label class="u-flex-1" for="slangLearnerModel">黑话学习模型（留空跟随聊天）</label><input class="u-w-120" type="text" id="slangLearnerModel" maxlength="128" placeholder="当前后端模型 ID">
+        </div>
+        <div class="row">
+          <label class="u-flex-1" for="slangPruneStale">保存时清理单次词条（无释义已研究 1 天、未研究 3 天、AI 确认 21 天，保留人工与有好评词条）</label><input type="checkbox" class="u-w-auto" id="slangPruneStale">
+        </div>
+        <div class="row">
           <label class="u-flex-1">学习会话 preset</label><input class="u-w-120" type="text" id="slangLearnerPreset" placeholder="qq-chat">
         </div>
         <div class="row">
