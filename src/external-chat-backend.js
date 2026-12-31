@@ -12,15 +12,22 @@ import { createExternalChatProbeMethods } from './external-chat-probe.js';
 import crypto from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { parseV2FastEnvelope } from './v5/fast-envelope.js';
-import { DEFAULT_MAX_EXTERNAL_TOOL_ROUNDS, buildDefaultExternalChatToolset, sniffExternalToolIntents } from './external-chat-tools.js';
 import { CURATED_OPENAI_MODELS, CURATED_GEMINI_API_MODELS, normalizeExternalApiConfig, isExternalProviderConfigured, buildOpenAiChatUrl, buildOpenAiModelsUrl, buildGeminiGenerateUrl, buildGeminiModelsUrl, resolveExternalTurnModel, redactSecretsFromError, resolveExternalReasoning, routerLevels, } from './v5/external-config.js';
 import { isSocialV2WakePrompt, buildExternalTurnDynamicAnchor, buildExternalSystemInstruction, loadTurnImages, normalizeExternalV2Response, } from './v5/external-history.js';
 import { mergeNormalizedUsage } from './v5/external-protocol.js';
-import { runOpenAiCompatRequest } from './v5/external-openai.js';
-import { runGeminiNativeRequest } from './v5/external-gemini.js';
 export { EXTERNAL_CHAT_PROVIDERS, DEFAULT_EXTERNAL_API_CONFIG, CURATED_OPENAI_MODELS, CURATED_GEMINI_API_MODELS, prewarmExternalChatEndpoint, isExternalChatBackendMode, isAgyInternalOnlyModelId, isQuotaExhaustedError, sanitizeExternalUrlBase, isLoopbackEndpointUrl, maskApiKeyPreview, normalizeExternalApiConfig, isExternalProviderConfigured, resolveConfiguredFallbackProvider, maskExternalApiConfig, buildOpenAiChatUrl, buildOpenAiModelsUrl, buildGeminiGenerateUrl, buildGeminiModelsUrl, resolveExternalTurnModel, resolveExternalReasoning, } from './v5/external-config.js';
 export { ExternalConversationStore, parseSnapshotFromWakePrompt, isSocialV2WakePrompt, isGroupWakePrompt, buildExternalTurnDynamicAnchor, buildExternalSystemInstruction, extractPreCachedImagesFromPrompt, normalizeExternalV2Response, } from './v5/external-history.js';
 export { clearUnsupportedCacheControlOrigins, isParallelSafeReadOnlyTool, executeToolCallsWithReadOnlyFanOut, shouldAttachExplicitPromptCacheControl, formatOpenAiSystemMessageContent, } from './v5/external-protocol.js';
+// Probes, ordinary turns and inline follow-ups share these two boundaries.
+// Cache only the ESM code. Credentials, callbacks and abort signals belong to each request.
+async function runOpenAiCompatRequest(options) {
+    const adapter = await import('./v5/external-openai.js');
+    return adapter.runOpenAiCompatRequest({ ...options, extCfg: { ...options.extCfg, geminiApiKey: '' } });
+}
+async function runGeminiNativeRequest(options) {
+    const adapter = await import('./v5/external-gemini.js');
+    return adapter.runGeminiNativeRequest({ ...options, extCfg: { ...options.extCfg, openaiApiKey: '' } });
+}
 function shouldMountBuiltinExternalTools(sessionKey = '', enableBuiltinTools = 'auto') {
     if (enableBuiltinTools === false)
         return false;
@@ -33,7 +40,7 @@ function shouldMountBuiltinExternalTools(sessionKey = '', enableBuiltinTools = '
         return false;
     return true;
 }
-function initializeTurn({ provider = 'openai-compat', extCfg = {}, conversationStore, conversationId = '', sessionKey = '', boundToken = '', incomingBiliDmReply = null, bridgeControlUrl = '', requestedModel = '', isQuotaFallback = false, promptText = '', workspaceDir = '', stateDir = '', tools = null, executeToolCall = null, enableBuiltinTools = 'auto', maxToolRounds = DEFAULT_MAX_EXTERNAL_TOOL_ROUNDS, timeoutMs = 120_000, turnState = null, timeline = null, fetchImpl = fetch, onConversationId = null, onInit = null, onThinking = null, onTextDelta = null, onToolCall = null, onToolResult = null, onAssistantStep = null, onInlineHostLookup = null, } = {}) {
+function initializeTurn({ provider = 'openai-compat', extCfg = {}, conversationStore, conversationId = '', sessionKey = '', boundToken = '', incomingBiliDmReply = null, bridgeControlUrl = '', requestedModel = '', isQuotaFallback = false, promptText = '', workspaceDir = '', stateDir = '', tools = null, executeToolCall = null, enableBuiltinTools = 'auto', maxToolRounds, timeoutMs = 120_000, turnState = null, timeline = null, fetchImpl = fetch, onConversationId = null, onInit = null, onThinking = null, onTextDelta = null, onToolCall = null, onToolResult = null, onAssistantStep = null, onInlineHostLookup = null, } = {}) {
     const startedAt = Date.now();
     const normCfg = normalizeExternalApiConfig(extCfg);
     const effProvider = provider === 'gemini-api' ? 'gemini-api' : 'openai-compat';
@@ -87,7 +94,7 @@ function initializeTurn({ provider = 'openai-compat', extCfg = {}, conversationS
         conversationStore,
         activeConvId,
         timeline,
-        maxToolRounds,
+        roundLimit: maxToolRounds === undefined ? {} : { maxToolRounds },
         timeoutMs,
         abortCtrl,
         onThinking,
@@ -119,11 +126,12 @@ async function prepareTurn(options) {
         activeExecutor = executeToolCall;
     }
     else if (shouldMountBuiltinExternalTools(sessionKey, effectiveEnableBuiltinTools)) {
+        const externalTools = await import('./external-chat-tools.js');
         const useIntentGate = effectiveEnableBuiltinTools === 'auto' && isV2EnvelopeTurn;
         const hasBridgeSessionAuth = Boolean(sessionKey && boundToken && sessionKey !== 'semantic-aux' && !String(sessionKey).startsWith('internal:'));
-        const intentRes = sniffExternalToolIntents(promptText, { hasBridgeSessionAuth });
-        if (!useIntentGate || intentRes.hasAnyIntent || incomingBiliDmReply) {
-            const built = buildDefaultExternalChatToolset({
+        const intentRes = externalTools.sniffExternalToolIntents(promptText, { hasBridgeSessionAuth });
+        if (!input.abortCtrl.signal.aborted && (!useIntentGate || intentRes.hasAnyIntent || incomingBiliDmReply)) {
+            const built = externalTools.buildDefaultExternalChatToolset({
                 sessionKey,
                 boundToken,
                 incomingBiliDmReply,
@@ -133,7 +141,7 @@ async function prepareTurn(options) {
                 fetchImpl,
                 includeReminder: !isV2EnvelopeTurn || intentRes.matchedTools.has('qq_reminder_add'),
                 includeStickerCollection: intentRes.matchedTools.has('qq_collect_sticker'),
-                ...(useIntentGate && intentRes ? { intentFilter: intentRes.matchedTools } : {}),
+                ...(useIntentGate ? { intentFilter: intentRes.matchedTools } : {}),
             });
             activeTools = built.tools;
             activeExecutor = built.executeToolCall;
@@ -182,7 +190,7 @@ function retryTurnImages(ctx) {
     return loadTurnImages(ctx.promptText, { signal: ctx.abortCtrl.signal, stateDir: ctx.stateDir, workspaceDir: ctx.workspaceDir, sessionKey: ctx.sessionKey });
 }
 async function continueTurn(ctx, runner, rawResult, firstDeltaRecorded) {
-    const { promptText, sessionKey, isV2EnvelopeTurn, onInlineHostLookup, turnState, onAssistantStep, resolvedModel, conversationStore, hadExistingExtConv, activeConvId, effProvider, reasoningModel, historyMessages, useStaticSystemPrefix, normCfg, systemInstruction, activeTools, activeExecutor, maxToolRounds, timeoutMs, abortCtrl, fetchImpl, onThinking, timeline, onTextDelta, onToolCall, onToolResult, } = ctx;
+    const { promptText, sessionKey, isV2EnvelopeTurn, onInlineHostLookup, turnState, onAssistantStep, resolvedModel, conversationStore, hadExistingExtConv, activeConvId, effProvider, reasoningModel, historyMessages, useStaticSystemPrefix, normCfg, systemInstruction, activeTools, activeExecutor, roundLimit, timeoutMs, abortCtrl, fetchImpl, onThinking, timeline, onTextDelta, onToolCall, onToolResult, } = ctx;
     let finalRawResult = rawResult;
     let normalizedResponse = normalizeExternalV2Response(rawResult.response, {
         promptText,
@@ -237,7 +245,7 @@ async function continueTurn(ctx, runner, rawResult, firstDeltaRecorded) {
                     images: await retryTurnImages(ctx),
                     tools: activeTools,
                     executeToolCall: activeExecutor,
-                    maxToolRounds,
+                    ...roundLimit,
                     isV2EnvelopeTurn,
                     timeoutMs,
                     signal: abortCtrl.signal,
@@ -302,7 +310,7 @@ async function continueTurn(ctx, runner, rawResult, firstDeltaRecorded) {
  */
 export async function executeExternalChatTurn(options = {}) {
     const ctx = await prepareTurn(options);
-    const { timeline, effProvider, normCfg, resolvedModel, systemInstruction, historyMessages, effectiveUserPrompt, images, activeTools, activeExecutor, maxToolRounds, isV2EnvelopeTurn, timeoutMs, abortCtrl, fetchImpl, onThinking, onTextDelta, onToolCall, onToolResult, onAssistantStep, conversationStore, turnState, hadExistingExtConv, activeConvId, promptText, reasoningModel, startedAt, } = ctx;
+    const { timeline, effProvider, normCfg, resolvedModel, systemInstruction, historyMessages, effectiveUserPrompt, images, activeTools, activeExecutor, roundLimit, isV2EnvelopeTurn, timeoutMs, abortCtrl, fetchImpl, onThinking, onTextDelta, onToolCall, onToolResult, onAssistantStep, conversationStore, turnState, hadExistingExtConv, activeConvId, promptText, reasoningModel, startedAt, } = ctx;
     if (timeline)
         timeline.sentAt ??= Date.now();
     const runner = effProvider === 'gemini-api' ? runGeminiNativeRequest : runOpenAiCompatRequest;
@@ -316,7 +324,7 @@ export async function executeExternalChatTurn(options = {}) {
         images,
         tools: activeTools,
         executeToolCall: activeExecutor,
-        maxToolRounds,
+        ...roundLimit,
         isV2EnvelopeTurn,
         timeoutMs,
         signal: abortCtrl.signal,

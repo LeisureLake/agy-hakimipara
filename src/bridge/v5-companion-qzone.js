@@ -372,7 +372,7 @@ export function startQzoneScheduler({ getCfg, log }, runAutonomousQzonePost, run
         const maxMs = Math.max(minMs, qCfg.browseMaxIntervalMin * 60_000);
         const delayMs = Math.round(minMs + Math.random() * (maxMs - minMs));
         const generation = qzoneSchedulerGeneration;
-        const isCurrent = () => generation === qzoneSchedulerGeneration;
+        const isCurrent = () => generation === qzoneSchedulerGeneration && allowsBackground();
         qzoneBrowseTimer = setTimeout(async () => {
             if (!isCurrent())
                 return;
@@ -397,8 +397,11 @@ export function startQzoneScheduler({ getCfg, log }, runAutonomousQzonePost, run
             return;
         if (qCfg.allowAutoSchedulePost) {
             const generation = qzoneSchedulerGeneration;
+            const isCurrent = () => generation === qzoneSchedulerGeneration && allowsBackground();
             qzoneAutoTimer = setInterval(() => {
-                void runAutonomousQzonePost({ force: false, isCurrent: () => generation === qzoneSchedulerGeneration && allowsBackground() }).catch(() => fallbackChannel.publish('bridge.companion-and-slow-runtime:fallback:scheduledPost'));
+                if (!isCurrent())
+                    return;
+                void runAutonomousQzonePost({ force: false, isCurrent }).catch(() => fallbackChannel.publish('bridge.companion-and-slow-runtime:fallback:scheduledPost'));
             }, 15 * 60_000);
             qzoneAutoTimer.unref?.();
         }

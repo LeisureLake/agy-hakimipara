@@ -55,12 +55,12 @@ function createRegistryInstall(ctx, catalog) {
     const fetchPackageBytes = createPackageDownloader(ctx);
     const placePackageAtomic = createPackageInstaller(ctx, catalog);
     const approvals = new Map();
-    async function installNow(id, { confirmCapabilities = false, approvalId = '' } = {}) {
+    async function installNow(id, { confirmCapabilities = false, approvalId = '', bundled = false } = {}) {
         if (typeof id !== 'string' || !ID_RE.test(id)) {
             return { ok: false, status: 400, error: '无效的插件 ID' };
         }
         ctx.progress = { ...(ctx.progress || {}), id, name: id, stage: 'index', received: 0, total: 0 };
-        const loaded = await loadIndex({ force: true });
+        const loaded = await loadIndex({ force: true, bundled });
         const index = loaded.index;
         const rawEntry = (Array.isArray(index.modules) ? index.modules : []).find((x) => x && x.id === id);
         if (!rawEntry) {
@@ -77,6 +77,9 @@ function createRegistryInstall(ctx, catalog) {
         const currentInstalled = extensionManager.list();
         const installedMap = new Map(currentInstalled.map((item) => [item.id, item]));
         const entry = formatEntry(loaded, rawEntry, installedMap);
+        if (bundled && (entry.installed || entry.foreign || installedMap.has(id))) {
+            return { ok: false, preserved: true, status: 409, error: '保留已有插件：' + id };
+        }
         if (entry.foreign) {
             return {
                 ok: false,
@@ -128,10 +131,10 @@ function createRegistryInstall(ctx, catalog) {
                 message: `插件「${entry.name}」声明了额外权限，请确认后再安装`,
             };
         }
-        return installEntry(loaded, entry);
+        return installEntry(loaded, entry, bundled);
     }
     // 仅安装已经检查过的条目，批量升级不再重复请求或更换索引。
-    async function installEntry(loaded, entry) {
+    async function installEntry(loaded, entry, addOnly = false) {
         assertCurrentSource(loaded);
         const zipBuf = await fetchPackageBytes(loaded, entry);
         assertCurrentSource(loaded);
@@ -145,6 +148,8 @@ function createRegistryInstall(ctx, catalog) {
             total: zipBuf.length,
         };
         await mutateExtensionRoot(ctx.extDir(), async () => {
+            if (addOnly && (await extensionTargets(ctx.extDir(), entry.id)).length)
+                throw new Error('目录已变化，保留已有插件：' + entry.id);
             extensionManager.pauseWatch?.(entry.id);
             try {
                 await placePackageAtomic(entry, files, {

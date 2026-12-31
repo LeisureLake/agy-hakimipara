@@ -102,9 +102,15 @@ export function createCompanionSources(ports, cfgInit) {
     });
     return { companionState, agyDailySchedule, ncmTogether, groupStyleManager };
 }
+function safeChatReply(text, hasKnownTokenFragment) {
+    const reply = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!reply || /\[SILENT\]/i.test(reply) || SENSITIVE_RE.test(reply) || hasKnownTokenFragment(reply))
+        return '';
+    return reply;
+}
 function createIncomingChat(ports, getWatch) {
     const { getSocialV2, getCfg, getSemanticAux, currentRoleHintV2, hasKnownTokenFragment, log, appendActivity, } = ports;
-    return async (item, { cfg: dyCfg, roleName } = {}) => {
+    return async (item, { cfg: dyCfg, roleName, isCurrent = () => true } = {}) => {
         if (!item?.recipientName || !item?.latestMessage)
             return;
         if (!dyCfg?.allowAutoReply || getSocialV2().paused)
@@ -144,16 +150,11 @@ function createIncomingChat(ports, getWatch) {
             const parsed = await semanticAux
                 .chatJson({ systemPrompt: sys, userPrompt: usr, timeoutMs: 25000 })
                 .catch(() => null);
-            const rawReply = String(parsed?.reply || '')
-                .replace(/\s+/g, ' ')
-                .trim()
-                .slice(0, 120);
-            if (!rawReply ||
-                /\[SILENT\]/i.test(rawReply) ||
-                SENSITIVE_RE.test(rawReply) ||
-                hasKnownTokenFragment(rawReply)) {
+            if (!isCurrent() || getSocialV2().paused)
                 return;
-            }
+            const rawReply = safeChatReply(parsed?.reply, hasKnownTokenFragment);
+            if (!rawReply)
+                return;
             const groupAutoMentions = inGroup && item.senderName
                 ? [{ name: item.senderName, secUid: item.senderSecUid || '' }]
                 : [];

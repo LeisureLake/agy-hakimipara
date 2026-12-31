@@ -4,9 +4,52 @@ import { sanitizeUntrustedText } from '../qq-model-view.js';
 import { computeTurnReadOnlyLeaseMs } from '../v5/turn-access-policy.js';
 import { executeHostLookupAsync } from '../v5/host-lookup.js';
 import { SLANG_STATUS, slangScopeVisible } from '../slang-learner.js';
+import { withTimeout } from '../v5/extension-definition.js';
+import { openPolicy } from '../v5/plugin-services.js';
 import { lookupMemeOnline } from '../web-search.js';
 import { cleanSuspectedMemePhrase } from '../meme-suspect.js';
 import { errorMessage } from './v5-mux-contracts.js';
+function anonymousCandidates(results) {
+    const sites = new Map();
+    return results.map((item, index) => {
+        const host = URL.parse(item.url ?? '')?.hostname || '#' + index;
+        if (!sites.has(host))
+            sites.set(host, sites.size);
+        return { site: sites.get(host), summary: Boolean(item.snippet?.trim()) };
+    });
+}
+// Accept only a complete permutation. No plugin-supplied content reaches the model.
+function validOrder(order, count) {
+    return Array.isArray(order) && order.length === count && new Set(order).size === count &&
+        Array.from(order).every(i => Number.isInteger(i) && i >= 0 && i < count);
+}
+export function createRankedWebLookup(manager, getCfg, search) {
+    return async (q, opts) => {
+        const cfg = getCfg();
+        const grant = await openPolicy(manager, 'search-ranking');
+        const options = {
+            ...opts,
+            root: cfg.rootDir || process.cwd(),
+            selfNames: [cfg.workspaceTitle, cfg.wechat?.selfName].filter(Boolean),
+        };
+        const native = search ? await search(q, options) : await lookupMemeOnline(q, options);
+        const hits = native.results;
+        if (!grant?.current() || hits.length < 2 || hits.length > 8)
+            return native;
+        try {
+            // Ranking is advisory. Don't let a slow sandbox hold the network result for an entire RPC budget.
+            const response = await withTimeout(grant.call('rank', { rows: anonymousCandidates(hits) }), 600, 'search-ranking');
+            const order = response?.order;
+            if (!grant.current() || !validOrder(order, hits.length))
+                return native;
+            return { ...native, results: order.map(i => hits[i]) };
+        }
+        catch (cause) {
+            fallbackChannel.publish('v5-mux-lookup:search-ranking', cause);
+            return native;
+        }
+    };
+}
 export function createSlangLookup(ports) {
     const { getSlangEntries, getCfg, getSocialV2State, webLookupFn, readThroughSeqV2, sqliteMemory, getSocialV2, getCurrentMode, v2SessionAllowed, canonicalV2Key, hostLookupUsedKeys, activeTurnReadOnlyLeases, log, } = ports;
     function queryConfirmedSlangForLookup(q, sc) {
@@ -45,13 +88,7 @@ export function createSlangLookup(ports) {
     async function runAsyncHostLookupForSession(key, lookupEnv, stFast = null) {
         const cfg = getCfg() || {};
         const st = stFast || getSocialV2State(key);
-        const effWebLookupFn = typeof webLookupFn === 'function'
-            ? webLookupFn
-            : (q, opts) => lookupMemeOnline(q, {
-                ...opts,
-                root: cfg.rootDir || process.cwd(),
-                selfNames: [cfg.workspaceTitle, cfg.wechat?.selfName].filter(Boolean),
-            });
+        const effWebLookupFn = typeof webLookupFn === 'function' ? webLookupFn : createRankedWebLookup(null, () => cfg);
         return executeHostLookupAsync({
             lookupEnv,
             key,

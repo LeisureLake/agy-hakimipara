@@ -69,7 +69,7 @@ const policies = new WeakMap();
 export function openPolicy(manager, id) {
     return manager ? policies.get(manager)?.(id) : undefined;
 }
-const policyIds = new Set(['idiom-analyzer', 'video-extractor', 'repeat-chain']);
+const policyIds = new Set(['idiom-analyzer', 'video-extractor', 'repeat-chain', 'search-ranking']);
 function image(value) {
     if (typeof value !== 'string' || value.length > 262144 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(value))
         return;

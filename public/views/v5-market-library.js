@@ -20,6 +20,17 @@ function renderMarketSourcePanel(t) {
     <h4>插件开发者中心</h4>
     <p class="meta">下载一份 MD 发给 AI 即可开始开发 · 含 5.0 规范、模板与打包工具</p>
     <button type="button" class="small primary" id="sourceDeveloper">开发我的插件</button>
+  </div><div class="market-dev-card" style="margin-bottom:14px">
+    <h4>随包插件组合</h4>
+    <p class="meta">只补装缺少的插件，保留已安装版本与设置。安装后请在「已安装」逐项授权。不改变运行模式。</p>
+    <div class="row u-mt-8" style="flex-wrap:wrap;gap:8px">
+      <select id="mktBundle" aria-label="插件组合" style="min-width:0;flex:1">
+        <option value="lite">轻量 · 不加装插件</option>
+        <option value="standard">标准 · 成语解析、群聊复读</option>
+        <option value="full">完整 · 标准加外链视频、搜索排序</option>
+      </select>
+      <button type="button" class="small" id="mktApplyBundle">应用组合</button>
+    </div>
   </div><div class="market-dev-grid">
     <div class="market-dev-card">
       <h4 class="u-m-0">${MKT_ICO.upload}本地安装自有插件</h4>
@@ -82,6 +93,11 @@ function renderMarketSourcePanel(t) {
     </div>
   </div>`;
   t.panelSource.querySelector?.("#sourceDeveloper")?.addEventListener?.("click", () => void openDeveloperCenter());
+  t.panelSource.querySelector?.("#mktApplyBundle")?.addEventListener?.("click", () => {
+    const a = t.panelSource.querySelector("#mktBundle");
+    if (a)
+      void installMarketBundle(a.value);
+  });
   upgradeMarketDynamicControls(t.panelSource);
 }
 function restoreDeveloperPage() {

@@ -338,6 +338,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
     ['market-catalog', 'packages', 'idiom-analyzer-v1.0.0.zip'],
     ['market-catalog', 'packages', 'video-extractor-v1.0.0.zip'],
     ['market-catalog', 'packages', 'repeat-chain-v1.0.0.zip'],
+    ['market-catalog', 'packages', 'search-ranking-v1.0.0.zip'],
     ['public', 'views', 'v5-developer-worker.js'],
     ['public', 'views', 'market-cards.js'],
     ['public', 'views', 'market-panels.js'],

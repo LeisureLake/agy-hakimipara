@@ -1,10 +1,10 @@
+import { createRankedWebLookup } from './v5-mux-lookup.js';
 import { createBridgeStateStores, } from './v5-assembly-state.js';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { createOneBotLauncher, } from '../onebot-launcher.js';
 import { AgyApiClient, inspectBotAgyHomeCredentials, normalizeContextGuardConfig, } from '../agy-client.js';
-import { CODE_ROOT, } from '../runtime-paths.js';
 import { createBiliClient, normalizeBiliConfig, } from '../bili-client.js';
 import { createSharedMemoryStore, normalizeSharedMemoryConfig, } from '../shared-memory.js';
 import { createGroupWelcomeTracker, createRepeatChainTracker, } from '../group-enhancements.js';
@@ -105,7 +105,7 @@ export function wireStores(ctx) {
         stickerStoreWritable = false;
         log(`⚠️ 表情库读取失败，已降级为「只读不写」（不会覆盖原文件）：${error instanceof Error ? error.message : error}`);
     }
-    const BUILTIN_STICKERS_DIR = path.join(CODE_ROOT, 'assets', 'stickers');
+    const BUILTIN_STICKERS_DIR = path.join(ctx.files.CODE_ROOT, 'assets', 'stickers');
     const USER_STICKERS_DIR = path.join(ROOT, 'assets', 'stickers');
     const refImageStore = createRefImageStore({
         rootDir: ROOT, getRootCfg: () => cfg, atomicWriteJson: (file, data) => atomicWriteJson(file, data), log,
@@ -216,7 +216,7 @@ export async function wireBackend(ctx) {
         }
     };
     const extensionMarket = createExtensionMarket({
-        extensionManager, localCatalogDir: path.join(CODE_ROOT, 'market-catalog'), getConfig: () => cfg,
+        extensionManager, localCatalogDir: path.join(ctx.files.CODE_ROOT, 'market-catalog'), getConfig: () => cfg,
         saveMarketConfig: (nextMarketCfg) => {
             const configFile = path.join(ROOT, 'config.json');
             const disk = readConfigObject(configFile);
@@ -242,6 +242,7 @@ export async function wireBackend(ctx) {
     });
     return {
         pluginControls: extensionHostControls(extensionManager),
+        webLookupFn: createRankedWebLookup(extensionManager, () => cfg),
         provider, api, isAgyBackend, extensionManager, fetchMediaData, resolveMediaList, MAX_MEDIA_BYTES,
         MEDIA_FETCH_ALLOW_PORTS, MAX_MEDIA_PIXELS, fetchOneBotImage, fetchFaceMedia, mediaHintFor, findMessageMedia,
         toModelMedia, MAX_MEDIA_COUNT, extensionMarket, fetchOneBotAvBuffer, MAX_MEDIA_STORE_PER_KEY,

@@ -143,7 +143,7 @@ async function releaseAfterLogs() {
 }
 function wireFiles() {
   return {
-    lookupGroupName, shouldWelcomeGroupSession, mimeFromBuffer, getImageDimensions, loadConfig, STATE_DIR, hardenStateDirAcl, acquireLock, log, loadState, SLANG_FILE, STICKER_FILE, ROOT,
+    lookupGroupName, shouldWelcomeGroupSession, mimeFromBuffer, getImageDimensions, loadConfig, STATE_DIR, hardenStateDirAcl, acquireLock, log, loadState, SLANG_FILE, STICKER_FILE, ROOT, CODE_ROOT,
     rememberProtectedCredential, extractMediaFromSegments, SHARED_MEMORY_FILE, allowed, resolveSessionRole,
     readRoleState, readRoleContent, canonicalV2Key, hasKnownTokenFragment, appendActivity, TOKEN_USAGE_FILE,
     rememberAgentToken, saveState, KNOWN_AGENT_TOKENS, EXTRA_PROTECTED_TOKENS, redactSensitiveText,
@@ -616,6 +616,7 @@ function wireMux(ctx) {
     activeWaits,
   };
   const muxServices = {
+    webLookupFn: ctx.backend.webLookupFn,
     sqliteMemory, elasticRollover, botPermissions, sessionRegistry, factCheckStore, pendingFactCheckByKey, runtimeMetrics,
     withTimeout, convKey, canonicalV2Key, saveSocialV2State, getSocialV2State,
   };

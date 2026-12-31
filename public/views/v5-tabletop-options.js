@@ -232,7 +232,7 @@ document.getElementById("v2TabletopPackFileInput")?.addEventListener("change", a
       throw new Error(l?.error || "导入题包失败");
     renderTabletopStatus(l);
     if (t) {
-      t.textContent = `已导入题包 ${l.pack?.name || a.name}（海龟汤 ${l.pack?.soupCount || 0} · 卧底词 ${l.pack?.undercoverCount || 0}）`;
+      t.textContent = `已导入题包 ${l.pack?.name || a.name}（海龟汤 ${l.pack?.soupCount || 0} · 卧底词 ${l.pack?.pairCount ?? l.pack?.undercoverCount ?? 0}）`;
       t.className = "meta ok";
     }
   } catch (o) {

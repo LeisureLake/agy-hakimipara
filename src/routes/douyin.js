@@ -146,6 +146,8 @@ async function postDouyinConfig({ readBody, normFn, dCfg, ROOT, readConfigObject
     atomicWriteJson(configFile, file);
     cfg.douyin = nextDouyin;
     douyinWatch.syncChatPoller?.();
+    if (!nextDouyin.enabled)
+        await douyinWatch.stopAutonomousWatch?.('控制台关闭抖音开关', { pauseBrowser: true });
     log?.(`控制台：已保存刷抖音配置 (enabled=${nextDouyin.enabled}, port=${nextDouyin.debugPort}, window=${nextDouyin.allowedStartHour}:00~${nextDouyin.allowedEndHour}:59, session=${nextDouyin.sessionMinutes}m, silentMinimize=${nextDouyin.silentMinimize}, allowAutoReply=${nextDouyin.allowAutoReply})`);
     const runtime = await douyinCdp.getRuntimeStatus();
     const watch = douyinWatch.getWatchSnapshot();

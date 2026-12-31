@@ -210,6 +210,31 @@
         "官方",
         "可选"
       ]
+    },
+    {
+      "id": "search-ranking",
+      "name": "联网检索 · 来源排序",
+      "version": "1.0.0",
+      "api": 1,
+      "minPluginVersion": "5.0.0-rc.2",
+      "description": "在 QQ 宿主联网代查中优先展示不同站点，可选摘要优先。不接收搜索词、网址或正文。",
+      "author": "HakimiPara contributors",
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "module": "daily",
+      "capabilities": [],
+      "hostAccess": [
+        "policy"
+      ],
+      "path": "packages/search-ranking-v1.0.0.zip",
+      "capsuleId": "search-ranking",
+      "capsuleLabel": "联网检索 · 来源排序",
+      "sizeBytes": 7495,
+      "sha256": "af8c4da4478ed9a38311ac0b3c01a0b21d89bdf0c8d9f5d6c998c91acdd82947",
+      "requires": [],
+      "tags": [
+        "官方",
+        "可选"
+      ]
     }
   ],
   "revoked": []
