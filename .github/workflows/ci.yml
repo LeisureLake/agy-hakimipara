@@ -82,6 +82,23 @@ jobs:
           ffmpeg -version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -c "import os; assert os.name == 'nt'"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check native Python stdin and isolate timed suites on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The test runner builds its python3 venv with native python, not MSYS.
+          @'
+          import os, sys, time
+          assert os.name == 'nt' and sys.version_info.major == 3
+          print(sys.executable, sys.version, flush=True)
+          start = time.perf_counter()
+          import inspect, json, threading, urllib.request
+          print("Whale stdlib ms", round(1000 * (time.perf_counter() - start)))
+          '@ | python -X utf8 -
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Match release-gates.mjs. Keep all suite deadlines and internal concurrency tests.
+          "HAKIMI_TEST_CONCURRENCY=1" >> $env:GITHUB_ENV
       - run: npm ci
       - name: Verify the shipped main regression in addition to the fixed tag
         if: github.ref == 'refs/heads/main'
