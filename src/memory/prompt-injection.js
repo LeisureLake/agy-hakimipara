@@ -16,6 +16,7 @@ import { getUpcomingMajorFestival } from '../lunar-days.js';
 import { appendLinkedGroupInjections } from './linked-groups.js';
 import { sanitizeDisplayName } from './text-and-member-heuristics.js';
 import { createProfileRenderer, appendProfile } from '../v5/injection-profile.js';
+import { createGraphCardSelector } from '../v5/memory-graph-cards.js';
 function createFactRecheck({ buildOwnerInteropPlan, prepareRecallStmt, }) {
     return function recheckFacts(candidates, scope, isPrivate, owner, isWechat, interop, nowMs) {
         if (!candidates.length)
@@ -42,6 +43,7 @@ function resolveInjectionServices({ db, isClosed = () => false, getAffectionConf
     const { enqueueTrace, flushTraces, listRecentRecalls } = createRecallTraces({ db, metrics, isClosed });
     const proactiveRecallCooldowns = new Map();
     const conflictHintCooldowns = new Map();
+    const graphCardSelector = createGraphCardSelector();
     function markHintDelivered(cache, key, nowMs) {
         cache.delete(key);
         if (cache.size >= 2048)
@@ -81,6 +83,7 @@ function resolveInjectionServices({ db, isClosed = () => false, getAffectionConf
         listRecentRecalls,
         proactiveRecallCooldowns,
         conflictHintCooldowns,
+        graphCardSelector,
         markHintDelivered,
         renderProfileHint,
         recheckFacts,
@@ -337,7 +340,7 @@ function appendPersonalContext({ listSelfFacts, listPromises, listUpcomingSpecia
         }
     }
 }
-function appendRelationshipHints({ buildRoleBondPromptLines, proactiveRecallCooldowns, conflictHintCooldowns, db, recheckFacts, }, { promptProfile, roleName, sc, isPrivate, resolvedOwnerUid, cleanSpeaker, ownerInterop, query, lines, facts, nowMs, renderedFacts, isWechatScope, }) {
+function appendRelationshipHints({ buildRoleBondPromptLines, proactiveRecallCooldowns, conflictHintCooldowns, graphCardSelector, db, recheckFacts, }, { promptProfile, roleName, sc, isPrivate, resolvedOwnerUid, cleanSpeaker, ownerInterop, query, lines, facts, nowMs, renderedFacts, isWechatScope, }) {
     const onlyRelBond = promptProfile === 'on_demand' || promptProfile === 'thin_shell';
     let proactiveLine = '', conflictLine = '';
     let diaryReminderLine = '';
@@ -415,9 +418,10 @@ function appendRelationshipHints({ buildRoleBondPromptLines, proactiveRecallCool
             }
         }
     }
-    return { conflictLine, diaryReminderLine, proactiveLine, conflictKey };
+    const graphCardIds = graphCardSelector.appendToLines(lines, sc, query, facts);
+    return { conflictLine, diaryReminderLine, proactiveLine, conflictKey, graphCardIds };
 }
-function deliverPrompt({ isClosed, markHintDelivered, proactiveRecallCooldowns, conflictHintCooldowns, metrics, recentInjectionTracker, enqueueTrace, }, { lines, diaryReminderLine, isPrivate, maxChars, proactiveLine, sc, nowMs, conflictLine, conflictKey, renderedFacts, suppressRecentRepeats, canonTrackScope, recordTrace, speakerId, query, delivery, }) {
+function deliverPrompt({ isClosed, markHintDelivered, proactiveRecallCooldowns, conflictHintCooldowns, graphCardSelector, metrics, recentInjectionTracker, enqueueTrace, }, { lines, diaryReminderLine, isPrivate, maxChars, proactiveLine, sc, nowMs, conflictLine, conflictKey, graphCardIds, renderedFacts, suppressRecentRepeats, canonTrackScope, recordTrace, speakerId, query, delivery, }) {
     if (!lines.length && !diaryReminderLine)
         return '';
     const header = isPrivate ? '【L1/L2 私聊与跨场景记忆召回】' : '【L1/L2 分层长期记忆召回】';
@@ -438,6 +442,7 @@ function deliverPrompt({ isClosed, markHintDelivered, proactiveRecallCooldowns, 
             markHintDelivered(proactiveRecallCooldowns, sc, nowMs);
         if (conflictLine && finalText.includes(conflictLine))
             markHintDelivered(conflictHintCooldowns, conflictKey, nowMs);
+        graphCardSelector.markDelivered(sc, graphCardIds);
         const shown = renderedFacts.filter((row) => finalText.includes(row.line));
         metrics.delivered += shown.length;
         metrics.quoted += shown.filter((row) => row.quoted).length;

@@ -1,6 +1,7 @@
 import { fallbackChannel } from './runtime-error-telemetry.js';
 import { analyzeAddresseeTarget, detectTopicClosure } from './group-intelligence.js';
 import { safeModelLabel } from './sensitive.js';
+import { applyStagnationPenalty } from './v5/chat-pacing-guards.js';
 /**
  * 沉默轮旁路判官 (src/silence-judge.js)
  *
@@ -179,7 +180,8 @@ function createSilenceEvaluation(store) {
             reasons.push('中等长度');
         }
         // 2. 含问号/求助/讨论意图的句子加分
-        if (hasEngagingTopic(cleanText)) {
+        const engaging = hasEngagingTopic(cleanText);
+        if (engaging) {
             score += 0.22;
             reasons.push('包含讨论/提问信号');
         }
@@ -194,12 +196,13 @@ function createSilenceEvaluation(store) {
             score += 0.12;
             reasons.push('命中关键词');
         }
-        // 5. P5-4 话题收尾与双人私下对话防抢话扣分
+        // 5. P5-4 话题收尾、连续空转衰减与双人私下对话防抢话扣分
         const closure = detectTopicClosure(cleanText, recentMessages);
         if (closure.closed && !NOISE_ONLY_RE.test(cleanText)) {
             score -= 0.22;
             reasons.push('话题自然收尾');
         }
+        score -= applyStagnationPenalty(cleanText, recentMessages, engaging, reasons);
         if (senderId || (Array.isArray(mentionedUserIds) && mentionedUserIds.length > 0) || replyToUserId) {
             const addr = analyzeAddresseeTarget({
                 text: cleanText,

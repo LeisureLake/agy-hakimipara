@@ -1,3 +1,4 @@
+import { evaluateWindDownOrChat } from './v5/chat-pacing-guards.js';
 /**
  * 单轮接话微策略、黑话接梗冷场反馈与句尾防漂移人设锚点 (src/turn-micro-tactics.js)
  *
@@ -114,7 +115,8 @@ export function evaluateTurnMicroTactic({ latestText = '', recentHumanTexts = []
             line: `【接话分寸】对方回得很简短敷衍：${isGroup ? '没话接可直接 <cat-silent/> 潜水，或' : ''}回 10 字以内轻巧收住/顺手换个小话题，别追问。`,
         };
     }
-    return { mode: 'chat', line: '' };
+    // 7) 话题收尾 / 连续短句空转：自然收口，严禁句尾反问拉长空聊
+    return evaluateWindDownOrChat(compact, recentHumanTexts, isGroup);
 }
 // ─────────────────────────────── 2. 黑话接梗冷场反馈闭环
 const SLANG_LAUGHED_RE = /(?:哈哈|hhh|233|笑死|绷不住|蚌埠住|草|😂|🤣|xswl|乐死|66+|神了|有点东西|你无敌了|会玩)/i;
