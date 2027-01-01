@@ -63,8 +63,8 @@ class UpdateDialog {
   }
   syncChannelUi(t = null) {
     if (t && typeof t === "object") {
-      const n = typeof t.betaEnabled === "boolean" ? t.betaEnabled : t.channel === "beta";
-      this.activeChannel = n ? "beta" : "stable";
+      const r = typeof t.betaEnabled === "boolean" ? t.betaEnabled : t.channel === "beta";
+      this.activeChannel = r ? "beta" : "stable";
       this.stableBranchName = String(t.branch || "main").trim() || "main";
       this.betaBranchName = String(t.betaBranch || "beta").trim() || "beta";
       if (this.betaBranchInputEl && document.activeElement !== this.betaBranchInputEl) {
@@ -81,7 +81,8 @@ class UpdateDialog {
       this.betaActiveBadgeEl.hidden = !e;
     }
     if (this.channelBranchHintEl) {
-      this.channelBranchHintEl.innerHTML = e ? `5.0 独立版需由桌面宿主授权启动桥接，网页升级不会授予连接权限。无授权时请提前配置 agy CLI 或外部 API。已开启 Beta 尝鲜版更新（当前跟踪分支：<code>${esc(a)}</code>）；关闭此开关即可随时切回正式版 <code>${esc(this.stableBranchName)}</code>。` : `默认关闭（当前跟随稳定正式版 <code>${esc(a)}</code>）；单独打开后将检查并升级 Beta 分支的抢先测试更新。`;
+      const r = "5.0 客户端内置引擎需由桌面宿主授权启动桥接，网页升级不会授予连接权限。请先在「机器人接入」检测引擎，无授权时可配置 agy CLI 或外部 API。";
+      this.channelBranchHintEl.innerHTML = r + (e ? `已开启 Beta 尝鲜版更新（当前跟踪分支：<code>${esc(a)}</code>）；关闭此开关即可随时切回正式版 <code>${esc(this.stableBranchName)}</code>。` : `默认关闭（当前跟随稳定正式版 <code>${esc(a)}</code>）；单独打开后将检查并升级 Beta 分支的抢先测试更新。`);
     }
     if (this.betaBranchRowEl) {
       this.betaBranchRowEl.hidden = !e;
@@ -124,7 +125,7 @@ class UpdateDialog {
     return `${Math.round(e)} B`;
   }
   // 更新液态玻璃进度条数值、实时网速、阶段文案与 4 步进度指示点
-  setUpdateProgress(t, e, { state: a = "running", step: n = "", speedText: r = "", stalled: i = false } = {}) {
+  setUpdateProgress(t, e, { state: a = "running", step: r = "", speedText: n = "", stalled: i = false } = {}) {
     if (!this.progressWrapEl)
       return;
     const s = Math.min(100, Math.max(0, Math.round(Number(t) || 0)));
@@ -132,8 +133,8 @@ class UpdateDialog {
     if (this.progressStageEl && e)
       this.progressStageEl.textContent = e;
     if (this.progressSpeedEl) {
-      if (r) {
-        this.progressSpeedEl.textContent = r;
+      if (n) {
+        this.progressSpeedEl.textContent = n;
         this.progressSpeedEl.hidden = false;
         this.progressSpeedEl.classList.toggle("is-stalled", Boolean(i));
       } else {
@@ -152,7 +153,7 @@ class UpdateDialog {
       this.progressFillEl.classList.toggle("is-error", a === "error");
     }
     if (this.progressStepsEl) {
-      const o = n ? this.UPD_STEP_ORDER.indexOf(n) : -1;
+      const o = r ? this.UPD_STEP_ORDER.indexOf(r) : -1;
       this.progressStepsEl.querySelectorAll("[data-upd-step]").forEach((c) => {
         const d = this.UPD_STEP_ORDER.indexOf(c.dataset.updStep);
         const h = a === "done" || o >= 0 && d >= 0 && d < o;
@@ -196,14 +197,14 @@ class UpdateDialog {
       return;
     this.cachedLocal = t;
     const a = t.displayVersion || this.fmtVer(t.version);
-    const n = t.channel === "beta" || /-(?:beta|alpha|rc|preview)\b/i.test(String(t.version || ""));
-    const r = t.shortSha ? ` · ${t.shortSha}` : "";
-    this.localVerEl.textContent = `v${a}${r}`;
+    const r = t.channel === "beta" || /-(?:beta|alpha|rc|preview)\b/i.test(String(t.version || ""));
+    const n = t.shortSha ? ` · ${t.shortSha}` : "";
+    this.localVerEl.textContent = `v${a}${n}`;
     if (this.localChannelBadgeEl) {
-      this.localChannelBadgeEl.hidden = !n;
+      this.localChannelBadgeEl.hidden = !r;
       this.localChannelBadgeEl.textContent = t.branch && t.branch !== "main" ? `Beta · ${t.branch}` : "Beta";
     }
-    const i = n && !a.toLowerCase().includes("beta") ? `v${a}·β` : `v${a}`;
+    const i = r && !a.toLowerCase().includes("beta") ? `v${a}·β` : `v${a}`;
     const s = updateNode("brandVerBadge");
     if (s)
       s.textContent = i;
@@ -227,30 +228,30 @@ class UpdateDialog {
     const a = e === "beta" || e === "stable" ? e : "";
     if (!t) {
       this.checkBtn.disabled = true;
-      const n = (a || this.activeChannel) === "beta" ? "Beta 尝鲜通道" : "正式版通道";
-      this.statusMsgEl.textContent = `⏳ 正在连接 GitHub 检查 ${n} 最新版本…`;
+      const r = (a || this.activeChannel) === "beta" ? "Beta 尝鲜通道" : "正式版通道";
+      this.statusMsgEl.textContent = `⏳ 正在连接 GitHub 检查 ${r} 最新版本…`;
       this.statusMsgEl.className = "meta";
     }
     try {
-      const n = a ? `?channel=${encodeURIComponent(a)}` : "";
-      const r = await api(`/api/system/update-check${n}`);
-      if (!r || !r.ok)
-        throw new Error(r?.error || "检查更新失败");
+      const r = a ? `?channel=${encodeURIComponent(a)}` : "";
+      const n = await api(`/api/system/update-check${r}`);
+      if (!n || !n.ok)
+        throw new Error(n?.error || "检查更新失败");
       this.lastUpdateCheckAt = Date.now();
-      if (r.updaterConfig) {
-        this.syncChannelUi(r.updaterConfig);
-      } else if (r.channel) {
-        this.activeChannel = r.channel === "beta" ? "beta" : "stable";
+      if (n.updaterConfig) {
+        this.syncChannelUi(n.updaterConfig);
+      } else if (n.channel) {
+        this.activeChannel = n.channel === "beta" ? "beta" : "stable";
         this.syncChannelUi();
       }
-      this.renderLocalInfo(r.local);
+      this.renderLocalInfo(n.local);
       if (this.notifyOwnerChk) {
-        this.notifyOwnerChk.checked = r.notifyOwnerQQ === true;
+        this.notifyOwnerChk.checked = n.notifyOwnerQQ === true;
       }
-      const i = (r.channel || this.activeChannel) === "beta";
+      const i = (n.channel || this.activeChannel) === "beta";
       const s = i ? "Beta " : "";
-      const o = r.local?.displayVersion || this.fmtVer(r.local?.version);
-      if (r.branchExists === false) {
+      const o = n.local?.displayVersion || this.fmtVer(n.local?.version);
+      if (n.branchExists === false) {
         this.remoteBranchAvailable = false;
         this.currentRemoteUpdateKey = "";
         this.openBtn.classList.remove("has-update");
@@ -258,7 +259,7 @@ class UpdateDialog {
         if (this.bannerEl)
           this.bannerEl.hidden = true;
         this.remoteVerEl.textContent = "暂未发布";
-        const c = r.branch || this.betaBranchName || "beta";
+        const c = n.branch || this.betaBranchName || "beta";
         this.remoteMetaEl.textContent = `远端仓库尚未推送 ${c} 分支`;
         this.applyBtn.disabled = true;
         this.applyBtn.textContent = `🧪 远端暂无 ${c} 分支`;
@@ -269,10 +270,10 @@ class UpdateDialog {
         return;
       }
       this.remoteBranchAvailable = true;
-      this.renderAvailable(r, t, i, s, o);
-    } catch (n) {
+      this.renderAvailable(n, t, i, s, o);
+    } catch (r) {
       if (!t) {
-        this.statusMsgEl.textContent = "❌ 检查失败：" + (n?.message ?? n);
+        this.statusMsgEl.textContent = "❌ 检查失败：" + (r?.message ?? r);
         this.statusMsgEl.className = "meta err";
       }
     } finally {
@@ -284,15 +285,15 @@ class UpdateDialog {
     const e = t.displayVersion ? t.displayVersion : t.version ? this.fmtVer(t.version) : "";
     const a = e ? `v${e}` : "未知版本";
     this.remoteVerEl.textContent = `${a}${t.shortSha ? " · " + t.shortSha : ""}`;
-    const n = [];
+    const r = [];
     if (t.commitMessage)
-      n.push(t.commitMessage);
+      r.push(t.commitMessage);
     if (t.commitDate)
-      n.push(new Date(t.commitDate).toLocaleString("zh-CN", { hour12: false }));
-    this.remoteMetaEl.textContent = n.join(" ｜ ") || t.repo || "";
+      r.push(new Date(t.commitDate).toLocaleString("zh-CN", { hour12: false }));
+    this.remoteMetaEl.textContent = r.join(" ｜ ") || t.repo || "";
     return e;
   }
-  renderAvailable(t, e, a, n, r) {
+  renderAvailable(t, e, a, r, n) {
     if (!this.updateInProgress)
       this.applyBtn.disabled = false;
     const i = t.remote || {};
@@ -302,12 +303,12 @@ class UpdateDialog {
       this.currentRemoteUpdateKey = `${a ? "beta" : "stable"}:${s ? `v${s}` : "commit"}@${o}`;
       this.openBtn.classList.add("has-update");
       this.badgeDot.hidden = false;
-      this.btnLabel.textContent = s ? a ? `发现 Beta v${s}` : t.versionBump ? `发现新版 v${s}` : `发现更新 v${s}` : `发现${n}更新 (${i.shortSha || "新提交"})`;
-      this.applyBtn.textContent = s ? `🚀 立即升级至 ${n}v${s} 并热重启` : `🚀 立即升级至最新 ${n}版本并热重启`;
+      this.btnLabel.textContent = s ? a ? `发现 Beta v${s}` : t.versionBump ? `发现新版 v${s}` : `发现更新 v${s}` : `发现${r}更新 (${i.shortSha || "新提交"})`;
+      this.applyBtn.textContent = s ? `🚀 立即升级至 ${r}v${s} 并热重启` : `🚀 立即升级至最新 ${r}版本并热重启`;
       const c = (d) => {
         const h = this.readDismissedUpdateKey() === this.currentRemoteUpdateKey;
         if (this.bannerTitleEl) {
-          this.bannerTitleEl.textContent = a ? `🧪 发现插件 Beta 尝鲜更新 ${s ? `v${s}` : ""}（${i.shortSha || "最新测试提交"}）` : s ? t.versionBump ? `🚀 发现插件新版本 v${s}（当前本机 v${r}）` : `🔔 发现 v${s} 新补丁（${i.shortSha || "最新提交"}）` : `🔔 发现新提交（${i.shortSha || "最新提交"}）`;
+          this.bannerTitleEl.textContent = a ? `🧪 发现插件 Beta 尝鲜更新 ${s ? `v${s}` : ""}（${i.shortSha || "最新测试提交"}）` : s ? t.versionBump ? `🚀 发现插件新版本 v${s}（当前本机 v${n}）` : `🔔 发现 v${s} 新补丁（${i.shortSha || "最新提交"}）` : `🔔 发现新提交（${i.shortSha || "最新提交"}）`;
         }
         if (this.bannerDescEl) {
           const l = i.commitMessage ? `更新内容：${i.commitMessage}` : "点击右侧按钮即可一键无损热更新";
@@ -335,17 +336,17 @@ class UpdateDialog {
       if (this.bannerEl)
         this.bannerEl.hidden = true;
       const o = this.cachedLocal?.channel === "beta" || /-(?:beta|alpha|rc|preview)\b/i.test(String(this.cachedLocal?.version || ""));
-      this.btnLabel.textContent = o && !r.toLowerCase().includes("beta") ? `v${r}·β` : `v${r}`;
+      this.btnLabel.textContent = o && !n.toLowerCase().includes("beta") ? `v${n}·β` : `v${n}`;
       if (t.canSwitchToStable) {
         this.applyBtn.textContent = s ? `↩ 切回正式版 v${s} 并热重启` : "↩ 切回正式版并热重启";
         if (!e) {
-          this.statusMsgEl.textContent = `↩ 当前本机运行的是 Beta 测试版（v${r}），点击下方按钮可一键无损切回稳定正式版${s ? ` v${s}` : ""}。`;
+          this.statusMsgEl.textContent = `↩ 当前本机运行的是 Beta 测试版（v${n}），点击下方按钮可一键无损切回稳定正式版${s ? ` v${s}` : ""}。`;
           this.statusMsgEl.className = "meta ok";
         }
       } else {
         this.applyBtn.textContent = a ? "🔄 强制从 Beta 分支覆盖重装" : "🔄 强制从 GitHub 覆盖重装";
         if (!e) {
-          this.statusMsgEl.textContent = t.aheadOfRemote ? `✨ 当前本机版本 (v${r}) 领先于远端 ${a ? "Beta" : "正式版"} 分支（本地新提交尚未推送）` : `✅ 当前 v${r} 已是 GitHub ${a ? "Beta 尝鲜通道" : "正式版通道"}最新版本！`;
+          this.statusMsgEl.textContent = t.aheadOfRemote ? `✨ 当前本机版本 (v${n}) 领先于远端 ${a ? "Beta" : "正式版"} 分支（本地新提交尚未推送）` : `✅ 当前 v${n} 已是 GitHub ${a ? "Beta 尝鲜通道" : "正式版通道"}最新版本！`;
           this.statusMsgEl.className = "meta ok";
         }
       }
@@ -359,27 +360,27 @@ class UpdateDialog {
         return;
       }
       const a = Boolean(t.checked);
-      const n = a ? "beta" : "stable";
-      this.activeChannel = n;
+      const r = a ? "beta" : "stable";
+      this.activeChannel = r;
       this.syncChannelUi();
       this.resetUpdateProgress();
       t.disabled = true;
       try {
-        const r = await api("/api/system/update-channel", "POST", { betaEnabled: a });
-        if (r?.ok && r.updaterConfig) {
-          this.syncChannelUi(r.updaterConfig);
+        const n = await api("/api/system/update-channel", "POST", { betaEnabled: a });
+        if (n?.ok && n.updaterConfig) {
+          this.syncChannelUi(n.updaterConfig);
           if (typeof showConsoleToast === "function") {
-            showConsoleToast(a ? `🧪 已开启 Beta 尝鲜版更新（跟踪分支: ${r.updaterConfig.betaBranch}）` : `🛡️ 已关闭 Beta 尝鲜版开关（恢复跟随正式版: ${r.updaterConfig.branch}）`);
+            showConsoleToast(a ? `🧪 已开启 Beta 尝鲜版更新（跟踪分支: ${n.updaterConfig.betaBranch}）` : `🛡️ 已关闭 Beta 尝鲜版开关（恢复跟随正式版: ${n.updaterConfig.branch}）`);
           }
         }
-      } catch (r) {
+      } catch (n) {
         if (typeof showConsoleToast === "function") {
-          showConsoleToast("⚠️ 保存 Beta 开关失败：" + (r?.message ?? r));
+          showConsoleToast("⚠️ 保存 Beta 开关失败：" + (n?.message ?? n));
         }
       } finally {
         t.disabled = false;
       }
-      void this.runUpdateCheck({ silent: false, channelOverride: n });
+      void this.runUpdateCheck({ silent: false, channelOverride: r });
     });
     e?.addEventListener("click", async () => {
       if (this.updateInProgress)
@@ -387,19 +388,19 @@ class UpdateDialog {
       const a = String(this.betaBranchInputEl?.value || "").trim() || "beta";
       e.disabled = true;
       try {
-        const n = await api("/api/system/update-channel", "POST", {
+        const r = await api("/api/system/update-channel", "POST", {
           betaEnabled: true,
           betaBranch: a
         });
-        if (!n?.ok)
-          throw new Error(n?.error || "保存分支失败");
-        this.syncChannelUi(n.updaterConfig);
+        if (!r?.ok)
+          throw new Error(r?.error || "保存分支失败");
+        this.syncChannelUi(r.updaterConfig);
         if (typeof showConsoleToast === "function") {
-          showConsoleToast(`🧪 Beta 跟踪分支已更新为：${n.updaterConfig?.betaBranch || a}`);
+          showConsoleToast(`🧪 Beta 跟踪分支已更新为：${r.updaterConfig?.betaBranch || a}`);
         }
         void this.runUpdateCheck({ silent: false, channelOverride: "beta" });
-      } catch (n) {
-        this.statusMsgEl.textContent = "❌ " + (n?.message ?? n);
+      } catch (r) {
+        this.statusMsgEl.textContent = "❌ " + (r?.message ?? r);
         this.statusMsgEl.className = "meta err";
       } finally {
         e.disabled = false;
@@ -416,8 +417,8 @@ class UpdateDialog {
       let t = 6;
       let e = "download";
       let a = 0;
-      let n = 0;
-      let r = Date.now();
+      let r = 0;
+      let n = Date.now();
       const i = this.activeChannel === "beta";
       const s = i ? String(this.betaBranchInputEl?.value || "").trim() || this.betaBranchName || "beta" : this.stableBranchName || "main";
       this.setUpdateProgress(t, `正在连接更新服务（${i ? `Beta: ${s}` : `正式版: ${s}`}）…`, { state: "running", step: "download", speedText: "连接测速中…" });
@@ -440,13 +441,13 @@ class UpdateDialog {
           e = g;
           const m = Number(l.downloadedBytes) || 0;
           const v = Number(l.lastDataAt) || 0;
-          if (m > a || v > n) {
+          if (m > a || v > r) {
             a = Math.max(a, m);
-            n = Math.max(n, v);
-            r = p;
+            r = Math.max(r, v);
+            n = p;
           }
           const y = l.stage === "remote" || l.stage === "download";
-          const C = p - r;
+          const C = p - n;
           const b = y && l.stage === "download" && C >= 6e3;
           if (E > t) {
             t = E;
@@ -518,9 +519,9 @@ class UpdateDialog {
   async waitForUpdate(t) {
     const e = Date.now();
     const a = 3e5;
-    const n = String(t.previousBootId || "").trim();
-    let r = null;
-    while (!r && Date.now() - e < a) {
+    const r = String(t.previousBootId || "").trim();
+    let n = null;
+    while (!n && Date.now() - e < a) {
       await new Promise((i) => setTimeout(i, 500));
       try {
         const i = await api("/api/system/update-progress");
@@ -530,10 +531,10 @@ class UpdateDialog {
             throw new Error(s.error || s.detail || "在线更新失败");
           }
           if (s.stage === "restart" || s.stage === "done" || s.ok === true) {
-            r = {
+            n = {
               ok: true,
               current: s.result?.current || null,
-              previousBootId: s.result?.previousBootId || n,
+              previousBootId: s.result?.previousBootId || r,
               restarting: s.result?.restarting !== false
             };
             break;
@@ -541,11 +542,11 @@ class UpdateDialog {
           if (s.running === false && s.stage === "idle" && Date.now() - e > 2500) {
             const o = await api("/api/system/version").catch(() => null);
             const c = String(o?.bootId || "").trim();
-            if (o?.ok && n && c && c !== n) {
-              r = {
+            if (o?.ok && r && c && c !== r) {
+              n = {
                 ok: true,
                 current: o.local || null,
-                previousBootId: n,
+                previousBootId: r,
                 restarting: true
               };
               break;
@@ -559,11 +560,11 @@ class UpdateDialog {
         if (Date.now() - e > 4e3) {
           const s = await api("/api/system/version").catch(() => null);
           const o = String(s?.bootId || "").trim();
-          if (s?.ok && n && o && o !== n) {
-            r = {
+          if (s?.ok && r && o && o !== r) {
+            n = {
               ok: true,
               current: s.local || null,
-              previousBootId: n,
+              previousBootId: r,
               restarting: true
             };
             break;
@@ -571,10 +572,10 @@ class UpdateDialog {
         }
       }
     }
-    if (!r) {
+    if (!n) {
       throw new Error("在线更新等待超时（超过 5 分钟），请检查网络或手动刷新查看状态");
     }
-    return r;
+    return n;
   }
   watch() {
     setTimeout(async () => {

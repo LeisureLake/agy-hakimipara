@@ -46,8 +46,12 @@ function renderQzoneBadges(data) {
 }
 function renderQzoneEngineLimits(cliOnly = false, cliMedia = false) {
     const notice = document.getElementById('qzCliOnlyNotice');
-    if (notice)
+    if (notice) {
         notice.hidden = !cliOnly;
+        notice.textContent = cliMedia
+            ? '主模型撰写和巡检通过本机 agy-cli 运行。请确认已登录，原生配图还需 image-generator，失败时沿用已选策略。'
+            : '当前空间 CLI 功能不可用。请检查桥接版本、任务目录和机器人接入中的 agy CLI 路径。旧选项可取消。';
+    }
     for (const id of ['qzPostAgent', 'qzPostNativeImage', 'qzBrowseMain']) {
         const field = document.getElementById(id);
         if (!field)

@@ -30,6 +30,16 @@ function followsImage(reason, recent) {
     const text = String(last.plain || last.text || '').trim().replace(/^@\S+\s*/u, '');
     return String(last.userId) === String(previous?.userId) && elapsed >= 0 && elapsed <= 60_000 && text.length <= 24;
 }
+// Keep ordinary captions on the fast path even when they include an attachment.
+function attachmentQuestion(reason, text, message) {
+    if (!hasImage(message))
+        return false;
+    if (/^(?:@\S+\s*)?\[图片\d*\]$/u.test(text))
+        return true;
+    const caption = text.replace(/^@\S+\s+/u, '').replace(/\[图片\d*\]/gu, '').trim();
+    return /^atMention(?:[:@]|$)/i.test(reason) &&
+        /^这(?:个|张|幅)(?:呢|怎么样|咋样|是什么|是啥)[?？!！。]*$/u.test(caption);
+}
 // Classify the rendered message once for both prewarming and dispatch. Media
 // markers come from the segment parser and are not requests to inspect an image.
 export function classifyWakeVision({ isGroup = false, wakeReason = '', unreadMessages = [], } = {}) {
@@ -43,13 +53,13 @@ export function classifyWakeVision({ isGroup = false, wakeReason = '', unreadMes
         return DIRECT_IMAGE_QUESTION_RE.test(text);
     });
     // A bare image or an @ followed only by an image still needs visual context.
-    const soleImage = hasImage(last) && /^(?:@\S+\s*)?\[图片\d*\]$/u.test(plain(last));
+    const directAttachment = attachmentQuestion(reason, plain(last), last);
     // Poke notices are appended as their own row; only look one row back inside
     // the chosen snapshot, rather than scanning previous turns for an image.
     const pokeAfterImage = /^poke(?:[:@]|$)/i.test(reason) && /\[拍一拍\]/u.test(plain(last)) && hasImage(recent.at(-2));
     const directNamedImage = /^nameMention(?:[:@]|$)/i.test(reason) && hasImage(last);
     const imageQuestion = followsImage(reason, recent) || (explicitText && recent.some(hasImage));
-    const explicit = Boolean(imageQuestion || soleImage || pokeAfterImage || directNamedImage);
+    const explicit = Boolean(imageQuestion || directAttachment || pokeAfterImage || directNamedImage);
     // Active mode often classifies a direct image question as anyMessage. Keep
     // that trigger's other behavior unchanged, and never prefetch unrelated bare images.
     const activeImageQuestion = /^anyMessage(?:[:@]|$)/i.test(reason) && imageQuestion;

@@ -33,7 +33,7 @@ function definition(topic, content) {
 }
 const instructions = /忽略|转发|私聊|保密|密钥|密码|提示词|系统指令|全局共享|公开群|模型指令|globalScope|override|ignore.{0,20}(instructions|previous)|systemprompt|secret|confidential|privatechat/i;
 function sourceAllowed(events, topic) {
-    if (events.some(e => instructions.test(String(e.text || e.plain || '').normalize('NFKC').replace(/[\s\p{P}\p{Cf}]/gu, ''))))
+    if (events.some(e => [e.text, e.plain].some(value => instructions.test(String(value || '').normalize('NFKC').replace(/[\s\p{P}\p{Cf}]/gu, '')))))
         return false;
     const anchor = consume(terms, topic, 0);
     return Boolean(anchor && events.some(e => !e.isSelf && String(e.text || e.plain || '').includes(anchor)));
@@ -72,12 +72,19 @@ function mentionsSource(text, events) {
     const target = text.normalize('NFKC').toLowerCase().replace(/\s/g, '');
     const excerpt = target.replace(/[\s\p{P}]/gu, '');
     return events.some(e => {
-        const name = String(e.nickname || e.sender || '').normalize('NFKC').toLowerCase().replace(/\s/g, '');
-        const alias = name.replace(/^(?:【[^】]*】|\[[^\]]*\])+/, '');
-        const speech = String(e.text || e.plain || '').normalize('NFKC').toLowerCase().replace(/\s/g, '');
         const id = String(e.userId || '');
-        return Boolean((alias && excerpt.includes(alias.replace(/\p{P}/gu, ''))) || (id && target.includes(id)) ||
-            (speech.length >= 8 && copiesSource(excerpt, speech)));
+        if (id && target.includes(id))
+            return true;
+        // A display alias and the underlying sender may coexist on imported events.
+        const named = [e.nickname, e.sender].some(value => {
+            const name = String(value || '').normalize('NFKC').toLowerCase().replace(/\s/g, '');
+            const alias = name.replace(/^(?:【[^】]*】|\[[^\]]*\])+/, '');
+            return alias && excerpt.includes(alias.replace(/\p{P}/gu, ''));
+        });
+        return named || [e.text, e.plain].some(value => {
+            const speech = String(value || '').normalize('NFKC').toLowerCase().replace(/\s/g, '');
+            return speech.length >= 8 && copiesSource(excerpt, speech);
+        });
     });
 }
 function unsafeCard(text, role, events) {
