@@ -86,7 +86,7 @@ let stateDirHardened = null;
 let roleInjectMaxChars = ROLE_INJECT_MAX_CHARS_DEFAULT;
 let modelSelectionEpoch = 0;
 let lateGetOwnerRoleFallbackContext = () => null;
-const { getConsoleAssetVer, createQueuedLogger: createCappedLogger, log, appendActivity, readActivityTailAsync: readActivityTail, flushLogs, loadOrCreateConsoleToken, loadOrCreateDesktopOwnerToken, hardenStateDirAcl, safeResolveAgyBinary, readRoleState, writeRoleState, resolveSessionRole, setSessionRoleOverride, loadState, saveState, getStateWritable, acquireLock, releaseLock, } = createBootstrapFsAndLockManager({
+const { getConsoleAssetVer, createQueuedLogger: createCappedLogger, log, appendActivity, readActivityTailAsync: readActivityTail, flushLogs, loadOrCreateConsoleToken, loadOrCreateDesktopOwnerToken, hardenStateDirAcl, safeResolveAgyBinary, recoverRoleChange, readRoleState, writeRoleState, resolveSessionRole, setSessionRoleOverride, loadState, saveState, getStateWritable, acquireLock, releaseLock, } = createBootstrapFsAndLockManager({
   ROOT, CODE_ROOT, PLUGIN_VERSION, STATE_DIR, STATE_FILE, ROLE_STATE_FILE, ACTIVITY_LOG, BRIDGE_LOG, getRolesDir: () => ROLES_DIR,
   canonicalV2Key: (k) => canonicalV2Key(k), getOwnerRoleFallbackContext: () => lateGetOwnerRoleFallbackContext(),
   redactSensitiveText: (t) => redactSensitiveText(t),
@@ -711,6 +711,7 @@ async function main() {
   ctx.files = wireFiles();
   ctx.stores = wireStores(ctx);
   storesReady = true;
+  await recoverRoleChange();
   ctx.backend = await wireBackend(ctx);
   ctx.identity = wireIdentity(ctx);
   ctx.memory = wireMemory(ctx);

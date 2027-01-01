@@ -281,6 +281,44 @@ export async function postRolesUpdate({ req, sendJson, readBody, ctx, url, log, 
     });
     return true;
 }
+// No await between the revision check, state publication and file commit.
+// The persisted intent is resolved under the bridge lock before serving requests.
+function prepareRoleChange(ctx, from, to) {
+    const before = ctx.readRoleState();
+    const active = before.role === from;
+    const next = { ...before.overrides };
+    const keys = Object.keys(next).filter(key => next[key] === from);
+    if (!active && !keys.length)
+        return null;
+    for (const key of keys) {
+        if (to === null)
+            delete next[key];
+        else
+            next[key] = to;
+    }
+    const role = active ? to : before.role;
+    ctx.writeRoleState(role, before.mode, next, { from, to, active, keys });
+    return {
+        active,
+        rollback(failure) {
+            try {
+                ctx.writeRoleState(before.role, before.mode, before.overrides);
+            }
+            catch (rollback) {
+                throw new AggregateError([failure, rollback], '人格操作回滚失败，请重启恢复');
+            }
+        },
+        finish() {
+            try {
+                ctx.writeRoleState(role, before.mode, next);
+            }
+            catch (failure) {
+                // State and file are committed. Retain the recovery marker for startup.
+                fallbackChannel.publish('role-management:pending-cleanup', failure);
+            }
+        },
+    };
+}
 export async function postRolesRename({ readBody, ctx, sendJson, log, }) {
     const body = await readBody();
     let from;
@@ -306,21 +344,18 @@ export async function postRolesRename({ readBody, ctx, sendJson, log, }) {
         sendJson({ ok: false, error: `人格「${to}」已存在` }, 400);
         return true;
     }
-    fs.renameSync(ctx.roleFilePath(from), ctx.roleFilePath(to));
+    const change = prepareRoleChange(ctx, from, to);
+    try {
+        fs.renameSync(ctx.roleFilePath(from), ctx.roleFilePath(to));
+    }
+    catch (error) {
+        change?.rollback(error);
+        throw error;
+    }
+    change?.finish();
+    const switched = change?.active ?? false;
     ctx.invalidateRolePresetCache?.(from);
     ctx.invalidateRolePresetCache?.(to);
-    const rs = ctx.readRoleState();
-    const switched = rs.role === from;
-    const nextOverrides = { ...(rs.overrides || {}) };
-    let ovChanged = false;
-    for (const [sk, rn] of Object.entries(nextOverrides)) {
-        if (rn === from) {
-            nextOverrides[sk] = to;
-            ovChanged = true;
-        }
-    }
-    if (switched || ovChanged)
-        ctx.writeRoleState(switched ? to : rs.role, rs.mode, nextOverrides);
     log(`控制台：人格重命名「${from}」→「${to}」${switched ? '（当前启用中，已跟随切换）' : ''}`);
     sendJson({ ok: true, role: to, renamed: true, currentFollowed: switched });
     return true;
@@ -345,20 +380,17 @@ export async function postRolesDelete({ readBody, ctx, sendJson, log, }) {
         return true;
     if (!roleUnchanged(ctx, sendJson, name, previous))
         return true;
-    fs.rmSync(ctx.roleFilePath(name));
-    ctx.invalidateRolePresetCache?.(name);
-    const rs = ctx.readRoleState();
-    const cleared = rs.role === name;
-    const nextOverrides = { ...(rs.overrides || {}) };
-    let ovChanged = false;
-    for (const [sk, rn] of Object.entries(nextOverrides)) {
-        if (rn === name) {
-            delete nextOverrides[sk];
-            ovChanged = true;
-        }
+    const change = prepareRoleChange(ctx, name, null);
+    try {
+        fs.rmSync(ctx.roleFilePath(name));
     }
-    if (cleared || ovChanged)
-        ctx.writeRoleState(cleared ? null : rs.role, rs.mode, nextOverrides);
+    catch (error) {
+        change?.rollback(error);
+        throw error;
+    }
+    change?.finish();
+    const cleared = change?.active ?? false;
+    ctx.invalidateRolePresetCache?.(name);
     log(`控制台：删除人格「${name}」${cleared ? '（该人格正在启用，已同时清除当前人格）' : ''}`);
     sendJson({ ok: true, deleted: name, clearedCurrent: cleared });
     return true;

@@ -432,10 +432,39 @@ function createStateFiles({ STATE_DIR, setStateDirHardened }, { log }) {
     }
     return { loadOrCreateConsoleToken, loadOrCreateDesktopOwnerToken, hardenStateDirAcl, safeResolveAgyBinary };
 }
+function parseRoleIntent(value) {
+    if (!isRow(value))
+        throw Error('人格恢复记录无效');
+    const { from, to, active, keys } = value;
+    const valid = (v) => typeof v === 'string' && !!v && sanitizeRoleName(v) === v;
+    if (!valid(from) || !(to === null || valid(to)) || typeof active !== 'boolean' ||
+        !Array.isArray(keys) || !keys.every(k => typeof k === 'string' && k !== '__proto__')) {
+        throw Error('人格恢复记录无效');
+    }
+    return { from, to, active, keys };
+}
 function createRoleStorage({ ROLE_STATE_FILE, getRolesDir }, { normalizeRoleOverrideKey, sanitizeOverrideRoleValue, }) {
     let roleStateCache = null;
     let roleStateCacheSig = '';
+    // A failed second write leaves the disk intent authoritative for recovery.
+    // During this process, expose only references matching the file operation.
+    let pendingWrite = false;
+    let recoveryView = null;
+    function normalizeOverrides(value) {
+        const overrides = {};
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+            for (const [k, v] of Object.entries(value)) {
+                const ck = normalizeRoleOverrideKey(k);
+                const rn = ck ? sanitizeOverrideRoleValue(v, ck) : '';
+                if (ck && rn)
+                    overrides[ck] = rn;
+            }
+        }
+        return overrides;
+    }
     function readRoleState() {
+        if (recoveryView)
+            return { ...recoveryView, overrides: { ...recoveryView.overrides } };
         let sig = 'missing';
         try {
             const st = fs.statSync(ROLE_STATE_FILE);
@@ -449,15 +478,7 @@ function createRoleStorage({ ROLE_STATE_FILE, getRolesDir }, { normalizeRoleOver
         }
         const fallbackRole = fs.existsSync(path.join(getRolesDir(), '双子星猫.md')) ? '双子星猫' : null;
         const raw = readJsonSafe(ROLE_STATE_FILE, { role: fallbackRole, mode: 'active', overrides: {} });
-        const overrides = {};
-        if (raw?.overrides && typeof raw.overrides === 'object' && !Array.isArray(raw.overrides)) {
-            for (const [k, v] of Object.entries(raw.overrides)) {
-                const ck = normalizeRoleOverrideKey(k);
-                const rn = ck ? sanitizeOverrideRoleValue(v, ck) : '';
-                if (ck && rn)
-                    overrides[ck] = rn;
-            }
-        }
+        const overrides = normalizeOverrides(raw?.overrides);
         const parsed = {
             role: raw?.role ? sanitizeRoleName(raw.role) || null : null,
             mode: raw?.mode === 'silent' ? 'silent' : 'active',
@@ -467,23 +488,26 @@ function createRoleStorage({ ROLE_STATE_FILE, getRolesDir }, { normalizeRoleOver
         roleStateCacheSig = sig;
         return { ...parsed, overrides: { ...parsed.overrides } };
     }
-    function writeRoleState(role, mode, overrides) {
+    function writeRoleState(role, mode, overrides, pendingRoleChange) {
+        if (recoveryView)
+            throw Error('人格状态尚待恢复，请重启后重试');
         const prev = overrides === undefined ? readRoleState().overrides : overrides;
-        const cleanOverrides = {};
-        if (prev && typeof prev === 'object' && !Array.isArray(prev)) {
-            for (const [k, v] of Object.entries(prev)) {
-                const ck = normalizeRoleOverrideKey(k);
-                const rn = ck ? sanitizeOverrideRoleValue(v, ck) : '';
-                if (ck && rn)
-                    cleanOverrides[ck] = rn;
-            }
-        }
+        const cleanOverrides = normalizeOverrides(prev);
         const payload = {
             role: role ?? null,
             mode: mode ?? 'active',
             overrides: cleanOverrides,
         };
-        atomicWriteJson(ROLE_STATE_FILE, payload);
+        // Never truncate the previous state if the atomic replace is denied.
+        try {
+            atomicWriteJson(ROLE_STATE_FILE, { ...payload, pendingRoleChange }, { allowInPlace: false });
+        }
+        catch (error) {
+            if (pendingWrite)
+                recoveryView = payload;
+            throw error;
+        }
+        pendingWrite = Boolean(pendingRoleChange);
         roleStateCache = { ...payload, overrides: { ...cleanOverrides } };
         try {
             const st = fs.statSync(ROLE_STATE_FILE);
@@ -493,7 +517,69 @@ function createRoleStorage({ ROLE_STATE_FILE, getRolesDir }, { normalizeRoleOver
             roleStateCacheSig = '';
         }
     }
-    return { readRoleState, writeRoleState };
+    async function readRoleIntent() {
+        let text;
+        try {
+            text = await fs.promises.readFile(ROLE_STATE_FILE, 'utf8');
+        }
+        catch (error) {
+            if (error.code === 'ENOENT')
+                return;
+            throw error;
+        }
+        if (!text.includes('"pendingRoleChange"'))
+            return;
+        const raw = JSON.parse(text);
+        if (!isRow(raw) || !raw.pendingRoleChange)
+            return;
+        if (!isRow(raw.overrides) || Array.isArray(raw.overrides))
+            throw Error('人格覆盖状态无效');
+        return { intent: parseRoleIntent(raw.pendingRoleChange), current: raw, overrides: raw.overrides, text };
+    }
+    async function recoverRoleChange() {
+        const record = await readRoleIntent();
+        if (!record)
+            return;
+        const { intent, current, overrides, text } = record;
+        const exists = async (name) => {
+            try {
+                const stat = await fs.promises.lstat(path.join(getRolesDir(), name + '.md'));
+                if (!stat.isFile())
+                    throw Error('人格恢复目标类型异常');
+                return true;
+            }
+            catch (error) {
+                if (error.code === 'ENOENT')
+                    return false;
+                throw error;
+            }
+        };
+        const original = await exists(intent.from);
+        if (intent.to && original === await exists(intent.to))
+            throw Error('人格恢复文件冲突，请检查原名及目标文件');
+        if (intent.active && current.role !== intent.to)
+            throw Error('人格恢复状态冲突');
+        for (const key of intent.keys) {
+            if ((overrides[key] ?? null) !== intent.to)
+                throw Error('人格覆盖状态冲突');
+            if (original)
+                overrides[key] = intent.from;
+        }
+        if (original && intent.active)
+            current.role = intent.from;
+        delete current.pendingRoleChange;
+        await atomicWriteJson.async(ROLE_STATE_FILE, current, {
+            allowInPlace: false,
+            async beforeCommit() {
+                if (await fs.promises.readFile(ROLE_STATE_FILE, 'utf8') !== text)
+                    throw Error('人格恢复期间状态已更新');
+            },
+        });
+        roleStateCache = null;
+        recoveryView = null;
+        pendingWrite = false;
+    }
+    return { readRoleState, writeRoleState, recoverRoleChange };
 }
 function createRoleResolver({ getRolesDir, getOwnerRoleFallbackContext }, { normalizeRoleOverrideKey, BUILTIN_HAKIMI_SENTINEL, }, { readRoleState, writeRoleState }) {
     function resolveExistingRoleCardName(rawName, rolesDir) {
@@ -749,6 +835,7 @@ export function createBootstrapFsAndLockManager(options) {
         loadOrCreateDesktopOwnerToken: stateFiles.loadOrCreateDesktopOwnerToken,
         hardenStateDirAcl: stateFiles.hardenStateDirAcl,
         safeResolveAgyBinary: stateFiles.safeResolveAgyBinary,
+        recoverRoleChange: roleStorage.recoverRoleChange,
         readRoleState: roleStorage.readRoleState,
         writeRoleState: roleStorage.writeRoleState,
         resolveSessionRole: roleResolver.resolveSessionRole,

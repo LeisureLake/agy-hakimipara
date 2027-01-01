@@ -7,6 +7,17 @@ import { isPrivateSessionKey } from '../platform-key.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
 import { wakeInputTrigger } from './qq-inputs.js';
 import {} from './qq-turn.js';
+// Bind a previously delivered full prompt once its provider conversation ID is known.
+// Only confirmDelivery may advance lastDeliveredSeq.
+function bindDeliveredCursor(cursor, convId, sessionId, rotation) {
+    if (!cursor || cursor.sessionId !== sessionId || cursor.rotationCount !== rotation)
+        return false;
+    if (convId && !cursor.convId && cursor.awaitingBind) {
+        cursor.convId = convId;
+        cursor.awaitingBind = false;
+    }
+    return true;
+}
 function selectSnapshot(base, turn, opts) {
     const { getSocialV2State, cfg, wakeReasonSeq, buildWakeSnapshotV2 } = base;
     const { key, rotatedReason, activeSessionStats, sessionId, providerActive, snapshotLimit } = turn;
@@ -18,23 +29,14 @@ function selectSnapshot(base, turn, opts) {
         : '';
     const curRotCount = Number(activeSessionStats?.rotationCount) || 0;
     const dietCursor = wakeState && typeof wakeState === 'object' ? wakeState._promptDietCursor : null;
-    if (dietCursor &&
-        activeConvId &&
-        dietCursor.sessionId === sessionId &&
-        dietCursor.rotationCount === curRotCount &&
-        !dietCursor.convId &&
-        dietCursor.awaitingBind) {
-        dietCursor.convId = activeConvId;
-        dietCursor.awaitingBind = false;
-    }
+    const sameGeneration = bindDeliveredCursor(dietCursor, activeConvId, sessionId, curRotCount);
     const sameDietSession = Boolean(cfg.socialV2?.fastPath?.promptDiet !== false &&
         activeConvId &&
         opts.wakeReason !== 'bootstrap' &&
         !rotatedReason &&
         dietCursor &&
         dietCursor.convId === activeConvId &&
-        dietCursor.sessionId === sessionId &&
-        dietCursor.rotationCount === curRotCount);
+        sameGeneration);
     const dietEligible = sameDietSession && (Number(dietCursor?.turnsSinceFull) || 0) < 8;
     const useDeltaSeenFilter = Boolean(!dietEligible &&
         cfg.socialV2?.fastPath?.deltaSnapshot !== false &&
