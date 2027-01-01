@@ -4,8 +4,7 @@
     let activeMenu = null;
     let activeTrigger = null;
     let activeSelect = null;
-    let anchorTop = 0;
-    let anchorLeft = 0;
+    const scrollParents = [];
     const selectValueDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
     function closeAuroraSelectMenu(opts) {
         var closingMenu = activeMenu;
@@ -13,6 +12,7 @@
         activeMenu = null;
         activeTrigger = null;
         activeSelect = null;
+        scrollParents.length = 0;
         if (closingTrigger) {
             closingTrigger.classList.remove('is-open');
             closingTrigger.setAttribute('aria-expanded', 'false');
@@ -43,8 +43,6 @@
     }
     function positionMenu(trigger, menu) {
         var r = trigger.getBoundingClientRect();
-        anchorTop = r.top;
-        anchorLeft = r.left;
         var vw = window.innerWidth;
         var vh = window.innerHeight;
         var w = Math.max(r.width, 164);
@@ -122,7 +120,11 @@
             }
         });
         document.body.appendChild(menu);
-        positionMenu(trigger, menu);
+        positionMenu(wrapper, menu);
+        // The press spring moves the button visually. Compare scroll offsets, not transformed bounds.
+        for (let element = wrapper; element; element = element.parentElement) {
+            scrollParents.push({ element, top: element.scrollTop, left: element.scrollLeft });
+        }
         trigger.classList.add('is-open');
         trigger.setAttribute('aria-expanded', 'true');
         activeMenu = menu;
@@ -272,10 +274,12 @@
                 return;
             if (ev.target && activeMenu.contains(ev.target))
                 return;
-            // A queued scroll from before the click does not move the open picker.
-            const rect = activeTrigger?.getBoundingClientRect();
-            if (rect && rect.top === anchorTop && rect.left === anchorLeft)
+            // A queued notification can arrive after opening, even during a layout change.
+            const wrapper = activeTrigger?.parentElement;
+            if (wrapper?.isConnected && scrollParents.every(({ element, top, left }) => element.scrollTop === top && element.scrollLeft === left)) {
+                positionMenu(wrapper, activeMenu);
                 return;
+            }
             closeAuroraSelectMenu({ immediate: true });
         }, { capture: true, passive: true });
         scanAuroraSelects(document);
