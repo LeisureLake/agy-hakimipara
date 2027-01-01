@@ -10,7 +10,11 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+
+const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
+const SIBLING_STATE_DIR = path.resolve(PLUGIN_DIR, '..', '..', 'state');
 
 const NATURAL_TRIGGER_RE =
   /(?:(?:年度|年终|月度|本月|上月|上个月|今年|去年|近?\d{1,3}天|\d{4}年?)\s*.*(?:总结|战绩|盘点|排行|榜单|报告|回顾|水群王|话痨|最活跃))|(?:(?:总结|盘点|统计|回顾)(?:一下|下|个)?\s*.*(?:群友|本群|群里|战绩|排行|活跃|年度|年终|月度))/i;
@@ -24,6 +28,7 @@ function resolveStateDir(config, ctx) {
   const candidates = [
     ctx?.stateDir,
     config?.stateDir,
+    SIBLING_STATE_DIR,
     process.env.QQ_CAT_STATE_DIR,
     process.env.HAKIMI_STATE_DIR,
     process.env.QQ_CAT_DATA_DIR ? path.join(process.env.QQ_CAT_DATA_DIR, 'state') : '',
@@ -233,7 +238,7 @@ export function createExtension() {
   return {
     id: 'group-recap',
     name: '群聊年度/月度战绩总结',
-    version: '1.0.0',
+    version: '1.0.1',
     settings: [
       {
         key: 'enabled',
@@ -312,14 +317,14 @@ export function createExtension() {
       },
     },
     hooks: {
-      onBeforeWake({ sessionKey, recentUserText, config, stateDir }) {
+      onBeforeWake({ sessionKey, recentUserText, text, rawText, config, stateDir }) {
         if (config?.enabled === false || config?.allowNaturalTrigger === false) return {};
         const gid = parseGroupId(sessionKey);
         if (!gid) return {};
-        const text = String(recentUserText || '').trim();
-        if (!text || !NATURAL_TRIGGER_RE.test(text)) return {};
+        const queryText = String(recentUserText || text || rawText || '').trim();
+        if (!queryText || !NATURAL_TRIGGER_RE.test(queryText)) return {};
         try {
-          const win = parseRecapWindow(text);
+          const win = parseRecapWindow(queryText);
           const stats = queryGroupRecapStats({
             stateDir: resolveStateDir(config, { stateDir }),
             groupId: gid,
