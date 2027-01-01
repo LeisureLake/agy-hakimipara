@@ -615,27 +615,41 @@
                   </label>
                   <label class="bili-switch-item">
                     <input type="checkbox" id="v2ImageSearchMembers">
-                    <span><strong>允许已放行会话中的成员使用</strong><span class="meta" style="display:block">默认仅主人和管理员可用。开放后，成员的请求也会消耗配额。</span></span>
+                    <span><strong>允许已放行会话中的成员使用</strong><span class="meta" style="display:block">默认仅主人和管理员可用。成员使用 Cloud Vision 也会消耗配额。</span></span>
                   </label>
                 </div>
                 <div class="row u-mt-10" style="flex-wrap:wrap;gap:12px">
                   <div class="u-flex-1-min220">
-                    <label for="v2ImageSearchKey">Google Cloud Vision API 密钥</label>
-                    <input type="password" id="v2ImageSearchKey" autocomplete="off" spellcheck="false" aria-describedby="v2ImageSearchKeyHint" placeholder="输入密钥">
+                    <label for="v2ImageSearchEngine">首选搜图引擎</label>
+                    <select id="v2ImageSearchEngine" aria-label="首选搜图引擎">
+                      <option value="lens">Google Lens（免密钥）</option>
+                      <option value="google_vision">Google Cloud Vision（需密钥）</option>
+                    </select>
                   </div>
                   <div>
                     <label for="v2ImageSearchLimit">结果上限（1–5）</label>
                     <input type="number" id="v2ImageSearchLimit" min="1" max="5" step="1" value="3" required>
                   </div>
                 </div>
-                <div class="meta u-mt-6" id="v2ImageSearchKeyHint" style="overflow-wrap:anywhere">优先使用环境变量 <code>HAKIMI_GOOGLE_VISION_API_KEY</code>。已保存的密钥不会回显。</div>
+                <div id="v2ImageSearchLens" class="u-mt-6">
+                  <div class="meta">Lens 在后台单独启动本机 Chrome、Edge 或 Chromium，无需登录。遇到验证码或网页改版时可能无法搜图。</div>
+                  <label class="bili-switch-item u-mt-10">
+                    <input type="checkbox" id="v2ImageSearchFallback">
+                    <span><strong>将 Cloud Vision 设为备用引擎</strong><span class="meta" style="display:block">Lens 失败或没有匹配结果时，机器人会把同一张图再发给 Cloud Vision，可能产生费用。</span></span>
+                  </label>
+                </div>
+                <div id="v2ImageSearchVision" class="u-mt-10" hidden>
+                  <label for="v2ImageSearchKey">Google Cloud Vision API 密钥</label>
+                  <input type="password" id="v2ImageSearchKey" autocomplete="off" spellcheck="false" aria-describedby="v2ImageSearchKeyHint" placeholder="输入密钥">
+                  <div class="meta u-mt-6" id="v2ImageSearchKeyHint" style="overflow-wrap:anywhere">Cloud Vision 可能按用量收费。优先使用环境变量 <code>HAKIMI_GOOGLE_VISION_API_KEY</code>。已保存的密钥不会回显。</div>
+                </div>
                 <label class="bili-switch-item u-mt-10">
                   <input type="checkbox" id="v2ImageSearchUpload">
-                  <span>允许将指定图片发送到 Google Cloud Vision Web Detection。Google 可能按用量收费，请勿提交敏感图片。</span>
+                  <span>允许将指定图片发送到所选的 Google 服务。图片可能包含隐私和定位信息，请勿提交敏感图片。</span>
                 </label>
                 <div class="row u-mt-10" style="gap:10px;flex-wrap:wrap">
                   <button type="button" id="v2ImageSearchSave" class="primary">保存搜图设置</button>
-                  <button type="button" id="v2ImageSearchClear" class="small is-subtle-danger" hidden>移除密钥并关闭</button>
+                  <button type="button" id="v2ImageSearchClear" class="small is-subtle-danger" hidden>移除 Cloud Vision 密钥</button>
                 </div>
               </fieldset>
               <div class="row u-mt-6">

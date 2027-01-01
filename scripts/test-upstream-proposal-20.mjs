@@ -45,6 +45,7 @@ import {
 import { sniffOptionalChatToolIntents } from '../src/optional-chat-tool-intents.js';
 
 import { describe, it } from 'node:test';
+import { lensRequestPolicy, searchGoogleLens } from '../src/google-lens.js';
 import { GoogleWebDetectionError, searchGoogleWeb } from '../src/google-web-detection.js';
 import { createReverseImageRoutes, readReverseImageSettings } from '../src/reverse-image-settings.js';
 import { createReverseImageSearch } from '../src/bridge/reverse-image-search.js';
@@ -477,7 +478,7 @@ describe('P2-18 · Google Web Detection', () => {
 
 describe('P2-18 · QQ 指令与控制台授权', () => {
   const apiKey = 'fake-key';
-  const enabled = { enabled: true, allowPublicUpload: true, apiKey };
+  const enabled = { enabled: true, allowPublicUpload: true, apiKey, engine: 'google_vision' };
   const at = { type: 'at', data: { qq: '88' } };
   const pic = { type: 'image', data: { file: 'pic.png' } };
   const quote = { type: 'reply', data: { id: '32' } };
@@ -526,13 +527,106 @@ describe('P2-18 · QQ 指令与控制台授权', () => {
     return { dir, config, deps, bot, sent, fetched, requests, args, ...createReverseImageSearch(deps) };
   }
 
-  it('仅控制台能读写。启用须授权和密钥，保留、替换和清除均不回显', async t => {
+  const lensOnly = { enabled: true, allowPublicUpload: true };
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  const getImage = async () => ({ buffer: png });
+
+  it('新配置免密钥使用 Lens，未允许外发或未启用时不会打开浏览器', async t => {
+    const calls = [];
+    const f = fixture(t, { fetchOneBotImage: getImage, lens: async args => { calls.push(args); return 'Google Lens · 测试'; } });
+    const { config } = await f.config();
+    assert.equal(config.engine, 'lens');
+    assert.equal(config.visionFallback, false);
+    assert.equal((await f.config({ enabled: true })).status, 400);
+    await f.start(f.args);
+    assert.equal(calls.length, 0);
+    assert.equal((await f.config(lensOnly)).status, 200);
+    await f.start(f.args);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].buffer, png);
+    assert.deepEqual(Object.keys(calls[0]).sort(), ['buffer', 'current', 'maxResults']);
+    assert.equal(f.requests.length, 0);
+    assert.deepEqual(f.sent, [[f.args.prep.key, 'Google Lens · 测试']]);
+  });
+
+  it('之前已启用的 Vision 不被改为浏览器搜索。清除备用密钥仍可用 Lens', async t => {
+    const f = fixture(t);
+    fs.writeFileSync(path.join(f.dir, 'reverse-image-search.json'), JSON.stringify({ ...lensOnly, apiKey }));
+    assert.equal((await f.config()).config.engine, 'google_vision');
+    const saved = await f.config({ engine: 'lens', visionFallback: true });
+    assert.equal(saved.config.visionFallback, true);
+    assert.ok(!JSON.stringify(saved).includes(apiKey));
+    const { config } = await f.config({ clearApiKey: true });
+    assert.equal(config.hasApiKey, false);
+    assert.equal(config.visionFallback, false);
+    assert.equal(config.enabled, true);
+    assert.equal(config.allowPublicUpload, true);
+  });
+
+  it('Lens 有结果不回退，失败或空结果仅在明确勾选备用时使用同图一次', async t => {
+    for (const visionFallback of [false, true]) {
+      for (const scenario of ['ok', 'empty', 'verify']) {
+        const f = fixture(t, {
+          fetchOneBotImage: getImage,
+          lens: async opts => {
+            assert.equal(opts.apiKey, undefined);
+            if (scenario === 'verify') throw new GoogleWebDetectionError('需要验证');
+            return scenario === 'ok' ? 'Lens 匹配' : null;
+          },
+        });
+        await f.config({ ...lensOnly, visionFallback, apiKey });
+        await f.start(f.args);
+        const expected = visionFallback && scenario !== 'ok';
+        assert.equal(f.requests.length, Number(expected));
+        if (expected) {
+          assert.equal(f.requests[0].buffer, png);
+          assert.equal(f.requests[0].apiKey, apiKey);
+          assert.match(f.requests[0].source, /备用/);
+        }
+        assert.equal(f.sent.length, 1);
+        assert.equal(f.sent[0][1].includes(apiKey), false);
+        if (!expected) assert.match(f.sent[0][1], { ok: /Lens 匹配/, empty: /没有找到/, verify: /需要验证/ }[scenario]);
+      }
+    }
+  });
+
+  it('在等待 Lens 时撤回、关备用或更改引擎，均不再上传或回复', async t => {
+    for (const action of ['recall', 'disable', 'switch']) {
+      let allowed;
+      const f = fixture(t, {
+        fetchOneBotImage: getImage,
+        lens: async ({ current }) => {
+          if (action === 'recall') f.recall(f.args.prep.key, '44');
+          else await f.config(action === 'disable' ? { visionFallback: false } : { engine: 'google_vision' });
+          allowed = current();
+          throw new Error('stopped');
+        },
+      });
+      await f.config({ ...lensOnly, visionFallback: true, apiKey });
+      await f.start(f.args);
+      assert.equal(allowed, false);
+      assert.deepEqual([f.sent, f.requests], [[], []]);
+    }
+  });
+
+  it('图片本地校验失败不会打开浏览器或触发计费备用', async t => {
+    let called = false;
+    const f = fixture(t, { lens: async () => { called = true; } });
+    await f.config({ ...lensOnly, visionFallback: true, apiKey });
+    await f.start(f.args);
+    assert.equal(called, false);
+    assert.equal(f.requests.length, 0);
+    assert.match(f.sent[0][1], /图片/);
+  });
+
+  it('仅控制台能读写。Cloud Vision 须授权和密钥，保留、替换和清除均不回显', async t => {
     const { dir, config } = fixture(t);
     assert.equal((await config()).config.enabled, false);
     assert.equal((await config(enabled, false)).status, 403);
     assert.equal((await config(enabled, true, { 'x-agent-token': '' })).status, 403);
     assert.equal((await config(undefined, true, { 'x-agent-call': '1' })).status, 403);
-    for (const body of [{ enabled: true, apiKey }, { enabled: true, allowPublicUpload: true },
+    for (const body of [{ enabled: true, apiKey }, { enabled: true, allowPublicUpload: true, engine: 'google_vision' },
+      { enabled: true, allowPublicUpload: true, visionFallback: true }, { engine: 'other' }, { visionFallback: 'true' },
       { enabled: 'true' }, { maxResultsPerEngine: 6 }]) assert.equal((await config(body)).status, 400);
     assert.deepEqual(fs.readdirSync(dir), []);
     const saved = await config(enabled);
@@ -658,6 +752,10 @@ describe('P2-18 · QQ 指令与控制台授权', () => {
     assert.equal(f.fetched.length, 0);
     f.bot.getMessage = async () => original;
     await f.start(f.args);
+    assert.equal(f.fetched.length, 0, '已撤回的原图即使 get_msg 仍可返回也不能再查');
+    f.args.event.message = [{ type: 'reply', data: { id: '33' } }, at, text('/搜图')];
+    f.bot.getMessage = async () => ({ ...original, message_id: 33 });
+    await f.start(f.args);
     assert.equal(f.fetched.length, 1);
   });
 
@@ -686,4 +784,125 @@ describe('P2-18 · QQ 指令与控制台授权', () => {
     assert.equal(key, args.prep.key);
     assert.match(message, /无法读取/);
   });
+
+  it('私聊引用机器人发图需明确匹配收件人，不接受缺失、错号或群消息', async t => {
+    const f = fixture(t);
+    await f.config(enabled);
+    Object.assign(f.args, { kind: 'private', id: '4' });
+    Object.assign(f.args.event, { message_type: 'private', message: [quote, text('/搜图')] });
+    f.args.prep.key = 'qq:private:4';
+    const source = { message_id: 32, user_id: 88, message: [pic] };
+    for (const change of [{}, { target_id: 5 }, { target_id: 4, group_id: 7 }, { target_id: 4, user_id: 6 }]) {
+      f.bot.getMessage = async () => ({ ...source, ...change });
+      await f.start(f.args);
+    }
+    assert.equal(f.fetched.length, 0);
+    f.bot.getMessage = async () => ({ ...source, target_id: 4 });
+    await f.start(f.args);
+    assert.equal(f.requests.length, 1);
+  });
+
+  it('任务登记前收到的撤回按会话生效，命令和引用图均静默丢弃', async t => {
+    const f = fixture(t);
+    await f.config(enabled);
+    f.bot.getMessage = () => assert.fail('已撤回的引用不应回查');
+    f.recall(f.args.prep.key, '44');
+    await f.start(f.args);
+    f.args.event.message_id = 45;
+    f.args.event.message = [quote, at, text('/搜图')];
+    f.recall(f.args.prep.key, 32);
+    await f.start(f.args);
+    assert.deepEqual([f.fetched, f.requests, f.sent], [[], [], []]);
+    f.args.prep.key = 'qq:group:8';
+    f.args.id = f.args.event.group_id = '8';
+    f.args.event.message_id = 44;
+    f.args.event.message = [at, text('/搜图'), pic];
+    await f.start(f.args);
+    assert.equal(f.requests.length, 1);
+  });
+
+  it('取图超时仍占并发槽，底层下载结束才允许新取图，迟到的图片不上传', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const downloads = [];
+    const f = fixture(t, { fetchOneBotImage: () => new Promise(resolve => downloads.push(resolve)) });
+    await f.config(enabled);
+    const run = id => f.start({
+      ...f.args, id, prep: { ...f.args.prep, key: 'qq:group:' + id }, event: { ...f.args.event, group_id: id },
+    });
+    const first = run('7'), second = run('8');
+    t.mock.timers.tick(12000);
+    await Promise.all([first, second]);
+    assert.equal(f.sent.length, 2);
+    const third = run('9');
+    assert.equal(downloads.length, 2);
+    await third;
+    assert.match(f.sent.at(-1)[1], /频繁/);
+    downloads[0]({ buffer: Buffer.from('late') });
+    await Promise.resolve();
+    const retry = run('9');
+    assert.equal(downloads.length, 3);
+    downloads[1](null);
+    downloads[2]({ buffer: Buffer.from('new') });
+    await retry;
+    assert.deepEqual(f.requests.map(r => r.buffer.toString()), ['new']);
+  });
 });
+
+describe('P2-18 · Google Lens 网页', () => {
+  it('只允许指定上传入口，拦截站外跳转、非 HTTPS 与登录/验证页', () => {
+    const action = (url, method = 'GET', type = 'Document') => lensRequestPolicy({ url, method }, type);
+    assert.equal(action('https://www.google.com/search?vsrid=test'), 'allow');
+    assert.equal(action('https://lens.google.com/v3/upload?hl=en', 'POST'), 'upload');
+    assert.equal(action('https://www.gstatic.com/asset.js', 'GET', 'Script'), 'allow');
+    for (const url of ['https://lens.google.com.example.org/v3/upload', 'http://lens.google.com/upload',
+      'https://lens.google.com:81/upload', 'https://www.google.com/url', 'https://www.gstatic.com/upload']) {
+      assert.equal(action(url, 'POST'), 'block');
+    }
+    assert.equal(action('https://example.org/match'), 'block');
+    for (const host of ['accounts.google.com', 'www.google.com/sorry', 'consent.google.com']) {
+      assert.equal(action('https://' + host + '/'), 'verify');
+    }
+  });
+
+  it('启动超时后关闭迟到的浏览器，不回显路径、密钥或异常内容', async () => {
+    const buffer = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+    let finish, closed = false, options;
+    await assert.rejects(searchGoogleLens({
+      buffer, timeoutMs: 15, launch: opts => { options = opts; return new Promise(r => { finish = r; }); },
+    }), /超时/);
+    assert.equal(options.chromiumSandbox, true);
+    assert.equal('HAKIMI_GOOGLE_VISION_API_KEY' in options.env, false);
+    finish({ close: async () => { closed = true; } });
+    await new Promise(r => setImmediate(r));
+    assert.equal(closed, true);
+    await assert.rejects(searchGoogleLens({
+      buffer, launch: async () => { throw new Error('secret-path'); },
+    }), err => err instanceof GoogleWebDetectionError && !err.message.includes('secret-path'));
+  });
+});
+
+// Do not launch a desktop browser on machines without an explicit test binary.
+if (process.env.HAKIMI_TEST_BROWSER) {
+  const { lensBrowserFixture } = await import('./fixtures/lens-browser.mjs');
+  it('Lens browser returns deduplicated safe links in order, limited to two', async t => {
+    const result = await lensBrowserFixture(t, 'matches');
+    assert.equal(typeof result, 'string');
+    assert.match(result, /Japan/);
+    assert.deepEqual(result.match(/https?:\/\/\S+/g), ['https://example.org/abc', 'https://example.org/flag']);
+    assert.doesNotMatch(result, /bad-|password|secret|again|Beyond limit/);
+  });
+  it('Lens browser returns null on a page without usable results', async t => {
+    assert.equal(await lensBrowserFixture(t, 'empty'), null);
+  });
+  it('Lens browser stops at verification and does not echo request URLs', async t => {
+    await assert.rejects(lensBrowserFixture(t, 'captcha'), err => {
+      assert.match(err.message, /验证/);
+      assert.doesNotMatch(err.message, /secret|https?:/);
+      return true;
+    });
+  });
+  it('revoking access during page load prevents upload', async t => {
+    const result = await lensBrowserFixture(t, 'cancel');
+    assert.equal(result, null);
+  });
+}

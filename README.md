@@ -141,13 +141,15 @@ npm start
 
 在 QQ 私聊里随图发送 `/搜图`，也可以引用一条图片消息后发送 `/搜图`。群聊需要同时 @ 机器人。默认查第一张，`/搜图 2` 查第二张。有附图时只从本条选择，找不到目标时不会改搜最近的图片。也支持 `以图搜图` 和 `查图出处`。
 
-机器人直接回复可能相关的名称、匹配网页、同图、局部匹配或相似图链接。匹配网页可能是转载，不能据此断定首发来源。原来的关键词搜图仍然可用。
+在控制台「发言模式 → 功能与工具开关 → 表情与多媒体 → 以图搜图」中勾选启用及允许外发，点击「保存搜图设置」。功能默认关闭，仅主人和管理员可用。可单独允许成员使用，仍受会话白名单、忽略名单、暂停和读图开关限制。引用图片需要 OneBot 支持 `get_msg`。
 
-1. 在 Google Cloud 项目中启用 [Cloud Vision API](https://console.cloud.google.com/apis/library/vision.googleapis.com)，配置结算并创建仅限该 API 使用的密钥。请按需设置配额，参阅 [Web Detection 说明](https://docs.cloud.google.com/vision/docs/detecting-web) 和 [计费标准](https://cloud.google.com/vision/pricing)。
-2. 打开控制台的「发言模式 → 功能与工具开关 → 表情与多媒体 → 以图搜图」。可以在启动桥接前设置环境变量 `HAKIMI_GOOGLE_VISION_API_KEY`，也可以在面板填入密钥。环境变量优先。面板保存的密钥存放在本机数据目录的 `state/reverse-image-search.json` 中，请勿分享该文件。
-3. 勾选启用及允许将指定图片发送到 Google，点击「保存搜图设置」。默认仅主人和管理员可用。开放给成员后，仍受会话白名单、忽略名单、暂停和读图开关限制。引用搜图需要 OneBot 支持 `get_msg`。
+- **Google Lens（新配置默认）**。无需密钥。桥接用 `playwright-core` 在后台独立启动本机 Edge、Chrome 或 Chromium，操作 [Google 按图搜索网页](https://support.google.com/websearch/answer/1325808?hl=zh-Hans)。不使用个人浏览器资料或反重力账号，不自动安装浏览器。网页需要登录、验证或同意时停止，网页改版、网络限制或浏览器沙箱不可用也可能导致失败。更新源码后请安装新依赖，可将环境变量 `HAKIMI_TEST_BROWSER` 设为浏览器可执行文件的绝对路径，再运行 `node scripts/test-upstream-proposal-20.mjs` 离线检查浏览器流程。
+- **Cloud Vision（可选）**。可设为首选，或明确勾选为备用。仅当启用备用且 Lens 出错或没有可用匹配时，才把同一张图片再发给 [Web Detection](https://docs.cloud.google.com/vision/docs/detecting-web) 一次，可能[按量计费](https://cloud.google.com/vision/pricing)。之前已启用的旧版 Vision 配置会保留首选引擎，可在面板切换到 Lens。
+- 使用 Cloud Vision 时，请在 Google Cloud 项目启用 [Cloud Vision API](https://console.cloud.google.com/apis/library/vision.googleapis.com)，设置结算、配额和仅限该 API 的密钥。启动前设置 `HAKIMI_GOOGLE_VISION_API_KEY`，或在面板填入密钥。环境变量优先。面板密钥存在本机数据目录的 `state/reverse-image-search.json`，请勿分享。
 
-功能默认关闭。每次仅向 Google 发送选定的一张图片及检索参数，不附聊天正文、QQ 号或媒体下载地址。图片本身可能含有隐私或元数据，请只搜索获准分享的内容。支持 JPEG、PNG、WebP 和 GIF，单图最多 6 MiB，也受原桥接下载限制。每会话两次查询间隔至少 10 秒，每个桥接进程最多同时处理 2 次查询、每分钟最多 12 次。撤回消息可阻止尚未开始的上传或后续回帖，已经发出的请求无法撤销。
+机器人直接回复匹配网页；Cloud Vision 还可能提供名称、同图、局部匹配或相似图链接。匹配页面可能是转载，不能据此断定首发来源。原来的关键词搜图仍然可用。
+
+只向所选 Google 服务提交指定的一张图片，不附聊天正文、QQ 号或媒体下载地址。图片可能含隐私或定位元数据，请只搜索获准分享的内容。桥接接受 JPEG、PNG、WebP 和 GIF，单图最多 6 MiB，也受下载限制及引擎格式支持限制。每会话间隔至少 10 秒，每个桥接进程最多并发 2 次、每分钟 12 次。撤回可阻止尚未开始的上传、备用请求或后续回复，已经发出的请求无法撤销。
 
 ---
 

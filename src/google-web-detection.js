@@ -52,7 +52,7 @@ async function readDetection(response) {
 }
 
 function cleanText(raw, key, limit) {
-  if (typeof raw !== 'string' || raw.includes(key)) return '';
+  if (typeof raw !== 'string' || (key && raw.includes(key))) return '';
   const value = raw.slice(0, 512)
     .replace(/<[^>]*>/g, '')
     .replace(/&(?:amp|quot|apos|#39|nbsp);/gi, entity =>
@@ -61,13 +61,13 @@ function cleanText(raw, key, limit) {
     .replace(/[\p{Cc}\p{Cf}<>\[\]]/gu, ' ')
     .replace(/@/g, '＠')
     .replace(/\s+/g, ' ').trim();
-  if (value.includes(key) || /(?:[a-z]+:\/\/|www\.|CQ:)/i.test(value)) return '';
+  if ((key && value.includes(key)) || /(?:[a-z]+:\/\/|www\.|CQ:)/i.test(value)) return '';
   return [...value].slice(0, limit).join('');
 }
 
 // Display only. Never follow links, resolve their hosts or forward the API key to them.
 function resultUrl(raw, key) {
-  if (typeof raw !== 'string' || raw.length > 400 || raw.includes(key)
+  if (typeof raw !== 'string' || raw.length > 400 || (key && raw.includes(key))
       || !/^https?:\/\//i.test(raw) || /[\s\p{Cc}\p{Cf}<>\[\]\\]/u.test(raw)) return '';
   try {
     const url = new URL(raw);
@@ -75,20 +75,20 @@ function resultUrl(raw, key) {
     if (url.username || url.password || url.port || isIP(host) || !host.includes('.')
         || /\.(localhost|local|internal|lan|home|arpa)$/i.test(host)) return '';
     url.hash = '';
-    if (url.href.length > 400 || url.href.includes(key)) return '';
+    if (url.href.length > 400 || (key && url.href.includes(key))) return '';
     return url.href;
   } catch {
     return '';
   }
 }
 
-function formatDetection(detection, key, limit) {
+export function formatDetection(detection, key, limit, source) {
   const rows = field => Array.isArray(detection[field]) ? detection[field].slice(0, 20) : [];
   const hints = [...new Set([
     ...rows('bestGuessLabels').map(x => cleanText(x?.label, key, 30)),
     ...rows('webEntities').map(x => cleanText(x?.description, key, 30)),
   ].filter(Boolean))].slice(0, 3);
-  let reply = hints.length ? 'Google 搜图 · 可能相关：' + hints.join('、') : 'Google 搜图';
+  let reply = hints.length ? source + ' · 可能相关：' + hints.join('、') : source;
   const seen = new Set();
   const note = '\n匹配结果仅供参考，无法确认首发出处。';
   const groups = [
@@ -114,18 +114,24 @@ function formatDetection(detection, key, limit) {
       }
     }
   }
+  if (!seen.size && !hints.length) return null;
   return reply + (seen.size ? note : '\n没有找到可用的匹配链接，可以换一张更清晰的图片再试。');
 }
 
-export async function searchGoogleWeb({
-  buffer, apiKey, timeoutMs = 15000, maxResults = 3, fetchImpl = globalThis.fetch,
-} = {}) {
-  const key = typeof apiKey === 'string' ? apiKey.trim() : '';
-  if (!key || /\s/.test(key)) throw new GoogleWebDetectionError('请管理员先配置 Google 搜图密钥。');
+export function validateSearchImage(buffer) {
   if (!Buffer.isBuffer(buffer) || !looksLikeImageBuffer(buffer)) {
     throw new GoogleWebDetectionError('请发送 JPEG、PNG、WebP 或 GIF 格式的图片。');
   }
   if (buffer.length > MAX_IMAGE_BYTES) throw new GoogleWebDetectionError('图片超过 6 MiB，请压缩后再试。');
+}
+
+export async function searchGoogleWeb({
+  source = 'Google Cloud Vision',
+  buffer, apiKey, timeoutMs = 15000, maxResults = 3, fetchImpl = globalThis.fetch,
+} = {}) {
+  const key = typeof apiKey === 'string' ? apiKey.trim() : '';
+  if (!key || /\s/.test(key)) throw new GoogleWebDetectionError('请管理员先配置 Google 搜图密钥。');
+  validateSearchImage(buffer);
   const limit = Math.min(10, Math.max(1, Math.round(Number(maxResults) || 3)));
   const controller = new AbortController();
   let timer;
@@ -147,7 +153,8 @@ export async function searchGoogleWeb({
       }] }),
     })]);
     const data = await Promise.race([deadline, readDetection(response)]);
-    return formatDetection(data, key, limit);
+    return formatDetection(data, key, limit, source)
+      ?? source + ' 没有找到可用的匹配链接，可以换一张更清晰的图片再试。';
   } catch (error) {
     // Network errors and API error messages can contain secrets or request data.
     if (error instanceof GoogleWebDetectionError) throw error;

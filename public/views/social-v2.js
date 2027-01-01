@@ -1458,6 +1458,8 @@ function v2HubPatchFeatListInPlace(gridEl, feats) {
 function bindImageSearchSettings(panel) {
   const el = (name) => document.getElementById('v2ImageSearch' + name);
   const fields = el('Fields');
+  const engine = el('Engine');
+  const fallback = el('Fallback');
   const key = el('Key');
   const status = el('Status');
   const msg = el('Msg');
@@ -1467,6 +1469,12 @@ function bindImageSearchSettings(panel) {
   function notify(text, error = false) {
     msg.textContent = text;
     msg.className = error ? 'meta err' : 'meta';
+  }
+  function updateEngineFields() {
+    const lens = engine.value === 'lens';
+    el('Lens').hidden = !lens;
+    if (!lens) fallback.checked = false;
+    el('Vision').hidden = lens && !fallback.checked;
   }
   async function sync(payload) {
     const saving = Boolean(payload);
@@ -1478,6 +1486,9 @@ function bindImageSearchSettings(panel) {
       if (!res?.ok || !res.config) throw new Error();
       const c = res.config;
       hasKey = c.hasApiKey === true;
+      engine.value = c.engine === 'google_vision' ? 'google_vision' : 'lens';
+      fallback.checked = c.visionFallback === true;
+      updateEngineFields();
       el('Enabled').checked = c.enabled === true;
       el('Upload').checked = c.allowPublicUpload === true;
       el('Members').checked = c.allowMembers === true;
@@ -1486,7 +1497,7 @@ function bindImageSearchSettings(panel) {
       key.disabled = c.keySource === 'env';
       key.placeholder = key.disabled ? '已使用环境变量' : hasKey ? '已保存，留空保留原密钥' : '输入密钥';
       el('Clear').hidden = c.keySource !== 'file';
-      status.textContent = c.enabled ? '已启用' : '已关闭';
+      status.textContent = c.enabled ? (engine.value === 'lens' ? 'Lens 已启用' : 'Cloud Vision 已启用') : '已关闭';
       status.className = c.enabled ? 'pill g' : 'pill';
       panel.dataset.enabled = String(c.enabled === true);
       fields.disabled = false;
@@ -1500,23 +1511,29 @@ function bindImageSearchSettings(panel) {
     }
   }
   fields.addEventListener('input', () => notify('修改后请点击「保存搜图设置」。'));
+  fields.addEventListener('change', () => {
+    updateEngineFields();
+    notify('修改后请点击「保存搜图设置」。');
+  });
   el('Retry').addEventListener('click', () => void sync());
   el('Save').addEventListener('click', () => {
     const enabled = el('Enabled').checked;
     const allowPublicUpload = el('Upload').checked;
-    const entered = key.disabled ? '' : key.value.trim();
+    const visionFallback = engine.value === 'lens' && fallback.checked;
+    const useVision = engine.value === 'google_vision' || visionFallback;
+    const entered = useVision && !key.disabled ? key.value.trim() : '';
     if (enabled && !allowPublicUpload) return notify('请先确认允许将指定图片发送给 Google。', true);
-    if (enabled && !hasKey && !entered) return notify('请填写 API 密钥或配置环境变量。', true);
+    if (enabled && useVision && !hasKey && !entered) return notify('请填写 Cloud Vision API 密钥、配置环境变量或只使用 Lens。', true);
     if (!el('Limit').reportValidity()) return;
     void sync({
-      enabled, allowPublicUpload, allowMembers: el('Members').checked,
+      enabled, engine: engine.value, visionFallback, allowPublicUpload, allowMembers: el('Members').checked,
       maxResultsPerEngine: Number(el('Limit').value),
       ...(entered ? { apiKey: entered } : {}),
     });
   });
   el('Clear').addEventListener('click', async () => {
-    if (await uiConfirm('移除已保存的 Google Cloud Vision 密钥并关闭以图搜图？')) {
-      await sync({ clearApiKey: true, enabled: false, allowPublicUpload: false, allowMembers: false });
+    if (await uiConfirm('移除本地 Cloud Vision 密钥？使用 Lens 时仅关闭备用引擎，使用 Cloud Vision 作为首选时会关闭搜图。未保存的修改将丢失。')) {
+      await sync({ clearApiKey: true });
     }
   });
   void sync();
@@ -1584,7 +1601,7 @@ function renderV2FeatureHub({ animate = false, force = false } = {}) {
   }
 
   const imagePanel = document.getElementById('v2ImageSearch');
-  const imageMatch = v2HubQuery ? '以图搜图 查图 找图 反向图片搜索 图片出处 相似图片 google cloud vision web detection'.includes(v2HubQuery) : v2HubTab === 'media';
+  const imageMatch = v2HubQuery ? '以图搜图 查图 找图 反向图片搜索 图片出处 相似图片 谷歌 智能镜头 google lens google cloud vision web detection'.includes(v2HubQuery) : v2HubTab === 'media';
   if (imagePanel) {
     if (imageMatch && !imagePanel.dataset.bound) {
       imagePanel.dataset.bound = '1';
