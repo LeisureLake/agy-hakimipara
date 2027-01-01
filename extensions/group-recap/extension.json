@@ -1,0 +1,54 @@
+{
+  "id": "group-recap",
+  "name": "群聊年度/月度战绩总结",
+  "version": "1.0.0",
+  "api": 1,
+  "entry": "index.mjs",
+  "description": "面向 5.0 的轻量单群战绩盘点插件：群友自然语言提问（如“总结一下2026年群友战绩”“本月谁最话痨”）自动触发只读 SQLite 聚合统计并注入人设提示词，同时支持 /年度总结、/月度总结、/战绩榜 0-Token 秒出榜单。严格单群隔离，零跨群零私聊泄露。",
+  "author": "HAKIMI☆PARA Official",
+  "license": "MIT",
+  "homepage": "https://github.com/LeisureLake/agy-hakimipara",
+  "module": "daily",
+  "capsuleId": "group-recap",
+  "capsuleLabel": "群聊战绩总结",
+  "tags": [
+    "年度总结",
+    "月度总结",
+    "战绩榜",
+    "群聊统计",
+    "5.0专属",
+    "零Token"
+  ],
+  "minPluginVersion": "5.0.0-beta.1",
+  "requires": [],
+  "capabilities": [
+    "filesystem"
+  ],
+  "menuGroup": "长期记忆",
+  "menuAliases": [
+    "年度总结",
+    "月度总结",
+    "战绩榜",
+    "群聊盘点"
+  ],
+  "menuCommands": [
+    {
+      "cmd": "/年度总结",
+      "usage": "/年度总结 [年份]",
+      "desc": "0-Token 统计本群指定年份（默认去年/今年）活跃群友战绩与高光记忆",
+      "scope": "group"
+    },
+    {
+      "cmd": "/月度总结",
+      "usage": "/月度总结 [上月|本月]",
+      "desc": "0-Token 统计本群本月或上月活跃群友与热门黑话",
+      "scope": "group"
+    },
+    {
+      "cmd": "/战绩榜",
+      "usage": "/战绩榜 [天数]",
+      "desc": "0-Token 查看本群最近 N 天（默认 30 天）水群活跃排行榜",
+      "scope": "group"
+    }
+  ]
+}
