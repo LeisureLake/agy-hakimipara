@@ -1429,7 +1429,15 @@ export function createWaitAndInspectRoutes(ctx) {
         sendJson({ ok: false, error: '工具未启用：qq_get_message_images' }, 403);
         return true;
       }
-      const rawMedia = ctx.findMessageMedia(key, messageId);
+      let rawMedia = ctx.findMessageMedia(key, messageId);
+      if ((!Array.isArray(rawMedia) || rawMedia.length === 0) && typeof ctx.resolveReplyInfo === 'function' && /^-?[1-9]\d*$/.test(messageId)) {
+        try {
+          const remoteReply = await ctx.resolveReplyInfo(kind, id, messageId, ctx.selfUserId ?? null, platform);
+          if (Array.isArray(remoteReply?.media) && remoteReply.media.length > 0) {
+            rawMedia = remoteReply.media;
+          }
+        } catch {}
+      }
       const visualMedia = (Array.isArray(rawMedia) ? rawMedia : [])
         .filter((m) => m && typeof m === 'object' && m.kind !== 'video' && m.kind !== 'audio')
         .map((m, idx) => ({ ...m, _displayIndex: idx + 1 }));

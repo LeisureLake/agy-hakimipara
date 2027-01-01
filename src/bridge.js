@@ -44,6 +44,7 @@ import { SENSITIVE_RE } from './sensitive.js';
 import { compactModelMessage, describeAge, sanitizeUntrustedText } from './qq-model-view.js';
 import { safeFetchBuffer } from './safe-fetch.js';
 import { createMediaPipeline, getImageDimensions, mimeFromBuffer, mimeFromUrl } from './bridge/media-pipeline.js';
+import { createGeneratedImageArchive } from './generated-image-archive.js';
 import { probeFfmpegExecutable, syncLiveFfmpegPathFromDisk } from './voice-core.js';
 import {
   DEFAULT_TTS_CONFIG, DOUBAO_TTS_VOICES, EDGE_TTS_VOICES, GOOGLECLOUD_TTS_VOICES, maskTtsConfig,
@@ -500,6 +501,13 @@ async function main() {
   });
   void api.refreshClientLsStatus({ force: true }).catch(() => {});
 
+  const generatedImageArchive = createGeneratedImageArchive({
+    stateDir: STATE_DIR,
+    getCfg: () => cfg,
+    log,
+  });
+  generatedImageArchive.startDailyCleanupTimer();
+
   const {
     MAX_MEDIA_COUNT, MAX_MEDIA_BYTES, MAX_MEDIA_PIXELS, MAX_MEDIA_STORE_PER_KEY,
     MEDIA_FETCH_ALLOW_PORTS, toModelMedia, fetchOneBotImage, fetchOneBotAvBuffer,
@@ -513,6 +521,7 @@ async function main() {
     getSocialV2: () => socialV2,
     getSocialV2State: (k) => getSocialV2State(k),
     getMessageMediaStore: () => messageMediaStore,
+    generatedImageArchive,
     extractMediaFromSegments, log,
   });
 
@@ -988,8 +997,8 @@ async function main() {
     sendBiliDigestForwardV2,
     runSlangResearch,
   } = createMediaAndVoiceActions({
-    ROOT, CODE_ROOT, STATE_DIR, MAX_MEDIA_BYTES, MAX_MEDIA_PIXELS, MEDIA_FETCH_ALLOW_PORTS, cfg,
-    api, isAgyBackend, sqliteMemory, botPermissions, refImageStore, markReadCalledKeys,
+    ROOT, CODE_ROOT, STATE_DIR, MAX_MEDIA_BYTES, MAX_MEDIA_PIXELS, MAX_MEDIA_STORE_PER_KEY, MEDIA_FETCH_ALLOW_PORTS, cfg,
+    api, isAgyBackend, sqliteMemory, botPermissions, refImageStore, generatedImageArchive, messageMediaStore, markReadCalledKeys,
     sendToolSucceededSessions, slangResearchingIds, activeSendChainStore,
     getBot: () => bot, getBotForKey: (k) => getBotForKey(k), getState: () => state, getDshReady: () => dshReady,
     getStickerEntries: () => stickerEntries, setStickerEntries: (list) => { stickerEntries = Array.isArray(list) ? list : []; },
@@ -1508,7 +1517,7 @@ async function main() {
     getCurrentMode: () => currentMode,
     getSelfUserId: () => selfUserId,
     getSelfDisplayName: () => selfDisplayName,
-    wechatHealth, sessionTransportMap, qqEntityIds, wechatEntityIds, messageMediaStore,
+    wechatHealth, sessionTransportMap, qqEntityIds, wechatEntityIds, messageMediaStore, generatedImageArchive,
     seenForwardIds, modelAppliedSessions, reverse, collectors, sendToolSucceededSessions,
     pendingSendToolCalls, v2TurnStartAt, turnLeaseNoted, toolCallNames, pending, queued,
     queuedHintAt, sessionPromises, selfRefShownSessions, pendingWakeKeys, wakeConfigUpdatedKeys,

@@ -171,6 +171,7 @@ export function createMediaPipeline(ctx) {
     getSocialV2,
     getSocialV2State,
     getMessageMediaStore,
+    generatedImageArchive = null,
     extractMediaFromSegments,
     log = () => {},
   } = ctx;
@@ -248,13 +249,22 @@ export function createMediaPipeline(ctx) {
         if (clean) opts.failureInfo.reason = clean;
       }
     };
+    const curMaxBytes = getMaxMediaBytes();
+    const limitBytes = Math.min(25 * 1024 * 1024, Math.max(curMaxBytes, Number(opts?.maxBytes) || curMaxBytes));
+    if (media?.source === 'generated-image-archive' && typeof media?.archiveFile === 'string' && media.archiveFile) {
+      const archived = generatedImageArchive?.readImageBuffer?.(media.archiveFile, limitBytes) || null;
+      if (archived?.buffer) {
+        const accepted = acceptImageBuffer(archived.buffer, '归档生成图片');
+        if (accepted) return { ...accepted, mimeType: accepted.mimeType || archived.mimeType };
+      }
+      setFail('归档的生成图片已超过保留期或已清理');
+      return null;
+    }
     const bot = typeof getBotForMedia === 'function' ? getBotForMedia(media, opts) : getBot();
     if (typeof getBotForMedia === 'function' && !bot) {
       setFail('对应平台 OneBot 通道未连接');
       return null;
     }
-    const curMaxBytes = getMaxMediaBytes();
-    const limitBytes = Math.min(25 * 1024 * 1024, Math.max(curMaxBytes, Number(opts?.maxBytes) || curMaxBytes));
     const emojiId = String(media.emojiId || emojiIdFromFileName(media.file) || '');
     const isSticker = media.kind === 'sticker' || !!emojiId || String(media.subType || '') === '1';
     const label = isSticker ? '表情' : '图片';
@@ -725,6 +735,12 @@ export function createMediaPipeline(ctx) {
     return `\n【图片/表情】本条消息包含 ${mediaList.length} 个图片/表情（消息ID=${messageRef}）。`;
   }
 
+  function filterActiveMedia(mediaList) {
+    if (!Array.isArray(mediaList) || !mediaList.length) return [];
+    if (!generatedImageArchive || typeof generatedImageArchive.isMediaAvailable !== 'function') return mediaList;
+    return mediaList.filter((m) => generatedImageArchive.isMediaAvailable(m));
+  }
+
   function findMessageMedia(key, ref) {
     const refStr = String(ref ?? '').trim();
     if (!refStr) return [];
@@ -734,7 +750,10 @@ export function createMediaPipeline(ctx) {
         if (st) {
           for (const messages of [st.recentMessages, st.unread]) {
             const found = (Array.isArray(messages) ? messages : []).find((m) => m && (String(m.messageId || '') === refStr || String(m.seq || '') === refStr));
-            if (found && Array.isArray(found.media) && found.media.length) return found.media;
+            if (found && Array.isArray(found.media) && found.media.length) {
+              const active = filterActiveMedia(found.media);
+              if (active.length) return active;
+            }
           }
         }
       } catch {}
@@ -751,11 +770,21 @@ export function createMediaPipeline(ctx) {
       const byRef = store.get(candKey);
       if (byRef) {
         const hit = byRef.get(refStr);
-        if (Array.isArray(hit)) return hit;
+        if (Array.isArray(hit)) {
+          const active = filterActiveMedia(hit);
+          if (active.length) return active;
+        }
         for (const [storedRef, media] of byRef) {
-          if (String(storedRef) === refStr && Array.isArray(media)) return media;
+          if (String(storedRef) === refStr && Array.isArray(media)) {
+            const active = filterActiveMedia(media);
+            if (active.length) return active;
+          }
         }
       }
+    }
+    if (generatedImageArchive && typeof generatedImageArchive.findMedia === 'function') {
+      const archived = generatedImageArchive.findMedia(keyStr, refStr);
+      if (archived.length) return archived;
     }
     return [];
   }

@@ -400,7 +400,15 @@ export function createSocialV2MediaRoutes(ctx) {
           : [];
         const refBuffers = [];
         for (const refId of refIds) {
-          const mediaItems = ctx.findMessageMedia(key, refId);
+          let mediaItems = ctx.findMessageMedia(key, refId);
+          if (!mediaItems.length && typeof ctx.resolveReplyInfo === 'function' && /^-?[1-9]\d*$/.test(refId)) {
+            try {
+              const remoteReply = await ctx.resolveReplyInfo(kind, id, refId, ctx.selfUserId ?? null, platform);
+              if (Array.isArray(remoteReply?.media) && remoteReply.media.length > 0) {
+                mediaItems = remoteReply.media;
+              }
+            } catch {}
+          }
           if (mediaItems.length > 0) {
             const fetchedList = await ctx.fetchMediaData(mediaItems.slice(0, 2));
             for (const img of fetchedList) {
@@ -414,6 +422,18 @@ export function createSocialV2MediaRoutes(ctx) {
             }
           }
           if (refBuffers.length >= 3) break;
+        }
+        if (refIds.length > 0 && refBuffers.length === 0) {
+          if (igGuardRes.reservation) ctx.refImageStore?.imagegenGuard?.rollback?.(igGuardRes.reservation);
+          if (codexReserve.committed) {
+            ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: canonicalKey, reservation: codexReserve.reservation });
+          }
+          ctx.log(`[codex-imagegen] 取消盲画 ${key}: 未找到引用消息(${refIds.join(',')})中的可用参考图片`);
+          sendJson({
+            ok: false,
+            error: `未找到引用消息（${refIds.join(', ')}）中的可用参考图片（可能原消息不含图片，或历史生成图已超过保留期被清理），已取消本次生图以避免盲画；请重新发送原图后再编辑。`,
+          }, 400);
+          return true;
         }
         const studioCfg = ctx.refImageStore?.getStudioConfig?.({ maskSecret: false });
         const appliedRefImages = [];

@@ -136,6 +136,7 @@ export function createMediaAndVoiceActions(deps) {
     STATE_DIR,
     MAX_MEDIA_BYTES,
     MAX_MEDIA_PIXELS,
+    MAX_MEDIA_STORE_PER_KEY = 500,
     MEDIA_FETCH_ALLOW_PORTS,
     cfg,
     api,
@@ -143,6 +144,8 @@ export function createMediaAndVoiceActions(deps) {
     sqliteMemory,
     botPermissions,
     refImageStore,
+    generatedImageArchive = null,
+    messageMediaStore = null,
     markReadCalledKeys,
     sendToolSucceededSessions,
     slangResearchingIds,
@@ -1129,6 +1132,7 @@ export function createMediaAndVoiceActions(deps) {
     }
 
     const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
+    let sentBuf = null;
     let sendResolve;
     let sendReject;
     const sendResult = new Promise((resolve, reject) => { sendResolve = resolve; sendReject = reject; });
@@ -1136,6 +1140,7 @@ export function createMediaAndVoiceActions(deps) {
       try {
         checkImageBudget(key);
         const buf = await fs.promises.readFile(realPath);
+        sentBuf = buf;
         const segments = [...prefixSegments, { type: 'image', data: { file: 'base64://' + buf.toString('base64') } }];
         const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
         const genImgDelayMs = resolveTurnAwareMediaDelayMs(key, randInt(800, 1800));
@@ -1150,6 +1155,61 @@ export function createMediaAndVoiceActions(deps) {
     rememberSendChain(key, sendChain);
     const data = await sendResult;
     rememberSelfSentMessageId(key, data?.message_id);
+    if (data?.message_id != null && sentBuf?.length && generatedImageArchive?.record) {
+      try {
+        const msgIdStr = String(data.message_id).trim();
+        const archivedMedia = generatedImageArchive.record({
+          key: normKey,
+          messageId: msgIdStr,
+          buffer: sentBuf,
+          mimeType,
+        });
+        if (archivedMedia) {
+          if (messageMediaStore) {
+            for (const storeKey of [...new Set([normKey, String(key || '').trim()].filter(Boolean))]) {
+              let mediaByRef = messageMediaStore.get(storeKey);
+              if (!mediaByRef) {
+                mediaByRef = new Map();
+                messageMediaStore.set(storeKey, mediaByRef);
+              }
+              mediaByRef.set(msgIdStr, [archivedMedia]);
+              while (mediaByRef.size > MAX_MEDIA_STORE_PER_KEY) {
+                const oldestKey = mediaByRef.keys().next().value;
+                if (oldestKey === undefined) break;
+                mediaByRef.delete(oldestKey);
+              }
+            }
+          }
+          const st = typeof getSocialV2State === 'function' ? getSocialV2State(normKey) : null;
+          if (st && Array.isArray(st.recentMessages) && !st.recentMessages.some((m) => m && String(m.messageId ?? '') === msgIdStr)) {
+            const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
+            const activeScopeId = ownerContext?.isTargetKey?.(normKey) ? ownerContext.getActiveScopeId(normKey) : '';
+            const selfAfterSeq = Math.max(Number(st.lastReadSeq) || 0, Number(st.seq) || 0);
+            st.recentMessages.push({
+              messageId: msgIdStr,
+              ...(activeScopeId ? { scopeId: activeScopeId } : {}),
+              afterSeq: selfAfterSeq,
+              sender: '我',
+              text: '[图片]',
+              plain: '[图片]',
+              quoteTargetIsSelf: false,
+              isOwner: false,
+              ownerLabel: '',
+              isSelf: true,
+              hasMedia: true,
+              media: [archivedMedia],
+              time: Date.now(),
+            });
+            if (st.recentMessages.length > recentLimit) {
+              st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
+            }
+            if (typeof saveSocialV2State === 'function') saveSocialV2State({ key: normKey });
+          }
+        }
+      } catch (archiveErr) {
+        log(`[gen-image-archive] 归档自发生成图失败 ${normKey}: ${archiveErr?.message ?? archiveErr}`);
+      }
+    }
     return { messageId: data?.message_id ?? null };
   }
 

@@ -54,6 +54,7 @@ export function createIncomingPreprocess({
   qqEntityIds,
   wechatEntityIds,
   messageMediaStore,
+  generatedImageArchive = null,
   isOwnerUser = null,
   matchesPlatformScopedList,
   getCurrentMode,
@@ -186,6 +187,20 @@ export function createIncomingPreprocess({
           media: Array.isArray(hit.media) ? [...hit.media] : [],
           seq: hit.seq ?? null,
         };
+      }
+      if (typeof generatedImageArchive?.findMedia === 'function') {
+        const archivedMedia = generatedImageArchive.findMedia(key, msgKey);
+        if (archivedMedia.length > 0) {
+          const selfUid = (event.self_id ?? getSelfUserId?.()) != null ? String(event.self_id ?? getSelfUserId()) : null;
+          return {
+            sender: '我',
+            text: '[图片]',
+            userId: selfUid,
+            forwardIds: [],
+            media: archivedMedia,
+            seq: null,
+          };
+        }
       }
       return null;
     };

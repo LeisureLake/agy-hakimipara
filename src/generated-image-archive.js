@@ -1,0 +1,524 @@
+/**
+ * 机器人自发生成图片本地归档与按天过期清理模块 (src/generated-image-archive.js)
+ *
+ * 作用：
+ * 1. 当机器人通过 sendGeneratedImageV2 发出生成图并拿到 OneBot message_id 时，
+ *    将原图无损归档到 STATE_DIR/generated-images/ 并持久化索引 index.json。
+ * 2. 支持 findMessageMedia / incoming-preprocess 在保留期内（默认 30 天）跨重启、跨最近消息上限精准回查，
+ *    解决用户引用回复机器人自己画的图时无法捕获原图的问题。
+ * 3. 支持进程内每日检查 + 独立 CLI（供 systemd daily timer 调用），自动清理超过保留期的图片与孤儿文件。
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export const GENERATED_IMAGE_ARCHIVE_SOURCE = 'generated-image-archive';
+export const DEFAULT_RETENTION_DAYS = 30;
+export const DEFAULT_CLEANUP_INTERVAL_HOURS = 24;
+export const MAX_ARCHIVE_IMAGE_BYTES = 25 * 1024 * 1024;
+const STALE_TMP_AGE_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const SAFE_ARCHIVE_FILE_RE = /^gen_[0-9]{8}_[0-9]{10,16}_[A-Za-z0-9_-]{1,64}_[0-9a-f]{8}\.(?:png|jpe?g|webp|gif)$/i;
+
+const MIME_TO_EXT = new Map([
+  ['image/png', 'png'],
+  ['image/jpeg', 'jpg'],
+  ['image/jpg', 'jpg'],
+  ['image/webp', 'webp'],
+  ['image/gif', 'gif'],
+]);
+
+const EXT_TO_MIME = new Map([
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.webp', 'image/webp'],
+  ['.gif', 'image/gif'],
+]);
+
+export function canonicalArchiveKey(key) {
+  const s = String(key ?? '').trim();
+  if (!s) return '';
+  if (/^(?:private|group):\d+$/.test(s)) return `qq:${s}`;
+  return s;
+}
+
+export function resolveGeneratedImageArchiveConfig(cfg) {
+  const raw = cfg?.socialV2?.media?.generatedImageArchive;
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const enabled = obj.enabled !== false;
+  const rawDays = Number(obj.retentionDays);
+  const retentionDays = Number.isFinite(rawDays) && rawDays > 0
+    ? Math.min(365, Math.max(1, Math.round(rawDays)))
+    : DEFAULT_RETENTION_DAYS;
+  const rawHours = Number(obj.cleanupIntervalHours);
+  const cleanupIntervalHours = Number.isFinite(rawHours) && rawHours > 0
+    ? Math.min(168, Math.max(1, Math.round(rawHours)))
+    : DEFAULT_CLEANUP_INTERVAL_HOURS;
+  return {
+    enabled,
+    retentionDays,
+    retentionMs: retentionDays * DAY_MS,
+    cleanupIntervalHours,
+    cleanupIntervalMs: cleanupIntervalHours * HOUR_MS,
+  };
+}
+
+function formatDateYmd(tsMs) {
+  const d = new Date(tsMs);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}${m}${day}`;
+}
+
+function atomicWriteFileSync(targetPath, data, mode = 0o600) {
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${targetPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpPath, data, { mode });
+  try { fs.chmodSync(tmpPath, mode); } catch {}
+  fs.renameSync(tmpPath, targetPath);
+}
+
+function isInsideDir(baseReal, targetReal) {
+  const rel = path.relative(baseReal, targetReal);
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+export function createGeneratedImageArchive({
+  stateDir,
+  getCfg = () => ({}),
+  log = () => {},
+} = {}) {
+  const baseStateDir = path.resolve(String(stateDir || ''));
+  const archiveDir = path.join(baseStateDir, 'generated-images');
+  const indexPath = path.join(archiveDir, 'index.json');
+
+  let entries = [];
+  let lastCleanupAt = 0;
+  let lastDiskSig = '';
+  let byKey = new Map();
+  let byFileName = new Map();
+  let cleanupTimer = null;
+
+  const getConfig = () => resolveGeneratedImageArchiveConfig(typeof getCfg === 'function' ? getCfg() : {});
+
+  function rebuildMaps() {
+    byKey = new Map();
+    byFileName = new Map();
+    for (const item of entries) {
+      if (!item || typeof item !== 'object') continue;
+      const ck = canonicalArchiveKey(item.key);
+      const mid = String(item.messageId ?? '').trim();
+      const fn = String(item.fileName ?? '').trim();
+      if (!ck || !mid || !SAFE_ARCHIVE_FILE_RE.test(fn)) continue;
+      let m = byKey.get(ck);
+      if (!m) {
+        m = new Map();
+        byKey.set(ck, m);
+      }
+      m.set(mid, item);
+      byFileName.set(fn, item);
+    }
+  }
+
+  function diskSignature() {
+    try {
+      const st = fs.statSync(indexPath);
+      return `${st.ino}:${st.size}:${st.mtimeMs}`;
+    } catch {
+      return '';
+    }
+  }
+
+  function syncFromDiskIfChanged({ force = false } = {}) {
+    const sig = diskSignature();
+    if (!force && sig === lastDiskSig) return;
+    if (!sig) {
+      entries = [];
+      lastCleanupAt = 0;
+      lastDiskSig = '';
+      rebuildMaps();
+      return;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+      const rawEntries = Array.isArray(parsed?.entries) ? parsed.entries : [];
+      entries = rawEntries
+        .filter((it) => it && typeof it === 'object'
+          && canonicalArchiveKey(it.key)
+          && String(it.messageId ?? '').trim()
+          && SAFE_ARCHIVE_FILE_RE.test(String(it.fileName ?? '').trim())
+          && Number.isFinite(Number(it.createdAt)))
+        .map((it) => ({
+          key: canonicalArchiveKey(it.key),
+          messageId: String(it.messageId).trim(),
+          fileName: String(it.fileName).trim(),
+          mimeType: String(it.mimeType || EXT_TO_MIME.get(path.extname(String(it.fileName)).toLowerCase()) || 'image/png'),
+          bytes: Math.max(0, Math.round(Number(it.bytes) || 0)),
+          createdAt: Math.round(Number(it.createdAt)),
+        }));
+      lastCleanupAt = Number.isFinite(Number(parsed?.lastCleanupAt)) ? Math.round(Number(parsed.lastCleanupAt)) : 0;
+      lastDiskSig = sig;
+      rebuildMaps();
+    } catch (error) {
+      log(`[gen-image-archive] 读取索引失败，保留当前内存状态: ${error?.message ?? error}`);
+    }
+  }
+
+  function saveIndex(retentionDays) {
+    const payload = {
+      version: 1,
+      retentionDays,
+      lastCleanupAt,
+      entries,
+    };
+    atomicWriteFileSync(indexPath, JSON.stringify(payload, null, 2) + '\n', 0o600);
+    lastDiskSig = diskSignature();
+  }
+
+  function resolveSafeFilePath(fileName) {
+    const clean = String(fileName ?? '').trim();
+    if (!clean || clean !== path.basename(clean) || !SAFE_ARCHIVE_FILE_RE.test(clean)) return '';
+    if (!fs.existsSync(archiveDir)) return '';
+    let baseReal;
+    try {
+      baseReal = fs.realpathSync(archiveDir);
+    } catch {
+      return '';
+    }
+    const candidate = path.join(baseReal, clean);
+    let lst;
+    try {
+      lst = fs.lstatSync(candidate);
+    } catch {
+      return '';
+    }
+    if (!lst.isFile() || lst.isSymbolicLink()) return '';
+    let targetReal;
+    try {
+      targetReal = fs.realpathSync(candidate);
+    } catch {
+      return '';
+    }
+    if (!isInsideDir(baseReal, targetReal)) return '';
+    return targetReal;
+  }
+
+  function buildMediaDescriptor(entry) {
+    return {
+      kind: 'image',
+      mimeType: entry.mimeType || 'image/png',
+      archiveFile: entry.fileName,
+      source: GENERATED_IMAGE_ARCHIVE_SOURCE,
+    };
+  }
+
+  function record({ key, messageId, buffer, mimeType = 'image/png', nowMs = Date.now() } = {}) {
+    const cfg = getConfig();
+    if (!cfg.enabled) return null;
+    const ck = canonicalArchiveKey(key);
+    const mid = String(messageId ?? '').trim();
+    if (!ck || !mid || !Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_ARCHIVE_IMAGE_BYTES) {
+      return null;
+    }
+    const normMime = String(mimeType || '').toLowerCase().trim();
+    const ext = MIME_TO_EXT.get(normMime);
+    if (!ext) return null;
+
+    syncFromDiskIfChanged();
+    fs.mkdirSync(archiveDir, { recursive: true, mode: 0o700 });
+    try { fs.chmodSync(archiveDir, 0o700); } catch {}
+
+    const ts = Math.round(Number(nowMs) || Date.now());
+    const safeMid = mid.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48) || 'msg';
+    const sha8 = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 8);
+    const fileName = `gen_${formatDateYmd(ts)}_${ts}_${safeMid}_${sha8}.${ext}`;
+    const filePath = path.join(archiveDir, fileName);
+
+    atomicWriteFileSync(filePath, buffer, 0o600);
+
+    const oldEntry = byKey.get(ck)?.get(mid);
+    if (oldEntry && oldEntry.fileName !== fileName) {
+      const oldPath = resolveSafeFilePath(oldEntry.fileName);
+      if (oldPath) {
+        try { fs.unlinkSync(oldPath); } catch {}
+      }
+      entries = entries.filter((it) => !(it.key === ck && it.messageId === mid));
+    } else if (oldEntry) {
+      entries = entries.filter((it) => !(it.key === ck && it.messageId === mid));
+    }
+
+    const entry = {
+      key: ck,
+      messageId: mid,
+      fileName,
+      mimeType: normMime === 'image/jpg' ? 'image/jpeg' : normMime,
+      bytes: buffer.length,
+      createdAt: ts,
+    };
+    entries.push(entry);
+    rebuildMaps();
+    saveIndex(cfg.retentionDays);
+    return buildMediaDescriptor(entry);
+  }
+
+  function findMedia(key, messageId, { nowMs = Date.now() } = {}) {
+    const ck = canonicalArchiveKey(key);
+    const mid = String(messageId ?? '').trim();
+    if (!ck || !mid) return [];
+    syncFromDiskIfChanged();
+    const entry = byKey.get(ck)?.get(mid);
+    if (!entry) return [];
+    const cfg = getConfig();
+    if ((Number(nowMs) || Date.now()) - entry.createdAt >= cfg.retentionMs) {
+      return [];
+    }
+    if (!resolveSafeFilePath(entry.fileName)) {
+      return [];
+    }
+    return [buildMediaDescriptor(entry)];
+  }
+
+  function isMediaAvailable(media, { nowMs = Date.now() } = {}) {
+    if (!media || typeof media !== 'object') return false;
+    if (media.source !== GENERATED_IMAGE_ARCHIVE_SOURCE) return true;
+    const fn = String(media.archiveFile ?? '').trim();
+    if (!fn) return false;
+    syncFromDiskIfChanged();
+    const cfg = getConfig();
+    const entry = byFileName.get(fn);
+    if (entry && (Number(nowMs) || Date.now()) - entry.createdAt >= cfg.retentionMs) {
+      return false;
+    }
+    const fp = resolveSafeFilePath(fn);
+    if (!fp) return false;
+    if (!entry) {
+      try {
+        const st = fs.statSync(fp);
+        if ((Number(nowMs) || Date.now()) - st.mtimeMs >= cfg.retentionMs) return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function readImageBuffer(archiveFile, maxBytes = MAX_ARCHIVE_IMAGE_BYTES, { nowMs = Date.now() } = {}) {
+    const fn = String(archiveFile ?? '').trim();
+    if (!fn) return null;
+    syncFromDiskIfChanged();
+    const cfg = getConfig();
+    const entry = byFileName.get(fn);
+    if (entry && (Number(nowMs) || Date.now()) - entry.createdAt >= cfg.retentionMs) {
+      return null;
+    }
+    const fp = resolveSafeFilePath(fn);
+    if (!fp) return null;
+    const stat = fs.statSync(fp);
+    if (!entry && (Number(nowMs) || Date.now()) - stat.mtimeMs >= cfg.retentionMs) {
+      return null;
+    }
+    const cap = Math.min(MAX_ARCHIVE_IMAGE_BYTES, Math.max(1024, Number(maxBytes) || MAX_ARCHIVE_IMAGE_BYTES));
+    if (stat.size <= 0 || stat.size > cap) return null;
+    const buffer = fs.readFileSync(fp);
+    const mimeType = entry?.mimeType || EXT_TO_MIME.get(path.extname(fp).toLowerCase()) || 'image/png';
+    return { buffer, mimeType };
+  }
+
+  function pruneExpired({ nowMs = Date.now(), retentionDays = null, force = false } = {}) {
+    const cfg = getConfig();
+    const now = Math.round(Number(nowMs) || Date.now());
+    const effDays = Number.isFinite(Number(retentionDays)) && Number(retentionDays) > 0
+      ? Math.min(365, Math.max(1, Math.round(Number(retentionDays))))
+      : cfg.retentionDays;
+    const retentionMs = effDays * DAY_MS;
+    const cutoffMs = now - retentionMs;
+
+    syncFromDiskIfChanged({ force: true });
+    if (!force && lastCleanupAt > 0 && now - lastCleanupAt < cfg.cleanupIntervalMs) {
+      return {
+        skipped: true,
+        scanned: entries.length,
+        removed: 0,
+        removedOrphans: 0,
+        removedMissing: 0,
+        freedBytes: 0,
+        remaining: entries.length,
+        retentionDays: effDays,
+        cutoffIso: new Date(cutoffMs).toISOString(),
+      };
+    }
+
+    const scanned = entries.length;
+    const kept = [];
+    const referencedFiles = new Set();
+    let removed = 0;
+    let removedMissing = 0;
+    let removedOrphans = 0;
+    let freedBytes = 0;
+
+    for (const entry of entries) {
+      const fp = resolveSafeFilePath(entry.fileName);
+      if (entry.createdAt <= cutoffMs) {
+        if (fp) {
+          try {
+            const st = fs.statSync(fp);
+            fs.unlinkSync(fp);
+            freedBytes += st.size;
+          } catch {}
+        }
+        removed += 1;
+        continue;
+      }
+      if (!fp) {
+        removedMissing += 1;
+        continue;
+      }
+      kept.push(entry);
+      referencedFiles.add(entry.fileName);
+    }
+
+    if (fs.existsSync(archiveDir)) {
+      let names = [];
+      try {
+        names = fs.readdirSync(archiveDir);
+      } catch {}
+      for (const name of names) {
+        if (name === 'index.json') continue;
+        const candidate = path.join(archiveDir, name);
+        let lst;
+        try {
+          lst = fs.lstatSync(candidate);
+        } catch {
+          continue;
+        }
+        if (!lst.isFile() || lst.isSymbolicLink()) continue;
+        if (name.endsWith('.tmp')) {
+          if (now - lst.mtimeMs >= STALE_TMP_AGE_MS) {
+            try { fs.unlinkSync(candidate); } catch {}
+          }
+          continue;
+        }
+        if (!SAFE_ARCHIVE_FILE_RE.test(name)) continue;
+        if (!referencedFiles.has(name) && lst.mtimeMs <= cutoffMs) {
+          try {
+            fs.unlinkSync(candidate);
+            freedBytes += lst.size;
+            removedOrphans += 1;
+          } catch {}
+        }
+      }
+    }
+
+    entries = kept;
+    lastCleanupAt = now;
+    rebuildMaps();
+    if (fs.existsSync(archiveDir) || kept.length > 0 || scanned > 0) {
+      saveIndex(effDays);
+    }
+
+    const result = {
+      skipped: false,
+      scanned,
+      removed,
+      removedOrphans,
+      removedMissing,
+      freedBytes,
+      remaining: kept.length,
+      retentionDays: effDays,
+      cutoffIso: new Date(cutoffMs).toISOString(),
+    };
+    if (removed > 0 || removedOrphans > 0 || removedMissing > 0) {
+      log(`[gen-image-archive] 每日清理完成: 扫描 ${scanned} 条，删除超期(>${effDays}天) ${removed} 张、孤儿文件 ${removedOrphans} 个、缺失索引 ${removedMissing} 条，释放 ${Math.round(freedBytes / 1024)} KB，当前保留 ${kept.length} 张`);
+    }
+    return result;
+  }
+
+  function startDailyCleanupTimer() {
+    if (cleanupTimer) return cleanupTimer;
+    try {
+      pruneExpired({ force: false });
+    } catch (error) {
+      log(`[gen-image-archive] 启动巡检失败: ${error?.message ?? error}`);
+    }
+    const pollMs = Math.min(6 * HOUR_MS, getConfig().cleanupIntervalMs);
+    cleanupTimer = setInterval(() => {
+      try {
+        pruneExpired({ force: false });
+      } catch (error) {
+        log(`[gen-image-archive] 定时清理失败: ${error?.message ?? error}`);
+      }
+    }, pollMs);
+    cleanupTimer.unref?.();
+    return cleanupTimer;
+  }
+
+  function stopDailyCleanupTimer() {
+    if (cleanupTimer) {
+      clearInterval(cleanupTimer);
+      cleanupTimer = null;
+    }
+  }
+
+  return {
+    archiveDir,
+    indexPath,
+    getConfig,
+    record,
+    findMedia,
+    isMediaAvailable,
+    readImageBuffer,
+    pruneExpired,
+    startDailyCleanupTimer,
+    stopDailyCleanupTimer,
+  };
+}
+
+function runCli(argv) {
+  const args = argv.slice(2);
+  if (!args.includes('--prune')) {
+    console.error('Usage: node src/generated-image-archive.js --prune --state-dir <path> [--config <config.json>] [--retention-days <N>] [--json]');
+    process.exitCode = 2;
+    return;
+  }
+  const readOpt = (flag) => {
+    const idx = args.indexOf(flag);
+    return idx >= 0 && idx + 1 < args.length ? String(args[idx + 1]) : '';
+  };
+  const stateDir = readOpt('--state-dir')
+    || (process.env.QQ_CAT_DATA_DIR ? path.join(process.env.QQ_CAT_DATA_DIR, 'state') : path.resolve(process.cwd(), 'state'));
+  const configPath = readOpt('--config')
+    || (process.env.QQ_CAT_DATA_DIR ? path.join(process.env.QQ_CAT_DATA_DIR, 'config.json') : '');
+  const daysOpt = readOpt('--retention-days');
+  let cfg = {};
+  if (configPath && fs.existsSync(configPath)) {
+    try {
+      cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    } catch (error) {
+      console.error(`[gen-image-archive] 读取配置失败 (${configPath}): ${error?.message ?? error}`);
+    }
+  }
+  const jsonMode = args.includes('--json');
+  const archive = createGeneratedImageArchive({
+    stateDir,
+    getCfg: () => cfg,
+    log: (msg) => { if (!jsonMode) console.log(msg); },
+  });
+  const res = archive.pruneExpired({
+    force: true,
+    ...(daysOpt ? { retentionDays: Number(daysOpt) } : {}),
+  });
+  if (args.includes('--json')) {
+    console.log(JSON.stringify(res));
+  } else {
+    console.log(`[gen-image-archive] prune ok: scanned=${res.scanned} removed=${res.removed} orphans=${res.removedOrphans} missing=${res.removedMissing} freedKB=${Math.round(res.freedBytes / 1024)} remaining=${res.remaining} retentionDays=${res.retentionDays} cutoff=${res.cutoffIso}`);
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  runCli(process.argv);
+}
