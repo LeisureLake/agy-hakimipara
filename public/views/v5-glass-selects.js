@@ -4,6 +4,8 @@
     let activeMenu = null;
     let activeTrigger = null;
     let activeSelect = null;
+    let anchorTop = 0;
+    let anchorLeft = 0;
     const selectValueDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
     function closeAuroraSelectMenu(opts) {
         var closingMenu = activeMenu;
@@ -41,6 +43,8 @@
     }
     function positionMenu(trigger, menu) {
         var r = trigger.getBoundingClientRect();
+        anchorTop = r.top;
+        anchorLeft = r.left;
         var vw = window.innerWidth;
         var vh = window.innerHeight;
         var w = Math.max(r.width, 164);
@@ -125,8 +129,8 @@
         activeTrigger = trigger;
         activeSelect = selectEl;
         var selBtn = menu.querySelector('.aq-select-option.is-selected');
-        if (selBtn && selBtn.scrollIntoView)
-            selBtn.scrollIntoView({ block: 'nearest' });
+        if (selBtn)
+            menu.scrollTop = Math.max(0, selBtn.offsetTop - (menu.clientHeight - selBtn.offsetHeight) / 2);
     }
     function upgradeAuroraSelect(selectEl) {
         if (!selectEl || selectEl.tagName !== 'SELECT' || selectEl.multiple || selectEl.dataset.aqSkip === '1')
@@ -267,6 +271,10 @@
             if (!activeMenu)
                 return;
             if (ev.target && activeMenu.contains(ev.target))
+                return;
+            // A queued scroll from before the click does not move the open picker.
+            const rect = activeTrigger?.getBoundingClientRect();
+            if (rect && rect.top === anchorTop && rect.left === anchorLeft)
                 return;
             closeAuroraSelectMenu({ immediate: true });
         }, { capture: true, passive: true });
