@@ -20,7 +20,7 @@
 | `group-ban` | 隐身封禁 (Ban) | `1.4.1` | `ops` (隐身封禁 (Ban)) | `filesystem` | `190778 B` |
 | `group-daily-analysis` | 群聊日常分析 · 活跃日报 | `1.0.0` | `daily` (群聊日报) | `filesystem` | `19188 B` |
 | `group-duel` | 恶魔轮盘 | `1.12.1` | `daily` (恶魔轮盘) | `network, filesystem, process` | `1738159 B` |
-| `group-recap` | 群聊年度/月度战绩总结 | `2.1.1` | `daily` (群聊战绩总结) | `filesystem, process, network, onebot` | `18700 B` |
+| `group-recap` | 群聊年度/月度战绩总结 | `2.2.0` | `daily` (群聊战绩总结) | `filesystem, process, network, onebot` | `19816 B` |
 | `hachioji-vocal-studio` | Hachioji Vocal Studio · 猫猫歌姬工坊 | `3.2.1` | `daily` (猫猫歌姬) | `process, filesystem, network, onebot` | `111975 B` |
 | `haidou-hex` | 大乱斗海克斯推荐 | `1.3.0` | `daily` (大乱斗海克斯推荐) | `filesystem, network` | `45322 B` |
 | `hakimi-autostart-launcher` | 伴随自启 · 全家桶极速启动器 | `1.2.3` | `ops` (全家桶自启) | `process, filesystem, network` | `57614 B` |
