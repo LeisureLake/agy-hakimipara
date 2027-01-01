@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parsePlatformKey } from '../platform-key.js';
 import { downloadOfficialAssetOnHost } from './plugin-assets.js';
+import { handleHostRecapCall } from './group-recap-stats.js';
 function setStreamRef(stream, op) {
     if (!stream)
         return;
@@ -356,10 +357,12 @@ function createWorker(host, options, services, lifecycle) {
                 catch {
                     continue;
                 }
-                if (msg && msg.hostCallId != null && msg.hostMethod === 'downloadOfficialAsset') {
+                if (msg?.hostCallId != null && msg.hostMethod === 'downloadOfficialAsset') {
                     handleDownload(proc, msg, options, services, lifecycle);
                     continue;
                 }
+                if (handleHostRecapCall(proc, msg, options.sandboxHomeDir, canonicalGroupLeaseKey, activeGroupSessions, writeChildStdin))
+                    continue;
                 if (msg && msg.hostCallId != null && (msg.hostMethod === 'getGroupMemberName' || msg.hostMethod === 'getGroupMembers')) {
                     const callId = msg.hostCallId;
                     const reqLeaseKey = canonicalGroupLeaseKey(msg.params?.sessionKey);

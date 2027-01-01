@@ -55,6 +55,11 @@ function groupHelpers(callHostReadOnly) {
                 const res = await callHostReadOnly('getGroupMembers', { sessionKey: groupSessionKey }, []);
                 return Array.isArray(res) ? res : [];
             },
+            getGroupRecapStats: async (opts) => {
+                if (!groupSessionKey)
+                    return null;
+                return callHostReadOnly('getGroupRecapStats', { sessionKey: groupSessionKey, ...(isPlainObject(opts) ? opts : {}) }, null);
+            },
         };
     }
     return attachWorkerGroupHelpers;
