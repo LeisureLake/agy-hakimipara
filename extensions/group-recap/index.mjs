@@ -6,6 +6,7 @@
  */
 
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildRecapPosterHtml } from './poster-html.mjs';
 import {
   findBrowserExecutable,
@@ -15,8 +16,10 @@ import {
   sendOneBotGroupText,
 } from './render-browser.mjs';
 
+const EXT_DIR = path.dirname(fileURLToPath(import.meta.url));
+
 const NATURAL_TRIGGER_RE =
-  /(?:年度|年终|今年|去年|20\d{2}年?|本月|这个月|上个月|上月|最近|近期|群聊|本群|群友).{0,10}(?:战绩|总结|盘点|报告|排行|榜单|龙王|话痨|水群|活跃|回顾)|(?:总结|盘点|回顾|统计|看看).{0,10}(?:20\d{2}年?|今年|去年|本月|上月|本群|群聊|群友).{0,8}(?:战绩|聊天|发言|排行|活跃|数据|报告)|(?:谁最话痨|谁是龙王|群聊年度报告|群友战绩|水群榜)/i;
+  /(?:年度总结|年终总结|月度总结|群聊总结|战绩总结|战绩榜|年度报告|群聊报告|群友战绩|水群榜|谁最话痨|谁是龙王)|(?:年度|年终|今年|去年|20\d{2}年?|本月|这个月|上个月|上月|最近|近期|群聊|本群|群友).{0,10}(?:战绩|总结|盘点|报告|排行|榜单|龙王|话痨|水群|活跃|回顾)|(?:总结|盘点|回顾|统计|看看).{0,10}(?:20\d{2}年?|今年|去年|本月|上月|本群|群聊|群友).{0,8}(?:战绩|聊天|发言|排行|活跃|数据|报告)/i;
 
 const FAST_BUDGET_MS = 1700;
 const recentPosterSent = new Map();
@@ -165,7 +168,7 @@ async function renderAndSendPoster({ stats, win, theme, config, dataDir, groupId
   const shot = await renderHtmlToPng(html, {
     width: 760,
     browserPath: config?.browserPath || '',
-    workDir: dataDir ? path.join(dataDir, '.render-tmp') : '',
+    workDir: path.join(dataDir || EXT_DIR, '.render-tmp'),
   });
   return await sendOneBotGroupImage({
     onebotHttpUrl: onebotUrl,
@@ -288,7 +291,9 @@ export default function createExtension() {
       if (config.naturalTrigger === false) return null;
       const groupId = parseGroupId(ctx?.sessionKey);
       if (!groupId) return null;
-      const text = String(ctx?.latestMessage || ctx?.userMessage || '').trim();
+      const text = String(
+        ctx?.recentUserText || ctx?.latestMessage || ctx?.userMessage || ctx?.text || ctx?.channelMessage?.text || '',
+      ).trim();
       if (!text || text.startsWith('/') || !NATURAL_TRIGGER_RE.test(text)) return null;
 
       const win = inferWindowFromText(text);
@@ -301,12 +306,16 @@ export default function createExtension() {
       const canPost = now - (recentPosterSent.get(cooldownKey) || 0) > 60_000;
       let posterTriggered = false;
       if (canPost && config.renderImage !== false) {
-        recentPosterSent.set(cooldownKey, now);
-        posterTriggered = true;
-        void renderAndSendPoster({ stats, win, theme, config, dataDir: ctx.dataDir, groupId }).catch(() => false);
+        const onebotUrl = String(config?.onebotHttpUrl || 'http://127.0.0.1:3002').trim();
+        if (isLoopbackHttpUrl(onebotUrl) && findBrowserExecutable(config?.browserPath || '')) {
+          recentPosterSent.set(cooldownKey, now);
+          posterTriggered = true;
+          void renderAndSendPoster({ stats, win, theme, config, dataDir: ctx.dataDir, groupId }).catch(() => false);
+        }
       }
 
-      return { systemContext: buildPromptCard(stats, win, posterTriggered) };
+      const card = buildPromptCard(stats, win, posterTriggered);
+      return { extraPrompt: card };
     },
   };
 }
