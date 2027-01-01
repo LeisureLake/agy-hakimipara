@@ -110,6 +110,18 @@ function formatTextFallback(stats, win) {
   if (a.longWriter) awardLines.push(`  📝 论文大师：${a.longWriter.name}（均 ${a.longWriter.avgChars} 字）`);
   if (a.repeater) awardLines.push(`  🔁 复读圣经：「${a.repeater.phrase}」×${a.repeater.count}`);
   if (awardLines.length) lines.push('', '🎖️ 群聊趣味奖项：', ...awardLines);
+  if (stats.hotTopics?.length) {
+    lines.push('', '🔥 热门话题聚焦：');
+    stats.hotTopics.slice(0, 4).forEach((tp, i) => {
+      lines.push(`  ${i + 1}. 【${tp.title}】(${tp.participants}人 · ${tp.msgCount}条) — ${tp.sample}`);
+    });
+  }
+  if (stats.goldenQuotes?.length) {
+    lines.push('', '📜 群聊圣经：');
+    stats.goldenQuotes.slice(0, 3).forEach((q) => {
+      lines.push(`  • “${q.quote}” —— ${q.speaker}（${q.reactions}人共鸣）`);
+    });
+  }
   if (stats.slangs?.length || stats.topWords?.length) {
     const words = [
       ...(stats.slangs || []).slice(0, 5),
@@ -144,6 +156,9 @@ function buildPromptCard(stats, win, posterSent) {
     `- 总发言 ${stats.totalMessages} 条，总字数 ${stats.totalChars || 0} 字，活跃 ${stats.activeMembers} 人（${stats.activeDays || 0} 天），高峰时段 ${stats.peakHour ?? '全天'}点`,
     topStr ? `- 水群龙王榜：${topStr}` : '',
     awardStr ? `- 群聊趣味奖项：${awardStr}` : '',
+    stats.hotTopics?.length ? `- 热门话题：${stats.hotTopics.slice(0, 4).map((t) => `${t.title}(${t.participants}人/${t.msgCount}条)`).join('；')}` : '',
+    stats.goldenQuotes?.length ? `- 群聊圣经：${stats.goldenQuotes.slice(0, 3).map((q) => `「${q.quote}」(${q.speaker})`).join('；')}` : '',
+    stats.topPairs?.length ? `- 最佳搭档：${stats.topPairs.slice(0, 2).map((p) => `${p.a}×${p.b}(${p.count}回合)`).join('、')}` : '',
     stats.slangs?.length ? `- 本群黑话：${stats.slangs.slice(0, 6).join('、')}` : '',
     stats.topWords?.length ? `- 热门词：${stats.topWords.slice(0, 8).map((w) => w.word).join('、')}` : '',
     stats.highlights?.length ? `- 高光记忆：${stats.highlights.slice(0, 3).join('；')}` : '',
@@ -272,7 +287,7 @@ async function handleCommand(ctx, kind) {
 export default {
   id: 'group-recap',
   name: '群聊年度/月度战绩总结',
-  version: '2.1.1',
+  version: '2.2.0',
   settings: [
       {
         key: 'theme',

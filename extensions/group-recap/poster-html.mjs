@@ -137,6 +137,64 @@ function renderMonthlySvg(monthlyDist, t) {
   </div>`;
 }
 
+function renderHotTopics(hotTopics, t) {
+  if (!Array.isArray(hotTopics) || !hotTopics.length) return '';
+  return `
+  <div class="card">
+    <div class="sec-head"><span>🔥 热门话题聚焦</span><small>HOT DISCUSSIONS</small></div>
+    <div class="topic-list">
+      ${hotTopics.slice(0, 5).map((tp, i) => `
+        <div class="topic-item">
+          <div class="topic-top">
+            <div class="topic-title-wrap">
+              <span class="topic-idx">#${i + 1}</span>
+              <span class="topic-title">${esc(tp.title)}</span>
+            </div>
+            <span class="topic-meta">${esc(tp.timeTag || '')} · ${tp.participants}人参与 · ${tp.msgCount}条</span>
+          </div>
+          ${tp.sample ? `<div class="topic-sample">“${esc(tp.sample)}”</div>` : ''}
+        </div>
+      `).join('')}
+    </div>
+  </div>`;
+}
+
+function renderGoldenQuotes(goldenQuotes, t) {
+  if (!Array.isArray(goldenQuotes) || !goldenQuotes.length) return '';
+  return `
+  <div class="card">
+    <div class="sec-head"><span>📜 群聊圣经 · 名场面</span><small>MEMORABLE QUOTES</small></div>
+    <div class="quotes">
+      ${goldenQuotes.slice(0, 4).map((q) => `
+        <div class="quote-card">
+          <div class="quote-body">“${esc(q.quote)}”</div>
+          <div class="quote-foot">
+            <span>—— ${esc(q.speaker)}</span>
+            <span class="quote-react">🔥 引发 ${q.reactions} 位群友爆笑/共鸣</span>
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  </div>`;
+}
+
+function renderTopPairs(topPairs) {
+  if (!Array.isArray(topPairs) || !topPairs.length) return '';
+  return `
+  <div class="card">
+    <div class="sec-head"><span>🤝 最佳捧哏搭档</span><small>DYNAMIC DUOS</small></div>
+    <div class="pair-grid">
+      ${topPairs.slice(0, 3).map((p, i) => `
+        <div class="pair-item">
+          <div class="pair-rank">CP #${i + 1}</div>
+          <div class="pair-names">${esc(p.a)} <span class="pair-amp">×</span> ${esc(p.b)}</div>
+          <div class="pair-cnt">高频接话 ${p.count} 回合</div>
+        </div>
+      `).join('')}
+    </div>
+  </div>`;
+}
+
 function renderAwards(awards, t) {
   const cards = [];
   if (awards?.nightOwl) {
@@ -324,6 +382,39 @@ export function buildRecapPosterHtml({ stats, win, themeName = 'editorial', gene
     background: ${t.quoteBg}; border-radius: 0 10px 10px 0;
     font-size: 13px; line-height: 1.55; color: ${t.ink};
   }
+  .topic-list { display: flex; flex-direction: column; gap: 10px; }
+  .topic-item {
+    border: 1px solid ${t.line}; border-radius: 12px; padding: 12px 14px;
+    background: ${t.quoteBg};
+  }
+  .topic-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 6px; }
+  .topic-title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .topic-idx {
+    font-size: 11px; font-weight: 800; padding: 2px 7px; border-radius: 6px;
+    background: ${t.accent}; color: #fff; flex-shrink: 0;
+  }
+  .topic-title { font-size: 14.5px; font-weight: 800; color: ${t.ink}; }
+  .topic-meta { font-size: 11px; color: ${t.muted}; white-space: nowrap; }
+  .topic-sample {
+    font-size: 12.5px; color: ${t.muted}; line-height: 1.5;
+    padding-left: 10px; border-left: 2.5px solid ${t.line};
+  }
+  .quote-card {
+    padding: 12px 14px; border-left: 4px solid ${t.accent};
+    background: ${t.quoteBg}; border-radius: 0 12px 12px 0;
+  }
+  .quote-body { font-size: 14px; font-weight: 700; line-height: 1.55; color: ${t.ink}; margin-bottom: 6px; }
+  .quote-foot { display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: ${t.muted}; }
+  .quote-react { color: ${t.accent}; font-weight: 700; }
+  .pair-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .pair-item {
+    border: 1px solid ${t.line}; border-radius: 12px; padding: 11px 12px;
+    background: ${t.quoteBg}; text-align: center;
+  }
+  .pair-rank { font-size: 10px; font-weight: 800; color: ${t.accent}; letter-spacing: 1px; margin-bottom: 4px; }
+  .pair-names { font-size: 13px; font-weight: 800; color: ${t.ink}; margin-bottom: 4px; word-break: break-all; }
+  .pair-amp { color: ${t.accent}; font-weight: 900; }
+  .pair-cnt { font-size: 11px; color: ${t.muted}; }
   .footer {
     margin-top: 8px; padding-top: 12px; border-top: 1px solid ${t.line};
     display: flex; justify-content: space-between; font-size: 11px; color: ${t.muted};
@@ -375,6 +466,8 @@ export function buildRecapPosterHtml({ stats, win, themeName = 'editorial', gene
 
     ${renderMonthlySvg(stats.monthlyDist, t)}
 
+    ${renderHotTopics(stats.hotTopics, t)}
+
     ${topMembers.length ? `
     <div class="card">
       <div class="sec-head"><span>水群龙王榜</span><small>TOP SPEAKERS</small></div>
@@ -419,6 +512,10 @@ export function buildRecapPosterHtml({ stats, win, themeName = 'editorial', gene
     </div>` : ''}
 
     ${renderAwards(stats.awards, t)}
+
+    ${renderTopPairs(stats.topPairs)}
+
+    ${renderGoldenQuotes(stats.goldenQuotes, t)}
 
     ${wordChips.length ? `
     <div class="card">
