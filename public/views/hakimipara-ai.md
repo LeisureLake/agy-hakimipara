@@ -12,7 +12,9 @@
 
 根据需求同步修改清单、入口、包元数据、README 和测试。测试命令匹配、异常、权限及群与私聊隔离。仅使用合成数据，不访问真实账号、不发送消息、不自动安装或发布。
 
-默认打包器仅收录 extension.json、index.mjs、README.md、LICENSE。如需其他运行文件，请同步修改打包清单并检查 ZIP。TypeScript 只支持可擦除语法，构建不代替类型检查。
+商店图标（推荐，不强制）：支持作者自绘或由 AI 生成一张 1:1 正方形图标（推荐 256×256 的 assets/icon.png 或纯静态无 <script> 的 assets/icon.svg，≤ 128KB，禁止外链 URL），并在 extension.json 写入 "icon": "assets/icon.png" 或 "assets/icon.svg"。未提供图标时商店自动使用分类默认图标兜底，不阻断审核。
+
+默认打包器收录 extension.json、index.mjs、README.md、LICENSE 及清单声明的本地 icon 文件。如需其他运行文件，请同步修改打包清单并检查 ZIP。TypeScript 只支持可擦除语法，构建不代替类型检查。
 
 ## 在独立工作区还原工程
 
@@ -210,6 +212,11 @@ async function source() {
 async function prepare() {
   const files=new Map();
   for(const name of ['extension.json','README.md','LICENSE'])files.set(name,await local(name));
+  const mf=JSON.parse(files.get('extension.json').toString('utf8'));
+  const icon=typeof mf.icon==='string'?mf.icon.trim().replaceAll('\\','/'):'';
+  if(icon && !/^(?:https?:|data:|\/|\.\.)/i.test(icon) && !icon.includes('..') && /\.(?:png|svg|webp|jpg|jpeg)$/i.test(icon)){
+    files.set(icon,await local(icon,128*1024));
+  }
   files.set('index.mjs',Buffer.from(await source()));
   return developerPack(files);
 }
