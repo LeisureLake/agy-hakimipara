@@ -6,12 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBundledWechatBridge } from '../v5/wechat-config.js';
-import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { ONEBOT_PRESETS, ONEBOT_MODES, normalizeOneBotConfig, discoverLocalOneBotConfig } from '../onebot-client.js';
 import { buildIsolatedAgyLoginCommand, DEFAULT_AGY_MODEL, inspectBotAgyHomeCredentials, resolveEffectiveBotAgyHome } from '../agy-client.js';
 import { maskExternalApiConfig } from '../external-chat-backend.js';
-import { resolveNodeRuntimeExecutable } from '../runtime-paths.js';
-import { handleWechat } from '../v5/admin-wechat.js';
+import { inOrder, writeJsonAsync } from '../v5/atomic-json-writer.js';
+import { handleWechat, probeWechatEnvironment } from '../v5/admin-wechat.js';
 const BUNDLED_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
 const AGY_DEFAULT_EFFORT = 'low';
@@ -239,9 +239,7 @@ function createOnebotReconfigure(bot) {
     };
     return runReconfigure;
 }
-async function postOnebotConfig({ readBody, cfg, bot, log, ROOT, readConfigObject, atomicWriteJson, ctx, sendJson, }) {
-    const body = await readBody();
-    const prev = normalizeOneBotConfig(cfg.onebot);
+function onebotCredentials(body, prev) {
     const accessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
     const httpToken = typeof body.httpAccessToken === 'string' ? body.httpAccessToken.trim() : '';
     const hasExplicitAccessToken = accessToken !== '';
@@ -258,21 +256,42 @@ async function postOnebotConfig({ readBody, cfg, bot, log, ROOT, readConfigObjec
     else if (httpToken) {
         nextHttpTok = httpToken;
     }
-    let nextOb = normalizeOneBotConfig({
+    return { hasExplicitAccessToken, accessToken: nextToken, httpAccessToken: nextHttpTok };
+}
+function mergeOnebotSettings(body, prev) {
+    const { hasExplicitAccessToken, ...credentials } = onebotCredentials(body, prev);
+    const nextOb = normalizeOneBotConfig({
         preset: body.preset ?? prev.preset,
         mode: body.mode ?? prev.mode,
         wsUrl: body.wsUrl !== undefined ? body.wsUrl : prev.wsUrl,
         httpUrl: body.httpUrl !== undefined ? body.httpUrl : prev.httpUrl,
         reversePath: body.reversePath !== undefined ? body.reversePath : prev.reversePath,
-        accessToken: nextToken,
-        httpAccessToken: nextHttpTok,
+        ...credentials,
         tokenInQuery: body.tokenInQuery !== undefined ? Boolean(body.tokenInQuery) : prev.tokenInQuery,
         silenceWarnMs: body.silenceWarnMs ?? prev.silenceWarnMs,
     });
+    return { hasExplicitAccessToken, nextOb };
+}
+function discoveredOnebotSettings(body, nextOb, autoCfg) {
+    const foundTok = autoCfg.accessToken;
+    const foundHTok = autoCfg.httpAccessToken || '';
+    return normalizeOneBotConfig({
+        ...nextOb,
+        wsUrl: body.wsUrl || autoCfg.wsUrl || nextOb.wsUrl,
+        httpUrl: body.httpUrl !== undefined ? body.httpUrl || autoCfg.httpUrl : autoCfg.httpUrl || nextOb.httpUrl,
+        accessToken: foundTok,
+        httpAccessToken: foundHTok,
+    });
+}
+async function postOnebotConfig({ readBody, cfg, bot, log, ROOT, readConfigObject, atomicWriteJson, ctx, sendJson, }) {
+    const body = await readBody();
+    const prev = normalizeOneBotConfig(cfg.onebot);
+    const settings = mergeOnebotSettings(body, prev);
+    let nextOb = settings.nextOb;
     const runReconfigure = createOnebotReconfigure(bot);
     let summary = await runReconfigure(nextOb);
     let autoImportedFrom = null;
-    if (!hasExplicitAccessToken &&
+    if (!settings.hasExplicitAccessToken &&
         !body.clearToken &&
         nextOb.mode !== 'ws-reverse' &&
         !bot.isConnected &&
@@ -280,15 +299,7 @@ async function postOnebotConfig({ readBody, cfg, bot, log, ROOT, readConfigObjec
         try {
             const autoCfg = await discoverLocalOneBotConfig('', { preferredPreset: nextOb.preset });
             if (autoCfg?.ok && autoCfg.accessToken) {
-                const foundTok = autoCfg.accessToken;
-                const foundHTok = autoCfg.httpAccessToken || '';
-                const candidateOb = normalizeOneBotConfig({
-                    ...nextOb,
-                    wsUrl: body.wsUrl || autoCfg.wsUrl || nextOb.wsUrl,
-                    httpUrl: body.httpUrl !== undefined ? body.httpUrl || autoCfg.httpUrl : autoCfg.httpUrl || nextOb.httpUrl,
-                    accessToken: foundTok,
-                    httpAccessToken: foundHTok,
-                });
+                const candidateOb = discoveredOnebotSettings(body, nextOb, autoCfg);
                 const retrySummary = await bot.reconfigure(candidateOb);
                 if (bot.isConnected) {
                     nextOb = candidateOb;
@@ -366,27 +377,7 @@ async function getOnebotLauncherWechatInfo({ req, sendJson, cfg, ctx, ROOT, }) {
     const revPathRaw = String(cfg.onebot?.reversePath || '/onebot/v11/ws').trim();
     const revPath = (revPathRaw.startsWith('/') ? revPathRaw : `/${revPathRaw}`).replace(/\/+$/, '') || '/onebot/v11/ws';
     const wsUrl = `ws://127.0.0.1:${port}${revPath}`;
-    const nodeRuntime = resolveNodeRuntimeExecutable();
-    const envInfo = await new Promise((resolve) => {
-        execFile(nodeRuntime.command, [bridgeScript, '--check-env'], {
-            timeout: 7000,
-            windowsHide: true,
-            env: { ...process.env, ...nodeRuntime.env },
-        }, (err, stdout) => {
-            if (err || !stdout) {
-                resolve(null);
-                return;
-            }
-            try {
-                const parsed = JSON.parse(String(stdout).trim());
-                resolve(parsed && typeof parsed === 'object' ? parsed : null);
-            }
-            catch {
-                resolve(null);
-            }
-        });
-    });
-    const executablePath = nodeRuntime.command;
+    const { executablePath, envInfo } = await probeWechatEnvironment(bridgeScript);
     const q = (s) => (/\s/.test(s) ? `"${s}"` : s);
     const args = [q(bridgeScript), '--mode', 'auto', '--ws-url', wsUrl, '--state-dir', q(stateDir), '--config-file', q(configFile)].join(' ');
     const dualRevRaw = String(cfg.wechat?.reversePath || '/onebot/v11/wechat').trim();
@@ -426,6 +417,20 @@ async function getPresets({ unwrap, api, sendJson }) {
     sendJson({ presets });
     return true;
 }
+async function readModeFile(file) {
+    try {
+        const value = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
+        if (!value || typeof value !== 'object' || Array.isArray(value))
+            throw TypeError('mode.json 配置格式错误');
+        return value;
+    }
+    catch (error) {
+        if (error.code === 'ENOENT')
+            return {};
+        fallbackChannel.publish('console.mode:read', error);
+        throw error;
+    }
+}
 async function postMode({ readBody, ctx, sendJson, readJsonSafe, STATE_DIR, atomicWriteJson, unwrap, api, log, }) {
     const body = await readBody();
     const requestedMode = ctx.normalizeModeInput(body.mode);
@@ -436,44 +441,47 @@ async function postMode({ readBody, ctx, sendJson, readJsonSafe, STATE_DIR, atom
         }, 400);
         return true;
     }
-    const existing = readJsonSafe(path.join(STATE_DIR, 'mode.json'), {});
-    const next = {
-        mode: requestedMode,
-        ...(body.closedAgentPreset !== undefined
-            ? { closedAgentPreset: String(body.closedAgentPreset ?? '') }
-            : { closedAgentPreset: String(existing.closedAgentPreset ?? '') }),
-    };
-    atomicWriteJson(path.join(STATE_DIR, 'mode.json'), next);
-    ctx.closedAgentPreset = next.closedAgentPreset;
-    let dshSynced = false;
-    try {
-        unwrap(await api.settings.update({ ns: 'qq-mode', patch: { mode: requestedMode } }), 'settings.update');
-        dshSynced = true;
-    }
-    catch (failure) {
-        const error = failure;
-        log(`控制台：模式写穿 DSH 设置失败（${error?.message ?? error}）；本次仅写本地，下次 DSH 轮询会覆盖回滚`);
-    }
-    if (ctx.currentMode === 'reserved' && requestedMode !== 'reserved') {
-        ctx.cleanupSocialForModeChange();
-        log('控制台：模式离开一代仿真模式，清理社交状态');
-    }
-    if (ctx.currentMode === 'reserved2' && requestedMode !== 'reserved2') {
-        ctx.clearAllSocialV2Timers();
-        ctx.drainAllPromptQueues('模式切换，已取消排队中的投递');
-        log('控制台：模式离开二代仿真模式，清理 reserved2 定时器与排队投递');
-    }
-    ctx.currentMode = requestedMode;
-    ctx.lastMode = requestedMode;
-    ctx.reconcileSessionPolicies();
-    if (requestedMode === 'reserved2') {
-        for (const key of ctx.socialV2.conversations.keys()) {
-            ctx.setupSleepTimerV2(key);
+    const file = path.join(STATE_DIR, 'mode.json');
+    return inOrder(file, async () => {
+        let preset = body.closedAgentPreset;
+        if (preset === undefined) {
+            const existing = 'async' in atomicWriteJson ? await readModeFile(file) : readJsonSafe(file, {});
+            preset = existing.closedAgentPreset ?? '';
         }
-        ctx.syncProactiveTimersV2?.();
-        log('控制台：模式进入二代仿真模式，重建有限睡眠定时器');
-    }
-    log(`控制台：模式已设置为 ${requestedMode}${next.closedAgentPreset ? `（closed-agent preset: ${next.closedAgentPreset}）` : ''}${dshSynced ? '' : ' [仅本地，DSH 未同步]'}`);
-    sendJson({ ok: true, mode: requestedMode, closedAgentPreset: next.closedAgentPreset, dshSynced });
-    return true;
+        const next = { mode: requestedMode, closedAgentPreset: String(preset) };
+        await writeJsonAsync(atomicWriteJson, file, next);
+        // The next request must not overtake this settings update or its timer changes.
+        let dshSynced = false;
+        try {
+            unwrap(await api.settings.update({ ns: 'qq-mode', patch: { mode: requestedMode } }), 'settings.update');
+            dshSynced = true;
+        }
+        catch (failure) {
+            const error = failure;
+            log(`控制台：模式写穿 DSH 设置失败（${error?.message ?? error}）；本次仅写本地，下次 DSH 轮询会覆盖回滚`);
+        }
+        if (ctx.currentMode === 'reserved' && requestedMode !== 'reserved') {
+            ctx.cleanupSocialForModeChange();
+            log('控制台：模式离开一代仿真模式，清理社交状态');
+        }
+        if (ctx.currentMode === 'reserved2' && requestedMode !== 'reserved2') {
+            ctx.clearAllSocialV2Timers();
+            ctx.drainAllPromptQueues('模式切换，已取消排队中的投递');
+            log('控制台：模式离开二代仿真模式，清理 reserved2 定时器与排队投递');
+        }
+        ctx.closedAgentPreset = next.closedAgentPreset;
+        ctx.currentMode = requestedMode;
+        ctx.lastMode = requestedMode;
+        ctx.reconcileSessionPolicies();
+        if (requestedMode === 'reserved2') {
+            for (const key of ctx.socialV2.conversations.keys()) {
+                ctx.setupSleepTimerV2(key);
+            }
+            ctx.syncProactiveTimersV2?.();
+            log('控制台：模式进入二代仿真模式，重建有限睡眠定时器');
+        }
+        log(`控制台：模式已设置为 ${requestedMode}${next.closedAgentPreset ? `（closed-agent preset: ${next.closedAgentPreset}）` : ''}${dshSynced ? '' : ' [仅本地，DSH 未同步]'}`);
+        sendJson({ ok: true, mode: requestedMode, closedAgentPreset: next.closedAgentPreset, dshSynced });
+        return true;
+    });
 }

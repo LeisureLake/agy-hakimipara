@@ -25,7 +25,7 @@ import { loadSlang, } from '../slang-learner.js';
 import { loadStickerStore, } from '../sticker-lib.js';
 import { createRefImageStore, } from '../ref-image-lib.js';
 import { readJsonSafe, readConfigObject, atomicWriteJson, } from './bootstrap-fs-and-lock.js';
-import { activateBridgeMode, allowsBackground } from '../v5/lite-runtime-mode.js';
+import { activateBridgeMode, allowsBackground, runtimeModeStatus } from '../v5/lite-runtime-mode.js';
 import { createJoinRequestManager, } from '../join-requests.js';
 import { createAgySessionResolvers, } from './lifecycle-and-whale-wiring.js';
 import { createOwnerContext, loadOwnerProvider, } from '../owner-context.js';
@@ -145,6 +145,33 @@ export function wireStores(ctx) {
         ACTIVE_WAIT_LEASE_MS, CONTACTS_CACHE_FILE, ROLE_SNAPSHOTS_DIR, SILENT_TURN_TIMEOUT_MS,
     };
 }
+export function assertBridgeStarting() {
+    if (runtimeModeStatus(false).closing)
+        throw Error('桥接已停止，取消初始化');
+}
+// Both managers own sandbox workers. A provider can finish loading after shutdown begins.
+export function createExtensionStopHook(manager, opening) {
+    let closing;
+    async function closeManager() {
+        try {
+            await manager.close(); // Includes stopWatch on normal shutdown.
+        }
+        catch (cause) {
+            fallbackChannel.publish('bridge:cleanup:main.close', cause);
+            manager.stopWatch();
+        }
+    }
+    async function closeProvider() {
+        const owner = await opening();
+        await owner?.close();
+    }
+    return () => closing ??= Promise.allSettled([closeManager(), closeProvider()]).then(results => {
+        for (const result of results) {
+            if (result.status === 'rejected')
+                fallbackChannel.publish('bridge:cleanup:extensions', result.reason);
+        }
+    });
+}
 export async function wireBackend(ctx) {
     const { cfg, reverse, learnerSessions, getSocialV2State, biliRuntime, socialV2, messageMediaStore, } = ctx.stores;
     const { log, ROOT, STATE_DIR, rememberProtectedCredential, extractMediaFromSegments, } = ctx.files;
@@ -183,9 +210,10 @@ export async function wireBackend(ctx) {
             isGroupSessionKey, getCfg: () => cfg,
         }),
     });
-    await client.preparePromptTokens();
     const api = client;
     globalThis.__agyApiInstance = api;
+    await client.preparePromptTokens();
+    assertBridgeStarting();
     let extGroupReaders = {
         name: async () => '', list: async () => [], identityLinks: async () => [], publicContacts: async () => [],
     };
@@ -208,26 +236,19 @@ export async function wireBackend(ctx) {
         getGroupMembers: (sKey) => extGroupReaders.list(sKey), sendGroupImage, getIdentityLinks: () => extGroupReaders.identityLinks(),
         getPublicContacts: (plat) => extGroupReaders.publicContacts(plat),
     });
+    let opening = Promise.resolve(null);
+    globalThis.__qqCatStopExtensions = createExtensionStopHook(extensionManager, () => opening);
     if (allowsBackground())
         await extensionManager.init();
-    const provider = allowsBackground() ? await loadOwnerProvider(ROOT, STATE_DIR, rememberProtectedCredential, log) : null;
+    assertBridgeStarting();
+    if (allowsBackground())
+        opening = loadOwnerProvider(ROOT, STATE_DIR, rememberProtectedCredential, log);
+    const provider = await opening;
+    assertBridgeStarting();
     if (allowsBackground())
         extensionManager.startWatch();
-    globalThis.__qqCatStopExtensions = () => {
-        void provider?.close();
-        try {
-            extensionManager.close?.();
-        }
-        catch (cause) {
-            fallbackChannel.publish('bridge:cleanup:main.close', cause);
-        }
-        try {
-            extensionManager.stopWatch();
-        }
-        catch (cause) {
-            fallbackChannel.publish('bridge:cleanup:main.stopWatch', cause);
-        }
-    };
+    const version = await getLocalVersionInfoAsync();
+    assertBridgeStarting();
     const extensionMarket = createExtensionMarket({
         extensionManager, localCatalogDir: path.join(ctx.files.CODE_ROOT, 'market-catalog'), getConfig: () => cfg,
         saveMarketConfig: (nextMarketCfg) => {
@@ -245,7 +266,7 @@ export async function wireBackend(ctx) {
                 cfg.extensions = {};
             cfg.extensions.market = nextMarketCfg;
         },
-        pluginVersion: (await getLocalVersionInfoAsync()).version || '3.5.0', log,
+        pluginVersion: version.version || '3.5.0', log,
     });
     void api.refreshClientLsStatus({ force: true }).catch((cause) => fallbackChannel.publish('bridge:fallback:refreshClientLsStatus', cause));
     const { MAX_MEDIA_COUNT, MAX_MEDIA_BYTES, MAX_MEDIA_PIXELS, MAX_MEDIA_STORE_PER_KEY, MEDIA_FETCH_ALLOW_PORTS, toModelMedia, fetchOneBotImage, fetchOneBotAvBuffer, fetchFaceMedia, resolveMediaList, fetchMediaData, mediaHintFor, findMessageMedia, } = createMediaPipeline({

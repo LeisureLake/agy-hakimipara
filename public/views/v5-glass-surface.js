@@ -1,6 +1,6 @@
 let configureGlassOptics;
 {
-  let L = function(a, i) {
+  let T = function(a, i) {
     if (!i)
       return;
     var r = n(a);
@@ -8,8 +8,8 @@ let configureGlassOptics;
       return;
     r.setAttribute("href", i);
     r.setAttributeNS("http://www.w3.org/1999/xlink", "href", i);
-  }, E = function(a, i) {
-    if (z[a] === i)
+  }, D = function(a, i) {
+    if (W[a] === i)
       return;
     var r = _[a];
     if (!r || !r.isConnected) {
@@ -18,17 +18,17 @@ let configureGlassOptics;
         _[a] = r;
     }
     if (r) {
-      z[a] = i;
+      W[a] = i;
       r.setAttribute("scale", i);
     }
-  }, C = function(a, i, r, d, o) {
+  }, P = function(a, i, r, d, o) {
     var s = Math.max(0, d);
-    var P = Math.max(0, s * (1 - o));
-    var D = Math.max(0, s * (1 + o));
-    E(a, P.toFixed(3));
-    E(i, s.toFixed(3));
-    E(r, D.toFixed(3));
-  }, T = function() {
+    var N = Math.max(0, s * (1 - o));
+    var x = Math.max(0, s * (1 + o));
+    D(a, N.toFixed(3));
+    D(i, s.toFixed(3));
+    D(r, x.toFixed(3));
+  }, l = function() {
     var a = ["regular", "clear", "prism"];
     for (var i = 0; i < a.length; i++) {
       var r = a[i];
@@ -38,78 +38,78 @@ let configureGlassOptics;
       }
     }
     return "";
-  }, f = function(a, i, r) {
-    if (!a || N[i] === r)
+  }, m = function(a, i, r) {
+    if (!a || L[i] === r)
       return false;
-    N[i] = r;
+    L[i] = r;
     a.setProperty(i, r);
     return true;
-  }, Y = function() {
+  }, X = function() {
     var a = document.documentElement;
     var i = a && a.style;
     if (!i)
       return;
-    var r = T();
+    var r = l();
     if (r)
-      l = r;
+      E = r;
     var d = r || "custom";
-    if (a.dataset && I !== d) {
-      I = d;
+    if (a.dataset && O !== d) {
+      O = d;
       a.dataset.opticsPreset = d;
     }
-    if (a.dataset && O !== l) {
-      O = l;
-      a.dataset.opticsBase = l;
+    if (a.dataset && k !== E) {
+      k = E;
+      a.dataset.opticsBase = E;
     }
     var o = e.curvature.toFixed(2);
     var s = e.vibrancy.toFixed(2);
-    var P = e.disp.toFixed(3);
-    f(i, "--lg-curvature", o);
-    f(i, "--lg-vibrancy", s);
-    f(i, "--lg-disp", P);
-    f(i, "--lg-disp-gain", (e.disp / 0.42).toFixed(3));
-    f(i, "--lg-rim-gain", (e.rim / 0.82).toFixed(3));
-    syncGlassOpacity(i, e, f);
-    var D = o + "|" + P + "|" + String(e.svgScale);
-    if (x !== D) {
-      x = D;
+    var N = e.disp.toFixed(3);
+    m(i, "--lg-curvature", o);
+    m(i, "--lg-vibrancy", s);
+    m(i, "--lg-disp", N);
+    m(i, "--lg-disp-gain", (e.disp / 0.42).toFixed(3));
+    m(i, "--lg-rim-gain", (e.rim / 0.82).toFixed(3));
+    syncGlassOpacity(i, e, m);
+    var x = o + "|" + N + "|" + String(e.svgScale);
+    if (C !== x) {
+      C = x;
       w();
     }
-  }, W = function(a, i) {
+  }, H = function(a, i) {
     try {
-      Y();
+      X();
       var r = y();
-      var d = T();
+      var d = l();
       var o = Number(a !== void 0 ? a : e.svgScale);
       if (!Number.isFinite(o))
         o = 22;
       var s = Math.max(0.55, Math.min(1.75, e.vibrancy / 1.35));
-      var P = (2.05 * s).toFixed(2);
-      var D = (1.92 * s).toFixed(2);
-      var K = (1.68 * s).toFixed(2);
+      var N = (2.05 * s).toFixed(2);
+      var x = (1.92 * s).toFixed(2);
+      var Q = (1.68 * s).toFixed(2);
       var h = (1.72 * s).toFixed(2);
       var U = (1.72 * s).toFixed(2);
       var re = (1.75 * s).toFixed(2);
       var v = Math.round(192 * s) + "%";
-      var g = d || l || "regular";
+      var g = d || E || "regular";
       if (g === "crystal")
         g = "prism";
       var b = Math.max(0, Math.min(16, Number.isFinite(Number(e.frost)) ? Number(e.frost) : g === "prism" ? 3 : g === "clear" ? 5 : 8));
-      var F = Math.round(b);
-      var A = Math.round(Math.max(2, b * 1.75));
+      var R = Math.round(b);
+      var M = Math.round(Math.max(2, b * 1.75));
       var te = Math.round(Math.max(1.5, b * 0.75) * 10) / 10;
       var ne = (1.96 * s).toFixed(2);
       var me = Math.round(Math.max(2, b));
       var pe = Math.round(Math.max(4, b * 1.6));
-      var X = document.documentElement && document.documentElement.style;
-      if (X) {
-        f(X, "--lg-card-blur", F + "px");
-        f(X, "--lg-bar-blur", A + "px");
-        f(X, "--lg-sidebar-blur", Math.round(Math.max(2, b * 1.55) * 10) / 10 + "px");
-        f(X, "--lg-dock-blur", te + "px");
-        f(X, "--lg-bar-sat", Math.round(145 * s) + "%");
-        f(X, "--lg-sidebar-sat", Math.round(168 * s) + "%");
-        f(X, "--lg-dock-sat", Math.round(210 * s) + "%");
+      var j = document.documentElement && document.documentElement.style;
+      if (j) {
+        m(j, "--lg-card-blur", R + "px");
+        m(j, "--lg-bar-blur", M + "px");
+        m(j, "--lg-sidebar-blur", Math.round(Math.max(2, b * 1.55) * 10) / 10 + "px");
+        m(j, "--lg-dock-blur", te + "px");
+        m(j, "--lg-bar-sat", Math.round(145 * s) + "%");
+        m(j, "--lg-sidebar-sat", Math.round(168 * s) + "%");
+        m(j, "--lg-dock-sat", Math.round(210 * s) + "%");
       }
       var fe = 0.72 + e.curvature * 0.28;
       var ue = o * fe;
@@ -117,39 +117,39 @@ let configureGlassOptics;
       var ge = Math.max(0, Math.min(0.68, e.disp * 0.78));
       var he = n("lgDispImgSnellDock");
       if (he) {
-        if (!p || !p.snellDock || i) {
-          M = e.curvature;
-          if (!p)
-            p = {};
-          p.snellDock = B(160, 44, e.curvature);
-          L("lgDispImgSnellDock", p.snellDock);
+        if (!f || !f.snellDock || i) {
+          I = e.curvature;
+          if (!f)
+            f = {};
+          f.snellDock = B(160, 44, e.curvature);
+          T("lgDispImgSnellDock", f.snellDock);
         }
-        C("lgDispSnellDockR", "lgDispSnellDockG", "lgDispSnellDockB", ue * de / 360, 0);
+        P("lgDispSnellDockR", "lgDispSnellDockG", "lgDispSnellDockB", ue * de / 360, 0);
       }
-      if (V === null) {
-        V = Boolean(window.CSS && CSS.supports && CSS.supports("backdrop-filter", "url(#lg-disp-capsule) blur(4px)"));
+      if (F === null) {
+        F = Boolean(window.CSS && CSS.supports && CSS.supports("backdrop-filter", "url(#lg-disp-capsule) blur(4px)"));
       }
       if (!r && !Z(i, ue, ge, de))
         return;
-      if (r || V) {
+      if (r || F) {
         const le = document.documentElement && document.documentElement.style;
         if (le)
           syncGlassFilters(le, r, {
             baseScale: o,
-            satThumb: P,
+            satThumb: N,
             satFallback: v,
-            satSegDrop: D,
+            satSegDrop: x,
             capBlurPx: pe,
-            satCap: K,
+            satCap: Q,
             pillBlurPx: me,
             satPill: h,
-            barBlurPx: A,
+            barBlurPx: M,
             satBar: U,
-            cardBlurPx: F,
+            cardBlurPx: R,
             satCard: re,
             dockBlurPx: te,
             satDock: ne
-          }, f);
+          }, m);
       }
     } catch (le) {
       globalThis.noteFallback?.("liquid-glass:fallback:buildCapsuleDisplacementMap.syncRootOpticalCssVars");
@@ -159,35 +159,35 @@ let configureGlassOptics;
     var s = n("lgDispNode");
     if (!o || !s)
       return;
-    if (!p || !p.thumb || a) {
-      M = e.curvature;
-      p = {
-        thumb: H(64, 40, e.curvature),
-        pill: Q(96, 48, 0.82, e.curvature),
-        bar: k(128, 32, 0.94, 0.06, e.curvature),
-        card: k(112, 72, 0.24, 0.08, e.curvature),
-        snellDock: p && p.snellDock || k(160, 40, 0.96, 0.04, e.curvature)
+    if (!f || !f.thumb || a) {
+      I = e.curvature;
+      f = {
+        thumb: V(64, 40, e.curvature),
+        pill: Y(96, 48, 0.82, e.curvature),
+        bar: z(128, 32, 0.94, 0.06, e.curvature),
+        card: z(112, 72, 0.24, 0.08, e.curvature),
+        snellDock: f && f.snellDock || z(160, 40, 0.96, 0.04, e.curvature)
       };
-      L("lgDispImgThumb", p.thumb);
-      L("lgDispImg", p.pill);
-      L("lgDispImgBar", p.bar);
-      L("lgDispImgCard", p.card);
-      L("lgDispImgSnellDock", p.snellDock);
+      T("lgDispImgThumb", f.thumb);
+      T("lgDispImg", f.pill);
+      T("lgDispImgBar", f.bar);
+      T("lgDispImgCard", f.card);
+      T("lgDispImgSnellDock", f.snellDock);
     }
-    C("lgDispThumbR", "lgDispThumbG", "lgDispThumbB", i * 0.72 / 32, Math.min(0.72, r * 1.15));
-    C("lgDispNodeR", "lgDispNode", "lgDispNodeB", i * 0.96 / 118, Math.min(0.72, r * 1.12));
-    C("lgDispBarR", "lgDispBarG", "lgDispBarB", i * d / 560, 0);
-    C("lgDispCardR", "lgDispCardG", "lgDispCardB", i * 0.92 * d / 420, 0);
+    P("lgDispThumbR", "lgDispThumbG", "lgDispThumbB", i * 0.72 / 32, Math.min(0.72, r * 1.15));
+    P("lgDispNodeR", "lgDispNode", "lgDispNodeB", i * 0.96 / 118, Math.min(0.72, r * 1.12));
+    P("lgDispBarR", "lgDispBarG", "lgDispBarB", i * d / 560, 0);
+    P("lgDispCardR", "lgDispCardG", "lgDispCardB", i * 0.92 * d / 420, 0);
     return true;
-  }, J = function(a) {
-    if (m) {
-      clearTimeout(m);
-      m = 0;
+  }, $ = function(a) {
+    if (p) {
+      clearTimeout(p);
+      p = 0;
     }
     if (typeof api !== "function")
       return;
     var i = function() {
-      m = 0;
+      p = 0;
       api("/api/ui-prefs", "POST", { optics: u.getOpticsSnapshot() }).catch((r) => {
         if (r?.name !== "AbortError")
           globalThis.noteFallback?.("v5-glass-surface:write:opticsPreferences");
@@ -196,15 +196,15 @@ let configureGlassOptics;
     if (!a || a <= 0) {
       i();
     } else {
-      m = setTimeout(i, a);
+      p = setTimeout(i, a);
     }
-  }, $ = function() {
+  }, K = function() {
     if (c)
       clearTimeout(c);
     c = setTimeout(function() {
       c = 0;
-      if (Math.abs(M - e.curvature) > 5e-3) {
-        W(e.svgScale, true);
+      if (Math.abs(I - e.curvature) > 5e-3) {
+        H(e.svgScale, true);
       }
     }, 90);
   }, ee = function() {
@@ -231,14 +231,14 @@ let configureGlassOptics;
   }, ae = function(a) {
     var i = a || {};
     if (i.interactiveInput) {
-      W(e.svgScale, false);
-      j(i.skipInput || null);
+      H(e.svgScale, false);
+      J(i.skipInput || null);
       if (i.debounceCurvMap)
-        $();
+        K();
       if (i.persistLocal !== false)
         ie(180);
       if (!i.skipRemote)
-        J(220);
+        $(220);
       if (!q) {
         q = requestAnimationFrame(function() {
           q = 0;
@@ -257,23 +257,23 @@ let configureGlassOptics;
     if (i.persistLocal !== false) {
       ee();
     }
-    W(e.svgScale, Boolean(i.rebuildMaps));
+    H(e.svgScale, Boolean(i.rebuildMaps));
     if (i.debounceCurvMap)
-      $();
-    j(i.skipInput || null);
+      K();
+    J(i.skipInput || null);
     if (typeof window.__lgRenderNow === "function")
       window.__lgRenderNow();
     if (!i.skipRemote) {
-      J(i.immediateRemote ? 0 : 220);
+      $(i.immediateRemote ? 0 : 220);
     }
   }, se = function() {
     window.__lgOptics = {
       presets: OPTICS_PRESETS,
       get: u.getOpticsSnapshot,
-      getActivePreset: T,
+      getActivePreset: l,
       apply: function(a, i) {
         u.assignNormalizedOptics(a);
-        var r = Boolean(p && Math.abs(M - e.curvature) > 5e-3);
+        var r = Boolean(f && Math.abs(I - e.curvature) > 5e-3);
         ae({
           persistLocal: !i || i.persistLocal !== false,
           skipRemote: Boolean(i && i.skipRemote),
@@ -288,7 +288,7 @@ let configureGlassOptics;
         var d = OPTICS_PRESETS[r];
         if (!d)
           return false;
-        l = r;
+        E = r;
         t = true;
         window.__lgOptics.apply(d, {
           persistLocal: !i || i.persistLocal !== false,
@@ -302,18 +302,18 @@ let configureGlassOptics;
           return;
         var i = Number(a.refract);
         if (Number.isFinite(i)) {
-          l = i < 1.33 ? "regular" : i < 1.58 ? "clear" : "prism";
+          E = i < 1.33 ? "regular" : i < 1.58 ? "clear" : "prism";
         }
         window.__lgOptics.apply(a, { skipRemote: true, persistLocal: true });
       },
       reset: function(a) {
-        l = "regular";
+        E = "regular";
         u.assignNormalizedOptics(DEFAULT_OPTICS);
         ae({
           persistLocal: true,
           skipRemote: Boolean(a && a.skipRemote),
           immediateRemote: true,
-          rebuildMaps: Boolean(p && Math.abs(M - e.curvature) > 5e-3)
+          rebuildMaps: Boolean(f && Math.abs(I - e.curvature) > 5e-3)
         });
       }
     };
@@ -326,9 +326,9 @@ let configureGlassOptics;
     var d = n("lgInVib");
     const o = n("lgTunerPresets");
     var s = n("lgValOpacity");
-    var P = n("lgValFrost");
-    var D = n("lgValRim");
-    var K = n("lgValVib");
+    var N = n("lgValFrost");
+    var x = n("lgValRim");
+    var Q = n("lgValVib");
     var h = null;
     function U(v, g) {
       if (v && v.__lastOptTxt !== g) {
@@ -336,7 +336,7 @@ let configureGlassOptics;
         v.textContent = g;
       }
     }
-    j = function(v) {
+    J = function(v) {
       if (a && a !== v)
         a.value = String(e.cardOpacity);
       if (i && i !== v)
@@ -346,36 +346,36 @@ let configureGlassOptics;
       if (d && d !== v)
         d.value = String(e.vibrancy);
       U(s, Math.round(e.cardOpacity) + "%");
-      U(P, Math.round(e.frost * 10) / 10 + "px");
-      U(D, e.rim.toFixed(2));
-      U(K, e.vibrancy.toFixed(2));
+      U(N, Math.round(e.frost * 10) / 10 + "px");
+      U(x, e.rim.toFixed(2));
+      U(Q, e.vibrancy.toFixed(2));
       syncCcVSliderVisual(a);
       syncCcVSliderVisual(i);
       syncCcVSliderVisual(r);
       syncCcVSliderVisual(d);
-      var g = T();
+      var g = l();
       var b = g || "custom";
       if (h !== b && o && o.children) {
         h = b;
-        for (var F = 0; F < o.children.length; F++) {
-          var A = o.children[F];
-          if (!A || !A.dataset)
+        for (var R = 0; R < o.children.length; R++) {
+          var M = o.children[R];
+          if (!M || !M.dataset)
             continue;
-          var te = A.dataset.opticsPreset || A.getAttribute && A.getAttribute("data-optics-preset") || "";
+          var te = M.dataset.opticsPreset || M.getAttribute && M.getAttribute("data-optics-preset") || "";
           if (!te)
             continue;
           var ne = te === b;
-          if (A.classList)
-            A.classList.toggle("is-active", ne);
-          if (A.setAttribute)
-            A.setAttribute("aria-pressed", ne ? "true" : "false");
+          if (M.classList)
+            M.classList.toggle("is-active", ne);
+          if (M.setAttribute)
+            M.setAttribute("aria-pressed", ne ? "true" : "false");
         }
         if (o.__lgSeg && typeof o.__lgSeg.sync === "function") {
           o.__lgSeg.sync({ immediate: false });
         }
       }
     };
-    j();
+    J();
     if (o) {
       var re = function(v) {
         if (!v)
@@ -386,12 +386,12 @@ let configureGlassOptics;
         if (g === "custom") {
           h = "custom";
           var b = o.querySelectorAll ? o.querySelectorAll(".lg-tuner-preset") : [];
-          for (var F = 0; F < b.length; F++) {
-            var A = b[F] === v;
-            if (b[F].classList)
-              b[F].classList.toggle("is-active", A);
-            if (typeof b[F].setAttribute === "function")
-              b[F].setAttribute("aria-pressed", A ? "true" : "false");
+          for (var R = 0; R < b.length; R++) {
+            var M = b[R] === v;
+            if (b[R].classList)
+              b[R].classList.toggle("is-active", M);
+            if (typeof b[R].setAttribute === "function")
+              b[R].setAttribute("aria-pressed", M ? "true" : "false");
           }
           if (o.__lgSeg && typeof o.__lgSeg.sync === "function") {
             o.__lgSeg.sync({ immediate: false });
@@ -433,10 +433,10 @@ let configureGlassOptics;
         }
       });
     }
-    const P = n("bgSettingsPopover");
-    if (P && typeof MutationObserver === "function") {
+    const N = n("bgSettingsPopover");
+    if (N && typeof MutationObserver === "function") {
       new MutationObserver(function() {
-        if (!P.hidden) {
+        if (!N.hidden) {
           requestAnimationFrame(function() {
             if (a && a.__lgSeg && typeof a.__lgSeg.sync === "function") {
               a.__lgSeg.sync({ immediate: true });
@@ -446,9 +446,9 @@ let configureGlassOptics;
             }
           });
         }
-      }).observe(P, { attributes: true, attributeFilter: ["hidden"] });
+      }).observe(N, { attributes: true, attributeFilter: ["hidden"] });
     }
-    function D(h, U) {
+    function x(h, U) {
       if (!h)
         return;
       h.addEventListener("input", function() {
@@ -460,52 +460,52 @@ let configureGlassOptics;
         ee();
       });
     }
-    D(i, function(h) {
+    x(i, function(h) {
       u.assignNormalizedOptics({ cardOpacity: h });
     });
-    D(r, function(h) {
+    x(r, function(h) {
       u.assignNormalizedOptics({ frost: h });
     });
-    D(d, function(h) {
+    x(d, function(h) {
       var U = u.clampOptFloat(h, 0, 1.5, 2, 0.82);
       u.assignNormalizedOptics({ rim: U, disp: u.clampOptFloat(U * 0.48, 0, 0.85, 2, 0.32) });
     });
-    D(o, function(h) {
+    x(o, function(h) {
       u.assignNormalizedOptics({ vibrancy: h });
     });
-    var K = n("lgTunerReset");
-    if (K)
-      K.addEventListener("click", function() {
+    var Q = n("lgTunerReset");
+    if (Q)
+      Q.addEventListener("click", function() {
         t = true;
         window.__lgOptics.reset({ skipRemote: false });
       });
   };
-  var setFeImageHref = L, setFeNodeScaleCached = E, setChromaticTripletScale = C, detectActiveOpticsPreset = T, setRootOpticVar = f, syncRootOpticalCssVars = Y, buildCapsuleDisplacementMap = W, refreshSdfMaps = Z, scheduleRemoteOpticsSync = J, scheduleCurvatureMapRebuild = $, flushOpticsLocalPersist = ee, scheduleOpticsLocalPersist = ie, persistAndRefreshOptics = ae, bindTuner = se, bindGlassInputs = oe, bindGlassPanel = ce;
+  var setFeImageHref = T, setFeNodeScaleCached = D, setChromaticTripletScale = P, detectActiveOpticsPreset = l, setRootOpticVar = m, syncRootOpticalCssVars = X, buildCapsuleDisplacementMap = H, refreshSdfMaps = Z, scheduleRemoteOpticsSync = $, scheduleCurvatureMapRebuild = K, flushOpticsLocalPersist = ee, scheduleOpticsLocalPersist = ie, persistAndRefreshOptics = ae, bindTuner = se, bindGlassInputs = oe, bindGlassPanel = ce;
   const n = (a) => document.getElementById(a);
   let e;
   let y;
   let w;
   let S = false;
   let t = false;
-  let m = 0;
+  let p = 0;
   let c = 0;
   let u;
-  let p = null;
-  let M = 1;
-  let R = window.__lgOpticsMath || {};
-  let H = R.generateSliderDropletMapUrl;
-  let k = R.generateAnalyticalSdfMapUrl;
-  let B = R.generateCapsuleSnellMapUrl;
+  let f = null;
+  let I = 1;
+  let A = window.__lgOpticsMath || {};
+  let V = A.generateSliderDropletMapUrl;
+  let z = A.generateAnalyticalSdfMapUrl;
+  let B = A.generateCapsuleSnellMapUrl;
   let _ = /* @__PURE__ */ Object.create(null);
-  let z = /* @__PURE__ */ Object.create(null);
-  let l = "regular";
+  let W = /* @__PURE__ */ Object.create(null);
+  let E = "regular";
+  let k = null;
+  let L = /* @__PURE__ */ Object.create(null);
   let O = null;
-  let N = /* @__PURE__ */ Object.create(null);
-  let I = null;
-  let x = "";
-  let V = null;
-  let Q = window.__lgOpticsMath && window.__lgOpticsMath.generateSegmentedDropletMapUrl;
-  let j = function() {
+  let C = "";
+  let F = null;
+  let Y = window.__lgOpticsMath && window.__lgOpticsMath.generateSegmentedDropletMapUrl;
+  let J = function() {
   };
   let q = 0;
   let G = 0;
@@ -532,7 +532,7 @@ let configureGlassOptics;
       e.mag = 0;
     }
     w = setupDropletLens(a, e);
-    W(e.svgScale, false);
+    H(e.svgScale, false);
     return { opts: e, bindTuner: se };
   };
 }
@@ -599,8 +599,8 @@ function createNavWallpaperPainter(n, e) {
     stencil: false,
     powerPreference: "low-power"
   });
-  const m = e.getContext("2d", { alpha: false });
-  if (!t || !m)
+  const p = e.getContext("2d", { alpha: false });
+  if (!t || !p)
     return null;
   const c = y.createProg(t, y.VS_FULL, NAV_WALLPAPER_SHADER);
   if (!c)
@@ -616,71 +616,71 @@ function createNavWallpaperPainter(n, e) {
   t.texParameteri(t.TEXTURE_2D, t.TEXTURE_WRAP_S, t.CLAMP_TO_EDGE);
   t.texParameteri(t.TEXTURE_2D, t.TEXTURE_WRAP_T, t.CLAMP_TO_EDGE);
   const u = t.getUniformLocation(c, "extent");
-  const p = t.getUniformLocation(c, "material");
-  const M = t.getUniformLocation(c, "finish");
-  let R = "", H = "";
-  const k = (_, z, E, C) => {
-    const l = getComputedStyle(w);
-    const O = (ee, ie) => parseFloat(l.getPropertyValue(ee) || String(ie));
-    const T = w.dataset.theme === "dark";
-    const N = O("--custom-bg-blur", 0);
-    const I = z ? 0.75 : 1;
-    const x = I / navCaptureDivisor(E, N);
-    const V = Math.ceil((_.width + S * 2) * x);
-    const f = Math.ceil((_.height + S * 2) * x);
-    const Y = Math.round(_.width * I), Q = Math.round(_.height * I);
-    if (n.width !== Y || n.height !== Q) {
-      n.width = Y;
-      n.height = Q;
-      t.viewport(0, 0, Y, Q);
+  const f = t.getUniformLocation(c, "material");
+  const I = t.getUniformLocation(c, "finish");
+  let A = "", V = "";
+  const z = (_, W, D, P) => {
+    const E = getComputedStyle(w);
+    const k = (ee, ie) => parseFloat(E.getPropertyValue(ee) || String(ie));
+    const l = w.dataset.theme === "dark";
+    const L = k("--custom-bg-blur", 0);
+    const O = W ? 0.75 : 1;
+    const C = O / navCaptureDivisor(D, L);
+    const F = Math.ceil((_.width + S * 2) * C);
+    const m = Math.ceil((_.height + S * 2) * C);
+    const X = Math.round(_.width * O), Y = Math.round(_.height * O);
+    if (n.width !== X || n.height !== Y) {
+      n.width = X;
+      n.height = Y;
+      t.viewport(0, 0, X, Y);
     }
-    if (e.width !== V || e.height !== f || !R) {
-      e.width = V;
-      e.height = f;
-      t.texImage2D(t.TEXTURE_2D, 0, t.RGBA, V, f, 0, t.RGBA, t.UNSIGNED_BYTE, null);
+    if (e.width !== F || e.height !== m || !A) {
+      e.width = F;
+      e.height = m;
+      t.texImage2D(t.TEXTURE_2D, 0, t.RGBA, F, m, 0, t.RGBA, t.UNSIGNED_BYTE, null);
     }
     n.style.width = _.width + "px";
     n.style.height = _.height + "px";
-    const W = O("--custom-bg-scrim-alpha", 0.28), Z = Math.min(1.4, O("--lg-curvature", 1));
-    const j = Math.min(1.6, O("--lg-vibrancy", 1.2)), J = O("--lg-disp", 0.32) * 5;
-    const $ = [_.width, _.height, T, W, Z, j, J].join("/");
-    if (H !== $) {
+    const H = k("--custom-bg-scrim-alpha", 0.28), Z = Math.min(1.4, k("--lg-curvature", 1));
+    const J = Math.min(1.6, k("--lg-vibrancy", 1.2)), $ = k("--lg-disp", 0.32) * 5;
+    const K = [_.width, _.height, l, H, Z, J, $].join("/");
+    if (V !== K) {
       t.uniform2f(u, _.width, _.height);
-      t.uniform4f(p, +T, W, 4.5, Z);
-      t.uniform2f(M, j, J);
-      H = $;
+      t.uniform4f(f, +l, H, 4.5, Z);
+      t.uniform2f(I, J, $);
+      V = K;
     }
-    m.fillStyle = T ? "#0c142a" : "#f7faff";
-    m.filter = N > 0 ? "blur(" + N * x + "px)" : "none";
-    const q = [T, N, x, V, f, ...C].join("/");
-    const G = R !== q;
-    R = q;
+    p.fillStyle = l ? "#0c142a" : "#f7faff";
+    p.filter = L > 0 ? "blur(" + L * C + "px)" : "none";
+    const q = [l, L, C, F, m, ...P].join("/");
+    const G = A !== q;
+    A = q;
     return G;
   };
-  const B = (_, z) => {
-    const E = m.filter;
-    if (E !== "none")
-      m.filter = "none";
-    m.fillRect(0, 0, e.width, e.height);
-    if (E !== "none")
-      m.filter = E;
-    m.drawImage(_, ...z, 0, 0, e.width, e.height);
+  const B = (_, W) => {
+    const D = p.filter;
+    if (D !== "none")
+      p.filter = "none";
+    p.fillRect(0, 0, e.width, e.height);
+    if (D !== "none")
+      p.filter = D;
+    p.drawImage(_, ...W, 0, 0, e.width, e.height);
     t.texSubImage2D(t.TEXTURE_2D, 0, 0, 0, t.RGBA, t.UNSIGNED_BYTE, e);
   };
-  const L = () => {
+  const T = () => {
     t.drawArrays(t.TRIANGLES, 0, 3);
     if (n.hidden)
       n.hidden = false;
   };
-  return { layout: k, upload: B, draw: L };
+  return { layout: z, upload: B, draw: T };
 }
 function navWallpaperCrop(n, e) {
   const y = NAV_CAPTURE_MARGIN;
   const w = n.getBoundingClientRect();
   const S = n instanceof HTMLVideoElement ? n.videoWidth : n.naturalWidth;
   const t = n instanceof HTMLVideoElement ? n.videoHeight : n.naturalHeight;
-  const m = getComputedStyle(n).objectFit;
-  const c = (m === "contain" ? Math.min : Math.max)(w.width / S, w.height / t);
+  const p = getComputedStyle(n).objectFit;
+  const c = (p === "contain" ? Math.min : Math.max)(w.width / S, w.height / t);
   if (!S || !t || !c)
     return null;
   return [
@@ -692,13 +692,13 @@ function navWallpaperCrop(n, e) {
 }
 function observeNavWallpaper(n, e, y, w, S) {
   const t = () => ["--custom-bg-blur", "--custom-bg-scrim-alpha", "--lg-disp", "--lg-vibrancy", "--lg-curvature"].map((c) => n.style.getPropertyValue(c)).join("/");
-  let m = t();
+  let p = t();
   new MutationObserver(() => {
     if (n.dataset.hasCustomBg !== "1")
       return;
     const c = t();
-    if (c !== m) {
-      m = c;
+    if (c !== p) {
+      p = c;
       S();
     }
   }).observe(n, { attributes: true, attributeFilter: ["style"] });
@@ -737,8 +737,8 @@ function observeNavWallpaper(n, e, y, w, S) {
   t.className = "nav-glass-base";
   t.setAttribute("aria-hidden", "true");
   t.hidden = true;
-  const m = document.createElement("canvas");
-  m.width = 0;
+  const p = document.createElement("canvas");
+  p.width = 0;
   function c() {
     const l = S.dataset;
     if (document.hidden || innerWidth < 861 || l.hasCustomBg !== "1" || l.themeVariant?.startsWith("google-") || l.reducedTransparency === "1" || S.classList.contains("lg-reduced-transparency") || !e?.isConnected)
@@ -748,92 +748,96 @@ function observeNavWallpaper(n, e, y, w, S) {
     return y?.querySelector("#customBgVideo:not([hidden])") ?? y?.querySelector("#customBgImg:not([hidden])");
   }
   let u;
-  let p = true;
-  let M = 0, R = 0, H = -Infinity;
-  let k = null;
-  function B() {
-    if (M)
-      cancelAnimationFrame(M);
-    if (R)
-      k?.cancelVideoFrameCallback(R);
-    M = R = 0;
-    k = null;
-  }
-  function L() {
-    t.style.transform = "translateY(" + (e?.scrollTop || 0) + "px)";
+  let f = false;
+  let I = true;
+  let A = 0, V = 0, z = -Infinity;
+  let B = null;
+  function T() {
+    if (A)
+      cancelAnimationFrame(A);
+    if (V)
+      B?.cancelVideoFrameCallback(V);
+    A = V = 0;
+    B = null;
   }
   function _() {
-    M = 0;
+    t.style.transform = "translateY(" + (e?.scrollTop || 0) + "px)";
+  }
+  function W() {
+    A = 0;
     const l = c();
     if (!l || !e || !e.clientWidth || !e.clientHeight) {
       t.hidden = true;
       return;
     }
-    const O = e.getBoundingClientRect();
-    const T = navWallpaperCrop(l, O);
-    if (!T) {
+    const L = e.getBoundingClientRect();
+    const O = navWallpaperCrop(l, L);
+    if (!O) {
       t.hidden = true;
       return;
     }
-    const N = S.dataset.lgPowerMode === "low-power";
+    const C = S.dataset.lgPowerMode === "low-power";
     if (u === void 0)
-      u = createNavWallpaperPainter(t, m);
+      u = createNavWallpaperPainter(t, p);
     if (!u)
       return;
     if (!t.isConnected)
       e.prepend(t);
-    L();
-    const I = u.layout(O, N, l instanceof HTMLVideoElement, T);
-    function x(V, f = true) {
-      if (!l || !T || !u)
+    _();
+    const F = u.layout(L, C, l instanceof HTMLVideoElement, O);
+    function m(X, Y = true) {
+      if (!l || !O || !u)
         return;
       try {
-        if (f) {
-          u.upload(l, T);
-          H = V;
+        if (Y) {
+          u.upload(l, O);
+          z = X;
         }
-        p = false;
+        I = false;
         u.draw();
       } catch {
-        m.width = m.width;
+        p.width = p.width;
         t.hidden = true;
-        B();
+        T();
         globalThis.noteFallback?.("liquid-glass:nav-wallpaper:unreadable");
       }
     }
-    x(performance.now(), I || p || t.hidden);
-    z(l, I, N, x);
+    m(performance.now(), F || I || t.hidden);
+    D(l, F, C, m);
   }
-  function z(l, O, T, N) {
+  function D(l, L, O, C) {
     if (t.hidden || !(l instanceof HTMLVideoElement) || l.paused)
       return;
-    if (k === l && !O)
+    if (B === l && !L)
       return;
-    B();
-    k = l;
-    const I = (x) => {
-      if (k !== l || document.hidden || l.paused)
+    T();
+    B = l;
+    const F = (m) => {
+      if (B !== l || document.hidden || l.paused)
         return;
-      if (x - H >= (T ? 65 : 32))
-        N(x);
-      if (k)
-        R = l.requestVideoFrameCallback(I);
+      if (m - z >= (O ? 65 : 32))
+        C(m);
+      if (B)
+        V = l.requestVideoFrameCallback(F);
     };
     if (typeof l.requestVideoFrameCallback === "function")
-      R = l.requestVideoFrameCallback(I);
+      V = l.requestVideoFrameCallback(F);
+  }
+  function P() {
+    if (!A && !f && !document.hidden)
+      A = requestAnimationFrame(W);
   }
   function E() {
-    B();
-    if (!document.hidden)
-      M = requestAnimationFrame(_);
+    T();
+    P();
   }
-  function C() {
-    p = true;
+  function k() {
+    I = true;
     E();
   }
   t.addEventListener("webglcontextlost", (l) => {
     l.preventDefault();
-    B();
+    T();
     t.hidden = true;
     u = null;
   });
@@ -842,15 +846,18 @@ function observeNavWallpaper(n, e, y, w, S) {
     t.width = 0;
     E();
   });
-  e.addEventListener("scroll", L, { passive: true });
+  e.addEventListener("scroll", _, { passive: true });
   new ResizeObserver(E).observe(e);
-  observeNavWallpaper(S, y, E, C, () => {
-    if (!M && !document.hidden)
-      M = requestAnimationFrame(_);
-  });
+  observeNavWallpaper(S, y, E, k, P);
   window.addEventListener("resize", E);
-  window.addEventListener("pagehide", B);
-  window.addEventListener("pageshow", C);
-  document.addEventListener("visibilitychange", C);
+  window.addEventListener("pagehide", () => {
+    f = true;
+    T();
+  });
+  window.addEventListener("pageshow", () => {
+    f = false;
+    k();
+  });
+  document.addEventListener("visibilitychange", k);
   E();
 })();

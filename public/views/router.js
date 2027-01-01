@@ -20,21 +20,14 @@ const consolePageAliases = {
 };
 function normalizeConsolePage(page) {
   const raw = String(page || '').trim();
-  if (raw.startsWith('ext:')) {
-    const extId = raw.slice(4).trim();
-    if (extId && window.__installedExtensionsMap instanceof Map && window.__installedExtensionsMap.has(extId)) {
-      return `ext:${extId}`;
-    }
-    return 'overview';
+  const aliases = window.__extCapsuleAliases;
+  const direct = raw.startsWith('ext:');
+  const view = direct ? raw : aliases && Object.hasOwn(aliases, raw) ? String(aliases[raw] || '') : '';
+  const id = view.startsWith('ext:') ? view.slice(4).trim() : '';
+  if (id && window.__installedExtensionsMap instanceof Map && window.__installedExtensionsMap.has(id)) {
+    return `ext:${id}`;
   }
-  const extAliasMap = window.__extCapsuleAliases;
-  if (extAliasMap && Object.hasOwn(extAliasMap, raw)) {
-    const extView = String(extAliasMap[raw] || '');
-    const extId = extView.startsWith('ext:') ? extView.slice(4) : '';
-    if (extId && window.__installedExtensionsMap instanceof Map && window.__installedExtensionsMap.has(extId)) {
-      return `ext:${extId}`;
-    }
-  }
+  if (direct) return 'overview';
   const mapped = Object.hasOwn(consolePageAliases, raw) ? consolePageAliases[raw] : raw;
   return Object.hasOwn(consolePages, mapped) ? mapped : 'overview';
 }
@@ -42,27 +35,35 @@ function normalizeConsolePage(page) {
 function createPageLifecycle() {
   const refreshed = new Map();
   let generation = 0;
-  let timer = null;
+  let timer;
+  let marketTimer;
+  function deferMarket(run) {
+    clearTimeout(marketTimer);
+    marketTimer = setTimeout(run, 180);
+  }
   function cancel() {
+    clearTimeout(marketTimer);
+    cancelHydration();
+  }
+  function cancelHydration() {
     generation++;
-    if (timer !== null) clearTimeout(timer);
-    timer = null;
+    clearTimeout(timer);
   }
   function hydrate(page, deferred, force, run) {
-    cancel();
+    cancelHydration();
     const last = refreshed.get(page);
     if (deferred && !force && last !== undefined && Date.now() - last < 20000) return;
     const token = generation;
     const execute = () => {
       if (token !== generation) return;
-      timer = null;
+      timer = undefined;
       run();
       if (token === generation) refreshed.set(page, Date.now());
     };
     if (deferred) timer = setTimeout(execute, 340);
     else execute();
   }
-  return { booted: new Set(), contactsFetched: false, sliderFrame: 0, cancel, hydrate };
+  return { booted: new Set(), contactsFetched: false, sliderFrame: 0, cancel, hydrate, deferMarket };
 }
 const pageLifecycle = createPageLifecycle();
 function bootOverview() {
@@ -290,9 +291,9 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     const runPageHydration = () => hydrateActivePage(page, deferWechatBoot);
     if (page === 'market' && typeof renderMarketPage === 'function') {
       if (isInteractiveSwitch && (updateHash || focus)) {
-        setTimeout(() => {
+        pageLifecycle.deferMarket(() => {
           if (currentConsolePage === 'market') renderMarketPage();
-        }, 180);
+        });
       } else {
         renderMarketPage();
       }

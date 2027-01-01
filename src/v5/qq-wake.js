@@ -18,59 +18,51 @@ function bindDeliveredCursor(cursor, convId, sessionId, rotation) {
     }
     return true;
 }
-function selectSnapshot(base, turn, opts) {
-    const { getSocialV2State, cfg, wakeReasonSeq, buildWakeSnapshotV2 } = base;
-    const { key, rotatedReason, activeSessionStats, sessionId, providerActive, snapshotLimit } = turn;
-    const wakeState = getSocialV2State(key);
-    const wakeToken = wakeState.agentToken;
-    const auditSections = {};
+function snapshotHistory(wakeState, { rotatedReason, activeSessionStats, sessionId }, opts, fast) {
     const activeConvId = !rotatedReason && activeSessionStats?.conversationId && Number(activeSessionStats?.convTurns) > 0
         ? String(activeSessionStats.conversationId).trim()
         : '';
     const curRotCount = Number(activeSessionStats?.rotationCount) || 0;
     const dietCursor = wakeState && typeof wakeState === 'object' ? wakeState._promptDietCursor : null;
     const sameGeneration = bindDeliveredCursor(dietCursor, activeConvId, sessionId, curRotCount);
-    const sameDietSession = Boolean(cfg.socialV2?.fastPath?.promptDiet !== false &&
-        activeConvId &&
-        opts.wakeReason !== 'bootstrap' &&
-        !rotatedReason &&
+    // Bind an already delivered cursor even when this wake requires full history.
+    const continuing = activeConvId && opts.wakeReason !== 'bootstrap';
+    const sameDietSession = Boolean(fast?.promptDiet !== false &&
+        continuing &&
         dietCursor &&
         dietCursor.convId === activeConvId &&
         sameGeneration);
     const dietEligible = sameDietSession && (Number(dietCursor?.turnsSinceFull) || 0) < 8;
     const useDeltaSeenFilter = Boolean(!dietEligible &&
-        cfg.socialV2?.fastPath?.deltaSnapshot !== false &&
-        activeConvId &&
-        !rotatedReason &&
-        opts.wakeReason !== 'bootstrap' &&
+        fast?.deltaSnapshot !== false &&
+        continuing &&
         wakeState?.modelSeenSeqs instanceof Set &&
         wakeState.modelSeenSeqs.size > 0);
+    return { activeConvId, curRotCount, dietCursor, sameDietSession, dietEligible, useDeltaSeenFilter };
+}
+function isStandaloneText(row) {
+    return !row.isSelf && !row.recalled && !row.replyToMessageId && !row.replyTo &&
+        !row.hasForward && !row.forwardIds?.length && !row.hasMedia && !row.media?.length &&
+        row.plain && row.plain === row.text && (!row.tail || row.tail === row.text);
+}
+function privateSnapshotBudget({ key, providerActive }, opts, unread, fast) {
+    if (fast?.enabled === false || providerActive || opts.retry || opts.lookupContinuation ||
+        opts.media?.length || opts.wakeReason !== 'private' || !isPrivateSessionKey(key))
+        return null;
+    const only = unread?.length === 1 ? unread[0] : null;
+    return only && isStandaloneText(only) ? classifyTurnComplexity(only.plain) : null;
+}
+function selectSnapshot(base, turn, opts) {
+    const { getSocialV2State, cfg, wakeReasonSeq, buildWakeSnapshotV2 } = base;
+    const { key, snapshotLimit } = turn;
+    const wakeState = getSocialV2State(key);
+    const wakeToken = wakeState.agentToken;
+    const auditSections = {};
+    const fast = cfg.socialV2?.fastPath;
+    const { activeConvId, curRotCount, dietCursor, sameDietSession, dietEligible, useDeltaSeenFilter } = snapshotHistory(wakeState, turn, opts, fast);
     const effectiveWakeTriggerSeq = wakeInputTrigger(opts, wakeReasonSeq);
     let deltaAnchorRecent = 2;
-    const only = wakeState.unread?.length === 1 ? wakeState.unread[0] : null;
-    const fast = cfg.socialV2?.fastPath;
-    const canUseFastSnapshot = () => (fast?.enabled !== false &&
-        !providerActive &&
-        !opts.retry &&
-        !opts.lookupContinuation &&
-        !opts.media?.length &&
-        opts.wakeReason === 'private' &&
-        isPrivateSessionKey(key) &&
-        only &&
-        !only.isSelf &&
-        !only.recalled &&
-        !only.replyToMessageId &&
-        !only.replyTo &&
-        !only.hasForward &&
-        !only.forwardIds?.length &&
-        !only.hasMedia &&
-        !only.media?.length &&
-        only.plain &&
-        only.plain === only.text &&
-        (!only.tail || only.tail === only.text)
-        ? classifyTurnComplexity(only.plain)
-        : null);
-    const privateBudget = canUseFastSnapshot();
+    const privateBudget = privateSnapshotBudget(turn, opts, wakeState.unread, fast);
     if (privateBudget &&
         useDeltaSeenFilter &&
         fast?.dynamicPromptBudget === true &&
@@ -120,10 +112,23 @@ export function groupWakeContext(base, turn, snapshot, promptLength) {
             return result && result.text.length + promptLength <= turn.promptCharBudget ? result : undefined;
         } };
 }
+function matchesPrefetch(early, snapshot, access, query) {
+    return early.triggerSeq === snapshot.effectiveWakeTriggerSeq &&
+        early.access === access &&
+        early.st === snapshot.wakeState &&
+        early.seq === snapshot.wakeState.lastUnreadSeq &&
+        early.token === snapshot.wakeToken &&
+        early.query === query;
+}
+function matchesImageWindow(early, snapshot) {
+    const { messages } = snapshot;
+    return early.messages?.length === messages.length &&
+        early.messages.every((msg, i) => msg.seq === messages[i].seq && msg.messageId === messages[i].messageId);
+}
 function startRecall(base, turn, opts, snapshot) {
     const { isAgyBackend, cfg, sqliteMemory, extractContextQueryV2, inputPlan, recallWakeFacts, preCacheWakeSnapshotImages, cacheWakeImages, } = base;
     const { key, providerActive, early } = turn;
-    const { wakeState, wakeSnapshot, wakeToken } = snapshot;
+    const { wakeState, wakeSnapshot } = snapshot;
     const { rows: visionRows, timing } = selectWakeWindow(wakeState.unread, wakeSnapshot, { ...opts, scheduledAt: opts.scheduledAt ?? 0, wakeAt: opts.wakeAt ?? 0 }, isPrivateSessionKey(key), isAgyBackend);
     const wakeTiming = timing;
     const wantRecallAsync = Boolean(!providerActive &&
@@ -138,24 +143,14 @@ function startRecall(base, turn, opts, snapshot) {
     const recallSignal = watchWakeMessages(visionRows, snapshot.effectiveWakeTriggerSeq);
     const plan = inputPlan(key, wakeState, wakeContextQuery, opts.wakeReason, visionRows, snapshot.effectiveWakeTriggerSeq);
     const deferVision = !wakeSnapshot || plan.deferVision;
-    const reuse = early &&
-        early.triggerSeq === snapshot.effectiveWakeTriggerSeq &&
-        early.access === plan.access &&
-        early.st === wakeState &&
-        early.seq === wakeState.lastUnreadSeq &&
-        early.token === wakeToken &&
-        early.query === wakeContextQuery;
+    const reuse = early && matchesPrefetch(early, snapshot, plan.access, wakeContextQuery);
     const recallTask = wantRecallAsync
         ? reuse && early.facts
             ? early.facts
             : recallWakeFacts(key, wakeState, plan, snapshot.effectiveWakeTriggerSeq)
         : null;
     const preCacheTask = !deferVision && wakeSnapshot && typeof preCacheWakeSnapshotImages === 'function'
-        ? reuse &&
-            early.images &&
-            early.messages?.length === wakeSnapshot.messages.length &&
-            early.messages.every((msg, i) => msg.seq === wakeSnapshot.messages[i].seq &&
-                msg.messageId === wakeSnapshot.messages[i].messageId)
+        ? reuse && early.images && matchesImageWindow(early, wakeSnapshot)
             ? early.images
             : cacheWakeImages(key, wakeSnapshot, plan, snapshot.effectiveWakeTriggerSeq)
         : null;
@@ -189,49 +184,54 @@ function finishRecall(base, turn, tasks, values) {
     const preCachedImages = Array.isArray(rawPreCachedImages) ? rawPreCachedImages : [];
     return { precomputedFacts, preCachedImages };
 }
+function recallWakeEpisode({ cfg, sqliteMemory }, { key, providerActive, rotatedReason }, opts, snapshot) {
+    if (providerActive || cfg.socialV2?.memoryV2?.enabled === false ||
+        cfg.socialV2?.memoryV2?.groupEpisodes === false ||
+        typeof sqliteMemory?.episodes?.recall !== 'function')
+        return null;
+    const shownRows = visibleHumans(snapshot);
+    const question = selectQuestion(shownRows, snapshot.effectiveWakeTriggerSeq);
+    if (!question)
+        return null;
+    const hit = sqliteMemory.episodes.recall({
+        key,
+        query: question.plain || question.text || '',
+        speaker: String(question.userId || ''),
+        before: Math.min(...shownRows.map((m) => m.time || Date.now())),
+        fresh: !!rotatedReason || opts.wakeReason === 'bootstrap',
+    });
+    if (!hit || (!hit.explicit && snapshot.dietEligible && hit.block === snapshot.dietCursor?.lastEpisode))
+        return null;
+    return hit;
+}
+function shouldCompactHistory({ cfg, getSelfUserId }, { key, activeSessionStats }, opts, { dietEligible, wakeState, wakeSnapshot, dietCursor }, guidedWithoutExplicitRecall) {
+    return Boolean(cfg.socialV2?.fastPath?.simpleQuestionCompact === true &&
+        dietEligible &&
+        guidedWithoutExplicitRecall &&
+        wakeSnapshot &&
+        !activeSessionStats?.running &&
+        canBudgetHistory(key, wakeState, wakeSnapshot, dietCursor, {
+            ...opts,
+            lookupContinuation: !!opts.lookupContinuation,
+            wakeReason: opts.wakeReason,
+            scheduledAt: opts.scheduledAt ?? 0,
+            wakeAt: opts.wakeAt ?? 0,
+        }, getSelfUserId?.()));
+}
 function buildWakeText(base, turn, opts, snapshot, tasks, recalled, guidance, buildWakePromptV2 = base.buildWakePromptV2) {
-    const { cfg, sqliteMemory, getSelfUserId, isAgyBackend } = base;
-    const { key, providerActive, rotatedReason, dietMeta, activeSessionStats, promptCharBudget } = turn;
-    const { wakeState, wakeSnapshot, dietEligible, dietCursor, auditSections, fast, privateBudget } = snapshot;
+    const { cfg, isAgyBackend } = base;
+    const { key, providerActive, rotatedReason, dietMeta, promptCharBudget } = turn;
+    const { wakeSnapshot, dietEligible, dietCursor, auditSections, fast, privateBudget } = snapshot;
     const { guidedWake, snapBlock } = guidance;
     const { precomputedFacts, preCachedImages } = recalled;
     const { wakeTiming } = tasks;
-    let episode = null;
-    if (!providerActive &&
-        cfg.socialV2?.memoryV2?.enabled !== false &&
-        cfg.socialV2?.memoryV2?.groupEpisodes !== false &&
-        typeof sqliteMemory?.episodes?.recall === 'function') {
-        const shownRows = visibleHumans(snapshot);
-        const question = selectQuestion(shownRows, snapshot.effectiveWakeTriggerSeq);
-        if (question) {
-            const hit = sqliteMemory.episodes.recall({
-                key,
-                query: question.plain || question.text || '',
-                speaker: String(question.userId || ''),
-                before: Math.min(...shownRows.map((m) => m.time || Date.now())),
-                fresh: !!rotatedReason || opts.wakeReason === 'bootstrap',
-            });
-            if (hit && (hit.explicit || !dietEligible || hit.block !== dietCursor?.lastEpisode))
-                episode = hit;
-        }
-    }
+    const episode = recallWakeEpisode(base, turn, opts, snapshot);
     dietMeta.episode = episode;
     dietMeta.sameDietSession = snapshot.sameDietSession;
     const guidedWithoutExplicitRecall = guidedWake && !episode?.explicit;
     let promptText = buildWakePromptV2(key, opts.wakeReason, {
         providerScopeContext: providerActive ? providerActive.context : null,
-        compactHistory: Boolean(cfg.socialV2?.fastPath?.simpleQuestionCompact === true &&
-            dietEligible &&
-            guidedWithoutExplicitRecall &&
-            wakeSnapshot &&
-            !activeSessionStats?.running &&
-            canBudgetHistory(key, wakeState, wakeSnapshot, dietCursor, {
-                ...opts,
-                lookupContinuation: !!opts.lookupContinuation,
-                wakeReason: opts.wakeReason,
-                scheduledAt: opts.scheduledAt ?? 0,
-                wakeAt: opts.wakeAt ?? 0,
-            }, getSelfUserId?.())),
+        compactHistory: shouldCompactHistory(base, turn, opts, snapshot, guidedWithoutExplicitRecall),
         triggerSeq: snapshot.effectiveWakeTriggerSeq,
         snapshotRecent: wakeSnapshot?.recent,
         episodeLine: episode?.block || '',

@@ -1,7 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { serializeSearchState, serpUsage } from './serpapi-quota.js';
 import { normalizeReverseImageSearchConfig } from './p2-enhancements.js';
-import { inOrder, publishAtomicText } from './v5/atomic-json-writer.js';
+import { publishAtomicText } from './v5/atomic-json-writer.js';
 const snapshots = new Map();
 function fileName(stateDir) {
     if (!stateDir)
@@ -19,7 +21,7 @@ async function readLocal(file) {
         const raw = JSON.parse(await fs.readFile(file, 'utf8'));
         if (!isObject(raw))
             throw new Error('Invalid settings');
-        searchEngine(raw);
+        normalize(raw);
         return raw;
     }
     catch (err) {
@@ -36,6 +38,25 @@ function searchEngine(raw) {
     if (raw.engine === 'lens' || raw.engine === 'google_vision')
         return raw.engine;
     throw new Error('Invalid search engine');
+}
+const limits = { serpDailyLimit: [8, 10000], serpMonthlyLimit: [240, 100000] };
+function budget(raw, key) {
+    const n = raw[key];
+    if (n === undefined)
+        return limits[key][0];
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > limits[key][1])
+        throw Error('Invalid search budget');
+    return n;
+}
+function fallbackOptions(raw) {
+    return {
+        persistentCacheEnabled: raw.cacheEnabled !== false && raw.persistentCacheEnabled === true,
+        cacheRevision: typeof raw.cacheRevision === 'string' ? raw.cacheRevision : '',
+        naturalLanguageEnabled: raw.naturalLanguageEnabled === true,
+        serpApiFallback: raw.engine === 'lens' && raw.serpApiFallback === true && raw.visionFallback !== true,
+        serpApiKey: typeof raw.serpApiKey === 'string' ? raw.serpApiKey.trim() : '',
+        serpDailyLimit: budget(raw, 'serpDailyLimit'), serpMonthlyLimit: budget(raw, 'serpMonthlyLimit'),
+    };
 }
 function serviceOptions(raw) {
     const smartRouting = raw.smartRouting !== false;
@@ -55,7 +76,7 @@ function normalize(raw) {
         maxResultsPerEngine: Number(raw.maxResultsPerEngine),
     });
     return {
-        ...serviceOptions(raw), enabled: options.enabled, engine,
+        ...serviceOptions(raw), ...fallbackOptions(raw), enabled: options.enabled, engine,
         visionFallback: raw.engine === 'lens' && raw.visionFallback === true,
         allowPublicUpload: options.allowPublicUpload,
         allowMembers: raw.allowMembers === true,
@@ -65,9 +86,12 @@ function normalize(raw) {
 }
 function effective(local) {
     const envKey = process.env.HAKIMI_GOOGLE_VISION_API_KEY?.trim();
+    const serpKey = process.env.HAKIMI_SERPAPI_KEY?.trim();
     const sauceKey = process.env.HAKIMI_SAUCENAO_API_KEY?.trim();
     return {
         ...local,
+        serpApiKey: serpKey || local.serpApiKey,
+        serpKeySource: serpKey ? 'env' : local.serpApiKey ? 'file' : 'none',
         sauceApiKey: sauceKey || local.sauceApiKey,
         sauceKeySource: sauceKey ? 'env' : local.sauceApiKey ? 'file' : 'none',
         apiKey: envKey || local.apiKey,
@@ -80,24 +104,25 @@ export function readReverseImageSettings(stateDir) {
 }
 export async function reloadReverseImageSettings(stateDir) {
     const file = fileName(stateDir);
-    return inOrder(file, async () => {
+    return serializeSearchState(file, async () => {
         const local = normalize(await readLocal(file));
         snapshots.set(file, local);
         return effective(local);
     });
 }
 function publicView(settings) {
-    const { engine, enabled, prewarmEnabled, cacheEnabled, smartRouting, traceMoeEnabled, sauceNaoEnabled, visionFallback, allowPublicUpload, allowMembers, maxResultsPerEngine, keySource, sauceKeySource, } = settings;
+    const { persistentCacheEnabled, naturalLanguageEnabled, serpApiFallback, serpKeySource, serpDailyLimit, serpMonthlyLimit, engine, enabled, prewarmEnabled, cacheEnabled, smartRouting, traceMoeEnabled, sauceNaoEnabled, visionFallback, allowPublicUpload, allowMembers, maxResultsPerEngine, keySource, sauceKeySource, } = settings;
     return {
+        persistentCacheEnabled, naturalLanguageEnabled, serpApiFallback, serpKeySource, serpDailyLimit, serpMonthlyLimit,
         engine, enabled, prewarmEnabled, cacheEnabled, smartRouting, traceMoeEnabled, sauceNaoEnabled,
         visionFallback, allowPublicUpload, allowMembers, maxResultsPerEngine, keySource, sauceKeySource,
-        hasApiKey: Boolean(settings.apiKey), hasSauceApiKey: Boolean(settings.sauceApiKey),
+        hasSerpApiKey: Boolean(settings.serpApiKey), hasApiKey: Boolean(settings.apiKey), hasSauceApiKey: Boolean(settings.sauceApiKey),
     };
 }
 function invalidInput(input) {
     if ('engine' in input && !['google_vision', 'lens'].some(engine => engine === input.engine))
         return '不支持该搜图引擎。';
-    for (const flag of ['enabled', 'visionFallback', 'allowPublicUpload', 'allowMembers', 'clearApiKey',
+    for (const flag of ['persistentCacheEnabled', 'naturalLanguageEnabled', 'serpApiFallback', 'clearSerpApiKey', 'enabled', 'visionFallback', 'allowPublicUpload', 'allowMembers', 'clearApiKey',
         'prewarmEnabled', 'cacheEnabled', 'smartRouting', 'traceMoeEnabled', 'sauceNaoEnabled', 'clearSauceApiKey']) {
         if (flag in input && typeof input[flag] !== 'boolean')
             return '请检查开关值。';
@@ -105,7 +130,17 @@ function invalidInput(input) {
     const n = input.maxResultsPerEngine;
     if (n !== undefined && (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > 5))
         return '结果数量应为 1 至 5 的整数。';
-    for (const field of ['apiKey', 'sauceApiKey']) {
+    return validateCredentials(input);
+}
+function validateCredentials(input) {
+    try {
+        budget(input, 'serpDailyLimit');
+        budget(input, 'serpMonthlyLimit');
+    }
+    catch {
+        return '请检查 SerpApi 每日和每月限额。';
+    }
+    for (const field of ['apiKey', 'sauceApiKey', 'serpApiKey']) {
         const key = input[field];
         if (field in input && !validKey(key))
             return '密钥格式不正确。';
@@ -116,6 +151,8 @@ function validKey(key) {
     return typeof key === 'string' && /^[\x21-\x7e]{0,256}$/.test(key.trim());
 }
 function authorizationError(settings) {
+    if (settings.serpApiFallback && !settings.serpApiKey)
+        return '请配置 SerpApi 密钥，或关闭备用。';
     if (settings.sauceNaoEnabled && !settings.sauceApiKey)
         return '请配置 SauceNAO 密钥，或关闭插画搜索。';
     if (settings.enabled && !settings.allowPublicUpload)
@@ -125,10 +162,11 @@ function authorizationError(settings) {
     }
     return '';
 }
-function mergeSettings(local, input, hasEngine) {
+function mergeCredentials(local, input) {
     const current = effective(local);
     const fields = { ...local, ...input };
     for (const [field, clear, source] of [
+        ['serpApiKey', 'clearSerpApiKey', current.serpKeySource],
         ['apiKey', 'clearApiKey', current.keySource],
         ['sauceApiKey', 'clearSauceApiKey', current.sauceKeySource],
     ]) {
@@ -137,8 +175,21 @@ function mergeSettings(local, input, hasEngine) {
             return '当前无法替换本地密钥。';
         fields[field] = input[clear] ? '' : key || local[field];
     }
+    return fields;
+}
+function mergeSettings(local, input, hasEngine) {
+    const fields = mergeCredentials(local, input);
+    if (typeof fields === 'string')
+        return fields;
     if (!hasEngine && isLegacyVision(input))
         fields.engine = 'google_vision';
+    if (input.clearSerpApiKey)
+        fields.serpApiFallback = false;
+    if (input.clearApiKey)
+        fields.visionFallback = false;
+    if (fields.engine === 'lens' && fields.visionFallback && fields.serpApiFallback)
+        return '只能选择一个 Lens 备用服务。';
+    fields.cacheRevision = randomUUID();
     const next = normalize(fields);
     if (input.clearSauceApiKey)
         next.sauceNaoEnabled = false;
@@ -154,7 +205,7 @@ function isLegacyVision(input) {
 }
 async function saveSettings(ctx, input) {
     const file = fileName(ctx.STATE_DIR);
-    return inOrder(file, async () => {
+    return serializeSearchState(file, async () => {
         const raw = await readLocal(file);
         const local = normalize(raw);
         const next = mergeSettings(local, input, 'engine' in raw);
@@ -198,7 +249,7 @@ export function createReverseImageRoutes(ctx) {
             const settings = isObject(input) ? await saveSettings(ctx, input) : await reloadReverseImageSettings(ctx.STATE_DIR);
             if (typeof settings === 'string')
                 return fail(settings);
-            sendJson({ ok: true, config: publicView(settings) });
+            sendJson({ ok: true, config: { ...publicView(settings), ...await serpUsage(ctx.STATE_DIR) } });
             return true;
         }
         catch {

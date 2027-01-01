@@ -97,6 +97,7 @@ const MCP_SLIM_SECTIONS = [
     'v2TtsRoleBindingDetails',
     'roleLorebookDetails',
     'v2RemindersDetails',
+    'v2ImageSearch',
 ];
 /**
  * 将非首屏面板的 <section> innerHTML 使用 deflateRawSync + Base64 无损压缩，

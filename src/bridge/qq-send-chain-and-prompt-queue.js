@@ -253,6 +253,26 @@ async function submitPrompt(base, turn, gate, text, livePromptPreview, snapshot,
         wakeState.lastUnreadSeq === seq,
     });
   }
+  function releaseFailedSubmission() {
+    if (opts.farewell) social.exitingSessions.delete(sessionId);
+    if (providerActive && !opts.isProviderContinuation) ownerContext?.clearActiveTurn?.(key);
+  }
+  async function deliverCommand(commandText) {
+    const curModeAfter = typeof getCurrentMode === 'function' ? getCurrentMode() : currentMode;
+    if (!opts.silent && curModeAfter !== 'reserved2') {
+      if (opts.farewell) social.exitingSessions.delete(sessionId);
+      const plainCmd = mdToPlain(commandText);
+      const sentCmd = await auditAndSend(key, plainCmd);
+      if (sentCmd) {
+        ownerContext?.recordDeliveredText?.(key, [plainCmd]);
+        ownerContext?.markTurnCompleted?.(key);
+      } else {
+        ownerContext?.clearActiveTurn?.(key);
+      }
+    } else if (opts.silent && opts.farewell) {
+      social.exitingSessions.delete(sessionId);
+    }
+  }
   const submitAndTrackPrompt = async () => {
     let accepted;
     try {
@@ -279,33 +299,18 @@ async function submitPrompt(base, turn, gate, text, livePromptPreview, snapshot,
       });
       opts.queueSignal?.throwIfAborted();
     } catch (error) {
-      if (opts.farewell) social.exitingSessions.delete(sessionId);
-      if (providerActive && !opts.isProviderContinuation) ownerContext?.clearActiveTurn?.(key);
+      releaseFailedSubmission();
       throw error;
     }
     if (!accepted.result.ok) {
-      if (opts.farewell) social.exitingSessions.delete(sessionId);
-      if (providerActive && !opts.isProviderContinuation) ownerContext?.clearActiveTurn?.(key);
+      releaseFailedSubmission();
       const errText = `${accepted.result.error.code}: ${accepted.result.error.message}`;
       const safeErrText = shouldAuditKey(key) && SENSITIVE_RE.test(errText) ? '（含敏感信息，已隐藏）' : errText;
       await reportTurnFailure(key, 'error', { message: errText }, !opts.silent);
       return { ok: false, error: safeErrText };
     }
     if (snapshot) confirmDelivery(base, turn, snapshot, finalPromptWithSlang);
-    const curModeAfter = typeof getCurrentMode === 'function' ? getCurrentMode() : currentMode;
-    if (accepted.result.value.command?.text && !opts.silent && curModeAfter !== 'reserved2') {
-      if (opts.farewell) social.exitingSessions.delete(sessionId);
-      const plainCmd = mdToPlain(accepted.result.value.command.text);
-      const sentCmd = await auditAndSend(key, plainCmd);
-      if (sentCmd) {
-        ownerContext?.recordDeliveredText?.(key, [plainCmd]);
-        ownerContext?.markTurnCompleted?.(key);
-      } else {
-        ownerContext?.clearActiveTurn?.(key);
-      }
-    } else if (accepted.result.value.command?.text && opts.silent && opts.farewell) {
-      social.exitingSessions.delete(sessionId);
-    }
+    if (accepted.result.value.command?.text) await deliverCommand(accepted.result.value.command.text);
     return { ok: true, command: Boolean(accepted.result.value.command) };
   };
   return await submitAndTrackPrompt();
@@ -596,13 +601,18 @@ export function createPromptQueue(base, dispatchTurn) {
   const { deps, promptQueues } = base;
   const { elasticRollover, isSessionAllowedInCurrentMode, getDshReady, dshReady, ownerContext, api, cfg } = base;
   const { ensureSession, pendingCarryoverReasons, withSlangContext, isCurrentSession, reportTurnFailure, shouldAuditKey, isAgyBackend } = base;
+  // Keep the queue entry point before its helpers for the v4.9.10 reminder integration.
   async function deliverPromptNow(key, promptText, opts = {}) {
     if (opts.wakeReason && !opts.ownsLease) opts = { ...opts, ownsLease: captureWake(base.pendingWakeKeys, key) };
     if (!isSessionAllowedInCurrentMode(key)) throw new Error(`当前模式不允许会话 ${key}`);
     if (!opts.wakeReason && typeof opts.beforeDispatch === 'function' && opts.beforeDispatch() === false) return { ok: true, skipped: true };
     // Plain silent context updates need neither a wake snapshot nor a provider turn.
     // Keep the session and dispatch checks around the asynchronous handoff.
-    if (
+    if (canQueueSilentContext(opts)) return queueSilentContext(key, promptText, opts);
+    return dispatchTurn(key, promptText, opts);
+  }
+  function canQueueSilentContext(opts) {
+    return Boolean(
       opts.silent &&
       !opts.wakeReason &&
       !opts.farewell &&
@@ -611,46 +621,46 @@ export function createPromptQueue(base, dispatchTurn) {
       !isAgyBackend &&
       !ownerContext &&
       (typeof elasticRollover === 'undefined' || !elasticRollover) &&
-      (typeof getDshReady === 'function' ? getDshReady() : dshReady)
-    ) {
-      let sessionId;
-      try {
-        sessionId = await ensureSession(key);
-      } catch (error) {
-        opts.queueSignal?.throwIfAborted();
-        if (!String(error instanceof Error ? error.message : error).includes('会话创建期间已重置')) throw error;
-        if (opts.noOfflineQueue) return { ok: false, transient: true, reason: 'session_reset' };
-        base.enqueueForRetry(key, promptText, opts);
-        return { ok: true, retried: true };
-      }
+      (typeof getDshReady === 'function' ? getDshReady() : dshReady),
+    );
+  }
+  async function queueSilentContext(key, promptText, opts) {
+    let sessionId;
+    try {
+      sessionId = await ensureSession(key);
+    } catch (error) {
       opts.queueSignal?.throwIfAborted();
-      if (pendingCarryoverReasons.get(key)) pendingCarryoverReasons.delete(key);
-      const preview =
-        (typeof opts.promptPreview === 'string' ? opts.promptPreview.trim() : '') ||
-        (typeof summarizePromptForLivePreview === 'function' ? summarizePromptForLivePreview(promptText) : '');
-      const rawWithSlang = withSlangContext(promptText, key, { contextQuery: '' });
-      const maxChars = typeof MAX_CLIENT_LS_PROMPT_CHARS === 'number' ? MAX_CLIENT_LS_PROMPT_CHARS : 28000;
-      const budget = Math.min(maxChars, Math.max(8000, Number(cfg.agy?.maxPromptChars) || maxChars));
-      const text = rawWithSlang.length <= budget || rawWithSlang.length === promptText.length ? rawWithSlang : promptText;
-      if (!isCurrentSession(key, sessionId)) throw new Error('投递前会话已重置或权限已变化');
-      if (typeof opts.beforeDispatch === 'function' && opts.beforeDispatch() === false) return { ok: true, skipped: true };
-      const accepted = await api.sessions.prompt({
-        sessionId,
-        mode: 'queue',
-        content: [{ type: 'text', text }],
-        silent: true,
-        ...(preview ? { promptPreview: preview } : {}),
-      });
-      opts.queueSignal?.throwIfAborted();
-      if (!accepted.result.ok) {
-        const detail = accepted.result.error.code + ': ' + accepted.result.error.message;
-        const error = shouldAuditKey(key) && SENSITIVE_RE.test(detail) ? '（含敏感信息，已隐藏）' : detail;
-        await reportTurnFailure(key, 'error', { message: detail }, false);
-        return { ok: false, error };
-      }
-      return { ok: true, command: Boolean(accepted.result.value.command) };
+      if (!String(error instanceof Error ? error.message : error).includes('会话创建期间已重置')) throw error;
+      if (opts.noOfflineQueue) return { ok: false, transient: true, reason: 'session_reset' };
+      base.enqueueForRetry(key, promptText, opts);
+      return { ok: true, retried: true };
     }
-    return dispatchTurn(key, promptText, opts);
+    opts.queueSignal?.throwIfAborted();
+    if (pendingCarryoverReasons.get(key)) pendingCarryoverReasons.delete(key);
+    const preview =
+      (typeof opts.promptPreview === 'string' ? opts.promptPreview.trim() : '') ||
+      (typeof summarizePromptForLivePreview === 'function' ? summarizePromptForLivePreview(promptText) : '');
+    const rawWithSlang = withSlangContext(promptText, key, { contextQuery: '' });
+    const maxChars = typeof MAX_CLIENT_LS_PROMPT_CHARS === 'number' ? MAX_CLIENT_LS_PROMPT_CHARS : 28000;
+    const budget = Math.min(maxChars, Math.max(8000, Number(cfg.agy?.maxPromptChars) || maxChars));
+    const text = rawWithSlang.length <= budget || rawWithSlang.length === promptText.length ? rawWithSlang : promptText;
+    if (!isCurrentSession(key, sessionId)) throw new Error('投递前会话已重置或权限已变化');
+    if (typeof opts.beforeDispatch === 'function' && opts.beforeDispatch() === false) return { ok: true, skipped: true };
+    const accepted = await api.sessions.prompt({
+      sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text }],
+      silent: true,
+      ...(preview ? { promptPreview: preview } : {}),
+    });
+    opts.queueSignal?.throwIfAborted();
+    if (!accepted.result.ok) {
+      const detail = accepted.result.error.code + ': ' + accepted.result.error.message;
+      const error = shouldAuditKey(key) && SENSITIVE_RE.test(detail) ? '（含敏感信息，已隐藏）' : detail;
+      await reportTurnFailure(key, 'error', { message: detail }, false);
+      return { ok: false, error };
+    }
+    return { ok: true, command: Boolean(accepted.result.value.command) };
   }
   // Capacity counts active work globally, and only waiting work per conversation.
   let outstanding = 0;

@@ -32,10 +32,18 @@ export function bridgeShutdownHooks(host) {
  * 彻底消除同步 `process.exit(0)` 导致的孤儿桥接/扩展子进程残留。
  */
 export function createGracefulShutdownController({ getStopHooks = () => [], flushHeart = () => { }, closeWarmProcesses = () => { }, flushSocialV2State = () => { }, closeConsoleServers = () => { }, closeSqliteMemory = () => { }, closeRuntimeDb = () => { }, saveState = () => { }, releaseLock = () => { }, log = () => { }, exitFn = (code) => process.exit(code), timeoutMs = 1500, } = {}) {
+    let stopPromise = null;
     let fullStopPromise = null;
+    async function closeServersOnce() {
+        try {
+            await closeConsoleServers();
+        }
+        catch (cause) {
+            fallbackChannel.publish('bridge.lifecycle-and-whale-wiring:cleanup:runStopSequence.closeConsoleServers', cause);
+        }
+    }
     let exitPromise = null;
     async function runStopSequence({ closeServers = true } = {}) {
-        stopBridgeMode();
         const pendingAsync = [];
         for (const fn of getStopHooks()) {
             if (typeof fn !== 'function')
@@ -81,21 +89,15 @@ export function createGracefulShutdownController({ getStopHooks = () => [], flus
                 clearTimeout(timer);
         }
         try {
-            flushSocialV2State();
+            await flushSocialV2State();
         }
         catch (cause) {
             fallbackChannel.publish('bridge.lifecycle-and-whale-wiring:write:runStopSequence.flushSocialV2State', cause);
         }
-        if (closeServers) {
-            try {
-                closeConsoleServers();
-            }
-            catch (cause) {
-                fallbackChannel.publish('bridge.lifecycle-and-whale-wiring:cleanup:runStopSequence.closeConsoleServers', cause);
-            }
-        }
+        if (closeServers)
+            await closeServersOnce();
         try {
-            closeSqliteMemory();
+            await closeSqliteMemory();
         }
         catch (cause) {
             fallbackChannel.publish('bridge.lifecycle-and-whale-wiring:cleanup:runStopSequence.closeSqliteMemory', cause);
@@ -108,34 +110,41 @@ export function createGracefulShutdownController({ getStopHooks = () => [], flus
         }
     }
     function gracefulStopAllSubsystems({ closeServers = true } = {}) {
-        if (closeServers) {
-            if (!fullStopPromise) {
-                fullStopPromise = runStopSequence({ closeServers: true });
-            }
+        if (fullStopPromise)
             return fullStopPromise;
+        if (!stopPromise) {
+            stopBridgeMode();
+            // Publish the promise before a synchronous hook can request another exit.
+            stopPromise = Promise.resolve().then(() => runStopSequence({ closeServers }));
+            if (closeServers)
+                fullStopPromise = stopPromise;
         }
-        return runStopSequence({ closeServers: false });
+        else if (closeServers) {
+            fullStopPromise = stopPromise.then(closeServersOnce);
+        }
+        return fullStopPromise ?? stopPromise;
     }
     function exitBridgeGracefully(reason = '', exitCode = 0) {
         if (exitPromise)
             return exitPromise;
-        if (reason) {
-            try {
-                log(reason);
+        const stopping = gracefulStopAllSubsystems({ closeServers: true });
+        exitPromise = Promise.resolve().then(async () => {
+            if (reason) {
+                try {
+                    log(reason);
+                }
+                catch (cause) {
+                    fallbackChannel.publish('bridge.lifecycle-and-whale-wiring:fallback:exitBridgeGracefully.log', cause);
+                }
             }
-            catch (cause) {
-                fallbackChannel.publish('bridge.lifecycle-and-whale-wiring:fallback:exitBridgeGracefully.log', cause);
-            }
-        }
-        exitPromise = (async () => {
             try {
-                await gracefulStopAllSubsystems({ closeServers: true });
+                await stopping;
             }
             catch (cause) {
                 fallbackChannel.publish('bridge.lifecycle-and-whale-wiring:fallback:exitBridgeGracefully.gracefulStopAllSubsystems', cause);
             }
             try {
-                saveState();
+                await saveState();
             }
             catch (cause) {
                 fallbackChannel.publish('bridge.lifecycle-and-whale-wiring:write:exitBridgeGracefully.saveState', cause);
@@ -147,7 +156,7 @@ export function createGracefulShutdownController({ getStopHooks = () => [], flus
                 fallbackChannel.publish('bridge.lifecycle-and-whale-wiring:cleanup:exitBridgeGracefully.releaseLock', cause);
             }
             exitFn(exitCode);
-        })();
+        });
         return exitPromise;
     }
     return {

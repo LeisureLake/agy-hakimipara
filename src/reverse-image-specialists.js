@@ -18,7 +18,7 @@ function candidates(data, url) {
         throw new Error();
     return data.results.slice(0, 20).filter(row);
 }
-async function request({ fetchImpl = uploadHttpsOnce, current = () => true, timeoutMs, signal }, url, init) {
+async function request({ cutBorders: optionsCut, fetchImpl = uploadHttpsOnce, current = () => true, timeoutMs, signal }, url, init) {
     if (signal?.aborted || !current())
         return null;
     const source = url === TRACE ? 'trace.moe' : 'SauceNAO';
@@ -28,7 +28,7 @@ async function request({ fetchImpl = uploadHttpsOnce, current = () => true, time
     const timer = setTimeout(stop, Math.min(30000, Math.max(1, Number(timeoutMs) || 15000)));
     signal?.addEventListener('abort', stop, { once: true });
     try {
-        const response = Promise.resolve(fetchImpl(url, {
+        const response = Promise.resolve(fetchImpl(url === TRACE && optionsCut ? TRACE + '&cutBorders=1' : url, {
             ...init, method: 'POST', redirect: 'error', signal: controller.signal,
         })).then(res => {
             if (!current())

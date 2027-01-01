@@ -621,19 +621,23 @@
               <span id="v2ImageSearchStatus" class="pill">读取中</span>
               <span class="meta">查找匹配网页和相似图片 · 单独保存</span>
             </summary>
-            <div class="settings-content">
+            <section class="settings-content" aria-label="以图搜图设置" id="v2ImageSearchOptions">
               <p class="meta">私聊时，随图发送或引用图片发送 <code>/搜图</code>。多图时用 <code>/搜图 2</code> 指定第 2 张。群聊还需 @机器人。</p>
               <fieldset id="v2ImageSearchFields" disabled style="border:0;padding:0;margin:0;min-width:0">
                 <div class="bili-switch-grid">
                   <label class="bili-switch-item">
                     <input type="checkbox" id="v2ImageSearchEnabled">
-                    <span><strong>启用以图搜图</strong><span class="meta" style="display:block">只在收到搜图指令后处理选中的图片。</span></span>
+                    <span><strong>启用以图搜图</strong><span class="meta" style="display:block">默认只响应搜图指令。使用 <code>/搜图 通用</code> 可限定只用 Google 服务。</span></span>
                   </label>
                   <label class="bili-switch-item">
                     <input type="checkbox" id="v2ImageSearchMembers">
                     <span><strong>允许已放行会话中的成员使用</strong><span class="meta" style="display:block">默认仅主人和管理员可用。成员共用已授权的服务和配额。</span></span>
                   </label>
                 </div>
+                <label class="bili-switch-item u-mt-10">
+                  <input type="checkbox" id="v2ImageSearchNaturalLanguage">
+                  <span><strong>允许用自然语言搜图</strong><span class="meta" style="display:block">随图或引用图片发送“帮我搜一下这张图”“这是哪部动漫”“这张图的画师是谁”等明确问法，也会将图片发给已授权的服务。群聊仍需 @机器人。</span></span>
+                </label>
                 <div class="row u-mt-10" style="flex-wrap:wrap;gap:12px">
                   <div class="u-flex-1-min220">
                     <label for="v2ImageSearchEngine">首选搜图引擎</label>
@@ -649,10 +653,33 @@
                 </div>
                 <div id="v2ImageSearchLens" class="u-mt-6">
                   <div class="meta">Lens 在后台单独启动本机 Chrome、Edge 或 Chromium，无需登录。遇到验证码或网页改版时可能无法搜图。</div>
-                  <label class="bili-switch-item u-mt-10">
-                    <input type="checkbox" id="v2ImageSearchFallback">
-                    <span><strong>将 Cloud Vision 设为备用引擎</strong><span class="meta" style="display:block">Lens 失败或没有匹配结果时，机器人会把同一张图再发给 Cloud Vision，可能产生费用。</span></span>
-                  </label>
+                  <div class="meta u-mt-10" id="v2ImageSearchFallbackHint">Lens 失败或没有匹配结果时，可将同一张图再发给一个备用引擎。勾选新引擎会取消原选择。</div>
+                  <div class="bili-switch-grid" role="group" aria-labelledby="v2ImageSearchFallbackHint">
+                    <label class="bili-switch-item">
+                      <input type="checkbox" id="v2ImageSearchFallback">
+                      <span><strong>将 Cloud Vision 设为备用引擎</strong><span class="meta" style="display:block">由 Google 提供，需密钥，可能按用量计费。</span></span>
+                    </label>
+                    <label class="bili-switch-item">
+                      <input type="checkbox" id="v2ImageSearchSerpFallback">
+                      <span><strong>将 SerpApi 设为备用引擎</strong><span class="meta" style="display:block">勾选即允许直接上传图片给第三方 SerpApi，压缩后最多 500 KB。即使没有结果也可能收费。</span></span>
+                    </label>
+                  </div>
+                  <div id="v2ImageSearchSerpFields" class="u-mt-10" hidden>
+                    <label for="v2ImageSearchSerpKey">SerpApi 密钥</label>
+                    <input type="password" id="v2ImageSearchSerpKey" autocomplete="off" spellcheck="false" aria-describedby="v2ImageSearchSerpHint" placeholder="输入密钥">
+                    <div id="v2ImageSearchSerpHint" class="meta u-mt-6" style="overflow-wrap:anywhere">优先使用环境变量 <code>HAKIMI_SERPAPI_KEY</code>。已保存的密钥不会回显。</div>
+                    <div class="row u-mt-10" style="flex-wrap:wrap;gap:12px">
+                      <div class="u-flex-1-min180">
+                        <label for="v2ImageSearchSerpDailyLimit">每日上限（次）</label>
+                        <input type="number" id="v2ImageSearchSerpDailyLimit" aria-describedby="v2ImageSearchSerpUsage" min="1" max="10000" step="1" value="8" required>
+                      </div>
+                      <div class="u-flex-1-min180">
+                        <label for="v2ImageSearchSerpMonthlyLimit">每月上限（次）</label>
+                        <input type="number" id="v2ImageSearchSerpMonthlyLimit" aria-describedby="v2ImageSearchSerpUsage" min="1" max="100000" step="1" value="240" required>
+                      </div>
+                    </div>
+                    <div class="meta u-mt-6" id="v2ImageSearchSerpUsage" role="status"></div>
+                  </div>
                 </div>
                 <div id="v2ImageSearchVision" class="u-mt-10" hidden>
                   <label for="v2ImageSearchKey">Google Cloud Vision API 密钥</label>
@@ -670,7 +697,11 @@
                   </label>
                   <label class="bili-switch-item">
                     <input type="checkbox" id="v2ImageSearchCache">
-                    <span><strong>复用 15 分钟内的匹配结果</strong><span class="meta" style="display:block">仅同一账号的同一会话可用，不缓存原图。</span></span>
+                    <span><strong>缓存搜图结果</strong><span class="meta" style="display:block">在内存中保留 15 分钟，仅限同一账号、会话和发起人。</span></span>
+                  </label>
+                  <label class="bili-switch-item">
+                    <input type="checkbox" id="v2ImageSearchPersistentCache">
+                    <span><strong>在本机保留匹配结果</strong><span class="meta" style="display:block">需先开启缓存。只存匹配结果，最多 128 条，保留 3 天，不保存原图。</span></span>
                   </label>
                 </div>
                 <div class="row u-mt-10" style="gap:10px;flex-wrap:wrap">
@@ -700,19 +731,19 @@
                       <div id="v2ImageSearchSauceHint" class="meta u-mt-6" style="overflow-wrap:anywhere">优先使用环境变量 <code>HAKIMI_SAUCENAO_API_KEY</code>。已保存的密钥不会回显。</div>
                     </div>
                   </div>
-                  <div class="meta u-mt-6">使用 <code>/搜图 通用</code> 可跳过第三方服务，只用 Google 搜图。</div>
                   <button type="button" id="v2ImageSearchSauceClear" class="small is-subtle-danger u-mt-6" hidden>移除 SauceNAO 密钥</button>
                 </div>
                 <div class="row u-mt-10" style="gap:10px;flex-wrap:wrap">
                   <button type="button" id="v2ImageSearchSave" class="primary">保存搜图设置</button>
                   <button type="button" id="v2ImageSearchClear" class="small is-subtle-danger" hidden>移除 Cloud Vision 密钥</button>
+                  <button type="button" id="v2ImageSearchSerpClear" class="small is-subtle-danger" hidden>移除 SerpApi 密钥</button>
                 </div>
               </fieldset>
               <div class="row u-mt-6">
                 <span class="meta" id="v2ImageSearchMsg" role="status"></span>
                 <button type="button" class="small" id="v2ImageSearchRetry" hidden>重新加载</button>
               </div>
-            </div>
+            </section>
           </details>
           <div class="v2-hub-body" id="v2HubBody"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div></div>
         </div>

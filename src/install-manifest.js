@@ -575,6 +575,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
     ['src', 'qq-model-view.js'],
     ['src', 'quota-sense-sync.js'],
     ['src', 'reverse-image-routing.js'], ['src', 'reverse-image-specialists.js'], ['src', 'bridge', 'image-search-cache.js'],
+    ['src', 'serpapi-lens.js'], ['src', 'serpapi-quota.js'], ['src', 'bridge', 'image-search-persistence.js'],
     ['src', 'google-lens.js'], ['src', 'google-web-detection.js'], ['src', 'reverse-image-settings.js'], ['src', 'bridge', 'reverse-image-search.js'],
     ['scripts', 'repair-specialists.mjs'], ['scripts', 'repair-image.mjs'], ['scripts', 'repair-lens-browser.mjs'],
     ['scripts', 'repair-onebot.mjs'], ['scripts', 'repair-queues.mjs'], ['scripts', 'repair-state.mjs'],

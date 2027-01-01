@@ -573,18 +573,33 @@ function receiveTunnelResponse(res, lifecycle, { method, signal, callerClose, po
 // Non-idempotent uploads use the environment populated at bridge startup. Never
 // probe the OS on this path, replay a POST on tunnel failure or follow a redirect.
 export async function uploadHttpsOnce(url, init) {
-    const target = new URL(url);
-    if (target.protocol !== 'https:' || init.method !== 'POST' || init.redirect !== 'error')
+    if (init.method !== 'POST')
         throw new Error('Expected single HTTPS upload');
+    return requestHttpsOnce(url, init);
+}
+function uploadProxy(target) {
     const env = process.env;
     const raw = env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy;
     const exclusions = mergeNoProxyLists(DEFAULT_NO_PROXY_LIST, env.NO_PROXY || env.no_proxy || '');
     if (!raw || shouldBypassProxy(target, exclusions))
-        return fetch(url, init);
+        return null;
     const proxy = parseWindowsProxyServer(raw);
     if (!proxy)
         throw new Error('Invalid upload proxy');
+    return proxy;
+}
+export async function requestHttpsOnce(url, init, current = () => true) {
+    const target = new URL(url);
+    if (target.protocol !== 'https:' || !['POST', 'GET'].includes(init.method ?? '') || init.redirect !== 'error')
+        throw new Error('Expected single HTTPS request');
+    if (!current() || init.signal?.aborted)
+        throw new DOMException('Cancelled', 'AbortError');
+    const proxy = uploadProxy(target);
+    if (!proxy)
+        return fetch(url, init);
     const request = await prepareProxyRequest(target, init, proxy);
+    if (!current() || init.signal?.aborted)
+        throw new DOMException('Cancelled', 'AbortError');
     const res = await attemptHttpsOverProxy(request, describeTunnel(request), false);
     if (res.status < 300 || res.status >= 400)
         return res;
