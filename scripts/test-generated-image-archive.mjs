@@ -957,6 +957,9 @@ test('sticker quality controls match the route and local read ceilings', () => {
   for (const [field, max] of [['MaxEdge', 7680], ['MaxBytesMb', 6], ['GifMaxEdge', 3840], ['GifMaxBytesMb', 10]]) {
     assert.match(html, new RegExp('<input[^>]*id="stickerCollect' + field + '"[^>]*max="' + max + '"'));
   }
+  for (const field of ['MaxBytesMb', 'GifMaxBytesMb']) {
+    assert.match(html, new RegExp('<input[^>]*id="stickerCollect' + field + '"[^>]*min="0\\.0625"[^>]*step="any"'));
+  }
   const route = read('src/routes/social-v2-wake-and-wait.js');
   assert.ok(route.includes("['maxBytes', 64 * 1024, 6 * 1024 * 1024,"));
   assert.ok(route.includes("['gifMaxBytes', 64 * 1024, 10 * 1024 * 1024,"));
@@ -1009,4 +1012,272 @@ test('WebUI loads inherited sticker limits and echoes authoritative saves for al
   await elements.studioGenArchiveSaveBtn.click();
   assert.equal(elements.studioGenArchiveEnabled.checked, false);
   assert.deepEqual(values(['studioGenArchiveDays', 'studioGenArchiveIntervalH']), ['60', '8']);
+});
+
+const P10_CONFIG_URL = '/api/socialV2/config';
+const P10_STATUS_URL = '/api/socialV2/generated-image-archive/status';
+const P10_SAVE_BUTTONS = ['studioGenArchiveSaveBtn', 'stickerCollectQualitySaveBtn', 'v2MediaLimitsSaveBtn'];
+const P10_PREFILLED = {
+  stickerCollectMaxBytesMb: '4',
+  stickerCollectGifMaxBytesMb: '5',
+  v2MediaMaxBytesMb: '12',
+  studioGenArchiveDays: '45',
+};
+const p10GoodConfig = () => ({
+  ok: true,
+  config: {
+    sticker: { collect: { maxBytes: 4 * MiB, gifMaxBytes: 65537 } },
+    media: {
+      maxBytes: 12 * MiB,
+      maxLongEdge: 1600,
+      gifFrames: 6,
+      generatedImageArchive: { enabled: true, retentionDays: 45, cleanupIntervalHours: 12 },
+    },
+  },
+});
+
+/**
+ * Boots the media/archive settings IIFE from the real WebUI source inside a vm
+ * context with a minimal DOM + scripted `api()`. `click()` on an element invokes
+ * the registered click handler directly, so it also exercises handler-level
+ * guards (a real disabled <button> would swallow the click; the mock does not).
+ */
+function createP10ConfigUi() {
+  const source = fs.readFileSync(new URL('../public/views/studio-and-shared-ops.js', import.meta.url), 'utf8');
+  const start = source.indexOf('(function initMediaAndArchiveSettingsUi()');
+  assert.ok(start >= 0, 'settings IIFE not found');
+
+  const elements = {};
+  const requests = [];
+  const ui = {
+    elements,
+    requests,
+    window: {},
+    // Status mirrors server-side defaults; deliberately differs from P10_PREFILLED so a
+    // status sync after a failed config load would be caught clobbering user input.
+    status: { ok: true, enabled: true, retentionDays: 30, cleanupIntervalHours: 24, count: 0, totalBytes: 0 },
+    getConfig: async () => p10GoodConfig(),
+    respondWith(value) { this.getConfig = async () => value; },
+    rejectWith(message) { this.getConfig = async () => { throw new Error(message); }; },
+    configPosts: () => requests.filter((r) => r.method === 'POST' && r.url === P10_CONFIG_URL),
+    load: () => ui.window.loadMediaAndStickerQualityConfig(),
+    fill(values) { for (const [id, value] of Object.entries(values)) elements[id].value = value; },
+    values: (ids) => ids.map((id) => elements[id].value),
+  };
+  const document = {
+    readyState: 'loading', // no auto-load; tests drive loadMediaAndStickerQualityConfig()
+    addEventListener() {},
+    getElementById(id) {
+      return elements[id] ??= {
+        value: '', textContent: '', className: '', disabled: false, checked: true,
+        addEventListener(event, handler) { this[event] = handler; },
+      };
+    },
+  };
+  const api = async (url, method = 'GET', body) => {
+    requests.push({ url, method, body });
+    if (url === P10_STATUS_URL) return ui.status;
+    if (url === P10_CONFIG_URL && method === 'GET') return ui.getConfig();
+    if (url === P10_CONFIG_URL && method === 'POST') return { ok: true, config: body }; // authoritative echo
+    throw new Error(`unexpected api call: ${method} ${url}`);
+  };
+  runInNewContext(source.slice(start, source.indexOf('})();', start) + 5), { window: ui.window, document, api });
+  // Touch every element up front so tests can read/prefill them before the first load.
+  for (const id of [
+    ...P10_SAVE_BUTTONS, ...Object.keys(P10_PREFILLED),
+    'stickerCollectEffectiveLine', 'stickerCollectQualityMsg',
+  ]) document.getElementById(id);
+  return ui;
+}
+
+/** While a config load is failed: inputs untouched, line shows error, saves blocked even via click(). */
+async function assertP10SavesBlocked(ui, expectedValues) {
+  const { elements } = ui;
+  const postsBefore = ui.configPosts().length;
+  // Not overwritten by defaults ('2' / '8' / '30') nor by the status endpoint's retentionDays (30).
+  assert.deepEqual(ui.values(Object.keys(expectedValues)), Object.values(expectedValues));
+  const line = elements.stickerCollectEffectiveLine;
+  assert.doesNotMatch(line.textContent, /当前(实际)?生效/);
+  assert.match(line.textContent, /backend unavailable/);
+  assert.match(line.className, /\bu-mt-6\b/);
+  assert.match(line.className, /\berr\b/);
+  for (const id of P10_SAVE_BUTTONS) assert.equal(elements[id].disabled, true, `${id} should be disabled`);
+  for (const id of P10_SAVE_BUTTONS) {
+    // Also test the !cfgLoaded handler-level guard independently of btn.disabled.
+    elements[id].disabled = false;
+    await elements[id].click();
+    elements[id].disabled = true;
+  }
+  assert.equal(ui.configPosts().length, postsBefore, 'no POST may be sent while config load is failed');
+}
+
+const P10_FAILURES = [
+  ['{ ok: false } response', (ui) => ui.respondWith({ ok: false, error: 'backend unavailable' })],
+  ['rejected api() promise', (ui) => ui.rejectWith('backend unavailable')],
+];
+
+for (const [label, fail] of P10_FAILURES) {
+  test(`P0010 failed config load (${label}) keeps inputs, shows error, blocks every save, and recovers`, async () => {
+    const ui = createP10ConfigUi();
+    const { elements } = ui;
+    ui.fill(P10_PREFILLED);
+    fail(ui);
+    await ui.load();
+
+    await assertP10SavesBlocked(ui, P10_PREFILLED);
+
+    // Recovery: a successful load re-enables saves and hydrates cleanly.
+    ui.respondWith(p10GoodConfig());
+    ui.status = { ...ui.status, retentionDays: 45, cleanupIntervalHours: 12 };
+    await ui.load();
+    for (const id of P10_SAVE_BUTTONS) assert.equal(elements[id].disabled, false, `${id} should re-enable`);
+    assert.deepEqual(
+      ui.values(['stickerCollectMaxBytesMb', 'stickerCollectGifMaxBytesMb', 'v2MediaMaxBytesMb', 'v2MediaMaxLongEdge',
+        'v2MediaGifFrames', 'studioGenArchiveDays', 'studioGenArchiveIntervalH']),
+      ['4', '0.0625', '12', '1600', '6', '45', '12'],
+    );
+    assert.equal(elements.studioGenArchiveEnabled.checked, true);
+    assert.match(elements.stickerCollectEffectiveLine.textContent, /当前(实际)?生效/);
+    assert.doesNotMatch(elements.stickerCollectEffectiveLine.className, /\berr\b/);
+
+    // Saves work again after recovery.
+    await elements.v2MediaLimitsSaveBtn.click();
+    assert.equal(ui.configPosts().length, 1);
+    assert.equal(ui.configPosts()[0].body.media.maxBytes, 12 * MiB);
+  });
+}
+
+for (const [label, fail] of P10_FAILURES) {
+  test(`P0010 reload failure (${label}) after a successful load preserves inputs and blocks saves until reload succeeds`, async () => {
+    const ui = createP10ConfigUi();
+    const { elements } = ui;
+    ui.status = { ...ui.status, retentionDays: 45, cleanupIntervalHours: 12 };
+    await ui.load();
+    for (const id of P10_SAVE_BUTTONS) assert.equal(elements[id].disabled, false);
+
+    // User edits after the good load; the failing reload must not discard them.
+    const edited = { stickerCollectMaxBytesMb: '3', stickerCollectGifMaxBytesMb: '5', v2MediaMaxBytesMb: '10', studioGenArchiveDays: '60' };
+    ui.fill(edited);
+    ui.status = { ...ui.status, retentionDays: 30, cleanupIntervalHours: 24 };
+    fail(ui);
+    await ui.load();
+    await assertP10SavesBlocked(ui, edited);
+
+    ui.respondWith(p10GoodConfig());
+    ui.status = { ...ui.status, retentionDays: 45, cleanupIntervalHours: 12 };
+    await ui.load();
+    for (const id of P10_SAVE_BUTTONS) assert.equal(elements[id].disabled, false, `${id} should re-enable`);
+    assert.deepEqual(ui.values(Object.keys(P10_PREFILLED)), ['4', '0.0625', '12', '45']);
+    await elements.stickerCollectQualitySaveBtn.click();
+    assert.equal(ui.configPosts().length, 1);
+  });
+}
+
+test('P0010 sticker limits round-trip byte-exactly: untouched saves never rewrite the stored threshold', async () => {
+  const cases = [
+    { bytes: 65537, shown: '0.0625' }, // not representable in 4 decimals → needs the exact-bytes cache
+    { bytes: 65536, shown: '0.0625' },
+    { bytes: 1.5 * MiB, shown: '1.5' },
+  ];
+  for (const { bytes, shown } of cases) {
+    const ui = createP10ConfigUi();
+    const { elements } = ui;
+    ui.respondWith({ ok: true, config: { sticker: { collect: { maxBytes: bytes, gifMaxBytes: bytes } } } });
+    await ui.load();
+    assert.deepEqual(ui.values(['stickerCollectMaxBytesMb', 'stickerCollectGifMaxBytesMb']), [shown, shown], `display of ${bytes}`);
+
+    await elements.stickerCollectQualitySaveBtn.click();
+    const [post] = ui.configPosts();
+    assert.equal(ui.configPosts().length, 1);
+    assert.equal(post.body.sticker.collect.maxBytes, bytes, `maxBytes ${bytes}`);
+    assert.equal(post.body.sticker.collect.gifMaxBytes, bytes, `gifMaxBytes ${bytes}`);
+    assert.doesNotMatch(elements.stickerCollectQualityMsg.textContent, /超范围项已自动收敛/, `bytes ${bytes} falsely reported as clamped`);
+    assert.equal(elements.stickerCollectQualityMsg.className.includes('err'), false);
+  }
+});
+
+test('P0010 editing a byte-exact sticker limit discards the exact cache', async () => {
+  const load = async () => {
+    const ui = createP10ConfigUi();
+    ui.respondWith({ ok: true, config: { sticker: { collect: { maxBytes: 65537, gifMaxBytes: 65537 } } } });
+    await ui.load();
+    assert.equal(ui.elements.stickerCollectGifMaxBytesMb.value, '0.0625');
+    return ui;
+  };
+
+  // Changing the value: the new number wins; the untouched static limit stays exact.
+  let ui = await load();
+  ui.elements.stickerCollectGifMaxBytesMb.value = '3';
+  await ui.elements.stickerCollectQualitySaveBtn.click();
+  assert.equal(ui.configPosts()[0].body.sticker.collect.gifMaxBytes, 3 * MiB);
+  assert.equal(ui.configPosts()[0].body.sticker.collect.maxBytes, 65537);
+
+  // Touching the field via its `input` listener without changing the text: the user now owns
+  // the displayed '0.0625' (= 65536 bytes), so the cached 65537 must no longer be sent.
+  ui = await load();
+  assert.equal(typeof ui.elements.stickerCollectGifMaxBytesMb.input, 'function', 'input listener registered');
+  ui.elements.stickerCollectGifMaxBytesMb.value = '0.0625';
+  ui.elements.stickerCollectGifMaxBytesMb.input({ target: ui.elements.stickerCollectGifMaxBytesMb });
+  await ui.elements.stickerCollectQualitySaveBtn.click();
+  assert.equal(ui.configPosts()[0].body.sticker.collect.gifMaxBytes, 65536);
+  assert.equal(ui.configPosts()[0].body.sticker.collect.maxBytes, 65537, 'other fields keep their exact value');
+});
+
+test('P0010 effective line frames sizes as a compression target with fallback retention, not a hard cap', async () => {
+  const ui = createP10ConfigUi();
+  ui.respondWith({ ok: true, config: { sticker: { collect: { maxEdge: 1280, maxBytes: 2 * MiB, gifMaxEdge: 480, gifMaxBytes: 5 * MiB } } } });
+  await ui.load();
+  const text = ui.elements.stickerCollectEffectiveLine.textContent;
+  assert.match(text, /压缩目标/);
+  assert.match(text, /压缩失败.*可能兜底保留超目标原图/);
+  assert.doesNotMatch(text, /压缩至\s*≤/);
+  assert.match(text, /1920px.*2MB.*720px.*5MB/, 'pass-through thresholds still rendered');
+
+  // Verify 1.5x pass-through caps at 8K (7680px) for static and 4K (3840px) for GIF.
+  ui.respondWith({ ok: true, config: { sticker: { collect: { maxEdge: 6000, maxBytes: 4 * MiB, gifMaxEdge: 3000, gifMaxBytes: 8 * MiB } } } });
+  await ui.load();
+  assert.match(ui.elements.stickerCollectEffectiveLine.textContent, /7680px.*4MB.*3840px.*8MB/);
+});
+
+test('P0010 in-flight reload during save neither fails the save nor overwrites freshly saved values', async () => {
+  const source = fs.readFileSync(new URL('../public/views/studio-and-shared-ops.js', import.meta.url), 'utf8');
+  const start = source.indexOf('(function initMediaAndArchiveSettingsUi()');
+  const els = {};
+  const doc = {
+    readyState: 'loading',
+    addEventListener() {},
+    getElementById(id) {
+      return els[id] ??= {
+        value: '', textContent: '', className: '', disabled: false, checked: true,
+        addEventListener(event, handler) { this[event] = handler; },
+      };
+    },
+  };
+  let getCount = 0;
+  let resolvePost;
+  let resolveOverlapGet;
+  const raceWin = {};
+  const raceApi = (url, method = 'GET', body) => {
+    if (url === P10_STATUS_URL) return Promise.resolve({ ok: true, enabled: true, retentionDays: 30, count: 0, totalBytes: 0 });
+    if (method === 'GET') {
+      getCount += 1;
+      if (getCount === 1) return Promise.resolve(p10GoodConfig());
+      return new Promise((resolve) => { resolveOverlapGet = resolve; });
+    }
+    return new Promise((resolve) => { resolvePost = () => resolve({ ok: true, config: body }); });
+  };
+  runInNewContext(source.slice(start, source.indexOf('})();', start) + 5), { window: raceWin, document: doc, api: raceApi });
+  await raceWin.loadMediaAndStickerQualityConfig();
+  els.stickerCollectMaxBytesMb.value = '5';
+  const savePromise = els.stickerCollectQualitySaveBtn.click();
+  const overlapReload = raceWin.loadMediaAndStickerQualityConfig();
+  resolvePost();
+  await savePromise;
+  assert.match(els.stickerCollectQualityMsg.textContent, /已保存/);
+  assert.equal(els.stickerCollectMaxBytesMb.value, '5');
+  assert.equal(els.stickerCollectQualitySaveBtn.disabled, false);
+  // Resolving the older overlapping GET with stale 4 MiB must be ignored.
+  resolveOverlapGet({ ok: true, config: { sticker: { collect: { maxBytes: 4 * MiB, gifMaxBytes: 65537 } } } });
+  await overlapReload;
+  assert.equal(els.stickerCollectMaxBytesMb.value, '5', 'stale reload must not clobber freshly saved 5MB');
 });

@@ -1006,35 +1006,34 @@
       <div class="card-head-unified">
         <div>
           <h2>图片与看图媒体限制</h2>
-          <div class="meta">控制接收 QQ 图片的最大下载体积与模型看图归一化参数，保存后即时热生效（无需重启桥接）。</div>
+          <div class="meta">QQ 收图体积与模型看图参数，保存即热生效。</div>
         </div>
       </div>
       <div class="setting-list u-mt-8">
         <div class="setting-row">
           <div class="setting-row-info">
-            <span class="setting-row-title">单张收图下载体积上限（MB）</span>
-            <div class="setting-row-desc">超过此体积的 QQ 原图或大动图会在下载阶段被拦截并提示加载失败（默认 8 MB，最高支持 20 MB；喂给模型前仍会自动压缩，不会撑爆上下文）。</div>
+            <label class="setting-row-title" for="v2MediaMaxBytesMb">单张收图下载上限（MB）</label>
+            <div class="setting-row-desc">超限图在下载时拦截（默认 8，最高 20）；送模型前仍自动压缩。</div>
           </div>
           <div class="setting-row-ctrl">
-            <input type="number" id="v2MediaMaxBytesMb" min="1" max="20" step="1" value="8" style="width:82px" aria-label="单张收图下载体积上限MB">
-            <span class="meta">MB</span>
+            <input type="number" id="v2MediaMaxBytesMb" min="1" max="20" step="1" value="8" style="width:82px">
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-row-info">
-            <span class="setting-row-title">模型看图最大长边（px）与动图抽帧数</span>
-            <div class="setting-row-desc">超大图会自动缩放至此长边以内再送给视觉模型；动图按指定帧数拼接网格图。</div>
+            <span class="setting-row-title">看图最大长边与动图抽帧</span>
+            <div class="setting-row-desc">大图缩至此长边内再送视觉模型；动图按帧数拼网格。</div>
           </div>
-          <div class="setting-row-ctrl" style="gap:8px;flex-wrap:wrap">
-            <label class="meta u-m-0" for="v2MediaMaxLongEdge">长边</label>
-            <input type="number" id="v2MediaMaxLongEdge" min="256" max="2048" step="64" value="1280" style="width:82px" aria-label="模型看图最大长边">
+          <div class="setting-row-ctrl">
+            <label class="meta u-m-0" for="v2MediaMaxLongEdge">长边(px)</label>
+            <input type="number" id="v2MediaMaxLongEdge" min="256" max="2048" step="64" value="1280" style="width:82px">
             <label class="meta u-m-0" for="v2MediaGifFrames">动图帧数</label>
-            <input type="number" id="v2MediaGifFrames" min="2" max="9" step="1" value="6" style="width:66px" aria-label="动图抽帧网格张数">
+            <input type="number" id="v2MediaGifFrames" min="2" max="9" step="1" value="6" style="width:66px">
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-row-info">
-            <span class="meta" id="v2MediaLimitsMsg" role="status">读取当前媒体配置中…</span>
+            <span class="meta" id="v2MediaLimitsMsg" role="status">读取当前配置…</span>
           </div>
           <div class="setting-row-ctrl">
             <button type="button" class="small primary" id="v2MediaLimitsSaveBtn">保存媒体限制</button>
