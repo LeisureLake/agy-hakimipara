@@ -1,0 +1,50 @@
+{
+  "id": "liuyao-divination",
+  "name": "六爻起卦排盘",
+  "version": "1.0.0",
+  "description": "零 Token 真随机六爻起卦与排盘（本卦、动爻、之卦、互卦、八宫世应、纳甲、六亲、可选自动日干六神），支持实摇爻值与控制台沙箱面板。",
+  "module": "daily",
+  "capsuleId": "liuyao-divination",
+  "capsuleLabel": "六爻起卦",
+  "tags": [
+    "占卜",
+    "六爻",
+    "0-Token",
+    "QQ群聊",
+    "QQ私聊"
+  ],
+  "author": "Local Port (from hepcat-bot)",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "capabilities": [],
+  "menuGroup": "占卜与玄学",
+  "menuAliases": [
+    "六爻",
+    "起卦",
+    "排盘",
+    "算卦"
+  ],
+  "menuCommands": [
+    {
+      "cmd": "/六爻",
+      "usage": "/六爻 [问题] [788976] [日干:甲]",
+      "desc": "模拟三枚钱起卦并排盘（0 Token）",
+      "scope": "all"
+    },
+    {
+      "cmd": "/起卦",
+      "usage": "/起卦 [问题] [7,8,8,9,7,6]",
+      "desc": "同 /六爻，支持传入实摇爻值（初爻到上爻）",
+      "scope": "all"
+    },
+    {
+      "cmd": "/liuyao",
+      "usage": "/liuyao [问题] [788976] [日干:癸]",
+      "desc": "英文别名，输出完整六爻卦盘",
+      "scope": "all"
+    }
+  ],
+  "homepage": "",
+  "requires": []
+}
