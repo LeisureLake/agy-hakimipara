@@ -123,24 +123,19 @@ export function renderWakeReason(services, turn) {
   }
   return Object.assign(turn, { resultPrompt });
 }
+const NON_CHAT_REASONS = new Set(['poke', 'group_increase', 'fact_check', 'fact_check_auto', 'idiom_analyze']);
 export function applyChatStyle(services, turn) {
   const { cfg, sqliteMemory, roleForWake } = services;
   const { reason, providerActive, lastIncomingMsg, key, recentHumanLines, scopedSt, rolePick, activeRole, contextQuery, st } = turn;
   let { resultPrompt } = turn;
-  const isOrdinaryChatWake =
-    !isTimerWakeReason(reason) &&
-    reason !== 'poke' &&
-    reason !== 'group_increase' &&
-    reason !== 'fact_check' &&
-    reason !== 'fact_check_auto' &&
-    reason !== 'idiom_analyze';
+  const isOrdinaryChatWake = !isTimerWakeReason(reason) && !NON_CHAT_REASONS.has(reason);
   if (isOrdinaryChatWake) {
     let speakerAffection = 20;
     if (!providerActive && lastIncomingMsg && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.getMemberAffinity === 'function') {
       try {
         const parsedAffKey = parsePlatformKey(key);
         const gid = parsedAffKey?.kind === 'group' ? parsedAffKey.id : 'private';
-        const uid = parsedAffKey?.kind === 'private' ? parsedAffKey.id : String(lastIncomingMsg.userId || '');
+        const uid = parsedAffKey?.kind === 'private' ? parsedAffKey.id : String(lastIncomingMsg.userId ?? lastIncomingMsg.senderId ?? '').trim();
         if (uid) speakerAffection = sqliteMemory.getMemberAffinity(key.startsWith('wechat:') ? 'wechat:' + gid : gid, uid);
       } catch (cause) {
         fallbackChannel.publish('bridge.wake-prompt-and-scheduler:lookup:buildWakePromptV2.parsePlatformKey', cause);

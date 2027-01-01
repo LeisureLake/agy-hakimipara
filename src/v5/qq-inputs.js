@@ -6,7 +6,7 @@ import { passesMemoryQueryGate } from '../bm25-search.js';
 import { isGroupSessionKey, isPrivateSessionKey, parsePlatformKey } from '../platform-key.js';
 import {} from './qq-context.js';
 export function wakeInputTrigger(opts, wakeReasonSeq) {
-    return Number(opts.triggerSeq || opts.retry?.triggerSeq || wakeReasonSeq?.(opts.wakeReason) || 0) || 0;
+    return Number(opts.retry?.triggerSeq || opts.triggerSeq || wakeReasonSeq?.(opts.wakeReason) || 0) || 0;
 }
 function imageBudget(fast, explicit, external, reason, visionRows) {
     const directed = /^(?:atMention|nameMention|quote|direct)\b/i.test(reason);

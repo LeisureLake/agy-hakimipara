@@ -112,6 +112,32 @@ function historyDigest(parts, fallback) {
     .update(parts.length ? JSON.stringify(parts) : fallback)
     .digest('hex');
 }
+// 只识别本轮未读中的提问。不能从旧会话、其他发言人或已撤回的消息借用意图。
+function explicitGroupQuestion(turn) {
+  const rows = turn.st.unread ?? [];
+  const seq = turn.triggerSeq || turn.directSeq;
+  const index = seq ? rows.findIndex((row) => row.seq === seq) : rows.length - 1;
+  const target = rows[index];
+  if (!target) return false;
+  const speaker = (row) => String(row.userId ?? ('senderId' in row ? row.senderId : '') ?? '').trim();
+  const messageText = (row) => String(row.plain || row.text || '').trim();
+  const id = speaker(target);
+  const sameSpeaker = (row) => row === target || Boolean(id && speaker(row) === id);
+  for (let i = index; i >= 0; i--) {
+    const row = rows[i];
+    if (!row || row.isSelf || row.recalled || !sameSpeaker(row)) break;
+    const text = messageText(row);
+    if (/(?:别|不用|不要|无需|不想|取消|算了)/.test(text)) break;
+    if (
+      /(?:查群|看看群|^(?:群近况|群消息)[?？]?$|群(?:里|聊|内|中|最近).{0,24}(?:什么|啥|怎么|如何|咋|吗|[?？])|(?:说说|看看|查查|告诉我).{0,12}群(?:里|聊|内|中|最近|近况|消息))/.test(
+        text,
+      )
+    )
+      return true;
+    if (!/^(?:说来听听|讲来听听|说说看|详细点|展开说说|接着说|继续说|说一下)[吧呀啊呢嘛。！!？?～~]*$/.test(text)) break;
+  }
+  return false;
+}
 export function collectWakeHistory(services, turn, legacyGroupContext = false) {
   const {
     formatMemoryV2,
@@ -129,6 +155,9 @@ export function collectWakeHistory(services, turn, legacyGroupContext = false) {
   } = services;
   const { compactHistory, useDiet, directSeq, providerActive, st, contextQuery, onDemandActive, reason, dietMeta, dietCursor, key } = turn;
   const onlyRelevant = onDemandActive && reason !== 'bootstrap';
+  function relevantHistory(value, exempt = false) {
+    return onlyRelevant && !exempt && value && !hasQueryRelevanceOverlap(value, contextQuery) ? '' : value;
+  }
   const direct = Number(directSeq) > 0;
   // 只为可省略的旧条目准备短版，原文仍用于既有指纹去重，完整快照不参与此预算。
   const shortHistory = compactHistory && useDiet && direct ? {} : null;
@@ -136,7 +165,7 @@ export function collectWakeHistory(services, turn, legacyGroupContext = false) {
   const crossIdentity = [];
   const reuse = reuseHistory(turn, cfg);
   const rawMemoryText = providerActive ? '' : formatMemoryV2(st, contextQuery, shortHistory, topicIdentity);
-  const memoryText = onlyRelevant && rawMemoryText && !hasQueryRelevanceOverlap(rawMemoryText, contextQuery) ? '' : rawMemoryText;
+  const memoryText = relevantHistory(rawMemoryText);
   const shownMemory = memoryText && (shortHistory?.text ?? memoryText);
   const legacySig = historyDigest(topicIdentity, memoryText);
   const shownSig = shortHistory?.text != null ? 'short:' + legacySig : legacySig;
@@ -156,6 +185,9 @@ export function collectWakeHistory(services, turn, legacyGroupContext = false) {
   const isOwnerMemorySession = typeof isOwnerPrivateSessionKey === 'function' ? Boolean(isOwnerPrivateSessionKey(key)) : Boolean(isOwnerQqSessionKey(key));
   const rawOwnerInterop = isOwnerMemorySession && typeof getOwnerInteropContext === 'function' ? getOwnerInteropContext() : null;
   const activeOwnerInterop = rawOwnerInterop && rawOwnerInterop.syncEnabled !== false ? rawOwnerInterop : null;
+  const crossExplicit = !providerActive && isOwnerMemorySession && isPrivateSessionKey(key) && reason !== 'bootstrap' && explicitGroupQuestion(turn);
+  // 仅旧版纯群上下文可放宽摘要裁剪。默认桥接与关联私聊仍遵循各自的按需过滤。
+  const refreshGroups = crossExplicit && legacyGroupContext && !activeOwnerInterop;
   const rawCrossGroupLine = providerActive
     ? ''
     : buildWakeCrossSessionMemoryBlock({
@@ -174,11 +206,10 @@ export function collectWakeHistory(services, turn, legacyGroupContext = false) {
         resolveSessionRole,
         ownerContext,
         contextQuery,
-        shortHistory,
+        shortHistory: refreshGroups ? null : shortHistory,
       });
   const isProactiveOwnerWake = isOwnerMemorySession && /^(?:proactiveCheck|ownerMorningAlarm|ownerEventAlarm|ownerStartupCheck)/i.test(String(reason || ''));
-  const crossGroupLine =
-    onlyRelevant && !isProactiveOwnerWake && rawCrossGroupLine && !hasQueryRelevanceOverlap(rawCrossGroupLine, contextQuery) ? '' : rawCrossGroupLine;
+  const crossGroupLine = relevantHistory(rawCrossGroupLine, isProactiveOwnerWake || refreshGroups);
   const sharedMemLine = providerActive
     ? ''
     : sharedMemory.buildPromptInjection({
@@ -188,7 +219,6 @@ export function collectWakeHistory(services, turn, legacyGroupContext = false) {
         onlyRelevant,
       });
   const crossGroupSig = historyDigest(crossIdentity, crossGroupLine);
-  const crossExplicit = /(?:群里|群聊|群内|群中|群近况|群消息|查群|看看群)/.test(String(st.unread?.at(-1)?.plain || st.unread?.at(-1)?.text || ''));
   return Object.assign(turn, { activeOwnerInterop, sharedMemLine, crossGroupLine, crossGroupSig, crossExplicit, reuse, memoryLine });
 }
 export function selectWakeMemories(services, turn) {

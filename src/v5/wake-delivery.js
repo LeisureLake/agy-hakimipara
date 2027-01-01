@@ -62,7 +62,7 @@ function prepareWake(deps, runtime, checkOwnerChat, key, reason) {
 }
 function prepareHook(deps, checkOwnerChat, st, { key, retry, triggerSeqArg, reason }) {
     const { cfg, sqliteMemory, companionState, isOwnerQqSessionKey, ownerContext = null } = deps;
-    const trigger = reason === 'poke' ? capturePokeTrigger(st, retry?.triggerSeq || triggerSeqArg) : null;
+    const trigger = reason === 'poke' ? capturePokeTrigger(st, triggerSeqArg) : null;
     const recentUserText = (Array.isArray(st.unread) ? st.unread : [])
         .filter((m) => m && !m.isSelf)
         .slice(-3)
@@ -126,7 +126,7 @@ function resolveTriggerSeq(retry, explicit, reason, lookup) {
 async function finishWake(deps, runtime, wakeRateLimitV2, onQueued, sendWakePromptV2, request, st, replyDelivery) {
     const { pendingWakeKeys, saveSocialV2State, rollbackFactCheckAutoCooldown, clearPendingFactCheckCooldown, armPendingWakeLease, disarmPendingWakeLease, deliverPrompt, log, } = deps;
     const { key, reason, scheduledAt, retry, prepTicket, triggerSeqArg: effectiveTriggerSeq, promptText, wakeAt } = request;
-    if (retry && request.targetValid?.() === false) {
+    if (request.targetValid?.() === false) {
         rollbackFactCheckAutoCooldown(key, reason);
         return;
     }
@@ -270,6 +270,12 @@ export function createWakeDelivery(deps, runtime, checkOwnerChat, wakeRateLimitV
                 channelMessage: recentUserText ? channelMessage(key, recentUserText, 'recent') : null,
                 ...(voiceDelivery ? { voiceDelivery } : {}),
             }, { heartSnapshot, replySource });
+            // Drop stale hook effects before installing extra prompts or dispatching a poke.
+            const stillCurrent = () => getSocialV2State(key) === st && targetValid?.() !== false;
+            if (targetValid && !stillCurrent()) {
+                rollbackFactCheckAutoCooldown(key, reason);
+                return;
+            }
             if (replySource && typeof wakeHook?.replyDelivery === 'function') {
                 replyDelivery = { source: replySource, deliver: wakeHook.replyDelivery };
             }
@@ -279,7 +285,7 @@ export function createWakeDelivery(deps, runtime, checkOwnerChat, wakeRateLimitV
                 const canPokeBack = () => canWake() &&
                     isSessionAllowedInCurrentMode(key) &&
                     !isGroupMutedNow(key) &&
-                    getSocialV2State(key) === st;
+                    stillCurrent();
                 const poked = requested &&
                     (await executeControlledPokeBackV2({
                         key,
