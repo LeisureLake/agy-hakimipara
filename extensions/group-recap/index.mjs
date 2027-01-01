@@ -298,7 +298,7 @@ export function createExtension() {
   return {
     id: 'group-recap',
     name: '群聊年度/月度战绩总结',
-    version: '1.0.2',
+    version: '1.0.3',
     settings: [
       {
         key: 'enabled',
