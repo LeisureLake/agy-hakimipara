@@ -38,7 +38,7 @@
 | `office-doc-studio` | Office 文档工坊 · 群文件解析与生成 | `1.0.0` | `daily` (文档工坊) | `filesystem, process` | `7514 B` |
 | `ops-ping-doctor` | 调试运维 · 回声诊断 | `1.0.0` | `ops` (回声诊断) | `none` | `2133 B` |
 | `overview-quick-notes` | 运行总览 · 快捷备忘 | `1.0.0` | `daily` (快捷备忘) | `none` | `2617 B` |
-| `owner-quiet` | 哈基米·主人特权 | `1.5.5` | `ops` (哈基米·主人特权) | `filesystem, network` | `36481 B` |
+| `owner-quiet` | 哈基米·主人特权 | `1.5.6` | `ops` (哈基米·主人特权) | `filesystem, network` | `36733 B` |
 | `persona-fortune` | 猫猫形象 · 今日运势签 | `1.0.0` | `daily` (今日运势签) | `none` | `2608 B` |
 | `poke-guard` | 群聊防狂戳节流 | `1.5.1` | `behavior` (防狂戳) | `filesystem` | `341154 B` |
 | `qq-file-bridge` | QQ 文件桥 · 双向收发 | `0.3.1` | `channels` (QQ 文件桥) | `filesystem, network, onebot, external-mcp` | `37673 B` |
