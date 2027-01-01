@@ -239,7 +239,7 @@ async function legacyReadToolAllowed() {
     const status = await agentApi('/api/status');
     return String(status?.mode ?? '') === 'closed-agent';
 }
-const sdk = new McpServer({ name: 'onebot-safe', version: '5.0.0-rc.2' });
+const sdk = new McpServer({ name: 'onebot-safe', version: '5.0.0-rc.3' });
 const disabledTools = [];
 // 别名必须同时出现在 schema 与规范化入口中，否则 Zod 会先把它丢弃。
 // 只兼容已有的等价参数，不把消息里的空格解释成分条。
