@@ -458,9 +458,22 @@ test('WebUI media/archive/sticker-collect routes clamp config, block agent token
 });
 
 test('compressImageForSticker uses configured gifMaxEdge (>360) as first compression tier', async (t) => {
+  // Always assert tier-construction contract even on CI runners without ffmpeg.
+  const normalizeSrc = fs.readFileSync(new URL('../src/media-normalize.js', import.meta.url), 'utf8');
+  assert.match(normalizeSrc, /gifMaxEdge > 360 \? \[\{ edge: gifMaxEdge, fps: 14, colors: 128 \}\] : \[\]/);
+
   const ffmpegPath = resolveFfmpeg({ ffmpegPath: process.env.FFMPEG_PATH || null });
-  if (!ffmpegPath) {
-    t.skip('ffmpeg not installed in test environment');
+  const probe = ffmpegPath ? spawnSync(ffmpegPath, ['-version'], { stdio: 'ignore' }) : null;
+  if (!probe || probe.error || probe.status !== 0) {
+    const fallbackRes = await compressImageForSticker(PNG_1X1, {
+      force: true,
+      maxBytes: 2 * 1024 * 1024,
+      gifMaxEdge: 480,
+      ffmpegPath: '/nonexistent-ffmpeg-binary',
+    });
+    assert.equal(fallbackRes.ok, true);
+    assert.equal(fallbackRes.compressed, false);
+    t.diagnostic('ffmpeg not executable in test environment; verified tier config and graceful fallback');
     return;
   }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-gif-tier-test-'));
