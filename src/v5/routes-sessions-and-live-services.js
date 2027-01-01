@@ -1,5 +1,6 @@
 import { bindControl } from '../v5/console-turn.js';
-import { evaluateScopedMcpAccess } from '../v5/turn-access-policy.js';
+import { sniffWakePromptIntents } from './wake-intents.js';
+import { evaluateScopedMcpAccess, resolveTurnReadOnlyPolicy } from '../v5/turn-access-policy.js';
 export async function readLiveStatus(api) {
     return api.getLiveStatusAsync?.() ?? api.getLiveStatus();
 }
@@ -55,7 +56,7 @@ export function consoleSendGuide(mode, key, header, ctx) {
     const bound = ctx.isCliProcessIdentityBound?.() && !header.includes('【会话令牌】');
     const readGuide = bound ? '若需调用本会话只读工具，参数 key="' + key + '"，可省略 token。' : '';
     if (mode === 'tags')
-        return readGuide + '如确需在本群发言，仅输出 <cat-reply>独立正文</cat-reply>，否则输出 <cat-silent/>。由宿主核验并投递一次，不调用发送工具。';
+        return readGuide + '本次控制台请求不消费群未读。<cat-reply> 或 <cat-silent/> 均须标明 seq="0"，发言仅输出 <cat-reply seq="0">独立正文</cat-reply>，否则输出 <cat-silent seq="0"/>。由宿主核验并投递一次，不调用文本发送工具。';
     if (mode === 'quiet')
         return '当前仅供内部参考，保持静默，不调用任何发送工具。';
     if (mode === 'legacy')
@@ -63,7 +64,7 @@ export function consoleSendGuide(mode, key, header, ctx) {
     const token = bound ? '，可省略 token' : '并带上会话令牌';
     return '文本不会自动发出。确需发言时仅调用一次 qq_send_message 或 qq_reply，参数 key="' + key + '"' + token + '。';
 }
-export function consoleOptions(ctx, target, mode, group, authorized) {
+export function consoleOptions(ctx, target, mode, group, authorized, adminText = '') {
     if (mode === 'legacy')
         return {};
     const key = ctx.canonicalV2Key?.(target) || target;
@@ -72,9 +73,14 @@ export function consoleOptions(ctx, target, mode, group, authorized) {
     const token = ctx.getSocialV2State(target).agentToken;
     const role = ctx.resolveSessionRole?.(target);
     const expires = Date.now() + 300000;
-    return { consoleControl: bindControl(owner, { mode, key, current: () => Date.now() < expires && authorized() && ctx.getSocialV2State(target).agentToken === token &&
+    // Only derive action grants from the local administrator's input. Never from chat,
+    // the model response, a background notice or a previous turn's categories.
+    const actions = group && adminText ? resolveTurnReadOnlyPolicy({
+        isGroup: true, scopedReadOnlyMcp: true, intentSniff: sniffWakePromptIntents({ contextQuery: adminText }),
+    }).allowedCategories : [];
+    return { consoleControl: bindControl(owner, { mode, key, actions, current: () => Date.now() < expires && authorized() && ctx.getSocialV2State(target).agentToken === token &&
                 ctx.resolveSessionRole?.(target) === role && consoleReplyMode(ctx, target, group) === mode &&
-                (mode !== 'tools' || lease === ctx.activeTurnReadOnlyLeases?.get?.(key))
+                ((mode !== 'tools' && !actions.length) || lease === ctx.activeTurnReadOnlyLeases?.get?.(key))
         }) };
 }
 export function markSilentNotice(ctx, sessionId) {

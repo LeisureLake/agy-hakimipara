@@ -10,7 +10,7 @@ import { stripHiddenProactiveTags } from '../owner-proactive.js';
 import { shouldConvertReplyToAutoVoice } from '../group-enhancements.js';
 import { handleControl, reasonIsValid, describeError } from './v5-envelope-context.js';
 import { envelopeServices, startCompletion, newProgress } from './v5-envelope-context.js';
-import { makePlan, nudge, rejectUnsafe, chooseBubbles, completeTurn } from './v5-envelope-plan.js';
+import { skipUnreadAck, makePlan, nudge, rejectUnsafe, chooseBubbles, completeTurn } from './v5-envelope-plan.js';
 import { planSticker, suppressEcho, sealReceipt, recordAffection, handleDeliveryFailure } from './v5-envelope-extras.js';
 export function createMuxAndNoticeRuntime(ports) {
   return assembleMuxAndNoticeRuntime({
@@ -251,7 +251,8 @@ async function handleFast(input) {
   const fastEnv = parseV2FastEnvelope(ended.text);
   if (!fastEnv && streamSt && streamSt.sentCount > 0) {
     const stPartial = getSocialV2State(key);
-    acknowledgeMessagesV2(stPartial, readThroughSeqV2(stPartial));
+    if (!skipUnreadAck(input, { zero: streamSt.throughSeq === 0, implicit: streamSt.throughSeq == null }))
+      acknowledgeMessagesV2(stPartial, readThroughSeqV2(stPartial));
     ensureWakeableV2(stPartial, { key });
     markReadCalledKeys.add(key);
     sendToolSucceededSessions.add(frame.sessionId);
@@ -636,8 +637,8 @@ function acknowledgeDelivery(input) {
     log,
     appendActivity,
   } = input.services;
-  const { fastEnv, activeRoamTurn, stFast, key, alreadyStreamedCnt, streamSt, bubbles, frame, shouldSendFastSticker, progress } = input;
-  const skipUnreadAckReply = fastEnv.throughSeq === 0 || (Boolean(activeRoamTurn) && fastEnv.throughSeq === null);
+  const { fastEnv, stFast, key, alreadyStreamedCnt, streamSt, bubbles, frame, shouldSendFastSticker, progress } = input;
+  const skipUnreadAckReply = skipUnreadAck(input, { zero: fastEnv.throughSeq === 0, implicit: fastEnv.throughSeq == null });
   let markedCnt = 0;
   if (!skipUnreadAckReply) {
     let effSeq = readThroughSeqV2(stFast);

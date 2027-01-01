@@ -3,7 +3,7 @@
     return;
   const n = window.__catTouchClicks = /* @__PURE__ */ new WeakSet();
   let t;
-  const s = { capture: true, passive: true };
+  const r = { capture: true, passive: true };
   const o = () => {
     if (t && !t.ended)
       t.canceled = true;
@@ -19,7 +19,7 @@
       return;
     }
     t = { id: i.pointerId, x: i.clientX, y: i.clientY, moved: false, canceled: false, ended: 0 };
-  }, s);
+  }, r);
   function a(i) {
     if (!t || i.pointerId !== t.id || t.ended)
       return;
@@ -34,10 +34,10 @@
     if (i.type !== "pointermove")
       t.ended = performance.now();
   }
-  window.addEventListener("pointermove", a, s);
-  window.addEventListener("pointerup", a, s);
-  window.addEventListener("pointercancel", a, s);
-  window.addEventListener("scroll", o, s);
+  window.addEventListener("pointermove", a, r);
+  window.addEventListener("pointerup", a, r);
+  window.addEventListener("pointercancel", a, r);
+  window.addEventListener("scroll", o, r);
   window.addEventListener("blur", o);
   window.addEventListener("click", (i) => {
     const c = i.pointerType;
@@ -76,13 +76,13 @@ function bindBottomDockEvents(e) {
         requestAnimationFrame(() => {
           if (t)
             t.__lgSeg?.sync?.({ immediate: true });
-          document.querySelectorAll(".v2-main-tabs.has-lg-thumb").forEach((s) => s?.__lgSeg?.sync?.({ immediate: true }));
+          document.querySelectorAll(".v2-main-tabs.has-lg-thumb").forEach((r) => r?.__lgSeg?.sync?.({ immediate: true }));
         });
       }
     }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme-variant"] });
   }
 }
-function revealConsoleSections(e, n, t, s) {
+function revealConsoleSections(e, n, t, r) {
   document.querySelectorAll("[data-page]").forEach((o) => {
     if (o.id === "onboardingQuickBanner") {
       o.hidden = e !== "overview" || o.dataset?.shouldShow !== "1";
@@ -92,7 +92,7 @@ function revealConsoleSections(e, n, t, s) {
       pageCascadeCleanup.get(o)?.();
       o.querySelectorAll?.(".is-stagger-pop").forEach((i) => pageCascadeCleanup.get(i)?.());
     }
-    const a = s ? o.id !== "extCapsulePage" : o.dataset.page !== e;
+    const a = r ? o.id !== "extCapsulePage" : o.dataset.page !== e;
     if (o.hidden !== a)
       o.hidden = a;
   });
@@ -163,9 +163,9 @@ function markActiveNavigation(e) {
   syncLiquidBottomDock(e);
   const n = document.getElementById("mainNav");
   (n && typeof n.querySelectorAll === "function" ? n.querySelectorAll("[data-view]") : []).forEach((t) => {
-    const s = t.dataset.view === e;
-    t.classList.toggle("active", s);
-    if (s) {
+    const r = t.dataset.view === e;
+    t.classList.toggle("active", r);
+    if (r) {
       t.setAttribute("aria-current", "page");
     } else {
       t.removeAttribute("aria-current");
@@ -175,11 +175,11 @@ function markActiveNavigation(e) {
     window.onConsolePageChangedForSidebar(e);
   }
 }
-function revealActiveNavItem(e, n, t, s) {
+function revealActiveNavItem(e, n, t, r) {
   const o = window.innerWidth <= 860;
   if (o && e.scrollWidth > e.clientWidth + 4) {
     const a = Math.max(0, Math.round(t.x + (n.offsetWidth - e.clientWidth) / 2));
-    if (!s && typeof e.scrollTo === "function" && window.__allViewsBootstrapped && !navMotionReduced()) {
+    if (!r && typeof e.scrollTo === "function" && window.__allViewsBootstrapped && !navMotionReduced()) {
       e.scrollTo({ left: a, behavior: "smooth" });
     } else
       e.scrollLeft = a;
@@ -213,39 +213,47 @@ function scheduleIndicatorFrame(e) {
       syncSessTabIndicators({ immediate: true });
   });
 }
-function projectNavRelease(e, n, t, s, o) {
-  const a = s * Math.max(0, 1 - o / 80) ** 2;
+function advanceNavLift(e, n, t) {
+  const r = n ? 35 : 13.5;
+  const o = e.liftP - n;
+  const a = (e.vLift + r * o) * t;
+  const i = Math.exp(-r * t);
+  e.liftP = n + (o + a) * i;
+  e.vLift = (e.vLift - r * a) * i;
+}
+function projectNavRelease(e, n, t, r, o) {
+  const a = r * Math.max(0, 1 - o / 80) ** 2;
   const i = (e.ty + e.ty2) * 0.5 + Math.max(-e.th, Math.min(e.th, a * 0.025));
   let c = n[0];
   let d = Infinity;
   let f = e.ty;
-  for (const T of n) {
-    const r = t(T);
-    const b = r.y + T.offsetHeight * 0.5;
-    const m = Math.abs(b - i);
-    if (m < d) {
-      d = m;
-      c = T;
-      f = r.y;
+  for (const M of n) {
+    const s = t(M);
+    const w = s.y + M.offsetHeight * 0.5;
+    const g = Math.abs(w - i);
+    if (g < d) {
+      d = g;
+      c = M;
+      f = s.y;
     }
   }
-  const g = Math.abs(f - e.y);
-  const p = Math.min(960, g * 14);
-  const w = Math.max(-p, Math.min(p, a * 0.55));
-  return { best: c, handoffVy: w };
+  const m = Math.abs(f - e.y);
+  const h = Math.min(960, m * 14);
+  const y = Math.max(-h, Math.min(h, a * 0.55));
+  return { best: c, handoffVy: y };
 }
-function bindNavDrag(e, n, t, s, o) {
+function bindNavDrag(e, n, t, r, o) {
   let a = null;
   let i = 0;
   let c = 0;
   let d = 0;
   let f = 0;
-  let g = 0;
-  let p = null;
-  const w = () => {
+  let m = 0;
+  let h = null;
+  const y = () => {
     if (a == null)
       return;
-    p = null;
+    h = null;
     a = null;
     window.__lgNavDragging = false;
     n.pressing = false;
@@ -253,26 +261,26 @@ function bindNavDrag(e, n, t, s, o) {
     e.classList?.remove?.("is-nav-pressing", "is-nav-dragging");
     t({ immediate: true });
   };
-  e.addEventListener?.("pointerdown", (r) => {
-    if (r.button !== 0)
+  e.addEventListener?.("pointerdown", (s) => {
+    if (s.button !== 0)
       return;
-    if (r.target?.closest?.(".nav-drag-handle") || document.documentElement?.dataset?.sidebarDragging === "1")
+    if (s.target?.closest?.(".nav-drag-handle") || document.documentElement?.dataset?.sidebarDragging === "1")
       return;
-    const b = r.target?.closest?.(".nav-item.active");
-    if (!b || window.innerWidth <= 860)
+    const w = s.target?.closest?.(".nav-item.active");
+    if (!w || window.innerWidth <= 860)
       return;
-    a = r.pointerId;
-    i = r.clientY;
+    a = s.pointerId;
+    i = s.clientY;
     c = n.y;
-    d = r.clientY;
-    f = Date.now();
-    g = 0;
-    const m = Array.from(e.querySelectorAll(".nav-item")).filter((l) => !l.hidden && l.offsetHeight > 0 && l.style.display !== "none");
-    const u = m.map((l) => {
-      const y = s(l);
-      return { el: l, top: y.y, cy: y.y + l.offsetHeight * 0.5 };
+    d = s.clientY;
+    f = s.timeStamp;
+    m = 0;
+    const g = Array.from(e.querySelectorAll(".nav-item")).filter((l) => !l.hidden && l.offsetHeight > 0 && l.style.display !== "none");
+    const u = g.map((l) => {
+      const p = r(l);
+      return { el: l, top: p.y, cy: p.y + l.offsetHeight * 0.5 };
     });
-    p = u.length ? {
+    h = u.length ? {
       minY: u[0].top,
       maxY: u[u.length - 1].top,
       boxes: u
@@ -286,32 +294,33 @@ function bindNavDrag(e, n, t, s, o) {
       n.raf = requestAnimationFrame(o);
     }
   });
-  window.addEventListener?.("pointermove", (r) => {
-    if (a == null || r.pointerId != null && r.pointerId !== a)
+  window.addEventListener?.("pointermove", (s) => {
+    if (a == null || s.pointerId != null && s.pointerId !== a)
       return;
     if (document.documentElement?.dataset?.sidebarDragging === "1") {
-      w();
+      y();
       return;
     }
-    const b = r.clientY - i;
-    if (!n.dragging && Math.abs(b) < 5)
+    const w = s.clientY - i;
+    if (!n.dragging && Math.abs(w) < 5)
       return;
     n.dragging = true;
-    const m = Date.now();
-    const u = Math.max(4, m - f) / 1e3;
-    const l = (r.clientY - d) / u;
-    const y = g * l < 0 ? 0 : 0.35;
-    const E = Math.abs(g);
-    g = g * y + l * (1 - y);
-    updateNavStrain(n, E, Math.abs(g), u);
-    d = r.clientY;
-    f = m;
-    if (!p)
+    const g = s.timeStamp;
+    const u = Math.max(4, g - f) / 1e3;
+    const l = Math.max(-2400, Math.min(2400, (s.clientY - d) / u));
+    const p = Math.exp(-u / 0.014);
+    const T = Math.abs(m);
+    const b = l * (1 - p);
+    m = b + (l * m < 0 ? Math.sign(m) * Math.min(T * p, Math.abs(b) * 0.5) : m * p);
+    updateNavStrain(n, T, Math.abs(m), u);
+    d = s.clientY;
+    f = g;
+    if (!h)
       return;
-    const { minY: h, maxY: P } = p;
-    let v = c + b;
-    if (v < h)
-      v = h - (1 - Math.exp(-(h - v) / 28)) * 7;
+    const { minY: E, maxY: P } = h;
+    let v = c + w;
+    if (v < E)
+      v = E - (1 - Math.exp(-(E - v) / 28)) * 7;
     else if (v > P)
       v = P + (1 - Math.exp(-(v - P) / 28)) * 7;
     n.ty = v;
@@ -319,37 +328,37 @@ function bindNavDrag(e, n, t, s, o) {
     if (!n.raf && typeof requestAnimationFrame === "function")
       n.raf = requestAnimationFrame(o);
   });
-  const T = (r) => {
-    if (a == null || r?.pointerId != null && r.pointerId !== a)
+  const M = (s) => {
+    if (a == null || s?.pointerId != null && s.pointerId !== a)
       return;
     if (document.documentElement?.dataset?.sidebarDragging === "1") {
-      w();
+      y();
       return;
     }
-    const b = n.dragging;
-    const m = p;
-    p = null;
+    const w = n.dragging;
+    const g = h;
+    h = null;
     a = null;
     window.__lgNavDragging = false;
     n.pressing = false;
     n.dragging = false;
     e.classList?.remove?.("is-nav-pressing", "is-nav-dragging");
-    if (!b) {
+    if (!w) {
       if (!n.raf && typeof requestAnimationFrame === "function") {
         n.lastTs = 0;
         n.raf = requestAnimationFrame(o);
       }
       return;
     }
-    const u = m ? m.boxes.map((h) => h.el) : Array.from(e.querySelectorAll(".nav-item")).filter((h) => !h.hidden && h.offsetHeight > 0 && h.style.display !== "none");
+    const u = g ? g.boxes.map((b) => b.el) : Array.from(e.querySelectorAll(".nav-item")).filter((b) => !b.hidden && b.offsetHeight > 0 && b.style.display !== "none");
     if (!u.length) {
       t({ fromDrag: true });
       return;
     }
-    const { best: l, handoffVy: y } = projectNavRelease(n, u, s, g, Math.max(0, Date.now() - f));
-    const E = Math.min(72, Math.abs(y) * 0.16);
-    n.vy += y - E;
-    n.vy2 += y + E;
+    const { best: l, handoffVy: p } = projectNavRelease(n, u, r, m, Math.max(0, s.timeStamp - f));
+    const T = (n.vy2 - n.vy) / 2 + Math.min(72, Math.abs(p) * 0.16);
+    n.vy = p - T;
+    n.vy2 = p + T;
     if (l?.dataset?.view) {
       e.__suppressNextClick = true;
       setTimeout(() => {
@@ -361,15 +370,15 @@ function bindNavDrag(e, n, t, s, o) {
       t({ fromDrag: true });
     }
   };
-  window.addEventListener?.("pointerup", T);
-  window.addEventListener?.("pointercancel", (r) => {
-    if (r.pointerId === a)
-      w();
+  window.addEventListener?.("pointerup", M);
+  window.addEventListener?.("pointercancel", (s) => {
+    if (s.pointerId === a)
+      y();
   });
-  window.addEventListener?.("blur", w);
-  window.addEventListener?.("pagehide", w);
+  window.addEventListener?.("blur", y);
+  window.addEventListener?.("pagehide", y);
   document.addEventListener?.("visibilitychange", () => {
     if (document.hidden)
-      w();
+      y();
   });
 }

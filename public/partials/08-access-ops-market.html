@@ -1058,6 +1058,45 @@
         </div>
       </div>
     </section>
+    <section id="section-media-limits" data-page="operations" class="card span-all">
+      <div class="card-head-unified">
+        <div>
+          <h2>图片与看图媒体限制</h2>
+          <div class="meta">QQ 收图体积与模型看图参数，保存即热生效。</div>
+        </div>
+      </div>
+      <div class="setting-list u-mt-8">
+        <div class="setting-row">
+          <div class="setting-row-info">
+            <label class="setting-row-title" for="v2MediaMaxBytesMb">单张收图下载上限（MB）</label>
+            <div class="setting-row-desc">超限图在下载时拦截（默认 8，最高 20）；送模型前仍自动压缩。</div>
+          </div>
+          <div class="setting-row-ctrl">
+            <input type="number" id="v2MediaMaxBytesMb" min="1" max="20" step="1" value="8" style="width:82px">
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-row-info">
+            <span class="setting-row-title">看图最大长边与动图抽帧</span>
+            <div class="setting-row-desc">大图缩至此长边内再送视觉模型；动图按帧数拼网格。</div>
+          </div>
+          <div class="setting-row-ctrl">
+            <label class="meta u-m-0" for="v2MediaMaxLongEdge">长边(px)</label>
+            <input type="number" id="v2MediaMaxLongEdge" min="256" max="2048" step="64" value="1280" style="width:82px">
+            <label class="meta u-m-0" for="v2MediaGifFrames">动图帧数</label>
+            <input type="number" id="v2MediaGifFrames" min="2" max="9" step="1" value="6" style="width:66px">
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-row-info">
+            <span class="meta" id="v2MediaLimitsMsg" role="status">读取当前配置…</span>
+          </div>
+          <div class="setting-row-ctrl">
+            <button type="button" class="small primary" id="v2MediaLimitsSaveBtn">保存媒体限制</button>
+          </div>
+        </div>
+      </div>
+    </section>
     <section id="section-config-migration" data-page="operations" class="card span-all">
       <div class="card-head-unified">
         <div>

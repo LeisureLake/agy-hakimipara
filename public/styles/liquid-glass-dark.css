@@ -571,6 +571,9 @@ html[data-theme="dark"]:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav
     --lg-card-filter: var(--lg-card-saturation, saturate(175%));
   }
 }
+/* Preserve the header and monitor spacing without drawing internal dividers. */
+html:not([data-theme-variant^="google-"]) .sidebar > .brand { border-bottom-color: transparent; }
+html:not([data-theme-variant^="google-"]) .sidebar > .service-monitor { border-top-color: transparent; }
 /* Leave room for 3.6% lift and the drop shadow without shifting the labels. */
 @media (min-width: 861px) {
   html:not([data-theme-variant^="google-"]) .sidebar #mainNav.has-lg-nav-thumb {
@@ -3028,7 +3031,8 @@ html:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):n
   }
 
   &:not(.spring-reduced-motion) :is(.ms-effort-track, .has-lg-thumb).is-droplet-live > :is(.ms-lg-thumb, .lg-seg-thumb) {
-    --lift: clamp(0, var(--seg-press-p, 0), 1);
+    --pressure: clamp(0, var(--seg-press-p, 0), 1);
+    --lift: calc(var(--pressure) * var(--pressure) * (3 - 2 * var(--pressure)));
     --split: calc(var(--seg-dir, 1) * var(--lift) * min(1.6, var(--lg-disp-gain, 1)) * 1.8px);
     background: radial-gradient(ellipse 52% 32% at 27% 0%, rgb(var(--glass-key) / calc(.56 * var(--lift))), transparent),
       linear-gradient(165deg, rgb(var(--glass-key) / calc(.18 * var(--lift))), transparent 58%, #7bb9ff24) !important;
@@ -3041,7 +3045,8 @@ html:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):n
   }
 
   &:not(.spring-reduced-motion) label.v2-switch.lg-toggle-live > input + span::after {
-    --lift: clamp(0, var(--tg-press, 0), 1);
+    --pressure: clamp(0, var(--tg-press, 0), 1);
+    --lift: calc(var(--pressure) * var(--pressure) * (3 - 2 * var(--pressure)));
     transition: none !important;
     background: radial-gradient(ellipse 60% 38% at 32% 7%, #fffe, transparent),
       radial-gradient(ellipse 42% 28% at 68% 97%, #cdf5ff9e, transparent),
@@ -3065,23 +3070,34 @@ html:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):n
 
 /* Dialogs settle in place. Menus unfold from their existing trigger origin. */
 @keyframes glassDialogSettle {
-  from { opacity: 0; transform: scale(1.064); }
+  from { opacity: 0; transform: translateY(5px) scale(.982); }
+  60% { opacity: 1; }
   to { opacity: 1; transform: scale(1); }
 }
 @keyframes glassMenuReveal {
-  from { opacity: 0; transform: scale(.94,.87); }
+  from { opacity: 0; transform: scale(.966,.925); }
+  62% { opacity: 1; }
   to { opacity: 1; transform: scale(1); }
 }
 @media (prefers-reduced-motion: no-preference) and (prefers-reduced-transparency: no-preference) {
   html:not(.spring-reduced-motion, .lg-reduced-transparency, [data-theme-variant^="google-"], [data-reduced-transparency="1"], [data-lg-power-mode="low-power"], [data-pet-overlay="1"]) {
+    --glass-response: cubic-bezier(.18,.78,.23,1);
+    &[data-no-magnetic="1"] { --button-motion: transform .2s var(--glass-response); --press-time: 65ms; }
+    & button:is(.primary,.secondary,.danger,.icon-button):not(:disabled,.nav-item,.ms-effort-pill,.is-dragging,#mainNav *) {
+      transition: border-color .2s var(--glass-response), background-color .16s ease, color .16s ease, box-shadow .22s var(--glass-response), var(--button-motion, transform 0s) !important;
+      &:is(:active,[data-spring-pressed="1"]) {
+        transition-duration: 65ms,65ms,65ms,65ms,var(--press-time,0s) !important;
+        border-color: rgb(var(--glass-key) / .78) !important;
+      }
+    }
     & .modal-overlay.open:not(.is-closing) > .modal {
-      animation: glassDialogSettle .32s cubic-bezier(.17,.84,.25,1) backwards;
+      animation: glassDialogSettle .31s var(--glass-response) backwards;
     }
     & .modal-overlay.is-closing > .modal {
       animation-name: lgModalBackdropOut;
     }
     & :is(.lg-tuner-pop, #bgSettingsPopover, .aq-select-menu):not([hidden], .is-pop-closing) {
-      animation: glassMenuReveal .21s cubic-bezier(.15,.89,.27,1) backwards;
+      animation: glassMenuReveal .23s var(--glass-response) backwards;
     }
   }
 }

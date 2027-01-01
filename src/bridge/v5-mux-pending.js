@@ -1,3 +1,4 @@
+import { imageArchive } from '../generated-image-archive.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { cancelRecalledMessage } from './message-intake.js';
 import { createTurnCollector } from '../turn-collector.js';
@@ -110,6 +111,7 @@ export function createRecall(ports) {
         const messageId = event?.message_id != null ? String(event.message_id) : '';
         if (!canonical || !messageId)
             return false;
+        void imageArchive(messageMediaStore)?.recall(canonical, messageId);
         const st = getSocialV2().conversations.get(canonical);
         if (!st)
             return false;

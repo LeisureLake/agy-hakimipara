@@ -639,8 +639,8 @@ function createNavSpring(st, renderThumb) {
     const maxPhysSpan = baseH * 1.45;
     const dist = Math.max(Math.abs(st.ty - st.y), Math.abs(st.ty2 - st.y2));
     const held = st.pressing || st.dragging;
-    // Latch the rise until both edges arrive. A rebound cannot relaunch the lens.
-    st.lifting = held || (st.lifting && (st.liftP < 0.97 || dist > baseH * 0.045));
+    // Blend into the landing over the last few pixels. A rebound cannot relaunch the lens.
+    st.lifting = held || (st.lifting && (st.liftP < 0.97 || dist > baseH * 0.1));
     const tLift = st.lifting ? 1 : 0;
     const speed = Math.abs(st.vy + st.vy2) / 2;
     for (let s = 0; s < 4; s += 1) {
@@ -662,11 +662,8 @@ function createNavSpring(st, renderThumb) {
       st.x += st.vx * sub;
       st.vw += ((st.tw - st.w) * kBox - st.vw * cBox) * sub;
       st.w += st.vw * sub;
-      const kL = tLift > st.liftP ? 1200 : 210;
-      const cL = tLift > st.liftP ? 69.3 : 29;
-      st.vLift += ((tLift - st.liftP) * kL - st.vLift * cL) * sub;
-      st.liftP += st.vLift * sub;
     }
+    advanceNavLift(st, tLift, dt);
     st.h = Math.max(20, st.y2 - st.y);
     if (!held) updateNavStrain(st, speed, Math.abs(st.vy + st.vy2) / 2, dt);
     if (noMag || reduced) st.strain = 0;
@@ -770,10 +767,8 @@ function createNavSync(nav, thumb, st, getActiveBtn, getNavOffset, paint, stepSp
     }
     st.fromDrag = fromDrag || (st.fromDrag && Boolean(st.raf));
     refreshCachedNavBtns();
-    if (!st.dragging && Math.abs(deltaY) > 8) {
-      st.vLift = Math.max(st.vLift, 2.8);
-    }
     if (!st.raf && typeof requestAnimationFrame === 'function') {
+      if (Math.abs(deltaY) > 8 && !st.liftP) st.vLift = 2.8;
       st.lastTs = 0;
       st.raf = requestAnimationFrame(stepSpring);
     }

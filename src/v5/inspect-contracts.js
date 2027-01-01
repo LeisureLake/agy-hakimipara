@@ -36,3 +36,14 @@ export function expandForwardScopeKeys(ctx, rawKey, targetKey = '') {
 export function limitMcpWait(backend, ms) {
     return ['client-ls', 'agy-cli'].includes(String(backend)) ? Math.min(ms, 150_000) : ms;
 }
+/** Only an authorized QQ route can fall back to verified network or archived media. */
+export async function resolveMessageImages(ctx, key, kind, id, ref) {
+    const local = ctx.findMessageMedia(key, ref);
+    if (local?.length)
+        return local;
+    if (!/^(?:qq:)?(?:private|group):[1-9]\d*$/.test(key) || !/^-?[1-9]\d*$/.test(String(ref)) ||
+        typeof ctx.resolveReplyInfo !== 'function')
+        return [];
+    const reply = await ctx.resolveReplyInfo(kind, id, ref, null, 'qq');
+    return reply?.media ?? [];
+}

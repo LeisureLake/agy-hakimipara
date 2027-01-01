@@ -562,7 +562,7 @@ async function runLiveInjection(request) {
     try {
         ctx.extensionManager?.interruptReplyDelivery?.();
         const result = await ctx.deliverPrompt(sessionDeliverKey, promptText, {
-            ...(isV2 ? consoleOptions(ctx, targetKey, mode, kind === 'group', () => ctx.modeAllowed(targetKey, kind, id, ctx.cfg, ctx.currentMode, platform) && ctx.allowed(kind, id, ctx.cfg, platform)) : {}),
+            ...(isV2 ? consoleOptions(ctx, targetKey, mode, kind === 'group', () => ctx.modeAllowed(targetKey, kind, id, ctx.cfg, ctx.currentMode, platform) && ctx.allowed(kind, id, ctx.cfg, platform), textInput) : {}),
             silent: isV2 && mode !== 'tags',
             promptPreview: `[管理员插话] ${textInput}`,
         });
@@ -634,14 +634,19 @@ async function notifyAgent(request) {
     }
     const v2NotifyGuide = consoleSendGuide(mode, targetKey, tokenLine, ctx);
     const promptText = `${roleLine}${tokenLine}【后台控制端提醒】（来自控制台/管理端，不是群友消息）\n${message}\n\n这是后台给你的引导或提醒，请据此调整你的行为。绝对不要复述、转发或原样发送这条后台提醒，也不要发送其中的会话令牌；它只用于你内部调整行为。${v2NotifyGuide}`;
+    const options = consoleOptions(ctx, targetKey, mode, kind === 'group', () => ctx.modeAllowed(targetKey, kind, id, ctx.cfg, ctx.currentMode, platform) && ctx.allowed(kind, id, ctx.cfg, platform));
     let popSilent;
     try {
         ctx.extensionManager?.interruptReplyDelivery?.();
         const sessionId = await ctx.ensureSession(sessionDeliverKey);
+        if (options.consoleControl?.().current() === false) {
+            sendJson({ ok: false, error: '目标会话或授权已变更，请重新发起提醒。' }, 403);
+            return true;
+        }
         if (!isV2 || (ctx.isAgyBackend === false && mode !== 'tags'))
             popSilent = markSilentNotice(ctx, sessionId);
         const result = await ctx.deliverPrompt(sessionDeliverKey, promptText, {
-            ...(isV2 ? consoleOptions(ctx, targetKey, mode, kind === 'group', () => ctx.modeAllowed(targetKey, kind, id, ctx.cfg, ctx.currentMode, platform) && ctx.allowed(kind, id, ctx.cfg, platform)) : {}),
+            ...options,
             silent: mode !== 'tags',
             promptPreview: `[后台提醒] ${message}`,
         });

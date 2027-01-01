@@ -1,3 +1,4 @@
+import { imageArchive } from '../generated-image-archive.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { bindGeneratedArtifactToTask, generatedPreview, verifyGeneratedImageResend } from '../generated-preview.js';
 import { checkImageRateLimit } from '../image-send-limits.js';
@@ -264,8 +265,11 @@ export function createGeneratedSender(ports, { rememberSelfSentMessageId, resolv
             if (genImgDelayMs > 0)
                 await sleep(genImgDelayMs);
             assertSendAllowed();
+            const archive = imageArchive(ports.cfg);
+            const account = archive?.account();
             const data = await sendImageOnChain(key, action, params);
             rememberSelfSentMessageId(key, data?.message_id);
+            await archive?.record(key, String(data?.message_id), buf, account);
             return { messageId: data?.message_id ?? null };
         });
         rememberSendChain(key, send.then(() => undefined, () => undefined));

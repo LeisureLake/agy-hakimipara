@@ -212,7 +212,7 @@ function createLocalCatalog({ cfg, builtinStickersDir, userStickersDir, }) {
     }
     return { scanLocalStickerEntries, mergeLocalStickersIntoLibrary };
 }
-function createImageReader({ builtinStickersDir, userStickersDir, maxMediaBytes, mediaFetchAllowPorts, }) {
+function createImageReader({ cfg, builtinStickersDir, userStickersDir, maxMediaBytes, mediaFetchAllowPorts, }) {
     const MAX_LOCAL_STICKER_CACHE_ENTRIES = 24;
     const MAX_LOCAL_STICKER_CACHE_BYTES = 16 * 1024 * 1024;
     const MAX_LOCAL_STICKER_CACHE_ITEM_BYTES = 4 * 1024 * 1024;
@@ -257,8 +257,10 @@ function createImageReader({ builtinStickersDir, userStickersDir, maxMediaBytes,
                 continue;
             if (!stat.isFile())
                 throw new Error(`无效的本地表情文件：${rel}`);
-            if (stat.size > maxMediaBytes)
-                throw new Error(`本地表情过大（超过 ${Math.round(maxMediaBytes / 1024 / 1024)}MB）`);
+            const configured = Number(cfg.socialV2?.media?.maxBytes);
+            const localLimit = configured > 0 ? Math.min(maxMediaBytes, configured) : maxMediaBytes;
+            if (stat.size > localLimit)
+                throw new Error(`本地表情过大（超过 ${Math.round(localLimit / 1024 / 1024)}MB）`);
             const cached = localStickerBufferCache.get(rel);
             const { size, mtimeMs, ctimeMs, ino } = stat;
             if (cached?.resolved === resolved && cached.size === size && cached.mtimeMs === mtimeMs &&
@@ -268,8 +270,8 @@ function createImageReader({ builtinStickersDir, userStickersDir, maxMediaBytes,
                 return { buffer: cached.buffer, fromCache: true };
             }
             const buffer = await fs.promises.readFile(resolved);
-            if (buffer.length > maxMediaBytes)
-                throw new Error(`本地表情过大（超过 ${Math.round(maxMediaBytes / 1024 / 1024)}MB）`);
+            if (buffer.length > localLimit)
+                throw new Error(`本地表情过大（超过 ${Math.round(localLimit / 1024 / 1024)}MB）`);
             putLocalStickerCache(rel, { resolved, size, mtimeMs, ctimeMs, ino, buffer });
             return { buffer };
         }
@@ -387,6 +389,7 @@ export function createStickerLibraryRuntime({ cfg, stickerFile, builtinStickersD
         userStickersDir,
     });
     const readStickerImageBuffer = createImageReader({
+        cfg,
         builtinStickersDir,
         userStickersDir,
         maxMediaBytes,

@@ -1,163 +1,170 @@
-function triggerPageCardCascade(g, { dirY: l = 1, span: d = 1 } = {}) {
-  if (__reducedMotionQuery && __reducedMotionQuery.matches)
-    return;
-  const i = isStreamlinedMotionTheme();
-  const o = l < 0 ? -1 : 1;
-  const r = Math.round(o * Math.min(26, 18 + Math.max(0, (Number(d) || 1) - 1) * 1.3));
-  const n = document.querySelector(".page-heading");
-  const t = document.getElementById("lgBottomDockHost");
-  const u = Boolean(t && !t.hidden && !i);
-  const f = [];
-  const e = document.querySelector(`.page-jump-nav[data-page="${g}"]:not([hidden])`);
-  if (e && !e.classList?.contains("lg-bottom-dock"))
-    f.push(e);
-  if (g === "persona") {
-    const s = document.getElementById("personaSubNavWrap");
-    if (s && !s.hidden && !s.classList?.contains("is-dock-emptied"))
-      f.push(s);
+function collectPageCards(m) {
+  const a = [];
+  const l = document.querySelector(`.page-jump-nav[data-page="${m}"]:not([hidden])`);
+  if (l && !l.classList?.contains("lg-bottom-dock"))
+    a.push(l);
+  if (m === "persona") {
+    const t = document.getElementById("personaSubNavWrap");
+    if (t && !t.hidden && !t.classList?.contains("is-dock-emptied"))
+      a.push(t);
   }
-  if (g === "overview") {
-    const s = document.getElementById("onboardingQuickBanner");
-    if (s && !s.hidden)
-      f.push(s);
-    document.querySelectorAll("#overviewSummary:not([hidden]) > .metric").forEach((a) => f.push(a));
+  if (m === "overview") {
+    const t = document.getElementById("onboardingQuickBanner");
+    if (t && !t.hidden)
+      a.push(t);
+    document.querySelectorAll("#overviewSummary:not([hidden]) > .metric").forEach((n) => a.push(n));
   }
-  document.querySelectorAll(`section.card[data-page="${g}"]:not([hidden])`).forEach((s) => {
-    if (!s.classList?.contains("persona-tab-hidden")) {
-      f.push(s);
+  document.querySelectorAll(`section.card[data-page="${m}"]:not([hidden])`).forEach((t) => {
+    if (!t.classList?.contains("persona-tab-hidden")) {
+      a.push(t);
     }
   });
-  const c = f.filter((s) => s.offsetParent !== null).map((s) => {
-    const a = s.getBoundingClientRect();
-    return { el: s, row: Math.round(a.top / 24), left: a.left };
-  }).sort((s, a) => s.row !== a.row ? s.row - a.row : s.left - a.left);
-  if (n) {
-    n.style.setProperty("--lg-page-shift-y", `${Math.round(o * 12)}px`);
-    n.style.animation = "none";
+  return a;
+}
+let lastPageReveal = -Infinity;
+function triggerPageCardCascade(m, { dirY: a = 1, span: l = 1 } = {}) {
+  if (navMotionReduced())
+    return;
+  const t = performance.now();
+  const n = t - lastPageReveal < 280;
+  lastPageReveal = t;
+  const r = isStreamlinedMotionTheme();
+  const s = a < 0 ? -1 : 1;
+  const o = Math.round(s * (n ? 6 : Math.min(20, 14 + Math.max(0, l - 1))));
+  const d = n ? null : document.querySelector(".page-heading");
+  const p = document.getElementById("lgBottomDockHost");
+  const e = Boolean(!n && p && !p.hidden && !r);
+  const c = collectPageCards(m);
+  if (d) {
+    d.style.setProperty("--lg-page-shift-y", `${Math.round(s * 9)}px`);
+    d.style.animation = "none";
   }
-  if (u) {
+  if (e) {
     if (__dockPopTimer)
       clearTimeout(__dockPopTimer);
-    t.classList.remove("is-dock-page-pop");
+    p.classList.remove("is-dock-page-pop");
   }
-  if (n || u) {
-    void (n || t).offsetWidth;
+  const f = c.filter((i) => i.offsetParent !== null).map((i) => {
+    const u = i.getBoundingClientRect();
+    return { el: i, offscreen: u.bottom < -32 || u.top >= (window.innerHeight || Infinity) + 48, row: Math.round(u.top / 24), left: u.left };
+  }).sort((i, u) => i.row !== u.row ? i.row - u.row : i.left - u.left);
+  if (!c.length && (d || e))
+    void (d || p).offsetWidth;
+  if (d) {
+    d.style.animation = "";
   }
-  if (n) {
-    n.style.animation = "";
-  }
-  staggerRevealCards(c.map((s) => s.el), { ...pageCascadeTiming(i, r), sortVisual: false });
-  if (u) {
-    t.classList.add("is-dock-page-pop");
+  staggerRevealCards(f.filter((i, u) => !i.offscreen || u < 2).map((i) => i.el), n ? { shiftY: o, stepMs: 0, sortVisual: false } : pageCascadeTiming(r, o));
+  if (e) {
+    p.classList.add("is-dock-page-pop");
     __dockPopTimer = setTimeout(() => {
       __dockPopTimer = 0;
-      t.classList.remove("is-dock-page-pop");
+      p.classList.remove("is-dock-page-pop");
     }, 560);
   }
 }
 window.triggerPageCardCascade = triggerPageCardCascade;
-function resolveDetailsBodyContainer(g) {
-  let l = g.querySelector?.(":scope > .settings-content, :scope > .live-block-thinking-body, :scope > .live-tool-detail, :scope > .lg-details-body");
-  if (l)
-    return l;
-  const d = Array.from(g.children || []).filter((i) => i.tagName !== "SUMMARY");
-  if (d.length === 1 && d[0].tagName === "DIV")
-    return d[0];
-  if (d.length > 0 && typeof document.createElement === "function") {
-    const i = document.createElement("div");
-    i.className = "lg-details-body";
-    d.forEach((o) => i.appendChild(o));
-    g.appendChild(i);
-    return i;
+function resolveDetailsBodyContainer(m) {
+  let a = m.querySelector?.(":scope > .settings-content, :scope > .live-block-thinking-body, :scope > .live-tool-detail, :scope > .lg-details-body");
+  if (a)
+    return a;
+  const l = Array.from(m.children || []).filter((t) => t.tagName !== "SUMMARY");
+  if (l.length === 1 && l[0].tagName === "DIV")
+    return l[0];
+  if (l.length > 0 && typeof document.createElement === "function") {
+    const t = document.createElement("div");
+    t.className = "lg-details-body";
+    l.forEach((n) => t.appendChild(n));
+    m.appendChild(t);
+    return t;
   }
   return null;
 }
-document.addEventListener("click", (g) => {
+document.addEventListener("click", (m) => {
   if (__reducedMotionQuery && __reducedMotionQuery.matches || document.documentElement?.classList?.contains("spring-reduced-motion"))
     return;
-  const l = g.target;
-  const d = l && l.closest ? l.closest("details > summary") : null;
-  if (!d)
+  const a = m.target;
+  const l = a && a.closest ? a.closest("details > summary") : null;
+  if (!l)
     return;
-  const i = d.parentElement;
-  if (!i || i.tagName !== "DETAILS")
+  const t = l.parentElement;
+  if (!t || t.tagName !== "DETAILS")
     return;
-  const o = resolveDetailsBodyContainer(i);
-  if (!o)
+  const n = resolveDetailsBodyContainer(t);
+  if (!n)
     return;
-  g.preventDefault();
-  const r = __detailsState.get(i);
-  const n = r?.timer;
-  const t = Boolean(n);
-  if (n)
-    clearTimeout(n);
-  const u = i.open && !i.classList.contains("is-closing");
-  const f = () => {
-    o.style.transition = "";
-    o.style.height = "";
-    o.style.opacity = "";
-    o.style.transform = "";
-    o.style.overflow = "";
-    i.classList.remove("is-drawer-opening");
+  m.preventDefault();
+  const r = __detailsState.get(t);
+  const s = r?.timer;
+  const o = Boolean(s);
+  if (s)
+    clearTimeout(s);
+  const d = t.open && !t.classList.contains("is-closing");
+  const p = () => {
+    n.style.transition = "";
+    n.style.height = "";
+    n.style.opacity = "";
+    n.style.transform = "";
+    n.style.overflow = "";
+    t.classList.remove("is-drawer-opening");
   };
   let e = "";
   let c = "";
-  if (t && typeof window.getComputedStyle === "function") {
-    const a = window.getComputedStyle(o);
-    e = a && a.opacity ? String(a.opacity) : "";
-    c = a && a.transform && a.transform !== "none" ? String(a.transform) : "";
+  if (o && typeof window.getComputedStyle === "function") {
+    const i = window.getComputedStyle(n);
+    e = i && i.opacity ? String(i.opacity) : "";
+    c = i && i.transform && i.transform !== "none" ? String(i.transform) : "";
   }
-  const s = isStreamlinedMotionTheme();
-  if (u) {
-    const a = o.offsetHeight;
-    i.classList.remove("is-drawer-opening");
-    i.classList.add("is-closing");
-    o.style.overflow = "hidden";
-    o.style.transition = "none";
-    o.style.height = `${a}px`;
-    o.style.opacity = e || "1";
-    o.style.transform = c || "translate3d(0, 0, 0)";
-    void o.offsetHeight;
-    const y = s ? 115 : 170;
-    o.style.transition = s ? `height ${y}ms cubic-bezier(0.2, 0, 0, 1), opacity ${y}ms ease` : "height 0.17s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.15s ease, transform 0.17s cubic-bezier(0.32, 0.72, 0, 1)";
-    o.style.height = "0px";
-    o.style.opacity = "0";
-    if (!s)
-      o.style.transform = "translate3d(0, -5px, 0)";
-    const m = setTimeout(() => {
-      i.open = false;
-      i.classList.remove("is-closing");
-      f();
-      __detailsState.delete(i);
-    }, y + 14);
-    __detailsState.set(i, { timer: m });
+  const f = isStreamlinedMotionTheme();
+  if (d) {
+    const i = n.offsetHeight;
+    t.classList.remove("is-drawer-opening");
+    t.classList.add("is-closing");
+    n.style.overflow = "hidden";
+    n.style.transition = "none";
+    n.style.height = `${i}px`;
+    n.style.opacity = e || "1";
+    n.style.transform = c || "translate3d(0, 0, 0)";
+    void n.offsetHeight;
+    const u = f ? 115 : 170;
+    n.style.transition = f ? `height ${u}ms cubic-bezier(0.2, 0, 0, 1), opacity ${u}ms ease` : "height 0.17s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.15s ease, transform 0.17s cubic-bezier(0.32, 0.72, 0, 1)";
+    n.style.height = "0px";
+    n.style.opacity = "0";
+    if (!f)
+      n.style.transform = "translate3d(0, -5px, 0)";
+    const g = setTimeout(() => {
+      t.open = false;
+      t.classList.remove("is-closing");
+      p();
+      __detailsState.delete(t);
+    }, u + 14);
+    __detailsState.set(t, { timer: g });
   } else {
-    const a = i.open ? o.offsetHeight : 0;
-    i.classList.remove("is-closing");
-    i.classList.add("is-drawer-opening");
-    i.open = true;
-    o.style.transition = "none";
-    o.style.height = "auto";
-    const y = o.scrollHeight;
-    o.style.overflow = "hidden";
-    o.style.height = `${a}px`;
-    o.style.opacity = e || (a > 0 ? "0.78" : "0");
-    if (!s) {
-      o.style.transform = c || (a > 0 ? "translate3d(0, -2px, 0)" : "translate3d(0, -6px, 0)");
+    const i = t.open ? n.offsetHeight : 0;
+    t.classList.remove("is-closing");
+    t.classList.add("is-drawer-opening");
+    t.open = true;
+    n.style.transition = "none";
+    n.style.height = "auto";
+    const u = n.scrollHeight;
+    n.style.overflow = "hidden";
+    n.style.height = `${i}px`;
+    n.style.opacity = e || (i > 0 ? "0.78" : "0");
+    if (!f) {
+      n.style.transform = c || (i > 0 ? "translate3d(0, -2px, 0)" : "translate3d(0, -6px, 0)");
     }
-    void o.offsetHeight;
-    const m = s ? 130 : 230;
-    o.style.transition = s ? `height ${m}ms cubic-bezier(0.2, 0, 0, 1), opacity ${m}ms ease` : "height 0.23s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.19s ease, transform 0.23s cubic-bezier(0.22, 1, 0.36, 1)";
-    o.style.height = `${y}px`;
-    o.style.opacity = "1";
-    o.style.transform = "translate3d(0, 0, 0)";
+    void n.offsetHeight;
+    const g = f ? 130 : 230;
+    n.style.transition = f ? `height ${g}ms cubic-bezier(0.2, 0, 0, 1), opacity ${g}ms ease` : "height 0.23s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.19s ease, transform 0.23s cubic-bezier(0.22, 1, 0.36, 1)";
+    n.style.height = `${u}px`;
+    n.style.opacity = "1";
+    n.style.transform = "translate3d(0, 0, 0)";
     const b = setTimeout(() => {
-      f();
-      __detailsState.delete(i);
-    }, m + 16);
-    __detailsState.set(i, { timer: b });
-    if (!s && !t) {
-      const h = i.querySelectorAll(".v2-tool-item");
+      p();
+      __detailsState.delete(t);
+    }, g + 16);
+    __detailsState.set(t, { timer: b });
+    if (!f && !o) {
+      const h = t.querySelectorAll(".v2-tool-item");
       if (h.length > 0) {
         staggerRevealCards(Array.from(h).slice(0, 32), {
           baseDelay: 8,
@@ -165,8 +172,8 @@ document.addEventListener("click", (g) => {
           maxDelay: 84,
           sortVisual: true
         });
-      } else if (i.classList.contains("settings-group")) {
-        const w = i.querySelectorAll(":scope > .settings-content > .row, :scope > .settings-content > pre, :scope > .settings-content > .tool-log-table");
+      } else if (t.classList.contains("settings-group")) {
+        const w = t.querySelectorAll(":scope > .settings-content > .row, :scope > .settings-content > pre, :scope > .settings-content > .tool-log-table");
         staggerRevealCards(Array.from(w).slice(0, 14), {
           baseDelay: 8,
           stepMs: 16,
@@ -177,131 +184,131 @@ document.addEventListener("click", (g) => {
     }
   }
 });
-(function g() {
+(function m() {
   if (typeof MutationObserver !== "function")
     return;
+  let a = 0;
   let l = 0;
-  let d = 0;
-  let i = 0;
-  document.addEventListener?.("pointerdown", (t) => {
-    if (typeof t?.clientX === "number" && typeof t?.clientY === "number") {
-      l = t.clientX;
-      d = t.clientY;
-      i = Date.now();
+  let t = 0;
+  document.addEventListener?.("pointerdown", (o) => {
+    if (typeof o?.clientX === "number" && typeof o?.clientY === "number") {
+      a = o.clientX;
+      l = o.clientY;
+      t = Date.now();
     }
   }, { passive: true, capture: true });
-  const o = /* @__PURE__ */ new WeakMap();
-  const r = /* @__PURE__ */ new WeakMap();
   const n = /* @__PURE__ */ new WeakMap();
-  document.querySelectorAll(".modal-overlay").forEach((t) => {
-    if (!t || t.classList?.contains("lg-modal-bound"))
+  const r = /* @__PURE__ */ new WeakMap();
+  const s = /* @__PURE__ */ new WeakMap();
+  document.querySelectorAll(".modal-overlay").forEach((o) => {
+    if (!o || o.classList?.contains("lg-modal-bound"))
       return;
-    t.classList?.add("lg-modal-bound");
-    let u = t.classList.contains("open");
+    o.classList?.add("lg-modal-bound");
+    let d = o.classList.contains("open");
     new MutationObserver(() => {
-      const f = t.classList.contains("open");
-      if (f === u)
+      const p = o.classList.contains("open");
+      if (p === d)
         return;
-      u = f;
-      const e = t.querySelector?.(":scope > .modal") || null;
-      const c = o.get(t);
-      const s = Boolean(c);
-      const a = r.get(t) || 0;
-      const y = !f && Date.now() - a < 250;
-      let m = "";
+      d = p;
+      const e = o.querySelector?.(":scope > .modal") || null;
+      const c = n.get(o);
+      const f = Boolean(c);
+      const i = r.get(o) || 0;
+      const u = !p && Date.now() - i < 250;
+      let g = "";
       let b = "";
-      if (e && (s || y) && typeof window.getComputedStyle === "function") {
-        const p = window.getComputedStyle(e);
-        m = p && p.opacity ? String(p.opacity) : "";
-        b = p && p.transform && p.transform !== "none" ? String(p.transform) : "";
+      if (e && (f || u) && typeof window.getComputedStyle === "function") {
+        const y = window.getComputedStyle(e);
+        g = y && y.opacity ? String(y.opacity) : "";
+        b = y && y.transform && y.transform !== "none" ? String(y.transform) : "";
       }
-      const h = e ? n.get(e) : null;
+      const h = e ? s.get(e) : null;
       if (h) {
         try {
           h.cancel();
-        } catch (p) {
+        } catch (y) {
           globalThis.noteFallback?.("navigation-motion:cleanup:mountAppleModalChoreography.cancel");
         }
-        n.delete(e);
+        s.delete(e);
         if (e && e.style)
           e.style.animation = "";
       }
       if (c) {
         clearTimeout(c);
-        o.delete(t);
+        n.delete(o);
       }
       const w = Boolean(__reducedMotionQuery && __reducedMotionQuery.matches || document.documentElement?.classList?.contains("spring-reduced-motion"));
-      yieldForModalTransition(f, w);
-      if (f) {
-        r.set(t, Date.now());
+      yieldForModalTransition(p, w);
+      if (p) {
+        r.set(o, Date.now());
         document.getElementById("lgVolumetric")?.classList?.remove("is-playing");
-        t.classList.remove("is-closing");
-        if (!w && Date.now() - i < 900 && window.innerWidth > 0 && window.innerHeight > 0) {
-          const p = Math.max(-44, Math.min(44, (l - window.innerWidth * 0.5) * 0.12));
-          const S = Math.max(-32, Math.min(32, (d - window.innerHeight * 0.5) * 0.12));
-          t.style?.setProperty("--modal-ox", `${Math.round(p)}px`);
-          t.style?.setProperty("--modal-oy", `${Math.round(S)}px`);
+        o.classList.remove("is-closing");
+        if (!w && Date.now() - t < 900 && window.innerWidth > 0 && window.innerHeight > 0) {
+          const y = Math.max(-44, Math.min(44, (a - window.innerWidth * 0.5) * 0.12));
+          const S = Math.max(-32, Math.min(32, (l - window.innerHeight * 0.5) * 0.12));
+          o.style?.setProperty("--modal-ox", `${Math.round(y)}px`);
+          o.style?.setProperty("--modal-oy", `${Math.round(S)}px`);
         } else {
-          t.style?.setProperty("--modal-ox", "0px");
-          t.style?.setProperty("--modal-oy", "12px");
+          o.style?.setProperty("--modal-ox", "0px");
+          o.style?.setProperty("--modal-oy", "12px");
         }
-        if (!w && s && e && b && typeof e.animate === "function") {
+        if (!w && f && e && b && typeof e.animate === "function") {
           e.style.animation = "none";
-          const p = e.animate([
-            { opacity: m || "0.5", transform: b },
+          const y = e.animate([
+            { opacity: g || "0.5", transform: b },
             { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" }
           ], { duration: 210, easing: "cubic-bezier(0.22, 1.02, 0.36, 1)" });
-          n.set(e, p);
-          p.onfinish = () => {
-            if (n.get(e) === p) {
-              n.delete(e);
+          s.set(e, y);
+          y.onfinish = () => {
+            if (s.get(e) === y) {
+              s.delete(e);
               e.style.animation = "";
             }
           };
         }
       } else if (!w) {
-        t.classList.add("is-closing");
-        if (y && e && b && typeof e.animate === "function") {
+        o.classList.add("is-closing");
+        if (u && e && b && typeof e.animate === "function") {
           e.style.animation = "none";
           const S = e.animate([
-            { opacity: m || "0.85", transform: b },
+            { opacity: g || "0.85", transform: b },
             { opacity: 0, transform: "translate3d(0, 6px, 0) scale(0.96)" }
           ], { duration: 155, easing: "cubic-bezier(0.32, 0, 0.67, 0)" });
-          n.set(e, S);
+          s.set(e, S);
         }
-        const p = setTimeout(() => {
-          t.classList.remove("is-closing");
-          o.delete(t);
+        const y = setTimeout(() => {
+          o.classList.remove("is-closing");
+          n.delete(o);
           if (e) {
-            const S = n.get(e);
+            const S = s.get(e);
             if (S) {
               try {
                 S.cancel();
               } catch (M) {
                 globalThis.noteFallback?.("navigation-motion:cleanup:mountAppleModalChoreography.cancel");
               }
-              n.delete(e);
+              s.delete(e);
             }
             if (e.style)
               e.style.animation = "";
           }
         }, 172);
-        o.set(t, p);
+        n.set(o, y);
       }
-    }).observe(t, { attributes: true, attributeFilter: ["class"] });
+    }).observe(o, { attributes: true, attributeFilter: ["class"] });
   });
 })();
 function createModalFocusStack() {
-  const g = 'a[href], button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
-  const l = [];
-  const d = /* @__PURE__ */ new WeakMap();
-  let i = null;
+  const m = 'a[href], button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+  const a = [];
+  const l = /* @__PURE__ */ new WeakMap();
+  let t = null;
   document.addEventListener?.("pointerdown", (e) => {
     const c = e?.target?.closest?.('button, a[href], summary, [role="button"], [tabindex]');
     if (c)
-      i = c;
+      t = c;
   }, { passive: true, capture: true });
-  function o() {
+  function n() {
     return [
       document.querySelector?.(".sidebar"),
       document.querySelector?.(".workspace"),
@@ -309,8 +316,8 @@ function createModalFocusStack() {
     ].filter((e) => Boolean(e));
   }
   function r() {
-    const e = l.length > 0;
-    for (const c of o()) {
+    const e = a.length > 0;
+    for (const c of n()) {
       if (e) {
         c.inert = true;
         c.setAttribute?.("aria-hidden", "true");
@@ -320,7 +327,7 @@ function createModalFocusStack() {
       }
     }
   }
-  function n(e) {
+  function s(e) {
     if (!e || e.hidden || e.disabled)
       return false;
     if (typeof e.closest === "function" && e.closest("[hidden]"))
@@ -329,31 +336,31 @@ function createModalFocusStack() {
       return false;
     return true;
   }
-  function t(e) {
+  function o(e) {
     if (!e || typeof e.querySelectorAll !== "function")
       return [];
-    return Array.from(e.querySelectorAll(g)).filter(n);
+    return Array.from(e.querySelectorAll(m)).filter(s);
   }
-  function u(e, c) {
+  function d(e, c) {
     if (!e)
       return;
-    const s = l.findIndex((m) => m.host === e);
-    if (s !== -1)
-      l.splice(s, 1);
-    const a = document.activeElement;
-    const y = a && a !== document.body && a !== document.documentElement && !e.contains?.(a) ? a : i;
-    if (y)
-      d.set(e, y);
-    l.push({ host: e, container: c || e });
+    const f = a.findIndex((g) => g.host === e);
+    if (f !== -1)
+      a.splice(f, 1);
+    const i = document.activeElement;
+    const u = i && i !== document.body && i !== document.documentElement && !e.contains?.(i) ? i : t;
+    if (u)
+      l.set(e, u);
+    a.push({ host: e, container: c || e });
     r();
     setTimeout(() => {
-      if (!l.some((w) => w.host === e))
+      if (!a.some((w) => w.host === e))
         return;
-      const m = c || e;
-      if (document.activeElement && m.contains?.(document.activeElement))
+      const g = c || e;
+      if (document.activeElement && g.contains?.(document.activeElement))
         return;
-      const b = t(m);
-      const h = m.querySelector?.("[autofocus]") || b[0] || m;
+      const b = o(g);
+      const h = g.querySelector?.("[autofocus]") || b[0] || g;
       if (h && typeof h.focus === "function") {
         try {
           h.focus({ preventScroll: true });
@@ -363,115 +370,115 @@ function createModalFocusStack() {
       }
     }, 18);
   }
-  function f(e) {
+  function p(e) {
     if (!e)
       return;
-    const c = l.findIndex((a) => a.host === e);
+    const c = a.findIndex((i) => i.host === e);
     if (c === -1)
       return;
-    l.splice(c, 1);
+    a.splice(c, 1);
     r();
-    const s = d.get(e);
-    d.delete(e);
-    if (l.length === 0 && s && s.isConnected && typeof s.focus === "function") {
+    const f = l.get(e);
+    l.delete(e);
+    if (a.length === 0 && f && f.isConnected && typeof f.focus === "function") {
       setTimeout(() => {
-        if (l.length > 0)
+        if (a.length > 0)
           return;
         try {
-          s.focus({ preventScroll: true });
+          f.focus({ preventScroll: true });
         } catch {
-          s.focus();
+          f.focus();
         }
       }, 16);
     }
   }
-  return { activeDialogStack: l, pushActiveDialog: u, popActiveDialog: f, getFocusableWithin: t };
+  return { activeDialogStack: a, pushActiveDialog: d, popActiveDialog: p, getFocusableWithin: o };
 }
-(function g() {
+(function m() {
   if (typeof MutationObserver !== "function")
     return;
-  const { activeDialogStack: l, pushActiveDialog: d, popActiveDialog: i, getFocusableWithin: o } = createModalFocusStack();
+  const { activeDialogStack: a, pushActiveDialog: l, popActiveDialog: t, getFocusableWithin: n } = createModalFocusStack();
   document.querySelectorAll(".modal-overlay").forEach((r) => {
-    const n = r.querySelector?.(":scope > .modal") || r;
-    let t = r.classList.contains("open");
-    if (t)
-      d(r, n);
+    const s = r.querySelector?.(":scope > .modal") || r;
+    let o = r.classList.contains("open");
+    if (o)
+      l(r, s);
     new MutationObserver(() => {
-      const u = r.classList.contains("open") && !r.classList.contains("is-closing");
-      if (u === t)
+      const d = r.classList.contains("open") && !r.classList.contains("is-closing");
+      if (d === o)
         return;
-      t = u;
-      if (u)
-        d(r, n);
+      o = d;
+      if (d)
+        l(r, s);
       else
-        i(r);
+        t(r);
     }).observe(r, { attributes: true, attributeFilter: ["class"] });
   });
   for (const r of ["sessionDetailDrawer", "wpGalleryModal"]) {
-    const n = document.getElementById(r);
-    if (!n)
+    const s = document.getElementById(r);
+    if (!s)
       continue;
-    let t = !n.hidden && !n.classList.contains("is-closing");
-    if (t)
-      d(n, n);
+    let o = !s.hidden && !s.classList.contains("is-closing");
+    if (o)
+      l(s, s);
     new MutationObserver(() => {
-      const u = !n.hidden && !n.classList.contains("is-closing");
-      if (u === t)
+      const d = !s.hidden && !s.classList.contains("is-closing");
+      if (d === o)
         return;
-      t = u;
-      if (u)
-        d(n, n);
+      o = d;
+      if (d)
+        l(s, s);
       else
-        i(n);
-    }).observe(n, { attributes: true, attributeFilter: ["hidden", "class"] });
+        t(s);
+    }).observe(s, { attributes: true, attributeFilter: ["hidden", "class"] });
   }
   document.addEventListener?.("keydown", (r) => {
-    if (l.length === 0)
+    if (a.length === 0)
       return;
-    const n = l[l.length - 1];
-    if (!n || !n.container)
+    const s = a[a.length - 1];
+    if (!s || !s.container)
       return;
     if (r.key === "Escape") {
-      if (n.host.id === "sessionDetailDrawer") {
+      if (s.host.id === "sessionDetailDrawer") {
         const c = document.getElementById("sdCloseBtn");
         if (c) {
           r.preventDefault();
           c.click();
         }
-      } else if (n.host.classList?.contains("modal-overlay")) {
-        const c = n.container.querySelector?.('[id$="CloseBtn"], [id$="Cancel"], .modal-close, button[aria-label*="关闭"]');
+      } else if (s.host.classList?.contains("modal-overlay")) {
+        const c = s.container.querySelector?.('[id$="CloseBtn"], [id$="Cancel"], .modal-close, button[aria-label*="关闭"]');
         r.preventDefault();
         if (c)
           c.click();
         else
-          n.host.classList.remove("open");
+          s.host.classList.remove("open");
       }
       return;
     }
     if (r.key !== "Tab")
       return;
-    const t = o(n.container);
-    if (t.length === 0) {
+    const o = n(s.container);
+    if (o.length === 0) {
       r.preventDefault();
-      if (typeof n.container.focus === "function")
-        n.container.focus();
+      if (typeof s.container.focus === "function")
+        s.container.focus();
       return;
     }
-    const u = t[0];
-    const f = t[t.length - 1];
+    const d = o[0];
+    const p = o[o.length - 1];
     const e = document.activeElement;
     if (r.shiftKey) {
-      if (e === u || !n.container.contains?.(e)) {
+      if (e === d || !s.container.contains?.(e)) {
         r.preventDefault();
-        f.focus();
+        p.focus();
       }
-    } else if (e === f || !n.container.contains?.(e)) {
+    } else if (e === p || !s.container.contains?.(e)) {
       r.preventDefault();
-      u.focus();
+      d.focus();
     }
   }, true);
   window.__appleModalFocusController = {
-    getStackSize: () => l.length,
-    getFocusableWithin: o
+    getStackSize: () => a.length,
+    getFocusableWithin: n
   };
 })();

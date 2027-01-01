@@ -48,11 +48,13 @@ export async function completeTurn(input) {
     toolCallNames.delete(frame.sessionId);
     const isFarewell = social.exitingSessions.delete(frame.sessionId);
     const silentQueue = social.silentTurns.get(frame.sessionId) ?? [];
-    const silentNow = Date.now();
-    while (silentQueue.length && silentNow - silentQueue[0].ts > SILENT_TURN_TIMEOUT_MS)
+    // The current delivery owns the head even if it timed out in flight. Expiring
+    // it first would consume the next reminder or fall through to ordinary settlement.
+    if (progress.isSilentTurn) {
         silentQueue.shift();
-    if (silentQueue.length > 0) {
-        silentQueue.shift();
+        const silentNow = Date.now();
+        while (silentQueue.length && silentNow - silentQueue[0].ts > SILENT_TURN_TIMEOUT_MS)
+            silentQueue.shift();
         if (silentQueue.length > 0)
             social.silentTurns.set(frame.sessionId, silentQueue);
         else
@@ -89,8 +91,17 @@ export async function completeTurn(input) {
         activeRoamTurn,
     });
 }
+export function skipUnreadAck(turn, cursor) {
+    return cursor.zero || turn.streamSt?.throughSeq === 0 || (Boolean(turn.activeRoamTurn) && cursor.implicit);
+}
+function acknowledgeBlocked(input) {
+    if (skipUnreadAck(input, { zero: input.fastEnv.throughSeq === 0, implicit: input.fastEnv.throughSeq == null }))
+        return;
+    const { services, stFast } = input;
+    services.acknowledgeMessagesV2(stFast, services.readThroughSeqV2(stFast));
+}
 export function makePlan(input) {
-    const { sendToolSucceededSessions, acknowledgeMessagesV2, readThroughSeqV2, markReadCalledKeys, saveSocialV2State, botPermissions, isOwnerChatSessionKey, } = input.services;
+    const { sendToolSucceededSessions, markReadCalledKeys, saveSocialV2State, botPermissions, isOwnerChatSessionKey, } = input.services;
     const { streamSt, frame, stFast, key, cfg, fastEnv, progress } = input;
     const alreadyStreamedCnt = Number(streamSt?.sentCount) || 0;
     const streamedRawCnt = Number(streamSt?.streamedRawCount) || 0;
@@ -98,7 +109,7 @@ export function makePlan(input) {
         progress.fastEnvelopeHandled = true;
         if (alreadyStreamedCnt > 0)
             sendToolSucceededSessions.add(frame.sessionId);
-        acknowledgeMessagesV2(stFast, readThroughSeqV2(stFast));
+        acknowledgeBlocked(input);
         markReadCalledKeys.add(key);
         saveSocialV2State({ key });
         return;
@@ -175,8 +186,8 @@ export function nudge(input) {
     return false;
 }
 export function rejectUnsafe(input) {
-    const { shouldAuditKey, hasKnownTokenFragment, sendToolSucceededSessions, redactSensitiveText, log, appendActivity, sendToQQ, interceptOwnerCooldowns, acknowledgeMessagesV2, readThroughSeqV2, markReadCalledKeys, saveSocialV2State, } = input.services;
-    const { allSanitized, key, alreadyStreamedCnt, frame, cfg, stFast, progress } = input;
+    const { shouldAuditKey, hasKnownTokenFragment, sendToolSucceededSessions, redactSensitiveText, log, appendActivity, sendToQQ, interceptOwnerCooldowns, markReadCalledKeys, saveSocialV2State, } = input.services;
+    const { allSanitized, key, alreadyStreamedCnt, frame, cfg, progress } = input;
     const fastGuard = {};
     const guardFailed = allSanitized.find((m) => {
         const g = evaluateReplyGuard(m, {
@@ -214,7 +225,7 @@ export function rejectUnsafe(input) {
             sendSessionNotice: false,
             log,
         });
-        acknowledgeMessagesV2(stFast, readThroughSeqV2(stFast));
+        acknowledgeBlocked(input);
         markReadCalledKeys.add(key);
         saveSocialV2State({ key });
     })();

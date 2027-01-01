@@ -141,6 +141,7 @@ function queueTextDelta(deps, turn) {
             validShort &&
             pref.matched &&
             pref.completedBubbles.length > stStream.queuedRawCount) {
+            stStream.throughSeq ??= pref.throughSeq;
             if (pref.splitMode === 'sentence' && pref.sentencePrefix && !stStream.sentSentencePrefix) {
                 stStream.sentSentencePrefix = pref.sentencePrefix;
                 stStream.splitMode = 'sentence';

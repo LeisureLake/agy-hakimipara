@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import { resolveFfmpeg, syncLiveFfmpegPathFromDisk } from '../voice-core.js';
 import { createCollectionFinalizer } from './v5-sticker-dedup.js';
 import { createCollectionStore } from './v5-sticker-collection-store.js';
+function stickerLimits(quality, customEdge) {
+    const maxBytes = Number(quality?.maxBytes) || 2 * 1024 * 1024;
+    return { maxBytes, gifMaxBytes: Number(quality?.gifMaxBytes) || maxBytes,
+        maxEdge: customEdge || Number(quality?.maxEdge) || 1280,
+        gifMaxEdge: customEdge ? Math.min(customEdge, 3840) : Number(quality?.gifMaxEdge) || 480 };
+}
 function createImageLoader(services) {
     const { safeFetchBuffer, MEDIA_FETCH_ALLOW_PORTS, mimeFromBuffer, getImageDimensions, MAX_MEDIA_PIXELS, fetchOneBotImage, fetchFaceMedia, } = services;
     return async function loadStickerImage({ primaryUrl, altUrl, messageRef, st, imageIndex }) {
@@ -189,9 +195,7 @@ function createCollector(services, loadStickerImage, finalizeCollect, applyStick
             extraRoots: extraRoot ? [extraRoot] : [],
         }) || null;
         const comp = await compressImageForSticker(rawBuf, {
-            maxBytes: 900 * 1024,
-            maxEdge: customEdge || 512,
-            gifMaxEdge: customEdge ? Math.min(customEdge, 480) : 360,
+            ...stickerLimits(cfg.socialV2?.sticker?.collect, customEdge),
             force: compress,
             ffmpegPath,
         });

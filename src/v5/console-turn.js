@@ -12,7 +12,7 @@ export function runControl(sessionId, job, run) {
     if (!control.current() || scope.signal?.aborted)
         return Promise.resolve();
     table?.set(control.key, scope);
-    return jobs.run(scope, run).finally(() => {
+    return jobs.run(scope, async () => run()).finally(() => {
         if (table?.get(control.key) === scope)
             table.delete(control.key);
     });
@@ -32,13 +32,14 @@ export function bindControl(owner, control) {
     return () => control;
 }
 export function consolePolicy(owner, key, lease) {
-    return restrictConsole(owner, key) ? { enforceTextReadOnly: true, enforceActionGate: true, allowedCategories: [] } : lease;
-}
-function restrictConsole(owner, key) {
     const scope = running.get(owner)?.get(key);
     if (!scope)
-        return false;
-    return scope.control.mode !== 'tools' || scope.signal?.aborted || !scope.control.current();
+        return lease;
+    const { control } = scope;
+    const live = !scope.signal?.aborted && !scope.consumed && control.current();
+    if (live && control.mode === 'tools')
+        return lease;
+    return { enforceTextReadOnly: true, enforceActionGate: true, allowedCategories: live && control.mode === 'tags' ? control.actions ?? [] : [] };
 }
 export function markControlEvent(sessionId, event) {
     const scope = jobs.getStore();

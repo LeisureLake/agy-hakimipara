@@ -212,6 +212,7 @@ function presetKeys() {
         'wait',
         'proactive',
         'sticker',
+        'media',
         'kaomoji',
         'qqFace',
         'feedback',
@@ -229,6 +230,7 @@ function presetKeys() {
         'wait',
         'proactive',
         'sticker',
+        'media',
         'kaomoji',
         'qqFace',
         'feedback',
@@ -274,6 +276,15 @@ export function createPresetTools(ctx) {
         resolveAffectionTargetFromSession,
     };
 }
+function mergeArchive(runtime, disk, out) {
+    const prior = runtime.media?.generatedImageArchive;
+    const saved = disk.media?.generatedImageArchive;
+    if (isPlainObj(prior) || isPlainObj(saved)) {
+        out.media = { ...out.media, generatedImageArchive: {
+                ...(isPlainObj(prior) ? prior : {}), ...(isPlainObj(saved) ? saved : {})
+            } };
+    }
+}
 function createMerge(SOCIAL_V2_SUB_OBJECTS) {
     function mergeBaseSocialV2(runtimeV2, fileV2) {
         const rt = isPlainObj(runtimeV2) ? runtimeV2 : {};
@@ -284,6 +295,7 @@ function createMerge(SOCIAL_V2_SUB_OBJECTS) {
                 out[sub] = { ...(isPlainObj(rt[sub]) ? rt[sub] : {}), ...(isPlainObj(fv[sub]) ? fv[sub] : {}) };
             }
         }
+        mergeArchive(rt, fv, out);
         if (isPlainObj(rt.sticker?.collect) || isPlainObj(fv.sticker?.collect)) {
             out.sticker = {
                 ...(isPlainObj(out.sticker) ? out.sticker : {}),

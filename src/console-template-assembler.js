@@ -27,7 +27,7 @@ const viewOrder = [
     'memory-growth memory-formatters memory-avatars memory v5-memory-admin v5-memory-profile',
     'v5-starmap-controls memory-starmap v5-memory-groups v5-memory-records v5-memory-recall v5-memory-links memory-audit-wiki',
     'v5-range-motion v5-update-dialog v5-wake-settings updater-shared whitelist-form',
-    'studio-and-shared-ops v5-extension-table v5-studio-editor market-diagnostics market-install market-cards market-panels market-operations',
+    'studio-and-shared-ops v5-extension-table v5-studio-editor v5-media-archive market-diagnostics market-install market-cards market-panels market-operations',
     'market-developer v5-extension-capsule v5-market-browser v5-market-library market market-publish v5-sticker-cards sticker-manager',
     'v5-bili-accounts v5-wallpaper-storage v5-appearance bilibili v5-wallpaper-gallery wallpaper-prism',
     'v5-douyin-playback douyin v5-douyin-controls ncm',

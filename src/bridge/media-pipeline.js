@@ -1,3 +1,4 @@
+import { imageArchive } from '../generated-image-archive.js';
 // Shared media API. Keep the published import path independent of all bridge and route services.
 import { appendFace, appendImage, getImageDimensions, mimeFromBuffer, emojiIdFromFileName, emojiCdnCandidates, mimeFromUrl, isProbablySafeImageFileRef, base64FromMaybe, isSafeLocalMediaPath, isSafeOneBotAvRpcRef, computeAdaptiveInlineMediaLimits, } from '../v5/media-formats.js';
 export { DEFAULT_INLINE_MCP_TOTAL_BYTES, computeAdaptiveInlineMediaLimits, mimeFromBuffer, mimeFromUrl, getImageDimensions, base64FromMaybe, isProbablySafeImageFileRef, isSafeOneBotAvRpcRef, emojiCdnCandidates, emojiIdFromFileName, isSafeLocalMediaPath, } from '../v5/media-formats.js';
@@ -99,7 +100,18 @@ function createNormalizer({ getCfg, cfgInit, rootDir, log, getMaxMediaPixels, })
     }
     return { acceptImageBuffer, toModelMedia, getModelMediaLimits };
 }
-function createImageFetch({ getBotForMedia, getBot, getMaxMediaBytes, MEDIA_FETCH_ALLOW_PORTS, log, }, { acceptImageBuffer }) {
+function imageIdentity(media) {
+    const emojiId = String(media.emojiId || emojiIdFromFileName(media.file) || '');
+    const isSticker = media.kind === 'sticker' || !!emojiId || String(media.subType || '') === '1';
+    return { emojiId, isSticker, label: isSticker ? '表情' : '图片' };
+}
+function createImageFetch({ cfgInit, getBotForMedia, getBot, getMaxMediaBytes, MEDIA_FETCH_ALLOW_PORTS, log, }, { acceptImageBuffer }) {
+    async function loadArchived(file, opts) {
+        const buffer = await imageArchive(cfgInit)?.read(opts.sessionKey ?? '', file, getMaxMediaBytes());
+        if (!buffer && opts.failureInfo)
+            opts.failureInfo.reason = '生成图不存在、已撤回或已过期';
+        return buffer ? acceptImageBuffer(buffer, '归档生成图') : null;
+    }
     async function fetchOneBotImage(media, opts = {}) {
         const setFail = (reason) => {
             if (opts && opts.failureInfo && typeof opts.failureInfo === 'object') {
@@ -111,6 +123,8 @@ function createImageFetch({ getBotForMedia, getBot, getMaxMediaBytes, MEDIA_FETC
                     opts.failureInfo.reason = clean;
             }
         };
+        if (media.file?.startsWith('generated-image:'))
+            return loadArchived(media.file, opts);
         const bot = typeof getBotForMedia === 'function' ? getBotForMedia(media, opts) : getBot();
         if (typeof getBotForMedia === 'function' && !bot) {
             setFail('对应平台 OneBot 通道未连接');
@@ -118,9 +132,7 @@ function createImageFetch({ getBotForMedia, getBot, getMaxMediaBytes, MEDIA_FETC
         }
         const curMaxBytes = getMaxMediaBytes();
         const limitBytes = Math.min(25 * 1024 * 1024, Math.max(curMaxBytes, Number(opts?.maxBytes) || curMaxBytes));
-        const emojiId = String(media.emojiId || emojiIdFromFileName(media.file) || '');
-        const isSticker = media.kind === 'sticker' || !!emojiId || String(media.subType || '') === '1';
-        const label = isSticker ? '表情' : '图片';
+        const { emojiId, isSticker, label } = imageIdentity(media);
         const failures = [];
         const urls = [];
         const pushUrl = (raw) => {
@@ -671,7 +683,7 @@ function createMediaLookup({ getCurrentMode, getSocialV2, getSocialV2State, getM
     }
     function findMessageMedia(key, ref) {
         const refStr = String(ref ?? '').trim();
-        if (!refStr)
+        if (!refStr || imageArchive(getMessageMediaStore())?.isRevoked(key, refStr))
             return [];
         if (getCurrentMode() === 'reserved2' || getSocialV2().conversations.has(key)) {
             try {

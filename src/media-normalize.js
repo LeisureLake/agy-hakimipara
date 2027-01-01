@@ -465,12 +465,21 @@ export async function normalizeImageForModel(buf, mimeType, opts = {}) {
         await cleanupWorkspaceAsync(dir);
     }
 }
+function stickerGifTiers(limit) {
+    const tiers = [720, 480, 360].filter(edge => limit > edge)
+        .map(edge => ({ edge: Math.min(limit, edge === 720 ? 3840 : edge === 480 ? 720 : 480), fps: 14, colors: 128 }));
+    return tiers.concat([
+        { edge: Math.min(limit, 360), fps: 12, colors: 128 },
+        { edge: Math.min(limit, 280), fps: 10, colors: 96 },
+        { edge: Math.min(limit, 220), fps: 8, colors: 64 },
+    ]);
+}
+function stickerBytes(animated, opts) {
+    const base = clampInt(opts.maxBytes, 65536, 6 * 1024 * 1024, 900 * 1024);
+    return animated && Number(opts.gifMaxBytes) > 0 ? clampInt(opts.gifMaxBytes, 65536, 10 * 1024 * 1024, base) : base;
+}
 async function compressAnimatedSticker({ gifMaxEdge, dir, ffmpeg, inFile, opts, maxBytes, bytes, buf, mimeFromFmt, extFromFmt, }) {
-    const tiers = [
-        { edge: Math.min(gifMaxEdge, 360), fps: 12, colors: 128 },
-        { edge: Math.min(gifMaxEdge, 280), fps: 10, colors: 96 },
-        { edge: Math.min(gifMaxEdge, 220), fps: 8, colors: 64 },
-    ];
+    const tiers = stickerGifTiers(gifMaxEdge);
     let smallestBuf = null;
     let lastError = '';
     for (let i = 0; i < tiers.length; i += 1) {
@@ -478,7 +487,7 @@ async function compressAnimatedSticker({ gifMaxEdge, dir, ffmpeg, inFile, opts, 
         if (!tier)
             continue;
         const outFile = path.join(dir, `out-${i}.gif`);
-        const vf = `fps=${tier.fps},scale='min(${tier.edge},iw)':-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=${tier.colors}:reserve_transparent=1[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5`;
+        const vf = `fps=${tier.fps},scale='min(${tier.edge},iw)':'min(${tier.edge},ih)':force_original_aspect_ratio=decrease:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=${tier.colors}:reserve_transparent=1[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5`;
         const run = await runFfmpeg(ffmpeg, ['-v', 'error', '-y', '-i', inFile, '-vf', vf, outFile], {
             timeoutMs: opts.timeoutMs,
         });
@@ -506,7 +515,7 @@ async function compressAnimatedSticker({ gifMaxEdge, dir, ffmpeg, inFile, opts, 
             };
         }
     }
-    if (smallestBuf && smallestBuf.length < bytes && smallestBuf.length <= 4.5 * 1024 * 1024) {
+    if (smallestBuf && smallestBuf.length < bytes && smallestBuf.length <= Math.max(maxBytes, 4.5 * 1024 * 1024)) {
         return {
             ok: true,
             buffer: smallestBuf,
@@ -518,7 +527,7 @@ async function compressAnimatedSticker({ gifMaxEdge, dir, ffmpeg, inFile, opts, 
             note: `动图已尽最大压缩 ${(bytes / 1024).toFixed(0)}KB → ${(smallestBuf.length / 1024).toFixed(0)}KB（将存入本地库）`,
         };
     }
-    if (bytes <= 5 * 1024 * 1024) {
+    if (bytes <= Math.max(maxBytes, 5 * 1024 * 1024)) {
         return {
             ok: true,
             buffer: buf,
@@ -548,14 +557,14 @@ export async function compressImageForSticker(buf, opts = {}) {
     const info = sniffImage(buf);
     if (!info)
         return { ok: false, error: '不支持的图片格式（仅支持 PNG/JPEG/GIF/WebP）' };
-    const maxBytes = clampInt(opts.maxBytes, 64 * 1024, 5 * 1024 * 1024, 900 * 1024);
-    const maxEdge = clampInt(opts.maxEdge, 128, 1280, 512);
-    const gifMaxEdge = clampInt(opts.gifMaxEdge, 128, 720, 360);
+    const maxBytes = stickerBytes(info.animated, opts);
+    const maxEdge = clampInt(opts.maxEdge, 128, 7680, 512);
+    const gifMaxEdge = clampInt(opts.gifMaxEdge, 128, 3840, 360);
     const force = Boolean(opts.force);
     const extFromFmt = info.format === 'jpeg' ? '.jpg' : `.${info.format}`;
     const mimeFromFmt = info.format === 'jpeg' ? 'image/jpeg' : `image/${info.format}`;
     const longEdge = Math.max(info.width, info.height);
-    const edgeLimit = info.animated ? Math.round(gifMaxEdge * 1.5) : Math.round(maxEdge * 1.5);
+    const edgeLimit = info.animated ? Math.min(3840, Math.round(gifMaxEdge * 1.5)) : Math.min(7680, Math.round(maxEdge * 1.5));
     if (!force && bytes <= maxBytes && longEdge <= edgeLimit) {
         return {
             ok: true,
@@ -590,11 +599,11 @@ export async function compressImageForSticker(buf, opts = {}) {
         // 静态图按是否透明选用 PNG 或 JPEG，最多三轮阶梯缩放
         const outExt = pickOutputExt(info);
         const outMime = outExt === '.jpg' ? 'image/jpeg' : 'image/png';
-        let edge = maxEdge;
+        let edge = Math.min(maxEdge, longEdge);
         let smallestBuf = null;
         let smallestDim = '';
         let lastError = '';
-        for (let attempt = 0; attempt < 3; attempt += 1) {
+        for (let attempt = 0; attempt < 4; attempt += 1) {
             const scale = Math.min(1, edge / Math.max(info.width, info.height));
             const width = Math.max(2, Math.round(info.width * scale) & ~1);
             const height = Math.max(2, Math.round(info.height * scale) & ~1);
@@ -629,9 +638,9 @@ export async function compressImageForSticker(buf, opts = {}) {
                 }
                 lastError = '压缩后仍超限';
             }
-            edge = Math.max(192, Math.round(edge * 0.72));
+            edge = Math.max(128, Math.round(edge * 0.72));
         }
-        if (smallestBuf && smallestBuf.length < bytes && smallestBuf.length <= 4.5 * 1024 * 1024) {
+        if (smallestBuf && smallestBuf.length < bytes && smallestBuf.length <= Math.max(maxBytes, 4.5 * 1024 * 1024)) {
             return {
                 ok: true,
                 buffer: smallestBuf,
@@ -643,7 +652,7 @@ export async function compressImageForSticker(buf, opts = {}) {
                 note: `已尽量压缩至 ${smallestDim} ${(smallestBuf.length / 1024).toFixed(0)}KB（将存入本地库）`,
             };
         }
-        if (bytes <= 5 * 1024 * 1024) {
+        if (bytes <= Math.max(maxBytes, 5 * 1024 * 1024)) {
             return {
                 ok: true,
                 buffer: buf,

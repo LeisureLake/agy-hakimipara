@@ -571,6 +571,20 @@
               </div>
             </div>
           </details>
+          <details id="studioGenImgArchiveDetails" class="lg-inset-box u-mt-8" style="padding:8px 10px" open>
+            <summary class="meta" style="font-weight:600">自发生成图归档与引用改图（防盲画）</summary>
+            <label class="meta u-flex-row u-pointer"><input type="checkbox" id="studioGenArchiveEnabled"> 启用本地归档（可引用机器人画的图改图）</label>
+            <div class="row u-mt-8">
+              <label class="meta u-m-0" for="studioGenArchiveDays">保留天数：</label>
+              <input type="number" id="studioGenArchiveDays" min="1" max="365" step="1" value="30" style="width:74px">
+              <label class="meta u-m-0" for="studioGenArchiveIntervalH">清理间隔(小时)：</label>
+              <input type="number" id="studioGenArchiveIntervalH" min="1" max="168" step="1" value="24" style="width:74px">
+              <button type="button" class="small primary" id="studioGenArchiveSaveBtn">保存归档设置</button>
+              <button type="button" class="small" id="studioGenArchivePruneBtn">清理过期图</button>
+              <span class="meta" id="studioGenArchiveMsg" role="status"></span>
+            </div>
+            <div class="meta" id="studioGenArchiveStats">读取归档统计…</div>
+          </details>
         </details>
         <div id="refImageGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(205px,100%),1fr));gap:10px;margin-top:10px">
           <div class="meta" style="grid-column:1/-1;padding:10px 0">加载参考图库中…</div>
@@ -1147,6 +1161,29 @@
         <div class="meta u-mt-6">
           内置 48 类情绪与场景词库（支持 <code>{{k:开心}}</code> / <code>{{k:猫猫}}</code> / <code>{{k:傲娇}}</code> / <code>{{k:贴贴}}</code> / <code>{{k:吃瓜}}</code> / <code>{{k:摸鱼}}</code> / <code>{{k:敲代码}}</code> 洗牌不重样替换）：<code>(*^▽^*)</code> · <code>≽^•⩊•^≼</code> · <code>(๑•̀ㅂ•́)و✧</code> · <code>(*/ω＼*)</code> · <code>( ◜ᴗ◝ )੭</code> · <code>|ू･ω･` )</code>
         </div>
+      </div>
+
+      <div id="stickerCollectQualityBox" class="setting-list lg-inset-box">
+        <div>
+          <strong>收藏表情画质与压缩目标</strong>
+          <div class="meta">AI 自动收藏表情时的无损放行与压缩目标，保存即热生效。</div>
+        </div>
+        <div class="row u-mt-8">
+          <label class="meta u-m-0" for="stickerCollectMaxEdge">静图长边(px)：</label>
+          <input type="number" id="stickerCollectMaxEdge" min="128" max="7680" step="64" value="1280" style="width:82px">
+          <label class="meta u-m-0" for="stickerCollectMaxBytesMb">静图压缩目标(MB)：</label>
+          <input type="number" id="stickerCollectMaxBytesMb" min="0.0625" max="6" step="any" value="2" style="width:74px">
+        </div>
+        <div class="row u-mt-8">
+          <label class="meta u-m-0" for="stickerCollectGifMaxEdge">动图长边(px)：</label>
+          <input type="number" id="stickerCollectGifMaxEdge" min="128" max="3840" step="32" value="480" style="width:82px">
+          <label class="meta u-m-0" for="stickerCollectGifMaxBytesMb">动图压缩目标(MB)：</label>
+          <input type="number" id="stickerCollectGifMaxBytesMb" min="0.0625" max="10" step="any" value="2" style="width:74px">
+          <button type="button" class="small primary" id="stickerCollectQualitySaveBtn">保存收藏画质</button>
+          <span class="meta" id="stickerCollectQualityMsg" role="status"></span>
+        </div>
+        <div class="meta u-mt-6" id="stickerCollectEffectiveLine">读取当前设置…</div>
+        <div class="meta u-mt-6">推荐静图 1280px/2MB，最高 8K 7680px/6MB；动图 480~720px/2~5MB，最高 4K 3840px/10MB。MB 是压缩目标非硬上限：长边≤设定 1.5 倍（静图封顶 8K、动图封顶 4K）且达标即无损直存，否则逐级压缩；无 ffmpeg 或压缩失败时可能保留超标原图兜底。动图过大易致 QQ 发送超时、客户端卡顿并多占磁盘。</div>
       </div>
 
       <div id="officialStickerPacksBox" class="lg-inset-box" style="margin-top:12px">

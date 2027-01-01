@@ -444,6 +444,7 @@ export function wireNotices(ctx) {
         currentMode: ctx.stores.currentMode, socialEnabled: cfg.social?.enabled !== false, social, startSocialLoop,
     });
     const { replyInfoCache, assertGroupMember, getCachedGroupMemberName, resolveGroupMemberName, rememberGroupMemberCard, listGroupMembersPublic, resolveGroupMemberNamePublic, resolveReplyInfo, resolveReplyTargetV2, isQuoteTargetSelf, } = createGroupMemberAndReplyResolver({
+        archiveOptions: { cfg, stateDir: ctx.files.STATE_DIR, store: messageMediaStore, account: () => String(ctx.stores.selfUserId || '') },
         getBotForKey: (k) => getBotForKey(k), segmentsToText, extractMediaFromSegments, rememberSeenForwardIds, log,
     });
     ctx.memory.getCachedGroupMemberNameRef = getCachedGroupMemberName;
