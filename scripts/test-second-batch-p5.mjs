@@ -398,7 +398,14 @@ test('security P1 batch-2: state-acl/native-media异步/onebot断连清理/日�
     // P1-15: OneBotClient _rejectPendingForPeer 与 setKeepAlive
     const obSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'onebot-client.js'), 'utf8');
     assert.match(obSrc, /_rejectPendingForPeer/);
-    assert.match(obSrc, /setKeepAlive\?\.\(true/);
+    const { Rfc6455Connection } = await import('../src/onebot/ws-connection.js');
+    const { EventEmitter } = await import('node:events');
+    const socket = new EventEmitter();
+    let keepAlive;
+    socket.setKeepAlive = (enabled, delay) => { keepAlive = [enabled, delay]; };
+    new Rfc6455Connection(socket);
+    assert.deepEqual(keepAlive, [true, 15_000]);
+    socket.emit('close');
 
     // P1-16: agy-daily-schedule 微调子时间段裁剪重叠旧槽
     const schDir = path.join(tmpDir, 'sch');

@@ -373,6 +373,7 @@ export function createMuxAndNoticeRuntime({
                   poisoned: false,
                   abortedByPerm: false,
                   abortedBySendErr: false,
+                  deliveryUnknown: false,
                   permEvaluated: false,
                   sleepTagNoted: false,
                   kaomojiEvaluated: false,
@@ -574,7 +575,14 @@ export function createMuxAndNoticeRuntime({
                         if (liveTurn?.clock) liveTurn.clock.sendFailed = true;
                         const sIdx = stFastLive.sendTimes.indexOf(stampLive);
                         if (sIdx >= 0) stFastLive.sendTimes.splice(sIdx, 1);
-                        const errKind = classifyGroupSendError(streamSendErr);
+                        const transportError = streamSendErr?.sent && streamSendErr.cause ? streamSendErr.cause : streamSendErr;
+                        const errKind = classifyGroupSendError(transportError);
+                        // 已交给网关且历史核对仍未确认时，收尾不能把同一条当作未发送重新投递。
+                        if (errKind === 'ambiguous' && !transportError?._notSentOverWs) {
+                          stStream.deliveryUnknown = true;
+                          liveTurn?.replyReceipt?.cancel?.();
+                          log(`[reserved2] 流式消息送达未确认，停止本轮自动补发 (${key})`);
+                        }
                         if (errKind === 'permanent' || cfg.socialV2?.fastPath?.resumeAfterSendError === false) {
                           stStream.abortedByPerm = true;
                         } else {
@@ -637,6 +645,7 @@ export function createMuxAndNoticeRuntime({
                 currentMode === 'reserved2'
                 && key
                 && !isSilentTurn
+                && !streamSt?.deliveryUnknown
                 && ended.reason?.kind === 'completed'
                 && (cfg.socialV2?.fastPath?.enabled !== false || ['openai-compat', 'gemini-api'].includes(String(frame.event?.data?.backend || startedTurnBackend || '')))
                 && !sendToolSucceededSessions.has(frame.sessionId)
@@ -1140,6 +1149,7 @@ export function createMuxAndNoticeRuntime({
               const postWake = handleTurnPostWakeSettlement({
                 key,
                 ended,
+                deliveryUnknown: streamSt?.deliveryUnknown,
                 prevTurnStartAt,
                 fastEnvelopeHandled,
                 fastSilentPreBlocked,
@@ -1149,7 +1159,7 @@ export function createMuxAndNoticeRuntime({
                 hadExplicitMarkRead,
                 hadExplicitWakeConfig,
               });
-              if (postWake?.nudgedFollowup) return;
+              if (postWake?.nudgedFollowup || streamSt?.deliveryUnknown) return;
               await handleLegacyOrFallbackTurnEnd({
                 key,
                 ended,

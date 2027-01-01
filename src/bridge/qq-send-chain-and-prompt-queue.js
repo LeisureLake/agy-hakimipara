@@ -1,6 +1,7 @@
 import { isExternalChatBackendMode } from '../external-chat-backend.js';
 import { canBudgetHistory, classifyTurnComplexity } from './simple-question-budget.js';
 import { selectWakeWindow, waitForWakeInputs } from './send-chain-utils.js';
+import { qqSendOptions } from './config-and-token-guard.js';
 import { watchWakeMessages } from './message-intake.js';
 import { attachReplyTicket } from './reply-ticket.js';
 import { passesMemoryQueryGate } from '../bm25-search.js';
@@ -225,7 +226,7 @@ export function createSendChainAndPromptQueue(deps) {
       if (!nodes.length) return false;
       const targetBot = typeof getBotForKey === 'function' ? getBotForKey(fwdKey) : liveBot;
       const fwdRes = await withTimeout(
-        targetBot.call('send_group_forward_msg', { group_id: Number(groupId), messages: nodes }, { timeoutMs: SEND_TIMEOUT_MS }),
+        targetBot.call('send_group_forward_msg', { group_id: Number(groupId), messages: nodes }, qqSendOptions('forward', SEND_TIMEOUT_MS)),
         SEND_TIMEOUT_MS,
         `QQ合并转发 ${fwdKey}`,
       );
@@ -261,25 +262,12 @@ export function createSendChainAndPromptQueue(deps) {
     if (ai && typeof beforeAiTextSend === 'function') {
       try { beforeAiTextSend(key); } catch {}
     }
-    let sendChain = sendChainFor(key);
+    const sendChain = sendChainFor(key);
     const checkSendPolicy = captureSendGuard(key, { ai });
     const assertSendAllowed = () => {
       if (checkCurrentTarget && checkCurrentTarget() !== true) throw new Error('发送目标已不再获准');
       return checkSendPolicy();
     };
-    let thisCallFailed = false;
-    // 最后一段确认后即可返回结果，后续同会话发送仍排在冷却之后。
-    // 嵌套发送由外层链串行化，必须在本次调用内等完间隔。
-    function finishSend(chain) {
-      const result = chain.then(() => !thisCallFailed);
-      const paced = result.then(async ok => {
-        await sleep(cfg.sendDelayMs);
-        return ok;
-      });
-      if (activeSendChainStore.getStore() === sendChainKey(key)) return paced;
-      rememberSendChain(key, paced);
-      return result;
-    }
     const qqFaceCfg = typeof normalizeQqFaceConfig === 'function'
       ? normalizeQqFaceConfig(cfg.socialV2?.qqFace)
       : { enabled: true, maxPerBubble: 5, nonQqFallback: 'emoji' };
@@ -310,96 +298,57 @@ export function createSendChainAndPromptQueue(deps) {
         }
       }
     }
-    if (Array.isArray(segments) && safeSegments.length > 0) {
-      lastSendFailed.delete(key);
-      sendChain = sendChain
-        .then(async () => {
-          assertSendAllowed();
-          const sent = kind === 'private'
-            ? await withTimeout(targetBot.sendPrivateMessage(Number(id), safeSegments), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`)
-            : await withTimeout(targetBot.sendGroupMessage(Number(id), safeSegments), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
-          rememberSelfSentMessageId(key, sent?.message_id);
-          if (typeof onSentMessageId === 'function' && sent?.message_id != null) {
-            try { onSentMessageId(sent.message_id); } catch {}
-          }
-        })
-        .catch((error) => {
-          thisCallFailed = true;
-          lastSendFailed.set(key, true);
-          const errMsg = String(error?.message ?? error);
-          log(`QQ 发送失败 (${key}):`, errMsg);
-          if (kind === 'group' && /禁言|shut\s*up|muted|retcode[=:\s]*120\b|result[=:\s]*120\b/i.test(errMsg)) {
-            markGroupMuted(key, 600, '发送触发禁言错误码');
-          }
-        });
-      return finishSend(sendChain);
-    }
-    const isQqGroup = kind === 'group'
-      && (!parsedTarget?.platform || parsedTarget.platform === 'qq')
-      && !String(key).startsWith('wechat:');
+    const isQq = !parsedTarget?.platform || parsedTarget.platform === 'qq';
     const fwdMode = String(forwardMode || 'auto').trim().toLowerCase();
-    const useForward = isQqGroup && (
-      fwdMode === 'force'
-        ? true
-        : (fwdMode === 'never' ? false : shouldPackLongForward(safeMsg, cfg.socialV2?.longForward))
-    );
-    const parts = splitForQQ(safeMsg);
-    lastSendFailed.delete(key);
-    if (useForward) {
-      sendChain = sendChain
-        .then(async () => {
-          assertSendAllowed();
-          const packed = await trySendGroupForward(id, plainFallback(safeMsg), key, onSentMessageId);
-          if (!packed) {
-            for (const [index, part] of parts.entries()) {
-              if (index > 0) await sleep(cfg.sendDelayMs);
-              assertSendAllowed();
-              const sent = await withTimeout(targetBot.sendGroupMessage(Number(id), buildPartSegments(part)), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
-              rememberSelfSentMessageId(key, sent?.message_id);
-              if (typeof onSentMessageId === 'function' && sent?.message_id != null) {
-                try { onSentMessageId(sent.message_id); } catch {}
-              }
-            }
-          }
-        })
-        .catch((error) => {
-          thisCallFailed = true;
-          lastSendFailed.set(key, true);
-          const errMsg = String(error?.message ?? error);
-          log(`QQ 发送失败 (${key}):`, errMsg);
-          if (/禁言|shut\s*up|muted|retcode[=:\s]*120\b|result[=:\s]*120\b/i.test(errMsg)) {
-            markGroupMuted(key, 600, '发送触发禁言错误码');
-          }
-        });
-      return finishSend(sendChain);
-    }
-    for (const [index, part] of parts.entries()) {
-      if (index > 0) sendChain = sendChain.then(() => sleep(cfg.sendDelayMs));
-      sendChain = sendChain
-        .then(async () => {
-          assertSendAllowed();
-          const outSegs = buildPartSegments(part);
-          const sent = kind === 'private'
-            ? await withTimeout(targetBot.sendPrivateMessage(Number(id), outSegs), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`)
-            : await withTimeout(targetBot.sendGroupMessage(Number(id), outSegs), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
-          rememberSelfSentMessageId(key, sent?.message_id);
-          if (typeof onSentMessageId === 'function' && sent?.message_id != null) {
-            try { onSentMessageId(sent.message_id); } catch {}
-          }
-        })
-        .catch((error) => {
-          thisCallFailed = true;
-          lastSendFailed.set(key, true);
-          const errMsg = String(error?.message ?? error);
-          log(`QQ 发送失败 (${key}):`, errMsg);
-          if (kind === 'group' && /禁言|shut\s*up|muted|retcode[=:\s]*120\b|result[=:\s]*120\b/i.test(errMsg)) {
-            markGroupMuted(key, 600, '发送触发禁言错误码');
-          }
-        });
-    }
-    if (parts.length) return finishSend(sendChain);
-    sendChain = sendChain.then(() => !thisCallFailed);
-    return rememberSendChain(key, sendChain);
+    const useForward = !safeSegments.length && isQq && kind === 'group'
+      && (fwdMode === 'force' || (fwdMode !== 'never' && shouldPackLongForward(safeMsg, cfg.socialV2?.longForward)));
+    const parts = safeSegments.length ? [safeSegments] : splitForQQ(safeMsg);
+    if (!parts.length && !useForward) return Promise.resolve(false);
+
+    // 一条逻辑消息只排一次队。任一段失败即停止，不能孤立地送出其余部分。
+    let confirmed = 0;
+    const result = sendChain.then(async () => {
+      if (useForward) {
+        assertSendAllowed();
+        if (await trySendGroupForward(id, plainFallback(safeMsg), key, onSentMessageId)) return true;
+      }
+      for (const [index, part] of parts.entries()) {
+        if (index > 0) await sleep(cfg.sendDelayMs);
+        assertSendAllowed();
+        const outSegs = safeSegments.length ? safeSegments : buildPartSegments(part);
+        const options = isQq ? qqSendOptions(kind, SEND_TIMEOUT_MS) : undefined;
+        const sent = await withTimeout(kind === 'private'
+          ? targetBot.sendPrivateMessage(Number(id), outSegs, options)
+          : targetBot.sendGroupMessage(Number(id), outSegs, options), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
+        confirmed++;
+        rememberSelfSentMessageId(key, sent?.message_id);
+        if (typeof onSentMessageId === 'function' && sent?.message_id != null) {
+          try { onSentMessageId(sent.message_id); } catch {}
+        }
+      }
+      return confirmed > 0;
+    }).catch((error) => {
+      const errMsg = String(error?.message ?? error);
+      const progress = parts.length > 1 ? `，已确认 ${confirmed}/${parts.length} 段` : '';
+      log(`QQ 发送失败 (${key}${progress}):`, errMsg);
+      if (kind === 'group' && /禁言|shut\s*up|muted|retcode[=:\s]*120\b|result[=:\s]*120\b/i.test(errMsg)) {
+        markGroupMuted(key, 600, '发送触发禁言错误码');
+      }
+      return false;
+    }).then(ok => {
+      // 兼容旧调用方，只在本次发送完成时更新末次状态，排队不改变上一条的回执。
+      if (ok) lastSendFailed.delete(key);
+      else lastSendFailed.set(key, true);
+      return ok;
+    });
+    // 确认即可返回；后续同会话发送仍在冷却之后。嵌套发送由外层链串行化。
+    const paced = result.then(async ok => {
+      await sleep(cfg.sendDelayMs);
+      return ok;
+    });
+    if (activeSendChainStore.getStore() === sendChainKey(key)) return paced;
+    rememberSendChain(key, paced);
+    return result;
   }
 
   function lastSendSucceeded(key) {
@@ -1451,7 +1400,7 @@ export function createSendChainAndPromptQueue(deps) {
       if (opts.farewell) social.exitingSessions.delete(sessionId);
       const plainCmd = mdToPlain(accepted.result.value.command.text);
       const sentCmd = await auditAndSend(key, plainCmd);
-      if (sentCmd && lastSendSucceeded(key)) {
+      if (sentCmd) {
         ownerContext?.recordDeliveredText?.(key, [plainCmd]);
         ownerContext?.markTurnCompleted?.(key);
       } else {

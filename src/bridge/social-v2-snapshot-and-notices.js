@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { extractAndStripHakimiScoreBlocks, detectModelRefusalOutput } from '../v2-hybrid-speedup.js';
-import { formatOwnerLabel } from './config-and-token-guard.js';
+import { formatOwnerLabel, qqSendOptions } from './config-and-token-guard.js';
 import { evaluateFactCheckCacheEligibility } from '../fact-check.js';
 import { normalizeLongMessageFoldConfig } from '../qq-model-view.js';
 
@@ -703,7 +703,8 @@ export function createSnapshotAndNoticesRuntime({
           { type: 'at', data: { qq: String(uid) } },
           text(' ' + res.text),
         ];
-        const sent = await withTimeout(getBotForKey(key).sendGroupMessage(Number(gid), segs), SEND_TIMEOUT_MS, `群欢迎 ${key}`);
+        const options = channel === 'qq' ? qqSendOptions('group', SEND_TIMEOUT_MS) : undefined;
+        const sent = await withTimeout(getBotForKey(key).sendGroupMessage(Number(gid), segs, options), SEND_TIMEOUT_MS, `群欢迎 ${key}`);
         rememberSelfSentMessageId(key, sent?.message_id);
         const rMsg = `@${nickname || uid} ${res.text}`;
         const rec = [rMsg];

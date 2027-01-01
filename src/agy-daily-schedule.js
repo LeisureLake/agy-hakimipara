@@ -781,7 +781,7 @@ export function createAgyDailySchedule({
 
   // getDay changes object identity on file edits. Recheck session permissions every time.
   let scheduleHint;
-  function buildPromptInjection(sessionKey, nowMs = Date.now(), { compact = false } = {}) {
+  function buildPromptInjection(sessionKey, nowMs = Date.now(), { compact = false, scheduleMeta = null } = {}) {
     const cfg = readConfig();
     if (!cfg.enabled) return '';
     if (sessionKey && !isSessionEnabled(sessionKey)) return '';
@@ -791,11 +791,18 @@ export function createAgyDailySchedule({
     const tmr = !compact && nowInfo.hour >= 19 ? getDay(getBeijingParts(nowMs, 1).dateStr) : null;
     const minute = Math.floor(nowMs / 60000);
     if (scheduleHint?.minute === minute && scheduleHint.day === day && scheduleHint.tmr === tmr
-        && scheduleHint.compact === compact) return scheduleHint.text;
+        && scheduleHint.compact === compact) {
+      if (scheduleMeta) scheduleMeta.slotText = scheduleHint.slotText;
+      return scheduleHint.text;
+    }
     const snap = getCurrentSlot(nowMs);
     if (!snap.current) return '';
     const text = renderScheduleHint(snap, compact, tmr);
-    scheduleHint = { minute, day: snap.day, tmr, compact, text };
+    // 签名用日期和时段。保留提示中的实时时钟，活动正文里的钟点也参与比对。
+    const slot = `${snap.date} ${snap.current.start}-${snap.current.end}`;
+    const slotText = renderScheduleHint({ ...snap, timeStr: slot }, compact, tmr);
+    scheduleHint = { minute, day: snap.day, tmr, compact, text, slotText };
+    if (scheduleMeta) scheduleMeta.slotText = slotText;
     return text;
   }
 

@@ -95,6 +95,13 @@ jobs:
     if: github.event_name == 'issues' && startsWith(github.event.issue.title, '[MOD投稿]')
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: mod-issue-to-pr-${{ github.event.issue.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -109,12 +116,103 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: mods-registry
-          persist-credentials: false
           path: registry
-      - name: Audit GitHub attachment without publishing
+      - name: Extract attachment, audit and unpack into registry
+        id: audit
         run: |
-          jq -er '.issue.body' "$GITHUB_EVENT_PATH" | grep -Eo 'https://github\.com/user-attachments/files/[0-9]+/[A-Za-z0-9_.-]+\.zip' | sed -n '1p' > attachment.txt
-          test -s attachment.txt
-          node tools/scripts/mods-registry-build.mjs --from-issue-body attachment.txt --registry-dir registry --report-file audit.md
+          set +e
+          jq -er '.issue.body // ""' "$GITHUB_EVENT_PATH" | grep -Eo 'https://github\.com/user-attachments/files/[0-9]+/[A-Za-z0-9_.-]+\.zip' | sed -n '1p' > attachment.txt
+          if ! test -s attachment.txt; then
+            echo "### ⚠️ 未检测到 GitHub ZIP 插件附件" > audit.md
+            echo "" >> audit.md
+            echo "请将控制台导出的标准 \`.zip\` 插件包直接拖入本 Issue 正文（需为 GitHub 官方附件链接），编辑保存后机器人将自动重新体检并转为 \`mods-registry\` PR。" >> audit.md
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node tools/scripts/mods-registry-build.mjs --from-issue-body attachment.txt --registry-dir registry --apply --report-file audit.md
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed_id=$(git -C registry status --porcelain -- extensions | awk '{print $2}' | awk -F'/' '$1=="extensions" && $2!="" {print $2}' | sort -u | sed -n '1p')
+          if [ -z "$changed_id" ] || ! test -f "registry/extensions/$changed_id/extension.json"; then
+            echo "### ❌ 未检测到有效的 \`extensions/<id>/extension.json\` 插件目录" >> audit.md
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ext_name=$(jq -r '.name // .id' "registry/extensions/$changed_id/extension.json")
+          ext_ver=$(jq -r '.version // "0.0.0"' "registry/extensions/$changed_id/extension.json")
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+          echo "ext_id=$changed_id" >> "$GITHUB_OUTPUT"
+          echo "ext_name=$ext_name" >> "$GITHUB_OUTPUT"
+          echo "ext_ver=$ext_ver" >> "$GITHUB_OUTPUT"
+      - name: Create or update mods-registry PR (source-only)
+        id: pr
+        if: steps.audit.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUM: ${{ github.event.issue.number }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          EXT_ID: ${{ steps.audit.outputs.ext_id }}
+          EXT_NAME: ${{ steps.audit.outputs.ext_name }}
+          EXT_VER: ${{ steps.audit.outputs.ext_ver }}
+        run: |
+          BRANCH="mod-submit/issue-${ISSUE_NUM}-${EXT_ID}"
+          cd registry
+          git checkout -- packages index.json README.md stats.json 2>/dev/null || true
+          git clean -fd -- packages 2>/dev/null || true
+          git checkout -B "$BRANCH"
+          git add -A -- "extensions/${EXT_ID}"
+          if git diff --cached --quiet; then
+            echo "pr_status=unchanged" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "feat(mods): 投稿插件 ${EXT_NAME} (${EXT_ID}@v${EXT_VER}) from #${ISSUE_NUM}"
+          git push --force-with-lease origin "HEAD:refs/heads/${BRANCH}"
+
+          EXISTING_PR=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base mods-registry --state open --json url --jq '.[0].url // ""')
+          {
+            echo "自动由 #${ISSUE_NUM}（投稿人 @${ISSUE_AUTHOR}）的 ZIP 附件解包并转为纯源码 PR。"
+            echo ""
+            echo "Closes #${ISSUE_NUM}"
+            echo ""
+            cat ../audit.md
+          } > ../pr_body.md
+
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --repo "$GITHUB_REPOSITORY" --title "feat(mods): 投稿插件 ${EXT_NAME} (${EXT_ID}@v${EXT_VER})" --body-file ../pr_body.md
+            echo "pr_url=$EXISTING_PR" >> "$GITHUB_OUTPUT"
+            echo "pr_status=updated" >> "$GITHUB_OUTPUT"
+          else
+            PR_URL=$(gh pr create --repo "$GITHUB_REPOSITORY" --base mods-registry --head "$BRANCH" --title "feat(mods): 投稿插件 ${EXT_NAME} (${EXT_ID}@v${EXT_VER})" --body-file ../pr_body.md)
+            echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
+            echo "pr_status=created" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Comment result on Issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUM: ${{ github.event.issue.number }}
+          AUDIT_OK: ${{ steps.audit.outputs.ok }}
+          PR_STATUS: ${{ steps.pr.outputs.pr_status }}
+          PR_URL: ${{ steps.pr.outputs.pr_url }}
+        run: |
+          {
+            if [ "$AUDIT_OK" = "true" ] && [ -n "$PR_URL" ]; then
+              echo "🤖 **已自动解包并通过基础静态体检，已转为标准 \`mods-registry\` PR：** ${PR_URL}"
+              echo ""
+              echo "后续如需修改代码，直接编辑本 Issue 重新上传 \`.zip\` 附件即可自动更新同一个 PR；维护者审核通过后合并该 PR 即可自动上架商店。"
+            elif [ "$AUDIT_OK" = "true" ] && [ "$PR_STATUS" = "unchanged" ]; then
+              echo "ℹ️ 当前附件解包后的源码与 \`mods-registry\` 现有内容无差异，未创建新 PR。"
+            else
+              echo "🤖 **自动体检未通过，暂未生成 \`mods-registry\` PR**（请根据下方详情修正后，直接编辑本 Issue 重传 \`.zip\` 附件即可自动重跑）："
+            fi
+            echo ""
+            if test -f audit.md; then cat audit.md; fi
+          } > comment.md
+          gh issue comment "$ISSUE_NUM" --repo "$GITHUB_REPOSITORY" --body-file comment.md
       - if: always()
         run: if test -f audit.md; then cat audit.md >> "$GITHUB_STEP_SUMMARY"; fi

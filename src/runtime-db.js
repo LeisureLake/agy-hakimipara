@@ -127,7 +127,7 @@ export function createRuntimeDb({
   }
 
   function upsertSessionStatesBatch(conversationsObj = {}, meta = null, nowMs = Date.now(), { pruneMissing = true } = {}) {
-    if (closed) return 0;
+    if (closed) return null;
     let count = 0;
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -160,7 +160,7 @@ export function createRuntimeDb({
     } catch (err) {
       try { db.exec('ROLLBACK'); } catch {}
       log(`[runtime-db] 批量同步会话状态失败: ${err?.message ?? err}`);
-      return 0;
+      return null; // Zero is a successful empty snapshot.
     }
     return count;
   }
@@ -287,11 +287,11 @@ export function createRuntimeDb({
              SUM(reasoning_tokens) AS reasoningTokens,
              ROUND(SUM(estimated_cost), 6) AS estimatedCost
       FROM token_daily_rollups
-      WHERE day >= ?
+      WHERE day >= ? ${filterKey ? 'AND session_key = ?' : ''}
       GROUP BY session_key
       ORDER BY (SUM(input_tokens) + SUM(cache_read_tokens) + SUM(output_tokens)) DESC
       LIMIT 100
-    `).all(minDay);
+    `).all(minDay, ...(filterKey ? [filterKey] : []));
 
     let totalTurns = 0;
     let totalInput = 0;
@@ -394,7 +394,7 @@ export function createRuntimeDb({
     try {
       const row = db.prepare(`
         SELECT * FROM task_queue
-        WHERE lane = ? AND status = 'pending' AND next_run_at <= ?
+        WHERE lane = ? AND status = 'pending' AND next_run_at <= ? AND attempts < max_attempts
         ORDER BY priority DESC, next_run_at ASC, id ASC
         LIMIT 1
       `).get(cleanLane, nowMs);
@@ -427,21 +427,22 @@ export function createRuntimeDb({
     }
   }
 
-  function completeTask(id, result = null, nowMs = Date.now()) {
+  function completeTask(id, result = null, nowMs = Date.now(), attempt = null) {
     if (closed) return false;
     const res = db.prepare(`
       UPDATE task_queue
       SET status = 'completed', result_json = ?, last_error = '', updated_at = ?
-      WHERE id = ?
-    `).run(result !== null && result !== undefined ? JSON.stringify(result) : '', nowMs, Number(id));
+      WHERE id = ? AND status = 'running' AND (? IS NULL OR attempts = ?)
+    `).run(result !== null && result !== undefined ? JSON.stringify(result) : '', nowMs, Number(id), attempt, attempt);
     return (Number(res.changes) || 0) > 0;
   }
 
-  function failTask(id, errorMsg = '', { backoffBaseMs = 2000, nowMs = Date.now() } = {}) {
+  function failTask(id, errorMsg = '', { backoffBaseMs = 2000, nowMs = Date.now(), attempt = null, retryable = true } = {}) {
     if (closed) return { requeued: false, dead: false };
     db.exec('BEGIN IMMEDIATE');
     try {
-      const row = db.prepare(`SELECT attempts, max_attempts FROM task_queue WHERE id = ?`).get(Number(id));
+      const row = db.prepare(`SELECT attempts, max_attempts FROM task_queue
+        WHERE id = ? AND status = 'running' AND (? IS NULL OR attempts = ?)`).get(Number(id), attempt, attempt);
       if (!row) {
         db.exec('COMMIT');
         return { requeued: false, dead: false };
@@ -449,7 +450,7 @@ export function createRuntimeDb({
       const attempts = Number(row.attempts) || 1;
       const maxAttempts = Number(row.max_attempts) || 3;
       const cleanErr = String(errorMsg || 'task failed').slice(0, 500);
-      if (attempts < maxAttempts) {
+      if (retryable && attempts < maxAttempts) {
         const nextRun = nowMs + Math.min(300_000, backoffBaseMs * (2 ** Math.max(0, attempts - 1)));
         db.prepare(`
           UPDATE task_queue
@@ -472,15 +473,28 @@ export function createRuntimeDb({
     }
   }
 
-  function recoverStaleRunningTasks({ staleAfterMs = 120_000, nowMs = Date.now() } = {}) {
+  function recoverStaleRunningTasks({ staleAfterMs = 120_000, nowMs = Date.now(), onExhausted } = {}) {
     if (closed) return 0;
     const cutoff = nowMs - Math.max(1000, Number(staleAfterMs) || 120_000);
-    const res = db.prepare(`
+    // Also retire pending rows left over by older versions after their final crash.
+    const rows = db.prepare(`
       UPDATE task_queue
-      SET status = 'pending', next_run_at = ?, updated_at = ?
-      WHERE status = 'running' AND updated_at < ?
-    `).run(nowMs, nowMs, cutoff);
-    return Number(res.changes) || 0;
+      SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'pending' END,
+          last_error = CASE WHEN attempts >= max_attempts THEN 'attempts_exhausted' ELSE 'stale_running' END,
+          next_run_at = ?, updated_at = ?
+      WHERE (status = 'running' AND updated_at < ?) OR (status = 'pending' AND attempts >= max_attempts)
+      RETURNING id, status, task_type, CASE WHEN status = 'failed' THEN payload_json END AS payload
+    `).all(nowMs, nowMs, cutoff);
+    let requeued = 0;
+    for (const row of rows) {
+      if (row.status === 'pending') { requeued++; continue; }
+      log(`[runtime-db] 任务 #${row.id} 已达到最大尝试次数`);
+      if (onExhausted) {
+        try { onExhausted({ id: row.id, taskType: row.task_type, payload: JSON.parse(row.payload) }); }
+        catch (err) { log(`[runtime-db] 任务失败状态更新异常: ${err?.message ?? err}`); }
+      }
+    }
+    return requeued;
   }
 
   function getQueueStats() {

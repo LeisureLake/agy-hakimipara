@@ -178,9 +178,8 @@ export function createWakePromptAndScheduler(deps) {
       ? pickBackfillableImages(safeMedia)
       : [];
     if (bfImages.length > 0 && runtimeDb) {
-      msg.visionStatus = 'queued';
       try {
-        runtimeDb.enqueueTask({
+        const enqueued = runtimeDb.enqueueTask({
           lane: 'slow',
           taskType: 'vision_backfill',
           scope: key,
@@ -196,7 +195,10 @@ export function createWakePromptAndScheduler(deps) {
           },
           priority: 40,
         });
-      } catch {}
+        msg.visionStatus = enqueued?.ok ? 'queued' : 'failed';
+      } catch {
+        msg.visionStatus = 'failed';
+      }
     }
     saveSocialV2State({ key });
     if (cfg.socialV2?.memoryV2?.enabled !== false && !ownerContext?.isTargetKey?.(key)) {
@@ -343,7 +345,9 @@ export function createWakePromptAndScheduler(deps) {
     const contextQuery = extractContextQueryV2(scopedSt);
     // 只为可省略的旧条目准备短版，原文仍用于既有指纹去重，完整快照不参与此预算。
     const shortHistory = compactHistory && useDiet && directSeq > 0 ? {} : null;
-    const rawMemoryText = providerActive ? '' : formatMemoryV2(st, contextQuery, shortHistory);
+    // 首轮和续轮统一使用事件发生时间，避免仅因“几分钟前”变化而重发整段记忆。
+    const stableTime = Boolean(dietMeta && cfg.socialV2?.fastPath?.promptDiet !== false);
+    const rawMemoryText = providerActive ? '' : formatMemoryV2(st, contextQuery, shortHistory, stableTime);
     const memoryText = (onDemandActive && reason !== 'bootstrap' && rawMemoryText && !hasQueryRelevanceOverlap(rawMemoryText, contextQuery))
       ? ''
       : rawMemoryText;
@@ -382,6 +386,7 @@ export function createWakePromptAndScheduler(deps) {
       ownerContext,
       contextQuery,
       shortHistory,
+      stableTime,
     });
     const isProactiveOwnerWake = isOwnerMemorySession && /^(?:proactiveCheck|ownerMorningAlarm|ownerEventAlarm|ownerStartupCheck)/i.test(String(reason || ''));
     const crossGroupLine = (onDemandActive && reason !== 'bootstrap' && !isProactiveOwnerWake && rawCrossGroupLine && !hasQueryRelevanceOverlap(rawCrossGroupLine, contextQuery))
@@ -786,7 +791,8 @@ export function createWakePromptAndScheduler(deps) {
       ownerCircContext ? { compact: useCompactLife, circadianContext: ownerCircContext } : { compact: useCompactLife },
     );
     const companionLine = companionText ? `${companionText}\n\n` : '';
-    const scheduleText = providerActive ? '' : agyDailySchedule.buildPromptInjection(key, undefined, { compact: useCompactLife });
+    const scheduleMeta = stableTime ? {} : null;
+    const scheduleText = providerActive ? '' : agyDailySchedule.buildPromptInjection(key, undefined, { compact: useCompactLife, scheduleMeta });
     const scheduleLine = scheduleText ? `${scheduleText}\n\n` : '';
     const groupStyleText = isGroupSessionKey(key) ? groupStyleManager.buildPromptInjection(key) : '';
     const groupStyleLine = groupStyleText ? `${groupStyleText}\n\n` : '';
@@ -866,7 +872,9 @@ export function createWakePromptAndScheduler(deps) {
         : fastTagEnabled && !preSleepEnabled && affectionGuideLine
           ? '明显暖心或冒犯时可用 <cat-reply affection="+2" target="对方QQ号" reason="简短原因">，日常不填。\n' : '');
     const deltaSnapshotActive = Boolean(useDiet && cfg.socialV2?.fastPath?.deltaSnapshot !== false && dietCursor);
-    const ambientContextBlock = companionLine + scheduleLine + groupStyleLine;
+    const allowAmbientOnDemand = !onDemandActive || isLifeDetailQuery;
+    const scheduleKey = scheduleMeta?.slotText || scheduleLine;
+    const ambientContextBlock = allowAmbientOnDemand ? companionLine + scheduleKey + groupStyleLine : groupStyleLine;
     const ambientContextSig = hashDietTextSig(ambientContextBlock);
     const crossGroupSig = hashDietTextSig(crossGroupLine);
     const loreSig = hashDietTextSig(rawLoreLine);
@@ -890,7 +898,6 @@ export function createWakePromptAndScheduler(deps) {
       dietMeta.crossGroupSkipped = crossGroupSkipped;
       dietMeta.loreSkipped = loreSkipped;
     }
-    const allowAmbientOnDemand = !onDemandActive || isLifeDetailQuery;
     const effCompanionLine = (ambientSkipped || !allowAmbientOnDemand) ? '' : companionLine;
     const rawPendingExtPrompt = st.pendingExtExtraPrompt;
     st.pendingExtExtraPrompt = null;
@@ -1099,7 +1106,7 @@ export function createWakePromptAndScheduler(deps) {
       auditSections.role = roleLine;
       auditSections.sqliteMemory = providerActive ? providerMemLine : effSqliteMemLine;
       auditSections.sharedMemory = effSharedMemLine;
-      auditSections.legacyMemory = memoryLine + crossGroupLine + carryoverLine;
+      auditSections.legacyMemory = memoryLine + effCrossGroupLine + carryoverLine;
       auditSections.stickers = stickerLine + collectStickerHintLine;
       auditSections.systemGuide = guideParts;
     }

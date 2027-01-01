@@ -401,13 +401,46 @@ export function createCompanionAndSlowRuntime({
     });
   }
 
+  function updateVisionStatus(payload, summary = '') {
+    if (!payload?.key) return;
+    const key = canonicalV2Key(payload.key) || payload.key;
+    const state = getSocialV2()?.conversations?.get(key);
+    if (!state) return;
+    const id = String(payload.messageId ?? '');
+    const seq = Number(payload.seq);
+    let changed = false;
+    for (const list of [state.recentMessages, state.unread]) {
+      for (const msg of list || []) {
+        if (!msg) continue;
+        // A sequence can be reused after reset. Prefer the platform ID whenever present.
+        const match = id ? String(msg.messageId ?? '') === id : seq > 0 && Number(msg.seq) === seq;
+        if (!match || (!summary && msg.visionStatus !== 'queued')) continue;
+        msg.visionStatus = summary ? 'ready' : 'failed';
+        changed = true;
+        if (summary) {
+          msg.visionSummary = summary;
+          if (!String(msg.text || '').includes('[画面:')) {
+            const tag = `[画面:${summary}]`;
+            msg.text = truncateText(`${msg.text || '[图片]'} ${tag}`.trim(), 220);
+            msg.plain = truncateText(`${msg.plain || '[图片]'} ${tag}`.trim(), 220);
+          }
+        }
+      }
+    }
+    if (changed) saveSocialV2State({ key });
+  }
+
+  function onExhausted(task) {
+    if (task.taskType === 'vision_backfill') updateVisionStatus(task.payload);
+  }
+
   let slowQueueDraining = false;
   async function drainSlowRuntimeQueue() {
     if (slowQueueDraining || !runtimeDb) return 0;
     slowQueueDraining = true;
     let processed = 0;
     try {
-      while (processed < 4) {
+      for (let claimed = 0; claimed < 4; claimed++) {
         const task = runtimeDb.claimNextTask({ lane: 'slow' });
         if (!task) break;
         try {
@@ -448,48 +481,38 @@ export function createCompanionAndSlowRuntime({
               fetchMediaFn: (items, opts) => (typeof fetchMediaData === 'function' ? fetchMediaData(items, opts) : Promise.resolve([])),
               getImageDimensionsFn: getImageDimensions,
               describeImageFn: (args) => (typeof semanticAux?.describeImageWithLlm === 'function' ? semanticAux.describeImageWithLlm(args) : Promise.resolve('')),
-              onBackfillComplete: ({ key: bfKey, messageId: bfMsgId, seq: bfSeq, sender: bfSender, userId: bfUid, summary: bfSum }) => {
-                const socialV2 = getSocialV2();
-                const stBf = socialV2.conversations.get(canonicalV2Key(bfKey) || bfKey);
-                if (stBf) {
-                  const patchList = (arr) => {
-                    for (const m of (Array.isArray(arr) ? arr : [])) {
-                      if (!m) continue;
-                      const matched = (bfMsgId && String(m.messageId || '') === bfMsgId) || (bfSeq > 0 && Number(m.seq) === bfSeq);
-                      if (matched) {
-                        m.visionStatus = 'ready';
-                        m.visionSummary = bfSum;
-                        const tag = `[画面:${bfSum}]`;
-                        if (!String(m.text || '').includes('[画面:')) {
-                          m.text = truncateText(`${m.text || '[图片]'} ${tag}`.trim(), 220);
-                          m.plain = truncateText(`${m.plain || '[图片]'} ${tag}`.trim(), 220);
-                        }
-                      }
-                    }
-                  };
-                  patchList(stBf.recentMessages);
-                  patchList(stBf.unread);
-                  saveSocialV2State();
-                }
-                if (cfg.socialV2?.memoryV2?.enabled !== false) {
-                  sqliteMemory.recordEvent({
-                    scope: bfKey,
-                    groupId: isGroupSessionKey(bfKey) ? (parsePlatformKey(bfKey)?.id || '') : '',
-                    userId: bfUid || '',
-                    nickname: bfSender || '',
-                    text: `[分享画面] ${bfSum}`,
-                    isSelf: false,
-                    isDirectToBot: false,
-                    ts: Date.now(),
-                  });
-                }
-              },
             });
+            if (!out?.ok) {
+              const err = new Error(out?.reason || 'vision_backfill_failed');
+              err.retryable = out?.retryable !== false;
+              throw err;
+            }
           }
-          runtimeDb.completeTask(task.id, out);
+          if (!runtimeDb.completeTask(task.id, out, Date.now(), task.attempts)) continue;
           processed += 1;
+          if (task.taskType === 'vision_backfill') {
+            updateVisionStatus(task.payload, out.summary);
+            if (cfg.socialV2?.memoryV2?.enabled !== false) {
+              const { key, sender, userId } = task.payload;
+              try {
+                sqliteMemory.recordEvent({
+                  scope: key,
+                  groupId: isGroupSessionKey(key) ? (parsePlatformKey(key)?.id || '') : '',
+                  userId: String(userId ?? '').trim(),
+                  nickname: String(sender || '群友').trim().slice(0, 32),
+                  text: `[分享画面] ${out.summary}`,
+                  isSelf: false,
+                  isDirectToBot: false,
+                  ts: Date.now(),
+                });
+              } catch (err) { log(`[runtime-db] 视觉摘要写入记忆失败: ${err?.message ?? err}`); }
+            }
+          }
         } catch (err) {
-          runtimeDb.failTask(task.id, err?.message ?? String(err));
+          const failed = runtimeDb.failTask(task.id, err?.message ?? String(err), {
+            attempt: task.attempts, retryable: err?.retryable !== false,
+          });
+          if (failed?.dead) onExhausted(task);
           log(`[runtime-db] 慢通道任务 #${task.id} (${task.taskType}) 失败: ${err?.message ?? err}`);
         }
       }
@@ -500,7 +523,11 @@ export function createCompanionAndSlowRuntime({
   }
 
   try {
-    const recoveredSlow = runtimeDb.recoverStaleRunningTasks({ staleAfterMs: 120_000 });
+    const recoveredSlow = runtimeDb.recoverStaleRunningTasks({
+      staleAfterMs: 120_000,
+      // Session snapshots load synchronously after the runtime is wired up.
+      onExhausted: task => setImmediate(() => onExhausted(task)),
+    });
     if (recoveredSlow > 0) {
       log(`[runtime-db] 启动恢复了 ${recoveredSlow} 个上次中断的后台慢任务`);
       setTimeout(() => { void drainSlowRuntimeQueue().catch(() => {}); }, 2500).unref?.();
@@ -519,6 +546,7 @@ export function createCompanionAndSlowRuntime({
     callLsRpcFn: callClientLsRpc,
     runtimeDb,
     drainSlowQueueFn: drainSlowRuntimeQueue,
+    onExhausted,
     sqliteMemory,
     replayDlqFn: () => {
       const sc = getCfg().semanticAux || {};

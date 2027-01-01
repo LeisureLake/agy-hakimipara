@@ -84,7 +84,8 @@ export function cancelRecalledMessage(row) {
   recallControllers.get(row)?.abort();
 }
 
-const EXPLICIT_CORRECTION_CANCEL_RE = /^(?:不对|等等|等一下|慢着|先别回|别回|撤回|当我没说|算了不用了|我说错了|刚才(?:那个|那句|说的)(?:不算|发错了|搞错了|说错了|作废))[，,！!。.\s]*/;
+// “不对称”“撤回功能”等普通词组不触发取消，保留无标点的明确纠正。
+const EXPLICIT_CORRECTION_CANCEL_RE = /^(?:不对|等等|等一下|慢着|先别回|别回|撤回|当我没说|算了不用了|我说错了|刚才(?:那个|那句|说的)(?:不算|发错了|搞错了|说错了|作废))(?=$|[，,！!。.；;：:、…\s]|我(?:说|写|打|发)错了|改成|应该是|刚才(?:那个|那句|说的)不算)/;
 
 export function isExplicitCorrectionCancelText(rawText = '') {
   const s = String(rawText ?? '').trim();
@@ -102,10 +103,13 @@ export function cancelPendingRowsByCorrection(rows = [], senderId = '', incoming
   for (const row of Array.isArray(rows) ? rows : []) {
     if (!row || row.isSelf || row.recalled) continue;
     if (String(row.userId ?? '').trim() !== uid) continue;
-    if (recallControllers.has(row)) {
-      recallControllers.get(row)?.abort();
-      cancelled += 1;
-    }
+    const previous = recallControllers.get(row);
+    if (!previous || previous.signal.aborted) continue;
+    // 纠正只取消旧轮。先解绑再通知，后续快照即便复用同一条未读也能获得新信号。
+    // 平台撤回保留已取消的控制器，避免通过纠正口令重新激活它。
+    recallControllers.delete(row);
+    previous.abort();
+    cancelled += 1;
   }
   return cancelled;
 }

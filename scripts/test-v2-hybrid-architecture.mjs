@@ -1103,12 +1103,13 @@ test('Batch 2: Async Vision Memory Backfill + 10-Minute Silent Auto-Heal Watchdo
       callLsRpcFn: async (_ep, method, body) => {
         rpcCalls.push({ method, body });
         if (method.endsWith('GetMcpServerStates')) {
+          const refreshed = rpcCalls.some(c => c.method.endsWith('RefreshMcpServers'));
           return {
             states: [
               {
                 spec: { originalServerName: 'onebot', serverName: 'agy-hakimipara_onebot' },
-                status: 'MCP_SERVER_STATUS_ERROR',
-                tools: [],
+                status: refreshed ? 'MCP_SERVER_STATUS_READY' : 'MCP_SERVER_STATUS_ERROR',
+                tools: refreshed ? [{name: 'send'}] : [],
               },
             ],
           };
@@ -1128,6 +1129,7 @@ test('Batch 2: Async Vision Memory Backfill + 10-Minute Silent Auto-Heal Watchdo
     const check1 = await watchdog.runCheckOnce({ nowMs: t0 + 200_000 });
     assert.equal(check1.ok, true);
     assert.equal(check1.healed.length, 3);
+    assert.equal(rpcCalls.filter(c => c.method.endsWith('GetMcpServerStates')).length, 2);
     assert.equal(watchdog.getStatus().healedCounts.mcpRefreshes, 1);
     assert.equal(watchdog.getStatus().healedCounts.tasksRecovered, 1);
     assert.equal(watchdog.getStatus().healedCounts.dlqReplayed, 2);

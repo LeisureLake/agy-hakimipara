@@ -33,6 +33,7 @@ import {
   mergeStickerLibrary,
   noteScopeVisible,
 } from '../src/sticker-lib.js';
+import { qqSendOptions } from '../src/bridge/config-and-token-guard.js';
 import { AgyApiClient } from '../src/agy-client.js';
 
 // 第二批核心能力并发分片套件 (3/6，共 22 组测试)
@@ -47,6 +48,7 @@ test('A3 bridge forward fallback: aborts split resend on timeout/disconnect/reco
   const calls = [];
   let mode = 'timeout';
   const factory = new Function(
+    'qqSendOptions',
     'botPermissions',
     'buildLongForwardNodes',
     'withTimeout',
@@ -59,6 +61,7 @@ test('A3 bridge forward fallback: aborts split resend on timeout/disconnect/reco
     `${slice}\nreturn { canFallbackAfterForwardError, trySendGroupForward };`,
   );
   const helpers = factory(
+    qqSendOptions,
     { evaluate: () => ({ allowed: true }) },
     () => [{ type: 'node', data: { content: 'hi' } }],
     (p) => p,
@@ -747,13 +750,14 @@ test('Astra #2: whole-batch send aborts remaining parts on epoch switch & late l
     { paused: false }, { socialV2: { enabled: true } }, () => true, () => true, () => false,
   );
   const sendFactory = new Function(
-    'bot', 'captureSendGuard', 'KNOWN_AGENT_TOKENS', 'EXTRA_PROTECTED_TOKENS', 'hasKnownTokenFragment',
+    'qqSendOptions', 'bot', 'captureSendGuard', 'KNOWN_AGENT_TOKENS', 'EXTRA_PROTECTED_TOKENS', 'hasKnownTokenFragment',
     'cfg', 'shouldPackLongForward', 'splitForQQ', 'withTimeout', 'SEND_TIMEOUT_MS', 'sleep', 'escapeCqText',
     'redactKnownTokensOnly', 'log', 'rememberSelfSentMessageId', 'markGroupMuted', 'botPermissions',
     'buildLongForwardNodes', 'selfUserId', 'selfDisplayName', 'OneBotApiError', 'text',
     `${bridgeSrc.slice(guardAndHelpersStart, sendToQQEnd)}\nreturn sendToQQ;`,
   );
   const sendToQQ = sendFactory(
+    qqSendOptions,
     {
       sendGroupMessage: async (_id, seg) => {
         const epochNow = fakeBot._connectionEpoch;

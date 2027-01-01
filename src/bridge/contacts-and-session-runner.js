@@ -854,8 +854,7 @@ export function createContactsAndSessionRunner({
       });
       return false;
     }
-    await sendToQQ(key, textContent, { ai: true });
-    return true;
+    return sendToQQ(key, textContent, { ai: true });
   }
 
   function resolveSessionModelOverride(cfg, rawKey) {

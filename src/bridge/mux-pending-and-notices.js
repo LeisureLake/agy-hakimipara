@@ -64,7 +64,6 @@ export function createMuxPendingAndNoticeHelpers({
   sendToQQ,
   sendBurstToQQ,
   planSocialTimeline,
-  lastSendSucceeded,
   isCurrentSession,
   v2SessionAllowed,
   v2ToolEnabled = null,
@@ -387,6 +386,7 @@ export function createMuxPendingAndNoticeHelpers({
   function handleTurnPostWakeSettlement({
     key,
     ended,
+    deliveryUnknown = false,
     prevTurnStartAt,
     fastEnvelopeHandled,
     fastSilentPreBlocked,
@@ -444,7 +444,7 @@ export function createMuxPendingAndNoticeHelpers({
         markReadCalledKeys.delete(key);
         wakeConfigMissCount.delete(key);
         replayPendingWakeReasonsV2(key);
-      } else if (fastSilentPreBlocked || hadExplicitWakeConfig || hadExplicitMarkRead) {
+      } else if (deliveryUnknown || fastSilentPreBlocked || hadExplicitWakeConfig || hadExplicitMarkRead) {
         ensureWakeableV2(getSocialV2State(key), { key });
         wakeConfigUpdatedKeys.delete(key);
         markReadCalledKeys.delete(key);
@@ -630,8 +630,8 @@ export function createMuxPendingAndNoticeHelpers({
           const stRoam = getSocialV2State(key);
           log(`[reserved2] [bili-roam] 模型裸文本分享未包标签，已自动兜底转发 (${key}) ${cleanedPrivate.length} 字`);
           appendActivity(`${key} [bili-roam] 兜底分享：${cleanedPrivate.slice(0, 80)}${cleanedPrivate.length > 80 ? '…' : ''}`);
-          await sendToQQ(key, cleanedPrivate, { ai: true });
-          if (lastSendSucceeded(key)) {
+          const sent = await sendToQQ(key, cleanedPrivate, { ai: true });
+          if (sent) {
             ownerContext?.recordDeliveredText?.(key, [cleanedPrivate]);
             recordSentMessagesV2(key, [cleanedPrivate]);
             if (stRoam) {
@@ -647,8 +647,8 @@ export function createMuxPendingAndNoticeHelpers({
         const snapSeq = readThroughSeqV2(pst);
         log(`[reserved2] 私聊未调发送工具，自动兜底转发文本回复 (${key}) ${cleanedPrivate.length} 字`);
         appendActivity(`${key} [reserved2] 私聊兜底回复：${cleanedPrivate.slice(0, 80)}${cleanedPrivate.length > 80 ? '…' : ''}`);
-        await sendToQQ(key, cleanedPrivate, { ai: true });
-        if (lastSendSucceeded(key)) {
+        const sent = await sendToQQ(key, cleanedPrivate, { ai: true });
+        if (sent) {
           ownerContext?.recordDeliveredText?.(key, [cleanedPrivate]);
           acknowledgeMessagesV2(pst, snapSeq);
           recordSentMessagesV2(key, [cleanedPrivate]);
@@ -689,13 +689,10 @@ export function createMuxPendingAndNoticeHelpers({
         const messages = timeline.main;
         log(`agent 回复 (${key}) ${plain.length} 字 → ${messages.length} 条`);
         appendActivity(`${key} agent 回复：${messages[0].slice(0, 80)}${messages.length > 1 ? '（分' + messages.length + '条）' : ''}${messages[0].length > 80 ? '…' : ''}`);
-        if (messages.length > 1) {
-          const delivered = await sendBurstToQQ(key, messages, cfg.social);
-          if (delivered?.length) ownerContext?.recordDeliveredText?.(key, delivered);
-        } else {
-          await sendToQQ(key, messages[0], { ai: true });
-          if (lastSendSucceeded(key)) ownerContext?.recordDeliveredText?.(key, [messages[0]]);
-        }
+        const delivered = messages.length > 1
+          ? await sendBurstToQQ(key, messages, cfg.social)
+          : (await sendToQQ(key, messages[0], { ai: true }) ? messages : []);
+        if (delivered?.length) ownerContext?.recordDeliveredText?.(key, delivered);
         const st = socialState(key);
         if (isFarewell) {
           st.phase = 'idle';
@@ -704,7 +701,7 @@ export function createMuxPendingAndNoticeHelpers({
           log(`社交模式：${key} 退场发言完成，进入观望`);
         } else if (st.phase === 'exiting') {
           log(`社交模式：${key} 退场期间旧回复完成，保持退场状态`);
-        } else if (lastSendSucceeded(key)) {
+        } else if (delivered?.length === messages.length) {
           st.lastActiveMessageAt = Date.now();
           st.lastAiReplyAt = Date.now();
           log(`社交模式：发言完成，刷新活跃时间 (${key})`);
@@ -714,8 +711,8 @@ export function createMuxPendingAndNoticeHelpers({
       } else {
         log(`agent 回复 (${key}) ${plain.length} 字`);
         appendActivity(`${key} agent 回复：${plain.slice(0, 80)}${plain.length > 80 ? '…' : ''}`);
-        await sendToQQ(key, plain, { ai: true });
-        if (lastSendSucceeded(key)) ownerContext?.recordDeliveredText?.(key, [plain]);
+        const sent = await sendToQQ(key, plain, { ai: true });
+        if (sent) ownerContext?.recordDeliveredText?.(key, [plain]);
       }
     } else if (ended.reason.kind === 'error') {
       clearPendingRoamCover(key);
@@ -1105,6 +1102,7 @@ export function createMuxPendingAndNoticeHelpers({
         }
         const prevLease = activeTurnReadOnlyLeases.get(canonFastKey);
         if (prevLease) {
+          const cfg = getCfg() || {};
           activeTurnReadOnlyLeases.set(canonFastKey, { ...prevLease, expiresAt: Date.now() + computeTurnReadOnlyLeaseMs(cfg) });
         }
         armPendingWakeLease(key);

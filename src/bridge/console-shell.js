@@ -5,6 +5,7 @@
  * - Liquid Glass 控制台未授权登录页 HTML 渲染
  * - GET /api/doctor 与 POST /api/doctor/fix 一键诊断自愈处理器
  */
+import { createMcpProbe } from '../auto-heal-watchdog.js';
 import { runSystemDoctor } from '../doctor.js';
 import {
   discoverClientLanguageServer,
@@ -130,6 +131,8 @@ export async function handleConsoleDoctorRoutes(req, url, {
   autoHealWatchdog,
   semanticAux,
   drainSlowRuntimeQueue,
+  discoverLsFn = discoverClientLanguageServer,
+  callLsRpcFn = callClientLsRpc,
 }) {
   if (req.method === 'GET' && url.pathname === '/api/doctor') {
     if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
@@ -179,6 +182,7 @@ export async function handleConsoleDoctorRoutes(req, url, {
     const body = await readBody();
     const act = String(body?.action || 'auto_heal').trim();
     const healed = [];
+    const issues = [];
 
     if (act === 'refresh_mcp' || act === 'auto_heal') {
       try {
@@ -188,28 +192,16 @@ export async function handleConsoleDoctorRoutes(req, url, {
             healed.push(`已自动补齐 ${syncRes.patchedPaths.length} 处 MCP 配置的 QQ_MCP_HOST=client-ls`);
           }
         }
-        const ep = await discoverClientLanguageServer({ force: true });
+        const ep = await discoverLsFn({ force: true });
         if (ep) {
-          await Promise.allSettled([
-            'agy-hakimipara_onebot',
-            'agy-hakimipara_onebot-host',
-            'agy-hakimipara_web-search-safe',
-          ].map((sName) => callClientLsRpc(
-            ep,
-            'exa.language_server_pb.LanguageServerService/RefreshMcpServers',
-            { serverName: sName },
-            3500,
-          )));
-          healed.push('已通知客户端热刷新 3 个 MCP 服务');
-        } else if (act === 'refresh_mcp') {
-          sendJson({ ok: false, error: '未检测到运行中的 Antigravity 客户端 Language Server' }, 502);
-          return true;
+          const result = await createMcpProbe(ep, callLsRpcFn).refresh();
+          healed.push(...result.healed);
+          issues.push(...result.issues);
+        } else {
+          issues.push('未检测到运行中的 Antigravity 客户端 Language Server');
         }
-      } catch (err) {
-        if (act === 'refresh_mcp') {
-          sendJson({ ok: false, error: err?.message ?? String(err) }, 502);
-          return true;
-        }
+      } catch {
+        issues.push('未能确认 MCP 刷新后的服务状态');
       }
     }
 
@@ -239,15 +231,27 @@ export async function handleConsoleDoctorRoutes(req, url, {
 
     if (act === 'recover_tasks' || act === 'auto_heal') {
       try {
-        const rec = runtimeDb?.recoverStaleRunningTasks?.({ staleAfterMs: 1000 }) || 0;
+        let exhausted = 0;
+        const rec = runtimeDb?.recoverStaleRunningTasks?.({
+          staleAfterMs: 1000,
+          onExhausted: task => {
+            exhausted++;
+            autoHealWatchdog?.onTaskExhausted?.(task);
+          },
+        }) || 0;
         const drained = await drainSlowRuntimeQueue();
         const wikiUpdated = sqliteMemory?.rebuildWikiPages?.() || 0;
-        if (rec > 0 || drained > 0 || act === 'recover_tasks') {
-          healed.push(`慢任务恢复=${rec} · 消费完成=${drained} · Wiki同步=${wikiUpdated}页`);
+        if (rec > 0 || exhausted > 0 || drained > 0 || act === 'recover_tasks') {
+          healed.push(`慢任务恢复=${rec} · 重试耗尽=${exhausted} · 消费完成=${drained} · Wiki同步=${wikiUpdated}页`);
         }
       } catch {}
     }
 
+    if (issues.length) {
+      const message = [...issues, ...healed].join('；');
+      sendJson({ ok: false, action: act, healed, issues, message, error: message }, 502);
+      return true;
+    }
     sendJson({
       ok: true,
       action: act,

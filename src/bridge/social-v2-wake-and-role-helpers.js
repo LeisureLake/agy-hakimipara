@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { formatMemoryMoment } from '../bm25-search.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { expandRoleMacros, extractRoleMetadata, synthesizeFallbackRoleAnchor } from '../role-card.js';
@@ -490,7 +491,7 @@ export function createWakeAndRoleHelpers({
     return [...unreadTexts, ...recentTexts].join(' ').slice(0, 600);
   }
 
-  function formatMemoryV2(st, contextQuery = '', shortHistory = null) {
+  function formatMemoryV2(st, contextQuery = '', shortHistory = null, stableTime = false) {
     if (!st || getCfg?.()?.socialV2?.memoryV2?.enabled === false) return '';
     const queryStr = String(contextQuery || extractContextQueryV2(st) || '').trim();
     const lines = [];
@@ -510,9 +511,10 @@ export function createWakeAndRoleHelpers({
       let staleCount = 0;
       for (const t of pickedTopics) {
         const ago = t.lastMentionAt ? Math.round((Date.now() - t.lastMentionAt) / 60000) : 0;
+        const timeLabel = (stableTime && formatMemoryMoment(t.lastMentionAt)) || (ago > 0 ? ago + '分钟前' : '刚刚');
         const stale = t.lastMentionAt && Date.now() - Number(t.lastMentionAt) > 2 * 60 * 60 * 1000 ? '（已搁置）' : '';
         if (omit && stale && !t.pendingQuestion && !t.pinned && ++staleCount > 1) omit.add(lines.length);
-        lines.push(`- ${sanitizeUntrustedText(t.text)}${stale}（${ago > 0 ? ago + '分钟前' : '刚刚'}）${t.pendingQuestion ? `；待追问：${sanitizeUntrustedText(t.pendingQuestion)}` : ''}`);
+        lines.push(`- ${sanitizeUntrustedText(t.text)}${stale}（${timeLabel}）${t.pendingQuestion ? `；待追问：${sanitizeUntrustedText(t.pendingQuestion)}` : ''}`);
       }
     }
     const thoughts = Array.isArray(st.pendingThoughts) ? st.pendingThoughts.filter((t) => t && t.text && (!t.expiresAt || Date.now() < t.expiresAt)) : [];

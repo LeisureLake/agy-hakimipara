@@ -45,9 +45,18 @@ export function createSocialV2Persistence({
   // Only use partial writes after this process has committed a complete baseline.
   let baseline = null;
   const dirtyKeys = new Set();
+  const deferredSaves = new Set();
   let dirtyAllScan = false;
   let batchTimer = null;
   let exportTimer = null;
+  // The writer coalesces builders. Never let an export replace a pending SQLite commit.
+  let fullPending = false;
+  function scheduleFull() {
+    fullPending = true;
+    clearTimeout(exportTimer);
+    exportTimer = null;
+    socialV2AsyncWriter.schedule(buildSocialV2SnapshotObject);
+  }
   let lastCommittedPaused = false;
   let lastCommittedQuarantineSig = '{}';
   const lastCommittedJsonByKey = new Map();
@@ -126,6 +135,7 @@ export function createSocialV2Persistence({
   }
 
   function clearBatch() {
+    deferredSaves.clear();
     clearTimeout(batchTimer);
     clearTimeout(exportTimer);
     batchTimer = exportTimer = null;
@@ -154,9 +164,11 @@ export function createSocialV2Persistence({
     if (commitSnapshot(obj, true)) {
       baseline = new Map(socialV2.conversations);
       updateFingerprintsFromObject(obj);
+      fullPending = false;
       persistenceStats.fullCommits += 1;
     } else {
       baseline = null;
+      fullPending = Boolean(runtimeDb?.upsertSessionStatesBatch);
     }
     return obj;
   }
@@ -201,7 +213,7 @@ export function createSocialV2Persistence({
           dirtyKeys.clear();
           exportTimer ??= setTimeout(() => {
             exportTimer = null;
-            socialV2AsyncWriter.schedule(buildJsonOnlySnapshotObject);
+            if (!fullPending) socialV2AsyncWriter.schedule(buildJsonOnlySnapshotObject);
           }, 5000);
           exportTimer.unref?.();
           return;
@@ -211,7 +223,7 @@ export function createSocialV2Persistence({
       log('增量保存会话失败，改用完整快照:', error?.message ?? error);
     }
     baseline = null;
-    socialV2AsyncWriter.schedule(buildSocialV2SnapshotObject);
+    scheduleFull();
   }
 
   const socialV2AsyncWriter = createAsyncAtomicJsonWriter(socialV2File, {
@@ -255,7 +267,7 @@ export function createSocialV2Persistence({
         return;
       }
     }
-    socialV2AsyncWriter.schedule(buildSocialV2SnapshotObject);
+    scheduleFull();
   }
 
   function saveSocialV2State({ immediate = false, key, keys, defer = false } = {}) {
@@ -264,14 +276,18 @@ export function createSocialV2Persistence({
       return;
     }
     if (defer) {
-      setImmediate(() => scheduleSaveInternal(key, keys));
+      const pending = {};
+      deferredSaves.add(pending);
+      setImmediate(() => {
+        if (deferredSaves.delete(pending)) scheduleSaveInternal(key, keys);
+      });
       return;
     }
     scheduleSaveInternal(key, keys);
   }
 
   globalThis.__qqCatFlushSocialV2State = () => {
-    if (batchTimer || exportTimer || socialV2AsyncWriter.isPending()) flushSocialV2StateNow();
+    if (deferredSaves.size || fullPending || batchTimer || exportTimer || socialV2AsyncWriter.isPending()) flushSocialV2StateNow();
   };
 
   function loadSocialV2State() {
@@ -461,12 +477,12 @@ export function createSocialV2Persistence({
         if (fileStamp !== null && nowStamp !== null && fileStamp !== nowStamp) {
           log('⚠️ state/social-v2.json 在本次加载期间被其它进程改写，跳过回写以免覆盖更新的状态（是否误开了第二个桥接实例？）');
         } else if (hasRuntimeSnap && !jsonEditedOffline) {
-          socialV2AsyncWriter.schedule(buildJsonOnlySnapshotObject);
+          if (!fullPending) socialV2AsyncWriter.schedule(buildJsonOnlySnapshotObject);
         } else {
           saveSocialV2State();
         }
       }
-      if (!baseline && runtimeDb?.upsertSessionStatesBatch) {
+      if (!baseline && !fullPending && runtimeDb?.upsertSessionStatesBatch) {
         baseline = new Map(socialV2.conversations);
         updateFingerprintsFromObject(snapshot(socialV2.conversations.keys()));
       }

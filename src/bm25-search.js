@@ -399,6 +399,13 @@ export function compactOneLine(text, maxLen = 64) {
   return s.length > maxLen ? `${truncateText(s, maxLen)}…` : s;
 }
 
+// 对齐日程的北京时间。以分钟显示，避免相对时间每过一分钟就使记忆指纹失效。
+export function formatMemoryMoment(ts) {
+  const ms = Number(ts);
+  if (!Number.isFinite(ms) || ms <= 0 || ms > 8.64e15 - 28800000) return '';
+  return new Date(ms + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
+}
+
 function formatAgeBrief(ts, nowMs) {
   const n = Number(ts) || 0;
   if (!n || n <= 0) return '';
@@ -440,6 +447,7 @@ export function buildPrivateCrossGroupMemory({
   contextQuery = '',
   sanitize = (s) => String(s ?? ''),
   firstBlockOnly = false,
+  stableTime = false,
   maxGroups = 3,
   maxMessages = 4,
   maxChars = 900,
@@ -603,7 +611,7 @@ export function buildPrivateCrossGroupMemory({
   const blocks = [];
   for (const g of pickedGroups) {
     if (firstBlockOnly && blocks.length) break;
-    const age = formatAgeBrief(g.lastActiveAt, nowMs);
+    const age = stableTime ? formatMemoryMoment(g.lastActiveAt) : formatAgeBrief(g.lastActiveAt, nowMs);
     const titlePrefix = g.kind === 'owner_dm'
       ? g.channelLabel
       : `${g.groupPlat === 'wechat' ? '微信群' : '群'} ${g.groupId}`;

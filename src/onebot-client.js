@@ -1,3 +1,4 @@
+import { Rfc6455Connection } from './onebot/ws-connection.js';
 import { ONEBOT_MODES, ONEBOT_PRESETS, createOneBotDiscoveryTools } from './onebot/presets-and-local-discovery.js';
 import {
   classifyGroupSendError,
@@ -32,6 +33,20 @@ import path from 'node:path';
 import http from 'node:http';
 
 const NATIVE_BOOT_FETCH = globalThis.fetch;
+// 仅在一次群发送及其只读回查内部传递，不能通过 JSON 请求参数指定。
+const SEND_TRANSPORT = Symbol('sendTransport');
+const PROBE_TRANSPORT = Symbol('probeTransport');
+const SHARE_LOGIN = Symbol('shareLogin');
+
+function requestTimeout(options, defaultMs) {
+  const ms = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : defaultMs;
+  if (!Number.isFinite(options.deadlineMs)) return ms;
+  const left = Math.floor(options.deadlineMs - Date.now());
+  if (left <= 0) {
+    throw Object.assign(new Error('OneBot 发送期限已过，未提交请求'), { code: 'ONEBOT_DEADLINE' });
+  }
+  return Math.min(left, ms);
+}
 const ONEBOT_HTTP_KEEPALIVE_AGENT = new http.Agent({ keepAlive: true, maxSockets: 32, keepAliveMsecs: 15_000 });
 const ONEBOT_HTTPS_KEEPALIVE_AGENT = new https.Agent({ keepAlive: true, maxSockets: 32, keepAliveMsecs: 15_000 });
 
@@ -86,7 +101,7 @@ export function postOneBotJsonKeepAlive(targetUrl, bodyStr, headers, timeoutMs, 
       });
     });
     timer = setTimeout(() => {
-      const err = new Error(`OneBot HTTP 请求超时 (${timeoutMs}ms)`);
+      const err = Object.assign(new Error(`OneBot HTTP 请求超时 (${timeoutMs}ms)`), { code: 'ONEBOT_TIMEOUT' });
       finish(err);
       req.destroy(err);
       response?.destroy();
@@ -461,263 +476,6 @@ export class OneBotApiError extends Error {
   }
 }
 
-// ── 轻量级 RFC 6455 WebSocket 连接封装（同时支持客户端掩码发送与服务端无掩码发送） ─
-
-class Rfc6455Connection extends EventEmitter {
-  constructor(socket, { isServer = false, head = null, maxPayloadBytes = 32 * 1024 * 1024 } = {}) {
-    super();
-    this.socket = socket;
-    this.isServer = isServer;
-    this.maxPayloadBytes = maxPayloadBytes;
-    this.readyState = 1; // OPEN
-    this._buffer = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
-    this._fragments = [];
-    this._fragmentOpcode = 0;
-    this._fragmentBytes = 0;
-    this._closeSent = false;
-    this._closeEmitted = false;
-    this.lastInboundAt = Date.now();
-
-    socket.setNoDelay?.(true);
-    socket.setKeepAlive?.(true, 15_000);
-    socket.on('data', (chunk) => {
-      this.lastInboundAt = Date.now();
-      this._onData(chunk);
-    });
-    socket.on('error', (err) => {
-      if (this._closeSent && (err?.code === 'ECONNRESET' || err?.code === 'EPIPE')) return;
-      if (this.listenerCount('error') > 0) this.emit('error', err);
-    });
-    socket.on('close', () => {
-      this.readyState = 3;
-      this._buffer = Buffer.alloc(0);
-      this._fragments = [];
-      this._fragmentOpcode = 0;
-      this._fragmentBytes = 0;
-      this._emitCloseOnce({ code: this._closeCode ?? 1006, reason: this._closeReason ?? '' });
-    });
-    socket.on('end', () => {
-      try { socket.end(); } catch {}
-    });
-
-    if (this._buffer.length > 0) {
-      setImmediate(() => this._drainFrames());
-    }
-  }
-
-  _emitCloseOnce(info) {
-    if (this._closeEmitted) return;
-    this._closeEmitted = true;
-    this.emit('close', info);
-  }
-
-  send(data) {
-    if (this.readyState !== 1) throw new Error('OneBot WebSocket 未处于打开状态');
-    const payload = typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data);
-    const opcode = typeof data === 'string' ? 0x01 : 0x02;
-    this._writeFrame(opcode, payload);
-  }
-
-  ping(payload = Buffer.alloc(0)) {
-    if (this.readyState !== 1) return;
-    try { this._writeFrame(0x09, Buffer.from(payload)); } catch {}
-  }
-
-  close(code = 1000, reason = '') {
-    if (this.readyState === 3) return;
-    this._closeCode = code;
-    this._closeReason = String(reason || '');
-    if (!this._closeSent && !this.socket.destroyed) {
-      this._closeSent = true;
-      const reasonBuf = Buffer.from(this._closeReason.slice(0, 120), 'utf8');
-      const body = Buffer.alloc(2 + reasonBuf.length);
-      body.writeUInt16BE(code, 0);
-      reasonBuf.copy(body, 2);
-      try { this._writeFrame(0x08, body); } catch {}
-    }
-    this.readyState = 2; // CLOSING
-    const timer = setTimeout(() => {
-      try { this.socket.destroy(); } catch {}
-    }, 1000);
-    timer.unref?.();
-    try { this.socket.end(); } catch {}
-  }
-
-  _writeFrame(opcode, payload) {
-    const maskBit = this.isServer ? 0 : 0x80;
-    const len = payload.length;
-    let headerLen = 2;
-    if (len >= 126 && len <= 65535) headerLen += 2;
-    else if (len > 65535) headerLen += 8;
-    const maskKey = this.isServer ? null : crypto.randomBytes(4);
-    const frame = Buffer.allocUnsafe(headerLen + (maskKey ? 4 : 0) + len);
-    frame[0] = 0x80 | (opcode & 0x0f);
-    let offset = 2;
-    if (len < 126) {
-      frame[1] = maskBit | len;
-    } else if (len <= 65535) {
-      frame[1] = maskBit | 126;
-      frame.writeUInt16BE(len, 2);
-      offset = 4;
-    } else {
-      frame[1] = maskBit | 127;
-      frame.writeBigUInt64BE(BigInt(len), 2);
-      offset = 10;
-    }
-    if (maskKey) {
-      maskKey.copy(frame, offset);
-      offset += 4;
-      for (let i = 0; i < len; i += 1) {
-        frame[offset + i] = payload[i] ^ maskKey[i & 3];
-      }
-    } else {
-      payload.copy(frame, offset);
-    }
-    this.socket.write(frame);
-  }
-
-  _onData(chunk) {
-    if (this.readyState >= 3) {
-      this._buffer = Buffer.alloc(0);
-      return;
-    }
-    this._buffer = this._buffer.length === 0 ? chunk : Buffer.concat([this._buffer, chunk]);
-    this._drainFrames();
-  }
-
-  _drainFrames() {
-    while (this.readyState < 3 && this._buffer.length >= 2) {
-      const b0 = this._buffer[0];
-      const b1 = this._buffer[1];
-      const fin = (b0 & 0x80) !== 0;
-      const opcode = b0 & 0x0f;
-      const masked = (b1 & 0x80) !== 0;
-      let payloadLen = b1 & 0x7f;
-      let offset = 2;
-
-      if (payloadLen === 126) {
-        if (this._buffer.length < 4) return;
-        payloadLen = this._buffer.readUInt16BE(2);
-        offset = 4;
-      } else if (payloadLen === 127) {
-        if (this._buffer.length < 10) return;
-        const bigLen = this._buffer.readBigUInt64BE(2);
-        if (bigLen > BigInt(this.maxPayloadBytes)) {
-          this.emit('error', new Error('OneBot WebSocket 单帧体积超过安全上限'));
-          this.socket.destroy();
-          return;
-        }
-        payloadLen = Number(bigLen);
-        offset = 10;
-      }
-
-      if (payloadLen > this.maxPayloadBytes) {
-        this.emit('error', new Error('OneBot WebSocket 载荷超过上限'));
-        this.socket.destroy();
-        return;
-      }
-
-      const maskBytes = masked ? 4 : 0;
-      const totalFrameLen = offset + maskBytes + payloadLen;
-      if (this._buffer.length < totalFrameLen) return;
-
-      let payload = this._buffer.subarray(offset + maskBytes, totalFrameLen);
-      if (masked) {
-        const mask = this._buffer.subarray(offset, offset + 4);
-        const unmasked = Buffer.allocUnsafe(payloadLen);
-        for (let i = 0; i < payloadLen; i += 1) {
-          unmasked[i] = payload[i] ^ mask[i & 3];
-        }
-        payload = unmasked;
-      } else {
-        payload = Buffer.from(payload);
-      }
-      this._buffer = this._buffer.subarray(totalFrameLen);
-
-      if (opcode === 0x08) {
-        // Close
-        const code = payload.length >= 2 ? payload.readUInt16BE(0) : 1005;
-        const reason = payload.length > 2 ? payload.subarray(2).toString('utf8') : '';
-        this._closeCode = code;
-        this._closeReason = reason;
-        if (!this._closeSent && !this.socket.destroyed) {
-          this._closeSent = true;
-          try { this._writeFrame(0x08, payload.subarray(0, Math.min(payload.length, 125))); } catch {}
-        }
-        this.readyState = 3;
-        this._buffer = Buffer.alloc(0);
-        this._fragments = [];
-        this._fragmentOpcode = 0;
-        this._fragmentBytes = 0;
-        const destroyTimer = setTimeout(() => {
-          try { this.socket.destroy(); } catch {}
-        }, 1000);
-        destroyTimer.unref?.();
-        try { this.socket.end(); } catch {}
-        this._emitCloseOnce({ code, reason });
-        return;
-      }
-
-      if (this.readyState !== 1) {
-        continue;
-      }
-
-      if (opcode === 0x09) {
-        // Ping -> Pong
-        if (!this._closeSent && !this.socket.destroyed) {
-          try { this._writeFrame(0x0a, payload.subarray(0, Math.min(payload.length, 125))); } catch {}
-        }
-        this.emit('ping', payload);
-        continue;
-      }
-
-      if (opcode === 0x0a) {
-        this.emit('pong', payload);
-        continue;
-      }
-
-      if (opcode === 0x00) {
-        // Continuation
-        if (this._fragmentOpcode === 0) continue;
-        this._fragmentBytes += payload.length;
-        if (this._fragmentBytes > this.maxPayloadBytes) {
-          this.emit('error', new Error('OneBot WebSocket 分片累计体积超过上限'));
-          this.socket.destroy();
-          return;
-        }
-        this._fragments.push(payload);
-        if (fin) {
-          const full = Buffer.concat(this._fragments);
-          const doneOp = this._fragmentOpcode;
-          this._fragments = [];
-          this._fragmentOpcode = 0;
-          this._fragmentBytes = 0;
-          this._emitPayload(doneOp, full);
-        }
-        continue;
-      }
-
-      if (opcode === 0x01 || opcode === 0x02) {
-        if (fin) {
-          this._emitPayload(opcode, payload);
-        } else {
-          this._fragmentOpcode = opcode;
-          this._fragments = [payload];
-          this._fragmentBytes = payload.length;
-        }
-      }
-    }
-  }
-
-  _emitPayload(opcode, buf) {
-    if (opcode === 0x01) {
-      this.emit('message', buf.toString('utf8'));
-    } else {
-      this.emit('message', buf);
-    }
-  }
-}
-
 function dialWebSocketOnce(rawUrl, { accessToken = '', tokenInQuery = false, timeoutMs = 10000 } = {}) {
   return new Promise((resolve, reject) => {
     let parsed;
@@ -859,6 +617,7 @@ export class OneBotClient extends EventEmitter {
     this.httpAccessToken = norm.httpAccessToken;
     this.tokenInQuery = norm.tokenInQuery;
     this.requestTimeoutMs = Number(options.requestTimeoutMs) > 0 ? Number(options.requestTimeoutMs) : 30_000;
+    this.groupSendRecovery = normalizeGroupSendRecoveryConfig(options.groupSendRecovery);
     this.reconnect = options.reconnect !== false;
     this.strictReversePath = Boolean(options.strictReversePath);
     this.lastError = null;
@@ -1143,6 +902,9 @@ export class OneBotClient extends EventEmitter {
    * 运行时热更新配置（控制台点保存后立即切换连接，无需重启进程）
    */
   async reconfigure(nextOptions = {}) {
+    if (nextOptions.groupSendRecovery !== undefined) {
+      this.groupSendRecovery = normalizeGroupSendRecoveryConfig(nextOptions.groupSendRecovery);
+    }
     const norm = normalizeOneBotConfig(nextOptions, {
       preset: this.preset,
       mode: this.mode,
@@ -1459,15 +1221,41 @@ export class OneBotClient extends EventEmitter {
   }
 
   async requestViaWs(conn, action, params = {}, options = {}) {
+    // open 事件和元数据初始化会同时查询身份。仅复用同一 WS 对端的在途
+    // 登录请求，各调用者仍独立处理超时及 HTTP 热备，完成后不缓存结果。
+    const peer = options[SHARE_LOGIN] ? this._getPeerByConn(conn) : null;
+    if (!peer || peer.verifiedSelfId) return this._sendViaWs(conn, action, params, options);
+    const timeoutMs = requestTimeout(options, this.requestTimeoutMs);
+    const pending = peer.loginQuery;
+    if (pending && pending.expiresAt >= Date.now() + timeoutMs) {
+      let timer;
+      const limit = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Object.assign(new Error(`OneBot WS 请求 get_login_info 超时 (${timeoutMs}ms)`),
+          { code: 'ONEBOT_TIMEOUT' })), timeoutMs);
+        timer.unref?.();
+      });
+      return Promise.race([pending.promise, limit]).finally(() => clearTimeout(timer));
+    }
+    const promise = this._sendViaWs(conn, action, params, options);
+    peer.loginQuery = { promise, expiresAt: Date.now() + timeoutMs };
+    try {
+      return await promise;
+    } finally {
+      if (peer.loginQuery?.promise === promise) delete peer.loginQuery;
+    }
+  }
+
+  async _sendViaWs(conn, action, params = {}, options = {}) {
     const echo = options.echo ?? `ob-${process.pid}-${++this._echoSeq}-${Date.now().toString(36)}`;
     const key = String(echo);
-    const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : this.requestTimeoutMs;
+    const timeoutMs = requestTimeout(options, this.requestTimeoutMs);
     const targetPeer = this._getPeerByConn(conn);
+    if (options[SEND_TRANSPORT]) options[SEND_TRANSPORT].peer = targetPeer;
 
     const promise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this._pending.delete(key);
-        reject(new Error(`OneBot WS 请求 ${action} 超时 (${timeoutMs}ms)`));
+        reject(Object.assign(new Error(`OneBot WS 请求 ${action} 超时 (${timeoutMs}ms)`), { code: 'ONEBOT_TIMEOUT' }));
       }, timeoutMs);
       timer.unref?.();
       this._pending.set(key, { resolve, reject, timer, peerId: targetPeer?.peerId || '' });
@@ -1499,7 +1287,8 @@ export class OneBotClient extends EventEmitter {
     const token = options.accessToken !== undefined
       ? String(options.accessToken)
       : (this.httpAccessToken || this.accessToken);
-    const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : this.requestTimeoutMs;
+    const timeoutMs = requestTimeout(options, this.requestTimeoutMs);
+    if (options[SEND_TRANSPORT]) options[SEND_TRANSPORT].peer = null;
     const cleanAction = String(action).replace(/^\/+/, '');
 
     const reqHeaders = {
@@ -1535,6 +1324,12 @@ export class OneBotClient extends EventEmitter {
    * 发送一个 OneBot v11 动作并返回原始信封 `{ status, retcode, data, wording, echo }`
    */
   async request(action, params = {}, options = {}) {
+    const probe = options[PROBE_TRANSPORT];
+    if (probe) {
+      // 同一条消息的回查固定在原连接，不能从 WS 切换到另一个 HTTP 账号，反之亦然。
+      if (probe.peer) return this.requestViaWs(probe.peer.conn, action, params, options);
+      return this.requestViaHttp(action, params, options);
+    }
     const startEpoch = this._connectionEpoch;
     const startHttpEpoch = this._httpEpoch;
     const cleanAction = String(action || '').replace(/^\/+/, '');
@@ -1578,16 +1373,18 @@ export class OneBotClient extends EventEmitter {
     if (this.mode !== 'ws-reverse' && !this._closedByUser) {
       let afterSock = null;
       try {
-        if (this.httpUrl) {
+        if (this.httpUrl || Number.isFinite(options.deadlineMs)) {
+          const remaining = Number.isFinite(options.deadlineMs) ? Math.max(1, options.deadlineMs - Date.now()) : Infinity;
+          const waitMs = this.httpUrl ? Math.min(remaining, 1200) : remaining;
           let fastTimer = null;
           await Promise.race([
             this.connect(),
             new Promise((_, rej) => {
               fastTimer = setTimeout(() => {
-                const err = new Error('WS 快速重连超过 1.2s，切换 HTTP 热备投递');
+                const err = new Error('WS 快速重连等待结束，尚未发送请求');
                 err._notSentOverWs = true;
                 rej(err);
-              }, 1200);
+              }, waitMs);
             }),
           ]).finally(() => clearTimeout(fastTimer));
         } else {
@@ -1638,43 +1435,81 @@ export class OneBotClient extends EventEmitter {
 
   async call(action, params = {}, options = {}) {
     const startedAtMs = Date.now();
+    const isGroupSend = action === 'send_group_msg' && params?.group_id != null;
+    // 重连、HTTP 热备都可能改变实际发送端，以真正提交写入时的连接为准。
+    const transport = isGroupSend ? {
+      peer: this._getActiveActionPeer(), epoch: this._connectionEpoch, httpEpoch: this._httpEpoch,
+    } : null;
     try {
-      const response = await this.request(action, params, options);
+      const response = await this.request(action, params, transport ? { ...options, [SEND_TRANSPORT]: transport } : options);
       const ok = response?.status === 'ok' || response?.status === 'async' || response?.retcode === 0 || response?.retcode === 1;
       if (!ok || (typeof response?.retcode === 'number' && response.retcode !== 0 && response.retcode !== 1)) {
         throw new OneBotApiError(response, action);
       }
       const data = normalizeIncomingOneBotPayload(response.data);
-      if (action === 'send_group_msg' && data?.message_id != null && params?.group_id != null && this.selfId) {
-        this._groupSendRegistry ??= createConfirmedGroupMessageRegistry();
-        this._groupSendRegistry.mark(this.selfId, params.group_id, data.message_id);
+      if (transport && data?.message_id != null) {
+        const uid = transport.peer?.verifiedSelfId;
+        if (uid && this._getActiveActionPeer() === transport.peer && this._connectionEpoch === transport.epoch) {
+          this._groupSendRegistry ??= createConfirmedGroupMessageRegistry();
+          this._groupSendRegistry.mark(uid, params.group_id, data.message_id);
+        } else {
+          // 首次登录查询尚未结束或仅用 HTTP 时，仍需排除已确认的消息 ID。
+          this._earlyGroupSends ??= createConfirmedGroupMessageRegistry();
+          this._earlyGroupSends.mark('pending', this._groupScope(transport, params.group_id), data.message_id);
+        }
       }
       return data;
     } catch (err) {
-      if (action === 'send_group_msg' && params?.group_id != null && options?.skipRecovery !== true) {
-        const kind = classifyGroupSendError(err);
-        if (kind === 'ambiguous') {
-          this._groupSendRegistry ??= createConfirmedGroupMessageRegistry();
-          const recoveryCfg = normalizeGroupSendRecoveryConfig(options?.groupSendRecovery ?? this.groupSendRecovery);
-          const recovered = await probeGroupSendRecovery({
-            groupId: params.group_id,
-            sentMessage: params.message,
-            startedAtMs,
-            config: recoveryCfg,
-            registry: this._groupSendRegistry,
-            getSelfId: async () => {
-              if (this.selfId) return String(this.selfId);
-              const info = await this.call('get_login_info', {}, { timeoutMs: 2000, skipRecovery: true }).catch(() => null);
-              if (info?.user_id) this.selfId = String(info.user_id);
-              return this.selfId || '';
-            },
-            fetchHistory: ({ group_id, count, timeoutMs }) => this.call('get_group_msg_history', { group_id, count }, { timeoutMs, skipRecovery: true }),
-          });
-          if (recovered) return recovered;
-        }
+      if (transport && !options.skipRecovery && classifyGroupSendError(err) === 'ambiguous') {
+        const recovered = await this._recoverGroupSend(transport, params, options, startedAtMs).catch(() => null);
+        if (recovered) return recovered;
       }
       throw err;
     }
+  }
+
+  _groupScope(transport, groupId) {
+    const route = transport.peer?.peerId || 'http-' + transport.httpEpoch;
+    return transport.epoch + ':' + route + ':' + groupId;
+  }
+
+  async _recoverGroupSend(transport, params, options, startedAtMs) {
+    const { peer, epoch, httpEpoch } = transport;
+    const sameTarget = () => !this._closedByUser && epoch === this._connectionEpoch
+      && httpEpoch === this._httpEpoch && (!peer || this._getActiveActionPeer() === peer);
+    if (!sameTarget()) return null;
+    this._groupSendRegistry ??= createConfirmedGroupMessageRegistry();
+    const confirmed = this._groupSendRegistry;
+    const scope = this._groupScope(transport, params.group_id);
+    const probeOptions = {
+      [PROBE_TRANSPORT]: transport, skipRecovery: true,
+      httpUrl: options.httpUrl, accessToken: options.accessToken, fetchImpl: options.fetchImpl,
+    };
+    const recovered = await probeGroupSendRecovery({
+      groupId: params.group_id, sentMessage: params.message, startedAtMs,
+      config: options.groupSendRecovery ?? this.groupSendRecovery,
+      deadlineMs: options.deadlineMs,
+      registry: {
+        has: (uid, gid, mid) => confirmed.has(uid, gid, mid) || this._earlyGroupSends?.has('pending', scope, mid),
+        mark: confirmed.mark,
+      },
+      getSelfId: async (deadlineMs) => {
+        if (!sameTarget()) return '';
+        if (peer?.verifiedSelfId) return String(peer.verifiedSelfId);
+        const info = await this.call('get_login_info', {}, { ...probeOptions, timeoutMs: 2000, deadlineMs });
+        if (!info?.user_id || !sameTarget()) return '';
+        const uid = String(info.user_id).trim();
+        if (peer?.selfId && String(peer.selfId) !== uid) return '';
+        if (peer) peer.verifiedSelfId = uid;
+        return uid;
+      },
+      fetchHistory: async ({ group_id, count, timeoutMs }) => {
+        if (!sameTarget()) return null;
+        const history = await this.call('get_group_msg_history', { group_id, count }, { ...probeOptions, timeoutMs });
+        return sameTarget() ? history : null;
+      },
+    });
+    return sameTarget() ? recovered : null;
   }
 
   raw(action, params = {}, options = {}) {
@@ -1683,8 +1518,9 @@ export class OneBotClient extends EventEmitter {
 
   // ── 常用类型化方法封装 ─────────────────────────────────────────────────────
 
-  getLoginInfo(options) {
-    return this.call('get_login_info', {}, options);
+  getLoginInfo(options = {}) {
+    // 仅普通登录查询可复用，带有自定义 echo 等参数的调用保持独立。
+    return this.call('get_login_info', {}, { ...options, [SHARE_LOGIN]: options.echo === undefined });
   }
 
   getStatus(options) {
@@ -1943,7 +1779,7 @@ export class OneBotClient extends EventEmitter {
     const pinnedSock = expectedSock || this._pickActionSocket();
     const pinnedPeer = pinnedSock ? this._getPeerByConn(pinnedSock) : this._getActiveActionPeer();
     const [loginRes, verRes] = await Promise.allSettled([
-      this.getLoginInfo({ timeoutMs: 3500 }),
+      this.getLoginInfo({ timeoutMs: 3500, ...(pinnedPeer ? { [PROBE_TRANSPORT]: { peer: pinnedPeer } } : {}) }),
       this.getVersionInfo({ timeoutMs: 3500 }),
     ]);
     if (this._closedByUser || this._connectionEpoch !== startEpoch) return;

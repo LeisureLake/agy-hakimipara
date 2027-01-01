@@ -249,7 +249,7 @@ function buildEndToEndPromptPipeline({ key = 'qq:group:952700', hooks = null, pr
     companionState: {
       buildPromptLine: (_now, opts) => (opts?.compact ? '【心情】愉悦(+18)' : '【心情与日常】此刻心情愉悦(+18)，精力充沛，刚睡完午觉在窗台晒太阳。'),
     },
-    agyDailySchedule: {
+    agyDailySchedule: hooks?.schedule || {
       getActiveStudioLinkText: () => '',
       buildPromptInjection: (_k, _now, opts) => (opts?.compact ? '【日程】21:00 窝沙发刷剧' : '【今日日程】21:00-23:00 窝在客厅沙发刷美食番剧，穿着宽松卫衣。'),
     },
@@ -1720,7 +1720,12 @@ test('active anyMessage preserves nameMention/keyword priority and skips vision_
     cfg,
     socialV2: { paused: false, conversations: new Map([[st.key, st]]) },
     sqliteMemory: { recordEvent: () => {} },
-    runtimeDb: { enqueueTask: (task) => enqueued.push(task) },
+    runtimeDb: { enqueueTask(task) {
+      if (task.payload.messageId === 'm3') return { ok: false, error: 'closed' };
+      if (task.payload.messageId === 'm4') throw new Error('storage unavailable');
+      enqueued.push(task);
+      return { ok: true };
+    } },
     seenMessageIds: new Set(),
     getSelfUserId: () => '888888',
     parsePlatformKey: (k) => ({ key: k, platform: 'qq', kind: 'group', id: '952700' }),
@@ -1760,6 +1765,11 @@ test('active anyMessage preserves nameMention/keyword priority and skips vision_
   scheduler.appendSocialV2Message(st.key, '群友', '[图片]', '[图片]', false, false, 'm2', imgMedia, '20001');
   assert.equal(enqueued.length, 1);
   assert.equal(enqueued[0].taskType, 'vision_backfill');
+  assert.equal(st.recentMessages.at(-1).visionStatus, 'queued');
+  for (const id of ['m3', 'm4']) {
+    scheduler.appendSocialV2Message(st.key, '群友', '[图片]', '[图片]', false, false, id, imgMedia, '20001');
+    assert.equal(st.recentMessages.at(-1).visionStatus, 'failed');
+  }
 });
 
 test('group images defer only when async vision has a configured provider', async () => {
@@ -1907,4 +1917,56 @@ test('轻量模型仅接收配置启用的简单私聊', async () => {
     await env.queueRuntime.deliverPromptNow(env.key, '', { wakeReason: 'private' });
     assert.deepEqual(env.quickModels, [expected], text);
   }
+});
+
+test('incremental prompts keep the real clock and reuse stable schedule, topic and cross-group blocks', async (t) => {
+  const { createAgyDailySchedule } = await import('../src/agy-daily-schedule.js');
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-prompt-times-'));
+  t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+  const schedule = createAgyDailySchedule({ rootDir });
+  const helper = createWakeAndRoleHelpers({ selectHybridMemories, sanitizeUntrustedText });
+  const key = 'qq:private:20002';
+  const start = Date.parse('2026-12-28T10:11:00+08:00');
+  t.mock.method(Date, 'now', () => start);
+  const { st, scheduler, socialV2 } = buildEndToEndPromptPipeline({
+    key, hooks: { legacyMemory: helper.formatMemoryV2, schedule },
+  });
+  const msg = { time: start, userId: '20002', text: '共同群往事，10:05 到' };
+  socialV2.conversations.set('qq:group:888', { recentMessages: [msg] });
+  st.activeTopics = [{ text: '周五 10:11 出发', lastMentionAt: start }];
+  const render = (cursor = null) => {
+    const meta = {}, audit = {};
+    const text = scheduler.buildWakePromptV2(key, 'private', {
+      dietActive: !!cursor, dietCursor: cursor, dietMeta: meta, directSeq: 5, auditSections: audit,
+    });
+    return { meta, audit, text };
+  };
+  const first = render();
+  assert.match(first.text, /此刻生活（AGY 每日日程）】2026-12-28 周. 10:11/);
+  assert.ok(first.text.includes('共同群往事'));
+  assert.ok(first.text.includes('周五 10:11 出发'));
+  const cursor = {
+    lastAmbientContextSig: first.meta.ambientContextSig, lastLegacySig: first.meta.legacySig,
+    lastCrossGroupSig: first.meta.crossGroupSig,
+  };
+  Date.now.mock.mockImplementation(() => start + 60_000);
+  const same = render(cursor);
+  assert.equal(same.meta.ambientSkipped, true);
+  assert.equal(same.meta.legacySkipped, true);
+  assert.equal(same.meta.crossGroupSkipped, true);
+  assert.ok(!same.audit.legacyMemory.includes('共同群往事'));
+  const periodic = render({ ...cursor, ambientSkipStreak: 3, legacySkips: 3, crossGroupSkipStreak: 3 });
+  assert.match(periodic.text, /此刻生活（AGY 每日日程）】2026-12-28 周. 10:12/);
+  assert.ok(periodic.text.includes('共同群往事'));
+  assert.ok(periodic.text.includes('周五 10:11 出发'));
+  st.activeTopics[0].text = '周五 10:12 出发';
+  msg.text = '共同群往事，10:06 到';
+  const changed = render(cursor);
+  assert.equal(changed.meta.legacySkipped, false);
+  assert.equal(changed.meta.crossGroupSkipped, false);
+  assert.ok(changed.text.includes('周五 10:12 出发'));
+  Date.now.mock.mockImplementation(() => start + 3 * 3600_000);
+  const later = render(cursor);
+  assert.equal(later.meta.ambientSkipped, false);
+  assert.ok(later.text.includes('已搁置'));
 });

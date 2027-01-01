@@ -24,7 +24,6 @@ export function createDeliveryCursorManager({
   sensitiveRe,
   hasKnownTokenFragment,
   sendToQQ,
-  lastSendSucceeded,
   appendActivity,
   recordSessionSnapshot,
   log = () => {},
@@ -241,8 +240,8 @@ export function createDeliveryCursorManager({
         continue;
       }
       log(`重连补发断线期间完成的回复 (${key}, turn ${turn.turn}, seq ${turn.endSeq}, ${plain.length} 字)`);
-      await sendToQQ(key, plain, { ai: true });
-      if (!lastSendSucceeded(key)) {
+      const delivered = await sendToQQ(key, plain, { ai: true });
+      if (!delivered) {
         log(`重连补发发送失败，保留游标以便下次重连重试 (${key}, turn ${turn.turn})`);
         return;
       }

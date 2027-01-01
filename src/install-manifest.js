@@ -101,6 +101,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
   ['scripts', 'run-tests.mjs'], ['public', 'console.html'],
   ['public', 'views', 'studio-and-shared-ops.js'], ['public', 'views', 'liquid-segmented.js'], ['public', 'views', 'social-v2-proactive-and-groups.js'],
   ['public', 'views', 'liquid-glass-enhancers.js'], ['public', 'views', 'liquid-glass-optics.js'],
+  ['src', 'onebot', 'ws-connection.js'],
   ['src', 'onebot', 'presets-and-local-discovery.js'], ['src', 'onebot', 'group-send-recovery.js'], ['src', 'onebot-mcp', 'read-and-history-tools.js'],
   ['src', 'memory', 'sleep-consolidation.js'], ['src', 'memory', 'recall-explainer.js'],
   ['src', 'routes', 'social-v2-wait-and-inspect.js'], ['src', 'routes', 'social-v2-route-helpers.js'],

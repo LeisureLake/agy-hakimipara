@@ -1,3 +1,4 @@
+import { qqSendOptions } from './config-and-token-guard.js';
 import { computeAdaptiveShortBubbleFactor } from './outbound-reply-pipeline.js';
 import { captureTextReceipt } from '../runtime-metrics.js';
 import { text } from '../onebot-client.js';
@@ -394,13 +395,13 @@ export function createBurstAndV2Sender({
           assertSendAllowed();
           const faceOut = buildOutboundFaceOrTextSegments(escapeCqText(msg), getCfg(), key);
           const outSegs = faceOut.segments.length ? faceOut.segments : text('');
-          if (kind === 'private') await withTimeout(getBotForKey(key).sendPrivateMessage(Number(id), outSegs), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
-          else await withTimeout(getBotForKey(key).sendGroupMessage(Number(id), outSegs), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
+          const options = partsBurst.platform === 'wechat' ? undefined : qqSendOptions(kind, SEND_TIMEOUT_MS);
+          if (kind === 'private') await withTimeout(getBotForKey(key).sendPrivateMessage(Number(id), outSegs, options), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
+          else await withTimeout(getBotForKey(key).sendGroupMessage(Number(id), outSegs, options), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
           sent.push(msg);
         })
         .catch((error) => {
           log(`QQ 发送失败 (${key}):`, error?.message ?? error);
-          lastSendFailed.set(key, true);
         });
       if (!isLast) {
         const useLong = longProb > 0 && Math.random() < longProb;
@@ -408,7 +409,12 @@ export function createBurstAndV2Sender({
         sendChain = sendChain.then(() => sleep(delay));
       }
     }
-    return rememberSendChain(key, sendChain).then(() => sent);
+    const result = sendChain.then(() => {
+      if (sent.length === messages.length) lastSendFailed?.delete(key);
+      else lastSendFailed?.set(key, true);
+      return sent;
+    });
+    return rememberSendChain(key, result);
   }
 
   async function onebotSend(kind, id, message, replyToMessageId, atUserId = null, sessionKey = '', onTextAck, index) {
@@ -458,12 +464,23 @@ export function createBurstAndV2Sender({
     const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
     const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
     const targetBot = sessionKey ? getBotForKey(sessionKey) : getBotForKey(`${kind}:${id}`);
-    const result = await targetBot.call(action, params, { timeoutMs: 20000 });
+    const options = sessionKey.startsWith('wechat:') ? { timeoutMs: 20000 } : qqSendOptions(kind, SEND_TIMEOUT_MS);
+    const result = await targetBot.call(action, params, options);
     if (onTextAck && kind === 'private' && sessionKey === 'qq:private:' + id) {
       // Only confirm the actual visible body, after all formatting and filtering.
       try { onTextAck(index, visible, result?.message_id == null ? null : String(result.message_id)); } catch {}
     }
     return result;
+  }
+
+  // 保留底层错误分类。上层需要区分未发送、永久拒绝和已发出但未确认。
+  function batchError(cause, failedCount, total, sent, ids) {
+    const err = new Error(`QQ 发送失败 ${failedCount}/${total} 条：${cause?.message ?? '未知错误'}`, { cause });
+    if (cause?.code != null) err.code = cause.code;
+    const retcode = cause?.retcode ?? cause?.response?.retcode;
+    if (retcode != null) err.retcode = retcode;
+    err.sent = Object.assign(sent.slice(), { messageIds: ids.slice() });
+    return err;
   }
 
   function sendMessagesV2(key, messages, delays, replyToMessageId, atUserId = null, opts = null) {
@@ -599,9 +616,7 @@ export function createBurstAndV2Sender({
       enqueue(tailStep);
       return firstStep.then(() => {
         if (firstError) {
-          const err = new Error(`QQ 发送失败 1/${messages.length} 条：${firstError?.message ?? '未知错误'}`);
-          err.sent = Object.assign([], { messageIds: [] });
-          throw err;
+          throw batchError(firstError, 1, messages.length, [], []);
         }
         firstSent.messageIds = firstMessageIds;
         firstSent.tailScheduled = true;
@@ -634,11 +649,7 @@ export function createBurstAndV2Sender({
     }
     return enqueue(sendChain).then(() => {
       if (failed.length > 0) {
-        const err = new Error(`QQ 发送失败 ${failed.length}/${messages.length} 条：${failed[0]?.message ?? '未知错误'}`);
-        sent.messageIds = sentMessageIds;
-        err.sent = sent.slice();
-        err.sent.messageIds = sentMessageIds.slice();
-        throw err;
+        throw batchError(failed[0], failed.length, messages.length, sent, sentMessageIds);
       }
       sent.messageIds = sentMessageIds;
       return sent;

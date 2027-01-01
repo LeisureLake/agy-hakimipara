@@ -310,6 +310,7 @@ export function buildWakeCrossSessionMemoryBlock({
   ownerContext = null,
   contextQuery,
   shortHistory,
+  stableTime = false,
 }) {
   const ctxCfg = cfg.socialV2?.context ?? {};
   const resolveChannelPersona = (typeof resolveSessionRole === 'function' || ownerContext)
@@ -346,6 +347,7 @@ export function buildWakeCrossSessionMemoryBlock({
       contextQuery,
       sanitize: sanitizeUntrustedText,
       firstBlockOnly: !!shortHistory,
+      stableTime,
       maxGroups: Number(ctxCfg.privateReadGroupMaxGroups) || 3,
       maxMessages: Number(ctxCfg.privateReadGroupMaxMessages) || 4,
       maxChars: Number(ctxCfg.privateReadGroupMaxChars) || 900,
