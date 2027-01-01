@@ -1203,6 +1203,7 @@ export async function compressImageForSticker(buf, opts = {}) {
 
     if (info.animated) {
       const tiers = [
+        ...(gifMaxEdge > 360 ? [{ edge: gifMaxEdge, fps: 14, colors: 128 }] : []),
         { edge: Math.min(gifMaxEdge, 360), fps: 12, colors: 128 },
         { edge: Math.min(gifMaxEdge, 280), fps: 10, colors: 96 },
         { edge: Math.min(gifMaxEdge, 220), fps: 8, colors: 64 },

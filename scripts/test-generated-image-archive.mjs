@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createGeneratedImageArchive } from '../src/generated-image-archive.js';
-import { createMediaPipeline } from '../src/bridge/media-pipeline.js';
+import { createGeneratedImageArchive, resolveCodexReferenceBuffers } from '../src/generated-image-archive.js';
+import { createMediaPipeline, getImageDimensions } from '../src/bridge/media-pipeline.js';
 import { createSocialV2MediaRoutes } from '../src/routes/social-v2-media.js';
+import { createWaitAndInspectRoutes } from '../src/routes/social-v2-wait-and-inspect.js';
 import { createSocialV2WakeAndWaitRoutes } from '../src/routes/social-v2-wake-and-wait.js';
+import { compressImageForSticker } from '../src/media-normalize.js';
+import { resolveFfmpeg } from '../src/voice-core.js';
 
 // Minimal valid 1x1 transparent PNG built from raw bytes (avoids base64 high-entropy false positives in privacy-scan).
 const PNG_1X1 = Buffer.from([
@@ -22,15 +25,16 @@ const PNG_1X1 = Buffer.from([
   0x42, 0x60, 0x82,
 ]);
 
-test('generated image archive: 30-day retention, session isolation, restart reload, pruning & CLI', async () => {
+test('generated image archive: 30-day retention, session isolation, restart reload, dynamic interval & pruning', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-genimg-archive-test-'));
   const stateDir = path.join(tmpDir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
   try {
-    const liveCfg = { socialV2: { media: {} } };
+    const liveCfg = { socialV2: { media: { generatedImageArchive: { retentionDays: 30, cleanupIntervalHours: 24 } } } };
     const archive = createGeneratedImageArchive({ stateDir, getCfg: () => liveCfg });
     const DAY = 24 * 60 * 60 * 1000;
-    const now = Date.parse('2027-01-31T08:00:00Z');
+    const HOUR = 60 * 60 * 1000;
+    const now = Date.now();
 
     const mRecent = archive.record({
       key: 'qq:private:100000001',
@@ -113,7 +117,7 @@ test('generated image archive: 30-day retention, session isolation, restart relo
 
     const staleTmp = path.join(archive.archiveDir, 'index.json.9999.abcd1234.tmp');
     fs.writeFileSync(staleTmp, '{}');
-    const oldTmpDate = new Date(now - 2 * 60 * 60 * 1000);
+    const oldTmpDate = new Date(now - 2 * HOUR);
     fs.utimesSync(staleTmp, oldTmpDate, oldTmpDate);
 
     const pruneRes = archive.pruneExpired({ nowMs: now, force: true });
@@ -125,37 +129,173 @@ test('generated image archive: 30-day retention, session isolation, restart relo
     assert.equal(fs.existsSync(staleTmp), false);
     assert.equal(fs.existsSync(path.join(archive.archiveDir, mDay29.archiveFile)), true);
 
-    // Config override via CLI --prune --json + cross-process disk reload
-    const cfgPath = path.join(tmpDir, 'config.json');
-    fs.writeFileSync(cfgPath, JSON.stringify({ socialV2: { media: { generatedImageArchive: { retentionDays: 7 } } } }));
-    const realOld = archive.record({
-      key: 'qq:private:100000001',
-      messageId: '-9990001',
-      buffer: PNG_1X1,
-      mimeType: 'image/png',
-      nowMs: Date.now() - 10 * DAY,
-    });
-    assert.ok(fs.existsSync(path.join(archive.archiveDir, realOld.archiveFile)));
-    const cliOut = execFileSync(process.execPath, [
-      path.resolve('src/generated-image-archive.js'),
-      '--prune',
-      '--state-dir', stateDir,
-      '--config', cfgPath,
-      '--json',
-    ], { encoding: 'utf8' });
-    const cliJson = JSON.parse(cliOut.trim());
-    assert.equal(cliJson.retentionDays, 7);
-    assert.equal(cliJson.removed, 1);
-    assert.equal(fs.existsSync(path.join(archive.archiveDir, realOld.archiveFile)), false);
-    assert.equal(restartedArchive.findMedia('qq:private:100000001', '-9990001').length, 0);
+    // Dynamic cleanupIntervalHours update (24h -> 1h) works without recreating timer
+    const skippedAt2h = archive.pruneExpired({ nowMs: now + 2 * HOUR, force: false });
+    assert.equal(skippedAt2h.skipped, true);
+    liveCfg.socialV2.media.generatedImageArchive.cleanupIntervalHours = 1;
+    const ranAt2h = archive.pruneExpired({ nowMs: now + 2 * HOUR, force: false });
+    assert.equal(ranAt2h.skipped, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('codex-generate-image cancels blind draw and rolls back quota when referenced message has no image', async () => {
+test('generated image archive CLI: fail-closed on missing/corrupt config, explicit override & cross-process lock serialization', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-genimg-cli-test-'));
+  const cliStateDir = path.join(tmpDir, 'cli-state');
+  fs.mkdirSync(cliStateDir, { recursive: true });
+  const DAY = 24 * 60 * 60 * 1000;
+  const scriptPath = path.resolve('src/generated-image-archive.js');
+
+  try {
+    const archive = createGeneratedImageArchive({
+      stateDir: cliStateDir,
+      getCfg: () => ({ socialV2: { media: { generatedImageArchive: { retentionDays: 90 } } } }),
+    });
+    const mDay40 = archive.record({
+      key: 'qq:private:100000001',
+      messageId: '-4000001',
+      buffer: PNG_1X1,
+      mimeType: 'image/png',
+      nowMs: Date.now() - 40 * DAY,
+    });
+    const mDay10 = archive.record({
+      key: 'qq:private:100000001',
+      messageId: '-1000001',
+      buffer: PNG_1X1,
+      mimeType: 'image/png',
+      nowMs: Date.now() - 10 * DAY,
+    });
+    const mDay40Path = path.join(archive.archiveDir, mDay40.archiveFile);
+    const mDay10Path = path.join(archive.archiveDir, mDay10.archiveFile);
+
+    // 1) Missing explicit --config without --retention-days must fail non-zero and NOT delete files
+    const missingRes = spawnSync(process.execPath, [
+      scriptPath, '--prune', '--state-dir', cliStateDir, '--config', path.join(tmpDir, 'does-not-exist.json'),
+    ], { encoding: 'utf8' });
+    assert.notEqual(missingRes.status, 0);
+    assert.equal(fs.existsSync(mDay40Path), true);
+
+    // 2) Corrupt JSON --config without --retention-days must fail non-zero and NOT delete files
+    const corruptCfgPath = path.join(tmpDir, 'corrupt.json');
+    fs.writeFileSync(corruptCfgPath, '{ broken json', 'utf8');
+    const corruptRes = spawnSync(process.execPath, [
+      scriptPath, '--prune', '--state-dir', cliStateDir, '--config', corruptCfgPath,
+    ], { encoding: 'utf8' });
+    assert.notEqual(corruptRes.status, 0);
+    assert.equal(fs.existsSync(mDay40Path), true);
+
+    // 3) Valid 90-day config preserves 40-day-old image
+    const cfg90Path = path.join(tmpDir, 'config90.json');
+    fs.writeFileSync(cfg90Path, JSON.stringify({ socialV2: { media: { generatedImageArchive: { retentionDays: 90 } } } }));
+    const keep90Out = execFileSync(process.execPath, [
+      scriptPath, '--prune', '--state-dir', cliStateDir, '--config', cfg90Path, '--json',
+    ], { encoding: 'utf8' });
+    const keep90Json = JSON.parse(keep90Out.trim());
+    assert.equal(keep90Json.retentionDays, 90);
+    assert.equal(keep90Json.removed, 0);
+    assert.equal(fs.existsSync(mDay40Path), true);
+
+    // 4) Cross-process lock serialization: hold lock while CLI --prune starts, record a fresh entry before unlock, verify fresh entry survives CLI prune
+    const lockPath = path.join(archive.archiveDir, '.index.lock');
+    fs.writeFileSync(lockPath, 'external-holder:1\n', { flag: 'wx', mode: 0o600 });
+    const child = spawn(process.execPath, [
+      scriptPath, '--prune', '--state-dir', cliStateDir, '--config', corruptCfgPath, '--retention-days', '7', '--json',
+    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let childStdout = '';
+    child.stdout.on('data', (chunk) => { childStdout += String(chunk); });
+
+    // Wait briefly so child hits the lock, then release lock and immediately write a concurrent fresh entry
+    await new Promise((r) => setTimeout(r, 90));
+    // Simulate concurrent bridge write finishing before CLI acquires lock
+    const freshBuf = PNG_1X1;
+    const freshNow = Date.now();
+    const freshFile = `gen_20270101_${freshNow}_-7770001_concurrent.png`.replace('concurrent', 'abcdef12');
+    fs.writeFileSync(path.join(archive.archiveDir, freshFile), freshBuf, { mode: 0o600 });
+    const idxData = JSON.parse(fs.readFileSync(archive.indexPath, 'utf8'));
+    idxData.entries.push({
+      key: 'qq:private:100000001',
+      messageId: '-7770001',
+      fileName: freshFile,
+      mimeType: 'image/png',
+      bytes: freshBuf.length,
+      createdAt: freshNow,
+    });
+    fs.writeFileSync(archive.indexPath, JSON.stringify(idxData, null, 2) + '\n', { mode: 0o600 });
+    fs.unlinkSync(lockPath);
+
+    const exitCode = await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(exitCode, 0);
+    const cliJson = JSON.parse(childStdout.trim());
+    assert.equal(cliJson.retentionDays, 7);
+    assert.equal(cliJson.removed, 2); // mDay40 + mDay10 removed; fresh entry preserved!
+    assert.equal(cliJson.remaining, 1);
+    assert.equal(fs.existsSync(mDay40Path), false);
+    assert.equal(fs.existsSync(mDay10Path), false);
+    assert.equal(archive.findMedia('qq:private:100000001', '-7770001').length, 1);
+
+    // 5) Stale lock (>30s old) recovers cleanly
+    fs.writeFileSync(lockPath, 'dead-pid:1\n', { flag: 'wx', mode: 0o600 });
+    const staleDate = new Date(Date.now() - 60 * 1000);
+    fs.utimesSync(lockPath, staleDate, staleDate);
+    const recovered = archive.record({
+      key: 'qq:private:100000001',
+      messageId: '-8880001',
+      buffer: PNG_1X1,
+      mimeType: 'image/png',
+    });
+    assert.ok(recovered);
+    assert.equal(fs.existsSync(lockPath), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('remote reply fallback passes selfId=null to prevent cross-DM disclosure & codex-generate-image cancels blind draw', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-genimg-route-test-'));
   try {
+    // 1) Verify resolveCodexReferenceBuffers passes null as selfId even when ctx.selfUserId is set
+    const seenCodexSelfIds = [];
+    const codexRefs = await resolveCodexReferenceBuffers({
+      selfUserId: '999999',
+      findMessageMedia: () => [],
+      resolveReplyInfo: async (_kind, _id, _refId, selfId) => {
+        seenCodexSelfIds.push(selfId);
+        return null;
+      },
+      fetchMediaData: async () => [],
+    }, { key: 'qq:private:100000001', kind: 'private', id: '100000001', platform: 'qq', refIds: ['-555555'] });
+    assert.equal(codexRefs.length, 0);
+    assert.deepEqual(seenCodexSelfIds, [null]);
+
+    // 2) Verify GET /api/images/message passes null as selfId even when ctx.selfUserId is set
+    const seenInspectSelfIds = [];
+    const inspectRoutes = createWaitAndInspectRoutes({
+      currentMode: 'reserved2',
+      cfg: { socialV2: {} },
+      selfUserId: '999999',
+      agentTokenOk: () => true,
+      modeAllowed: () => true,
+      v2ToolEnabled: () => true,
+      findMessageMedia: () => [],
+      resolveReplyInfo: async (_kind, _id, _msgId, selfId) => {
+        seenInspectSelfIds.push(selfId);
+        return null;
+      },
+      socialV2: { conversations: new Map() },
+      log: () => {},
+    });
+    let inspectPayload = null;
+    await inspectRoutes(
+      { method: 'GET', headers: { 'x-agent-token': 'tok' } },
+      {},
+      new URL('http://127.0.0.1/api/images/message?key=qq:private:100000001&messageId=-555555'),
+      { readBody: async () => ({}), sendJson: (p) => { inspectPayload = p; } },
+    );
+    assert.equal(inspectPayload?.ok, true);
+    assert.deepEqual(seenInspectSelfIds, [null]);
+
+    // 3) Verify codex-generate-image cancels blind draw and rolls back guard + group quota
     let rolledBackGuard = false;
     let releasedQuota = false;
     let sentStatus = 0;
@@ -233,7 +373,6 @@ test('WebUI media/archive/sticker-collect routes clamp config, block agent token
       log: () => {},
     });
 
-    // Agent calls must be rejected with 403
     let st = 0;
     let payload = null;
     await mediaRoutes(
@@ -244,7 +383,6 @@ test('WebUI media/archive/sticker-collect routes clamp config, block agent token
     );
     assert.equal(st, 403);
 
-    // Console admin status & prune succeed
     await mediaRoutes(
       { method: 'GET', headers: {} },
       {},
@@ -265,7 +403,6 @@ test('WebUI media/archive/sticker-collect routes clamp config, block agent token
     assert.equal(payload.ok, true);
     assert.equal(payload.stats.count, 1);
 
-    // POST /api/socialV2/config validates & clamps media + generatedImageArchive + sticker.collect
     const diskConfig = {};
     const wakeRoutes = createSocialV2WakeAndWaitRoutes({
       ROOT: tmpDir,
@@ -284,7 +421,7 @@ test('WebUI media/archive/sticker-collect routes clamp config, block agent token
       {
         readBody: async () => ({
           media: {
-            maxBytes: 99 * 1024 * 1024, // clamped to 20MB
+            maxBytes: 99 * 1024 * 1024,
             maxLongEdge: 1600,
             gifFrames: 8,
             generatedImageArchive: { enabled: true, retentionDays: 45, cleanupIntervalHours: 12 },
@@ -306,10 +443,8 @@ test('WebUI media/archive/sticker-collect routes clamp config, block agent token
     assert.equal(cfg.socialV2.sticker.collect.maxEdge, 1280);
     assert.equal(cfg.socialV2.sticker.collect.maxBytes, 2 * 1024 * 1024);
     assert.equal(cfg.socialV2.sticker.collect.gifMaxEdge, 480);
-    // Sibling sticker.collect fields preserved
     assert.equal(cfg.socialV2.sticker.collect.enabled, true);
 
-    // WebUI partial & tab wiring checks
     const personaHtml = fs.readFileSync(path.resolve('public/partials/05-persona-studio.html'), 'utf8');
     const opsHtml = fs.readFileSync(path.resolve('public/partials/08-access-ops-market.html'), 'utf8');
     const tabsJs = fs.readFileSync(path.resolve('public/views/social-v2-proactive-and-groups.js'), 'utf8');
@@ -317,6 +452,47 @@ test('WebUI media/archive/sticker-collect routes clamp config, block agent token
     assert.ok(personaHtml.includes('id="stickerCollectQualityBox"') && personaHtml.includes('id="stickerCollectQualitySaveBtn"'));
     assert.ok(opsHtml.includes('id="section-media-limits"') && opsHtml.includes('id="v2MediaMaxBytesMb"') && opsHtml.includes('id="v2MediaLimitsSaveBtn"'));
     assert.ok(tabsJs.includes("'section-media-limits'"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('compressImageForSticker uses configured gifMaxEdge (>360) as first compression tier', async (t) => {
+  const ffmpegPath = resolveFfmpeg({ ffmpegPath: process.env.FFMPEG_PATH || null });
+  if (!ffmpegPath) {
+    t.skip('ffmpeg not installed in test environment');
+    return;
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-gif-tier-test-'));
+  try {
+    const gifPath = path.join(tmpDir, 'anim600.gif');
+    execFileSync(ffmpegPath, [
+      '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', 'testsrc=duration=0.4:size=600x600:rate=10',
+      gifPath,
+    ], { stdio: 'ignore' });
+    const rawGif = fs.readFileSync(gifPath);
+
+    const comp480 = await compressImageForSticker(rawGif, {
+      force: true,
+      maxBytes: 2 * 1024 * 1024,
+      gifMaxEdge: 480,
+      ffmpegPath,
+    });
+    assert.equal(comp480.ok, true);
+    assert.equal(comp480.compressed, true);
+    const dims480 = getImageDimensions(comp480.buffer);
+    assert.equal(dims480?.width, 480);
+
+    const comp360 = await compressImageForSticker(rawGif, {
+      force: true,
+      maxBytes: 2 * 1024 * 1024,
+      gifMaxEdge: 360,
+      ffmpegPath,
+    });
+    assert.equal(comp360.ok, true);
+    const dims360 = getImageDimensions(comp360.buffer);
+    assert.equal(dims360?.width, 360);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

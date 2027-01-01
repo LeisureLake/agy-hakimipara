@@ -1432,7 +1432,7 @@ export function createWaitAndInspectRoutes(ctx) {
       let rawMedia = ctx.findMessageMedia(key, messageId);
       if ((!Array.isArray(rawMedia) || rawMedia.length === 0) && typeof ctx.resolveReplyInfo === 'function' && /^-?[1-9]\d*$/.test(messageId)) {
         try {
-          const remoteReply = await ctx.resolveReplyInfo(kind, id, messageId, ctx.selfUserId ?? null, platform);
+          const remoteReply = await ctx.resolveReplyInfo(kind, id, messageId, null, platform);
           if (Array.isArray(remoteReply?.media) && remoteReply.media.length > 0) {
             rawMedia = remoteReply.media;
           }
