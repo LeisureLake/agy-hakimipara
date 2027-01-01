@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2027-01-01T03:23:55.537Z",
+  "generatedAt": "2027-01-01T03:43:01.866Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -706,7 +706,7 @@
     {
       "id": "group-recap",
       "name": "群聊年度/月度战绩总结",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "description": "面向 5.0 的轻量单群战绩盘点插件：群友自然语言提问（如“总结一下2026年群友战绩”“本月谁最话痨”）自动触发只读 SQLite 聚合统计并注入人设提示词，同时支持 /年度总结、/月度总结、/战绩榜 0-Token 秒出榜单。严格单群隔离，零跨群零私聊泄露。",
       "module": "daily",
       "capsuleId": "group-recap",
@@ -728,9 +728,9 @@
       "capabilities": [
         "filesystem"
       ],
-      "path": "packages/group-recap-v1.0.2.zip",
-      "sha256": "1632935be25d3f453b96b37d59f5c68c48b41ecb1476a5593a054d0cd03b5c13",
-      "sizeBytes": 8123,
+      "path": "packages/group-recap-v1.0.3.zip",
+      "sha256": "caf5f88984a46953b9a29082ee45b4151b28859baba1dfe68945194197efba32",
+      "sizeBytes": 8124,
       "publishedAt": "2027-01-01",
       "updatedAt": "2027-01-01",
       "menuCommands": [
