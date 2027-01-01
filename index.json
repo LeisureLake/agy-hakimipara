@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2027-01-01T06:29:29.567Z",
+  "generatedAt": "2027-01-01T07:03:37.651Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -706,7 +706,7 @@
     {
       "id": "group-recap",
       "name": "群聊年度/月度战绩总结",
-      "version": "2.2.0",
+      "version": "2.2.1",
       "description": "面向 5.0 的高颜值单群战绩海报插件：融合报刊/赛博/杂志 3 套长图模板，内置 24 小时活跃频谱、月度折线趋势、龙王与话痨双榜、群友自动趣味称号、夜猫子/早起鸟/复读机奖项墙、高频词云与高光金句。支持 /年度总结、/月度总结、/战绩榜 0-Token 秒出高清长图，以及自然语言提问自动发图+猫猫人设锐评。严格单群租约只读聚合，零跨群零私聊泄露。",
       "module": "daily",
       "capsuleId": "group-recap",
@@ -732,11 +732,12 @@
         "network",
         "onebot"
       ],
-      "path": "packages/group-recap-v2.2.0.zip",
-      "sha256": "dca28ba022c98eac1298c82e6a4d10df876a3daf599482c5e66b361a5d89c1ee",
-      "sizeBytes": 19816,
+      "path": "packages/group-recap-v2.2.1.zip",
+      "sha256": "c063e42b7d052d7eac1fc7996067ab75c91f7114976a3c63e18dc379c67a977f",
+      "sizeBytes": 53298,
       "publishedAt": "2027-01-01",
       "updatedAt": "2027-01-01",
+      "icon": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/extensions/group-recap/assets/icon.png",
       "menuCommands": [
         {
           "cmd": "/年度总结",
