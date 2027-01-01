@@ -1,6 +1,6 @@
 import { filterPublicSafeMemoriesForQzone, isQzoneFriendAllowed, isWithinQzoneActiveHours, normalizeQzoneConfig, } from '../qzone-client.js';
 import { browseError, record, describeBrowseError, } from './v5-companion-contracts.js';
-import { qzoneAgent, qzoneCliOnly, qzonePhotos, judgeQzone } from '../v5/qzone-media.js';
+import { qzoneCliOnly, qzoneMain, qzonePhotos, judgeQzone } from '../v5/qzone-media.js';
 import { createChannelRuntime } from './v5-companion-generic.js';
 import { createMemoryTasks, startSlowQueue, startWatchdog, startMaintenanceTimers, } from './v5-companion-jobs.js';
 import { createCompanionSources, createDouyinSources } from './v5-companion-sources.js';
@@ -33,7 +33,7 @@ export function assembleCompanionAndSlowRuntime(services) {
     const { qzoneClient } = setupQzoneClient({ getCfg, log, STATE_DIR, atomicWriteJson, getSemanticAux, hasKnownTokenFragment, ROOT, CODE_ROOT, getBot, getSelfUserId, proxyAwareFetch, rememberProtectedCredential }, cfgInit);
     const { runAutonomousQzonePost, resolveDynamicQzoneImages } = createQzonePosting({ getCfg, log, STATE_DIR, readRoleState, getSemanticAux, hasKnownTokenFragment, sqliteMemory, sharedMemory, currentRoleHintV2, ROOT, getSocialV2, getSelfDisplayName, refImageStore, resolveSelfAvatarPath }, qzoneClient, companionState, agyDailySchedule);
     const runAutonomousQzoneBrowse = createQzoneBrowseRunner({
-        qzoneClient,
+        ROOT, qzoneClient,
         getCfg,
         getSocialV2,
         getSemanticAux,
@@ -101,13 +101,13 @@ function recordBrowseAction(run, item, type, result, content = '') {
 }
 // 仅记录固定分类，模型自由文本可能复述好友的姓名、动态或私人经历。
 const BROWSE_REASONS = ['值得捧场', '有趣日常', '晒图', '广告', '抽奖', '刷屏', '不适合点赞', '其他'];
-function createBrowseModel({ getCfg, getSemanticAux, qzoneClient, log }) {
+function createBrowseModel({ ROOT, getCfg, getSemanticAux, qzoneClient, log }) {
     const feedRetryCounts = new Map();
     async function browseAux(force = false) {
         if (getCfg().liteRuntime)
             return null;
         if (normalizeQzoneConfig(getCfg().qzone).browseMain)
-            return qzoneAgent(getCfg().agy?.model || '');
+            return qzoneMain(getCfg().agy, ROOT);
         const sc = getCfg().semanticAux || {};
         const base = String(sc.openaiBaseUrl || '').trim();
         const auxReady = sc.enabled === true &&
@@ -208,8 +208,6 @@ function createBrowseRound(engine, run, feedRes, options, qCfg, aux) {
         if (!isCurrent())
             return null;
         const current = normalizeQzoneConfig(getCfg().qzone);
-        if (current.browseMain && qzoneCliOnly(getCfg().agy))
-            return null;
         if (getCfg().liteRuntime || current.browseMain !== qCfg.browseMain || current.browseVision !== qCfg.browseVision)
             return null;
         if (!current.enabled || (!force && (!current.autoBrowseEnabled || getSocialV2().paused)))
@@ -590,8 +588,6 @@ function createBrowser(engine) {
         if (!force && (!qCfg.autoBrowseEnabled || getSocialV2().paused)) {
             return { ok: false, skipped: true, error: '未开启自主刷空间互动或全局暂停中' };
         }
-        if (qCfg.browseMain && qzoneCliOnly(getCfg().agy))
-            return { ok: false, skipped: true, error: 'agy-cli 模式不支持桌面主模型巡检，请取消主模型巡检或切换桌面引擎' };
         const ledger = qzoneClient.getLedgerSummary(nowMs);
         if (ledger.pausedReason) {
             return {
@@ -616,6 +612,9 @@ function createBrowser(engine) {
             };
         }
         const fallbackLike = qCfg.fallbackLikeOnAuxError && ['like_only', 'like_and_comment'].includes(qCfg.interactStrategy);
+        const cli = qzoneCliOnly(getCfg().agy);
+        const stillCurrent = isCurrent;
+        isCurrent = () => stillCurrent() && (!qCfg.browseMain || cli === qzoneCliOnly(getCfg().agy));
         const aux = await browseAux();
         run.configuredModel = browseModelLabel(getCfg(), qCfg);
         if (!isCurrent())
@@ -662,9 +661,9 @@ function createBrowser(engine) {
     return browse;
 }
 // 定时巡检与控制台试刷共用同一个执行器，状态仅属于当前 Bridge 实例。
-export function createQzoneBrowseRunner({ qzoneClient, getCfg, getSocialV2, getSemanticAux, getSelfUserId, getSelfDisplayName, readRoleState, currentRoleHintV2, sharedMemory, hasKnownTokenFragment, log = () => { }, }) {
+export function createQzoneBrowseRunner({ ROOT, qzoneClient, getCfg, getSocialV2, getSemanticAux, getSelfUserId, getSelfDisplayName, readRoleState, currentRoleHintV2, sharedMemory, hasKnownTokenFragment, log = () => { }, }) {
     const ports = {
-        qzoneClient,
+        ROOT, qzoneClient,
         getCfg,
         getSocialV2,
         getSemanticAux,

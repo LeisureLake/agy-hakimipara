@@ -98,7 +98,7 @@ function resolvePrintBinary(binaryPath, dataDir) {
 } /**
  * 纯无桌面端 / agy-cli 模式下单轮执行 `agy --print`（供长期记忆画像整理、AI Sleep 与好感评估使用）。
  */
-function printArgs(turnModel, effort, reuseConvId, planOnly, secs, promptText) {
+function printArgs(autoMode, turnModel, effort, reuseConvId, planOnly, secs, promptText) {
     const cliArgs = ['--output-format', 'stream-json', '--model', turnModel];
     if (!MODEL_HAS_EFFORT_SUFFIX_RE.test(turnModel) && effort && AGY_ACCEPTED_EFFORT_OPTIONS.includes(effort)) {
         cliArgs.push('--effort', effort);
@@ -108,19 +108,21 @@ function printArgs(turnModel, effort, reuseConvId, planOnly, secs, promptText) {
     }
     if (planOnly)
         cliArgs.push('--mode', 'plan');
+    else if (autoMode)
+        cliArgs.push('--mode', 'auto');
     else
         cliArgs.push('--dangerously-skip-permissions');
     cliArgs.push('--disable-slash-commands', '--print-timeout', `${secs}s`, `--print=${String(promptText || '')}`);
     return cliArgs;
 }
-export async function executeAgyCliPrintTurn({ planOnly = false, binaryPath = '', dataDir = '', workspaceDir = '', botAgyHome = '', conversationId: existingConversationId = '', model = DEFAULT_AGY_MODEL, effort = 'low', promptText = '', timeoutMs = 45_000, turnState = null, onConversationId = null, onTextDelta = null, spawnImpl = nodeSpawn, } = {}) {
+export async function executeAgyCliPrintTurn({ autoMode = false, planOnly = false, binaryPath = '', dataDir = '', workspaceDir = '', botAgyHome = '', conversationId: existingConversationId = '', model = DEFAULT_AGY_MODEL, effort = 'low', promptText = '', timeoutMs = 45_000, turnState = null, onConversationId = null, onTextDelta = null, spawnImpl = nodeSpawn, } = {}) {
     const resolvedBin = resolvePrintBinary(binaryPath, dataDir);
     const startedAt = Date.now();
     const turnModel = String(model || DEFAULT_AGY_MODEL).trim() || DEFAULT_AGY_MODEL;
     const safeTimeout = Math.min(3_600_000, Math.max(10_000, Number(timeoutMs) || 45_000));
     const secs = Math.max(10, Math.ceil(safeTimeout / 1000));
     const reuseConvId = String(existingConversationId || '').trim();
-    const cliArgs = printArgs(turnModel, effort, reuseConvId, planOnly, secs, promptText);
+    const cliArgs = printArgs(autoMode, turnModel, effort, reuseConvId, planOnly, secs, promptText);
     if (turnState?.aborted) {
         return { response: '', conversationId: '', aborted: true, timings: { totalMs: 0, backend: 'agy-cli' } };
     }

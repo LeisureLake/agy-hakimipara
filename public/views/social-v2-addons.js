@@ -52,8 +52,6 @@ function renderQzoneEngineLimits(cliOnly = false) {
         const field = document.getElementById(id);
         if (!field)
             continue;
-        // Existing opt-ins must stay visible and revocable on a CLI-only server.
-        field.disabled = cliOnly && !field.checked;
         if (cliOnly)
             field.setAttribute('aria-describedby', 'qzCliOnlyNotice');
         else
