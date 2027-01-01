@@ -1,3 +1,4 @@
+import { isPublicDefinition } from './sleep-knowledge.js';
 import { verifiedBatch } from './group-memory.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { memoryTextDigest } from '../memory/erasure-guards.js';
@@ -51,6 +52,16 @@ function recordConflict(db, newRow, candidates, nowMs = Date.now(), precomputedB
 }
 function isReviewOnlyHabit(kind, category, key) {
     return (kind === 'habit' && category === '候选习惯') || String(key || '').startsWith('habit-candidate.');
+}
+function sameFactOrigin(scope, kind, row) {
+    return scope !== 'global' || (kind === 'llm_sleep') === (row.kind === 'llm_sleep');
+}
+function validKnowledgeEdit(cur, kind, cat, key, body, hooks, quote, date) {
+    if (cur.scope !== 'global')
+        return true;
+    if (cur.kind !== 'llm_sleep')
+        return kind !== 'llm_sleep';
+    return kind === cur.kind && cat === '知识卡片' && !hooks && !quote && !date && isPublicDefinition(key, body);
 }
 function factOrigin(ports, scope, visibility, kind, source, ids) {
     if (visibility !== 'public')
@@ -217,7 +228,8 @@ function supersedeOlderFacts(ports, fact, existing, newId) {
 function storeFact(ports, fact) {
     const { db, writeAudit, stmtInsertFact, stmtBumpFact, upsertMemoryFactSegFts } = ports;
     const { sc, vis, noInj, cleanKind, cleanCat, cleanKey, cleanDate, cleanOwner, imp, cleanIntrinsic, cleanHooks, cleanQuote, cleanValence, clean, nowMs, existingRows, firstEraFlag, source, compatScopes, } = fact;
-    const existing = existingRows.filter((r) => !isReviewOnlyHabit(r.kind, r.category, r.fact_key) &&
+    const existing = existingRows.filter((r) => sameFactOrigin(sc, cleanKind, r) &&
+        !isReviewOnlyHabit(r.kind, r.category, r.fact_key) &&
         (r.visibility || 'public') === vis &&
         String(r.owner_uid || '').trim() === cleanOwner);
     for (const row of existing) {
@@ -311,6 +323,8 @@ function updateFact(ports, { id, content, category, kind, importance, factKey, e
             : nextContent === cur.content
                 ? String(cur.quote || '')
                 : '';
+        if (!validKnowledgeEdit(cur, nextKind, nextCat, nextKey, nextContent, nextHooks, nextQuote, nextDate))
+            return { ok: false, reason: 'unsafe_knowledge_edit' };
         const nextValence = valence !== undefined
             ? Math.max(-1, Math.min(1, Number(valence) || 0))
             : nextContent !== cur.content

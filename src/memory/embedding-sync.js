@@ -1,3 +1,4 @@
+import { publicKnowledgeFilter, supportsKnowledgeChecks } from '../v5/sleep-knowledge.js';
 /**
  * 长期记忆向量落库、覆盖率统计与增量补齐模块 (src/memory/embedding-sync.js)
  *
@@ -90,6 +91,7 @@ function createEmbeddingStore({ db, isClosed = () => false, invalidateVector = (
 }
 export function createEmbeddingSyncMethods({ db, isClosed = () => false, invalidateVector = () => { }, }) {
     const { upsertFactEmbedding, getEmbeddingStats } = createEmbeddingStore({ db, isClosed, invalidateVector });
+    const eligible = supportsKnowledgeChecks(db) ? publicKnowledgeFilter('f') : "f.kind <> 'llm_sleep'";
     async function syncMissingEmbeddings({ embedFn = null, modelName = '', limit = 200, includeMismatched = true, forceAll = false, } = {}) {
         if (isClosed() || typeof embedFn !== 'function') {
             return { processed: 0, embedded: 0, upgraded: 0, failed: 0 };
@@ -103,7 +105,7 @@ export function createEmbeddingSyncMethods({ db, isClosed = () => false, invalid
                 .prepareCached(`
         SELECT f.id, f.content, e.model AS prev_model FROM memory_facts f
         LEFT JOIN memory_embeddings e ON f.id = e.fact_id
-        WHERE f.archived = 0 AND NOT (f.kind = 'habit' AND f.category = '候选习惯')
+        WHERE ${eligible} AND f.archived = 0 AND NOT (f.kind = 'habit' AND f.category = '候选习惯')
         ORDER BY f.importance DESC, f.updated_at DESC
         LIMIT ?
       `)
@@ -114,7 +116,7 @@ export function createEmbeddingSyncMethods({ db, isClosed = () => false, invalid
                 .prepareCached(`
         SELECT f.id, f.content, e.model AS prev_model FROM memory_facts f
         LEFT JOIN memory_embeddings e ON f.id = e.fact_id
-        WHERE f.archived = 0 AND NOT (f.kind = 'habit' AND f.category = '候选习惯') AND (e.fact_id IS NULL OR COALESCE(e.model, '') <> ?)
+        WHERE ${eligible} AND f.archived = 0 AND NOT (f.kind = 'habit' AND f.category = '候选习惯') AND (e.fact_id IS NULL OR COALESCE(e.model, '') <> ?)
         ORDER BY CASE WHEN e.fact_id IS NULL THEN 0 ELSE 1 END, f.importance DESC, f.updated_at DESC
         LIMIT ?
       `)
@@ -125,7 +127,7 @@ export function createEmbeddingSyncMethods({ db, isClosed = () => false, invalid
                 .prepareCached(`
         SELECT f.id, f.content, e.model AS prev_model FROM memory_facts f
         LEFT JOIN memory_embeddings e ON f.id = e.fact_id
-        WHERE f.archived = 0 AND NOT (f.kind = 'habit' AND f.category = '候选习惯') AND e.fact_id IS NULL
+        WHERE ${eligible} AND f.archived = 0 AND NOT (f.kind = 'habit' AND f.category = '候选习惯') AND e.fact_id IS NULL
         ORDER BY f.importance DESC, f.updated_at DESC
         LIMIT ?
       `)

@@ -195,6 +195,7 @@ export function createCollectionFinalizer(services, store) {
                         dupMatch = matchPreDedupCandidate(current);
                 }
             }
+            opts.checkLearning?.();
             if (dupMatch?.entry?.id) {
                 const dupId = dupMatch.entry.id;
                 const dupScope = getStickerPrivacyScope(dupMatch.entry);

@@ -1,6 +1,8 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import path from 'node:path';
 import { buildFactCheckDirective, detectFactCheckTrigger, isDebunkVerdict } from '../fact-check.js';
+import { openPolicy } from '../v5/plugin-services.js';
+import { withTimeout as withActionTimeout } from '../v5/extension-definition.js';
 async function collectEvidence(runtime, input) {
     const { MAX_MEDIA_COUNT, factCheckAutoCooldown, resolveReplyInfo, withTimeout } = runtime;
     const { textContent, mediaList, allForwardIds, quotedMetaList, replySegIds, effectiveBuiltinText, key, isAtOnlyForFc, fcCfg, explicitAtSelfForRepeat, kind, id, event, incomingChannel, } = input;
@@ -156,11 +158,51 @@ export async function routeFactCheck(runtime, state) {
             }
         }
         else {
-            queueFactCheck(runtime, input);
-            return;
+            return routeUncached(runtime, state, input);
         }
     }
     return state;
+}
+// Only the known carrier signals can be delegated. Any new, unknown or risk
+// signal must stay on the host's original fact-check path.
+const carrierSignals = new Set(['合并转发', '分享/新闻载体', '长文本消息', '带图消息']);
+function carrierFlags(input) {
+    const signals = input.fcTrigger.matchedSignals;
+    if (input.fcTrigger.mode !== 'auto' || input.incomingChannel !== 'qq' || input.kind !== 'group' ||
+        input.explicitAtSelfForRepeat || input.replySegIds.length || !signals?.length ||
+        !signals.every(signal => carrierSignals.has(signal)))
+        return null;
+    return {
+        forward: signals.includes('合并转发'),
+        media: signals.includes('带图消息'),
+        share: signals.includes('分享/新闻载体'),
+        long: signals.includes('长文本消息'),
+    };
+}
+async function routeUncached(runtime, state, input) {
+    const flags = carrierFlags(input);
+    const stale = () => input.ticket?.recalled || input.incoming?.recalled || input.socialV2?.paused;
+    if (stale())
+        return;
+    if (flags && runtime.extensionManager) {
+        try {
+            const policy = await openPolicy(runtime.extensionManager, 'fact-check-policy');
+            if (stale())
+                return;
+            if (policy) {
+                const decision = await withActionTimeout(policy.call('decide', flags), 600, 'fact-check-policy');
+                if (stale())
+                    return;
+                if (policy.current() && decision?.action === 'normal-chat' && Object.keys(decision).length === 1)
+                    return state;
+            }
+        }
+        catch (cause) {
+            fallbackChannel.publish('v5-incoming-facts:fact-check-policy', cause);
+        }
+    }
+    if (!stale())
+        queueFactCheck(runtime, input);
 }
 function queueFactCheck(runtime, input) {
     const { pendingFactCheckByKey, pendingFactCheckPrevCooldown, factCheckAutoCooldown, saveSocialV2State, scheduleWakeV2, appendActivity } = runtime;

@@ -4,8 +4,8 @@
     return;
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(() => {
-      if (!__lgSlider.dragging)
-        syncLiquidEffortThumb({ immediate: true });
+      if (!__lgSlider.dragging && !__lgSlider.pressed)
+        syncLiquidEffortThumb({ immediate: !__lgSlider.raf });
     }).observe(i);
   }
   i.addEventListener("pointerdown", (o) => {
@@ -20,7 +20,7 @@
     if (x && x.disabled)
       return;
     const T = o.clientX;
-    const _ = o.clientY;
+    const u = o.clientY;
     let m = o.clientX;
     let s = o.clientY;
     let b = performance.now();
@@ -37,7 +37,7 @@
       m = e.clientX;
       s = e.clientY;
       b = d;
-      if (!g && Math.hypot(e.clientX - T, e.clientY - _) > 4) {
+      if (!g && Math.hypot(e.clientX - T, e.clientY - u) > 4) {
         g = true;
         __lgSlider.dragging = true;
         i.classList.add("is-dragging");
@@ -54,12 +54,12 @@
         }
       }
     };
-    const u = (e) => {
+    const _ = (e) => {
       if (!y(e))
         return;
       window.removeEventListener("pointermove", M, true);
-      window.removeEventListener("pointerup", u, true);
-      window.removeEventListener("pointercancel", u, true);
+      window.removeEventListener("pointerup", _, true);
+      window.removeEventListener("pointercancel", _, true);
       window.__lgEffortDragging = false;
       const d = e.type === "pointercancel" || window.__catTouchCanceled?.(e);
       const l = __lgSlider.pendingDragFn;
@@ -82,7 +82,7 @@
           renderModelStudioUI({ reason: "effort-cancel" });
           return;
         }
-        const r = performance.now() - b < 90 ? w : 0;
+        const r = w * Math.max(0, 1 - (performance.now() - b) / 90) ** 2;
         if (Math.abs(r) > 140) {
           h(m + r * 0.088, s);
           if (!__lgSlider.isBypassed() && !__lgSlider.isNoMagnetic()) {
@@ -100,8 +100,8 @@
       }
     };
     window.addEventListener("pointermove", M, true);
-    window.addEventListener("pointerup", u, true);
-    window.addEventListener("pointercancel", u, true);
+    window.addEventListener("pointerup", _, true);
+    window.addEventListener("pointercancel", _, true);
   });
 })();
 function startEffortDrag(f, i, o) {
@@ -110,7 +110,7 @@ function startEffortDrag(f, i, o) {
   const c = f.getBoundingClientRect();
   const x = f.offsetWidth > 0 ? c.width / f.offsetWidth : 1;
   const T = f.offsetHeight > 0 ? c.height / f.offsetHeight : 1;
-  const _ = o.map((s) => ({
+  const u = o.map((s) => ({
     el: s,
     id: s.dataset.effortId,
     left: s.offsetLeft,
@@ -129,9 +129,9 @@ function startEffortDrag(f, i, o) {
   const m = (s, b) => {
     const w = (s - c.left) / (x || 1);
     const g = (b - c.top) / (T || 1);
-    let h = _[0].top;
+    let h = u[0].top;
     let y = Infinity;
-    for (const t of _) {
+    for (const t of u) {
       const n = t.top + t.height * 0.5;
       const L = Math.abs(g - n);
       if (L < y) {
@@ -139,13 +139,13 @@ function startEffortDrag(f, i, o) {
         h = t.top;
       }
     }
-    const M = _.filter((t) => Math.abs(t.top - h) <= 10);
-    const u = M.length > 0 ? M : _;
-    let e = u[0];
+    const M = u.filter((t) => Math.abs(t.top - h) <= 10);
+    const _ = M.length > 0 ? M : u;
+    let e = _[0];
     let d = Infinity;
     let l = Infinity;
     let r = -Infinity;
-    for (const t of u) {
+    for (const t of _) {
       const n = t.left + t.width * 0.5;
       const L = Math.abs(w - n);
       if (L < d) {

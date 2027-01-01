@@ -29,6 +29,7 @@ export function createConversationHistory({ getRoleText, getRoleName, getSelfAcc
         buildOwnerInteropPlan: (...a) => buildOwnerInteropPlan(...a),
     });
     const { isPrivateMemoryScope, buildOwnerInteropPlan } = createRecallScope({
+        db,
         expandQqCompatibleScopes,
         findIdentityLink,
         buildClusterWhereSql,

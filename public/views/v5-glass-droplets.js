@@ -1,10 +1,101 @@
+// The compositor already has the glyphs, icons and live wallpaper. Sample that
+// small rectangle directly so we never need a second label tree or a GPU readback.
+function glassLensEnabled(env) {
+    return !env.reducedMotion && !env.isGoogleDarkTheme() && !env.isReducedTransparencyActive();
+}
+function bindNavigationLens(env, opts, mapFor) {
+    const desktop = window.matchMedia?.('(min-width: 861px)');
+    const canRefract = typeof CSS !== 'undefined' && CSS.supports?.('backdrop-filter', 'url(#lg-lens-thumb-filter)');
+    let lens;
+    let filter;
+    let lastKey = '';
+    let lastWidth = 0;
+    let lastHeight = 0;
+    function prepare(w, h) {
+        if (!lens || !canRefract || env.isEmbeddedClientPanel() || opts.svgScale <= 0)
+            return;
+        const info = mapFor(w, h, h / 2);
+        if (!info)
+            return;
+        const key = [info.key, opts.refract, opts.disp].join('/');
+        if (key === lastKey)
+            return;
+        // The segment filter uses transparent glyph masks. For an opaque backdrop
+        // reuse the RGB channel combiner from the range control instead.
+        if (!filter) {
+            const source = document.getElementById('lg-lens-thumb-filter');
+            if (!source?.parentElement)
+                return;
+            filter = source.cloneNode(true);
+            filter.id = 'lg-navigation-refraction';
+            filter.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
+            filter.setAttribute('primitiveUnits', 'userSpaceOnUse');
+            source.parentElement.appendChild(filter);
+        }
+        const image = filter.querySelector('feImage');
+        if (!image)
+            return;
+        image.setAttribute('width', String(info.qw));
+        image.setAttribute('height', String(info.qh));
+        image.setAttribute('href', info.url);
+        const bend = Math.min(16, 6 + 4 * opts.refract);
+        const dispersion = Math.min(5, opts.disp * 9);
+        filter.querySelectorAll('feDisplacementMap').forEach((node, index) => {
+            node.setAttribute('scale', String(bend + dispersion * (index - 1)));
+        });
+        lastKey = key;
+        lastWidth = info.qw;
+        lastHeight = info.qh;
+        lens.style.width = lastWidth + 'px';
+        lens.style.height = lastHeight + 'px';
+        lens.style.backdropFilter = 'url(#lg-navigation-refraction) saturate(115%)';
+    }
+    window.__paintNavLens = (nav, x, y, w, h, scale, lift) => {
+        if (!desktop?.matches || !glassLensEnabled(env) || document.hidden || lift <= 0 || w < 1 || h < 1) {
+            if (lens && !lens.hidden) {
+                lens.hidden = true;
+                lens.style.opacity = '0';
+            }
+            return;
+        }
+        if (!lens) {
+            lens = document.createElement('span');
+            lens.className = 'nav-glass-lens';
+            lens.setAttribute('aria-hidden', 'true');
+            lens.hidden = true;
+            nav.appendChild(lens);
+        }
+        // Lock the map for the entire gesture, even when the spring stretches.
+        if (lens.hidden) {
+            if (!env.isLowPowerHardware && opts.svgScale > 0)
+                prepare(w, h + 4);
+            else {
+                lastKey = '';
+                lens.style.backdropFilter = '';
+            }
+            if (!lastWidth) {
+                lastWidth = Math.round(w);
+                lastHeight = Math.round(h);
+                lens.style.width = lastWidth + 'px';
+                lens.style.height = lastHeight + 'px';
+            }
+            lens.hidden = false;
+        }
+        const width = w * scale;
+        const height = h * scale + 4 * lift;
+        const left = x + (w - width) / 2;
+        const top = y + (h - height) / 2;
+        lens.style.transform = 'translate3d(' + left.toFixed(2) + 'px,' + top.toFixed(2) + 'px,0) scale(' +
+            (width / lastWidth).toFixed(4) + ',' + (height / lastHeight).toFixed(4) + ')';
+        lens.style.opacity = lift.toFixed(3);
+    };
+}
 let setupDropletLens;
 {
     let env;
     let opts;
-    const isGoogleDarkTheme = () => env.isGoogleDarkTheme();
     // ── 1b. Apple iOS 26 滑动水滴曲边标题透镜折射与 RGB 光谱色散引擎 (Takramer Cloned Inset Lens + Squircle Snell Bezel 3-Pass feDisplacementMap) ──
-    // 仅在滑块按压/拖拽/飞跃跨档期间激活：中心平坦区 0px 位移零色散清晰放大 (1.042x)，四周 ~12px 凸超椭圆弧边对途经标题字形执行真实斯涅尔曲边拉伸与红/青光谱分离，静止态 0% GPU 开销。
+    // 仅在滑块按压/拖拽/飞跃跨档期间激活：中心平坦区 0px 位移零色散清晰放大 (最高 1.055x)，四周 ~12px 凸超椭圆弧边对途经标题字形执行真实斯涅尔曲边拉伸与红/青光谱分离，静止态 0% GPU 开销。
     const SVG_NS = 'http://www.w3.org/2000/svg';
     let dropletRimMapCache = new Map();
     let dropletRimFilterCache = new Map();
@@ -151,7 +242,7 @@ let setupDropletLens;
     function syncDropletTextLens(track, cfg) {
         if (!track || typeof document.createElement !== 'function')
             return;
-        var active = Boolean(cfg && cfg.active && !env.reducedMotion && !isGoogleDarkTheme());
+        var active = Boolean(cfg?.active && glassLensEnabled(env));
         var rec = dropletTrackLensMap.get(track);
         if (!active) {
             if (rec) {
@@ -242,9 +333,9 @@ let setupDropletLens;
             clearTrackCutouts(rec);
             return;
         }
-        positionLens(track, rec, w, h, x, y, sx, sy, filterW, filterH, radiusPx, skewDeg);
+        positionLens(track, rec, w, h, x, y, sx, sy, filterW, filterH, radiusPx, skewDeg, cfg.lift ?? 1);
     }
-    function positionLens(track, rec, w, h, x, y, sx, sy, filterW, filterH, radiusPx, skewDeg) {
+    function positionLens(track, rec, w, h, x, y, sx, sy, filterW, filterH, radiusPx, skewDeg, lift) {
         // v3.5.0-beta.40: 将 .lg-droplet-lens 布局宽高与 <feImage> 严格同步锁定在 24px × 8px 分桶尺寸，
         // 桶内亚像素插值全量折叠进 GPU compositor scale(effSx, effSy)，既保持左右双侧斯涅尔弧边 1:1 像素对齐，又实现桶内 0 次 layout/filter 变更
         var mapInfo = ensureDropletRimMap(filterW, filterH, radiusPx);
@@ -300,8 +391,8 @@ let setupDropletLens;
             rec.lastLensTf = nextLensTf;
             rec.lens.style.transform = nextLensTf;
         }
-        // 中心锚定等比凸透镜微放大 (1.042x) 并精确抵消桶缩放与果冻弹性形变/倾角
-        var mag = 1.042;
+        // 中心锚定等比凸透镜微放大 (最高 1.055x) 并精确抵消桶缩放与果冻弹性形变/倾角
+        var mag = 1 + 0.055 * Math.max(0, Math.min(1, lift));
         var invSx = mag / effSx;
         var invSy = mag / effSy;
         var txScene = bw * 0.5 - invSx * cx;
@@ -349,14 +440,15 @@ let setupDropletLens;
             generateDropletSquircleRimMapUrl,
             computeDropletRimTripletScales,
         }));
+        bindNavigationLens(env, opts, ensureDropletRimMap);
         // 空闲时间片分批预热二级菜单全宽分段桶（96px ~ 480px）与侧边栏尺寸桶，确保任意二级标签首次滑动 0ms 零贴图编码卡顿
-        if (typeof setTimeout === 'function' && !isGoogleDarkTheme() && !env.reducedMotion) {
+        if (typeof setTimeout === 'function' && glassLensEnabled(env) && !env.isLowPowerHardware) {
             var PREWARM_BUCKETS = [
                 [96, 32, 16],
                 [120, 32, 16],
                 [144, 32, 16],
                 [216, 32, 12],
-                [216, 40, 12],
+                [216, 40, 20],
                 [168, 32, 16],
                 [192, 32, 16],
                 [216, 32, 16],
@@ -369,7 +461,7 @@ let setupDropletLens;
             var prewarmIdx = 0;
             var pumpPrewarmSlice = function () {
                 try {
-                    if (isGoogleDarkTheme() || env.reducedMotion)
+                    if (document.hidden || !glassLensEnabled(env))
                         return;
                     var end = Math.min(PREWARM_BUCKETS.length, prewarmIdx + 3);
                     for (; prewarmIdx < end; prewarmIdx++) {

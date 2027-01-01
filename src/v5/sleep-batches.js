@@ -1,3 +1,4 @@
+import { sleepFactWriter } from './sleep-knowledge.js';
 import { getAffectionBeijingDate } from '../affection-system.js';
 import { groundSleepFact } from '../cat-memory-v20.js';
 import { filterEventsWithAntiFeedbackFirewall } from '../memory/text-and-member-heuristics.js';
@@ -25,7 +26,7 @@ function persistSummary(ports, totals, sc, events, out, nowMs, maxEventTs, maxEv
     const { writeAudit, addFact, saveGroupMemory, getWikiPage, upsertWikiPageRow } = ports;
     const privM = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(sc);
     const isPriv = Boolean(privM);
-    const ownerUid = privM ? privM[1] : '';
+    const prepare = sleepFactWriter(sc, events, nowMs);
     const batchFacts = [];
     for (const f of Array.isArray(out?.facts) ? out.facts : []) {
         const gCheck = groundSleepFact(f?.content, events);
@@ -34,21 +35,13 @@ function persistSummary(ports, totals, sc, events, out, nowMs, maxEventTs, maxEv
             writeAudit('ground_reject', 'fact', sc, '', `${gCheck.reason}: ${String(f?.content || '').slice(0, 72)}`, nowMs);
             continue;
         }
-        const added = addFact({
-            scope: sc,
-            kind: 'llm_sleep',
-            source: 'sleep_llm',
-            groupSourceIds: events.filter(e => !e.isSelf).map(e => e.id),
-            category: f.category || '其他',
-            factKey: f.factKey || '',
-            ownerUid: f.ownerUid || ownerUid,
-            visibility: isPriv ? 'dm' : 'public',
-            content: f.content,
-            hooks: f.hooks,
-            quote: gCheck.quote,
-            importance: f.importance || 3,
-            nowMs,
+        const prepared = prepare(f, gCheck.quote || '');
+        const added = addFact({ ...prepared,
+            groupSourceIds: prepared.scope === 'global' ? [] : events.filter(e => !e.isSelf).map(e => e.id),
         });
+        if (added.ok && prepared.scope === 'global' && sc !== 'global') {
+            writeAudit('promote', 'fact', sc, prepared.factKey, '公共知识卡片', nowMs);
+        }
         if (added.ok && !added.merged)
             totals.llmFactsAdded += 1;
         if (added.ok && f.content)
@@ -88,12 +81,15 @@ function persistSummary(ports, totals, sc, events, out, nowMs, maxEventTs, maxEv
     }
 }
 async function processScope(ports, totals, row, pass) {
-    const { getWatermark, db, setWatermark, enqueueDlq, log } = ports;
+    const { db, setWatermark, enqueueDlq, log } = ports;
     const { llmConsolidate, nowMs, firstRunWindowMs, sliceLimit, batchCap, offThreadSanitizeFn } = pass;
     const sc = String(row.scope || '').trim();
     if (!sc)
-        return;
-    let cursorId = Math.max(Number(row.wm_id) || 0, getWatermark(sc)?.lastEventId || 0);
+        return 0;
+    // Recheck the exact event stream after awaiting earlier scopes. The public
+    // watermark merges QQ aliases, but this batch only reads one stored key.
+    const current = db.prepareCached('SELECT last_event_id AS wm_id FROM memory_watermarks WHERE scope = ?').get(sc);
+    let cursorId = Number(current?.wm_id) || 0;
     if (cursorId <= 0) {
         const anchor = db
             .prepareCached(`
@@ -105,7 +101,7 @@ async function processScope(ports, totals, row, pass) {
         if (anchor?.id)
             cursorId = Math.max(0, Number(anchor.id) - 1);
     }
-    let scopeProcessed = false;
+    let attempts = 0;
     for (let bIdx = 0; bIdx < batchCap; bIdx += 1) {
         const rawEvents = db
             .prepareCached(`
@@ -151,18 +147,18 @@ async function processScope(ports, totals, row, pass) {
         // running. Retry from the unchanged watermark rather than restoring deleted data.
         const sourceIds = rawEvents.map((e) => e.id);
         const stillExists = () => Number(db
-            .prepareCached(`SELECT COUNT(*) AS c FROM raw_events WHERE id IN (${sourceIds.map(() => '?').join(',')})`)
-            .get(...sourceIds)?.c) === sourceIds.length;
+            .prepareCached(`SELECT COUNT(*) AS c FROM raw_events WHERE scope = ? AND id IN (${sourceIds.map(() => '?').join(',')})
+             AND NOT EXISTS (SELECT 1 FROM memory_watermarks WHERE scope = ? AND last_event_id >= ?)`)
+            .get(sc, ...sourceIds, sc, rawEvents[0].id)?.c) === sourceIds.length;
         try {
             if (!stillExists())
                 break;
+            attempts++;
             const out = await llmConsolidate({ scope: sc, events });
             if (!stillExists())
                 break;
-            if (!scopeProcessed) {
+            if (attempts === 1)
                 totals.llmScopesProcessed += 1;
-                scopeProcessed = true;
-            }
             persistSummary(ports, totals, sc, events, out, nowMs, maxEventTs, maxEventId);
             setWatermark(sc, { lastEventId: maxEventId, lastEventTs: maxEventTs, nowMs });
             totals.watermarkBatchesAdvanced += 1;
@@ -185,11 +181,16 @@ async function processScope(ports, totals, row, pass) {
             break;
         }
     }
+    return attempts;
+}
+function positive(value, fallback, cap) {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? Math.min(cap, Math.max(1, Math.round(n))) : fallback;
 }
 export function createNightlyPasses(ports) {
     const { db, isClosed, syncMissingEmbeddings, rebuildWikiPages } = ports;
     const runSleepConsolidation = createNightlyPass(ports);
-    async function runSleepConsolidationAsync({ nowMs = Date.now(), maxRawEvents = 8000, llmConsolidate = null, embedFn = null, embedModel = '', maxScopes = 4, batchSize = 45, maxBatchesPerScope = 2, offThreadSanitizeFn = null, } = {}) {
+    async function runSleepConsolidationAsync({ nowMs = Date.now(), maxRawEvents = 8000, llmConsolidate = null, embedFn = null, embedModel = '', maxScopes = 4, batchSize = 60, maxBatchesPerScope, maxTotalBatches, offThreadSanitizeFn = null, } = {}) {
         const base = runSleepConsolidation({ nowMs, maxRawEvents });
         if (isClosed()) {
             return {
@@ -207,12 +208,14 @@ export function createNightlyPasses(ports) {
         const totals = counters();
         if (typeof llmConsolidate === 'function') {
             const firstRunWindowMs = nowMs - 7 * 24 * 60 * 60 * 1000;
-            const scopeCap = Math.min(10, Math.max(1, Math.round(Number(maxScopes) || 4)));
-            const sliceLimit = Math.min(120, Math.max(15, Math.round(Number(batchSize) || 60)));
-            const batchCap = Math.min(5, Math.max(1, Math.round(Number(maxBatchesPerScope) || 2)));
+            const scopeCap = positive(maxScopes, 4, 10);
+            const sliceLimit = Math.max(15, positive(batchSize, 60, 120));
+            const fixed = positive(maxBatchesPerScope, 0, 8);
+            let remaining = positive(maxTotalBatches, fixed ? fixed * scopeCap : 16, 80);
             const candidateScopes = db
                 .prepareCached(`
-        SELECT r.scope,
+        WITH pending AS (SELECT r.scope,
+               COALESCE(w.updated_at, 0) AS last_run,
                COALESCE(w.last_event_id, 0) AS wm_id,
                COUNT(*) AS pending_cnt
         FROM raw_events r
@@ -227,12 +230,27 @@ export function createNightlyPasses(ports) {
           )
         GROUP BY r.scope
         HAVING pending_cnt >= 4
-        ORDER BY pending_cnt DESC
+        ), ranked AS (
+          SELECT *, ROW_NUMBER() OVER (ORDER BY last_run, scope) AS age_rank,
+                    ROW_NUMBER() OVER (ORDER BY pending_cnt DESC, scope) AS load_rank
+          FROM pending
+        )
+        SELECT * FROM ranked
+        ORDER BY CASE WHEN ? >= 2 AND age_rank = 1 THEN 0 ELSE load_rank END
         LIMIT ?
       `)
-                .all(firstRunWindowMs, scopeCap);
-            for (const row of candidateScopes) {
-                await processScope(ports, totals, row, {
+                .all(firstRunWindowMs, scopeCap, scopeCap);
+            // Preserve the oldest reserved slot if not every scope can get a call.
+            if (remaining >= candidateScopes.length) {
+                candidateScopes.sort((a, b) => a.pending_cnt - b.pending_cnt);
+            }
+            for (const [index, row] of candidateScopes.entries()) {
+                if (remaining <= 0 || isClosed())
+                    break;
+                const fairShare = Math.ceil(remaining / (candidateScopes.length - index));
+                const available = Math.max(1, remaining - (candidateScopes.length - index - 1));
+                const batchCap = Math.min(available, fixed || Math.min(8, fairShare));
+                remaining -= await processScope(ports, totals, row, {
                     llmConsolidate,
                     nowMs,
                     firstRunWindowMs,

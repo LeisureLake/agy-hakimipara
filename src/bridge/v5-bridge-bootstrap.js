@@ -300,7 +300,7 @@ export function wireIdentity(ctx) {
         getFfmpegPath: () => syncLiveFfmpegPathFromDisk(cfg, ROOT),
         getExtraRoots: () => [cfg.wechat?.whaleWebhook?.managedLauncher?.installDir || ''],
     });
-    const musicClient = createMusicClient({ dataDir: ROOT, log });
+    const musicClient = createMusicClient({ dataDir: ROOT, log, extensionManager: ctx.backend.extensionManager });
     const repeatChain = createRepeatChainTracker(ctx.backend.pluginControls.repeatRules);
     const groupWelcomeTracker = createGroupWelcomeTracker();
     const trpgStore = createTrpgStore(STATE_DIR);

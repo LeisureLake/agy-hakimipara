@@ -265,6 +265,7 @@ function wireSocial(sources, isClear) {
             prepareDirectReply,
         },
         facts: {
+            extensionManager: inboundKnowledge.extensionManager,
             log: inboundRuntime.log,
             messageMediaStore: inboundMedia.messageMediaStore,
             saveSocialV2State: inboundWake.saveSocialV2State,

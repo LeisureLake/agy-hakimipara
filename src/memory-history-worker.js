@@ -1,7 +1,9 @@
+import { bindKnowledgeChecks } from './v5/sleep-knowledge.js';
 import { fallbackChannel } from './runtime-error-telemetry.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
 const db = new DatabaseSync(workerData, { readOnly: true });
+bindKnowledgeChecks(db);
 db.exec('PRAGMA busy_timeout=5000');
 function decodeWorkerVector(row, expectedLen) {
     const blob = row.vector_blob;

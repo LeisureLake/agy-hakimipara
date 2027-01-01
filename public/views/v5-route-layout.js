@@ -1,7 +1,7 @@
-(function n() {
+(function t() {
   if (!window.addEventListener || window.__catTouchClicks)
     return;
-  const t = window.__catTouchClicks = /* @__PURE__ */ new WeakSet();
+  const n = window.__catTouchClicks = /* @__PURE__ */ new WeakSet();
   let e;
   const s = { capture: true, passive: true };
   const i = () => {
@@ -23,11 +23,11 @@
   function a(o) {
     if (!e || o.pointerId !== e.id || e.ended)
       return;
-    const d = Math.abs(o.clientX - e.x);
-    const c = Math.abs(o.clientY - e.y);
-    if (Math.hypot(d, c) >= 10)
+    const c = Math.abs(o.clientX - e.x);
+    const d = Math.abs(o.clientY - e.y);
+    if (Math.hypot(c, d) >= 10)
       e.moved = true;
-    if (c >= 8 && c >= d)
+    if (d >= 8 && d >= c)
       e.canceled = true;
     if (o.type === "pointercancel")
       e.canceled = true;
@@ -40,38 +40,38 @@
   window.addEventListener("scroll", i, s);
   window.addEventListener("blur", i);
   window.addEventListener("click", (o) => {
-    const d = o.pointerType;
-    if (!o.detail || d && d !== "touch")
+    const c = o.pointerType;
+    if (!o.detail || c && c !== "touch")
       return;
-    const c = e?.ended && performance.now() - e.ended < 650;
-    if (d !== "touch" && !c)
+    const d = e?.ended && performance.now() - e.ended < 650;
+    if (c !== "touch" && !d)
       return;
-    t.add(o);
-    if (!c || !e || !e.moved && !e.canceled)
+    n.add(o);
+    if (!d || !e || !e.moved && !e.canceled)
       return;
     o.preventDefault();
     o.stopImmediatePropagation();
   }, true);
 })();
-function bindBottomDockEvents(n) {
-  if (!n.__lgWheelBound && typeof n.addEventListener === "function") {
-    n.__lgWheelBound = true;
-    n.addEventListener("wheel", (t) => {
-      const e = t.target?.closest?.(".lg-bottom-dock");
+function bindBottomDockEvents(t) {
+  if (!t.__lgWheelBound && typeof t.addEventListener === "function") {
+    t.__lgWheelBound = true;
+    t.addEventListener("wheel", (n) => {
+      const e = n.target?.closest?.(".lg-bottom-dock");
       if (!e || (Number(e.scrollWidth) || 0) <= (Number(e.clientWidth) || 0) + 4)
         return;
-      if (Math.abs(t.deltaY) > Math.abs(t.deltaX) && t.deltaY !== 0) {
-        e.scrollLeft += t.deltaY;
+      if (Math.abs(n.deltaY) > Math.abs(n.deltaX) && n.deltaY !== 0) {
+        e.scrollLeft += n.deltaY;
         window.__lgHorizontalScrollMask?.syncElement?.(e);
-        t.preventDefault?.();
+        n.preventDefault?.();
       }
     }, { passive: false });
   }
   if (!window.__lgBottomDockThemeObsBound && typeof MutationObserver === "function" && document.documentElement) {
     window.__lgBottomDockThemeObsBound = true;
     new MutationObserver(() => {
-      const t = typeof currentConsolePage === "string" ? currentConsolePage : "overview";
-      const e = syncLiquidBottomDock(t);
+      const n = typeof currentConsolePage === "string" ? currentConsolePage : "overview";
+      const e = syncLiquidBottomDock(n);
       if (typeof requestAnimationFrame === "function") {
         requestAnimationFrame(() => {
           if (e)
@@ -82,23 +82,23 @@ function bindBottomDockEvents(n) {
     }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme-variant"] });
   }
 }
-function revealConsoleSections(n, t, e, s) {
+function revealConsoleSections(t, n, e, s) {
   document.querySelectorAll("[data-page]").forEach((i) => {
     if (i.id === "onboardingQuickBanner") {
-      i.hidden = n !== "overview" || i.dataset?.shouldShow !== "1";
+      i.hidden = t !== "overview" || i.dataset?.shouldShow !== "1";
       return;
     }
-    if (!i.hidden && i.dataset.page === t && t !== n) {
+    if (!i.hidden && i.dataset.page === n && n !== t) {
       pageCascadeCleanup.get(i)?.();
       i.querySelectorAll?.(".is-stagger-pop").forEach((a) => pageCascadeCleanup.get(a)?.());
     }
-    i.hidden = s ? i.id !== "extCapsulePage" : i.dataset.page !== n;
+    i.hidden = s ? i.id !== "extCapsulePage" : i.dataset.page !== t;
   });
   delete document.documentElement.dataset.routePending;
   if (typeof window.syncOnboardingSectionVisibility === "function") {
     window.syncOnboardingSectionVisibility();
   }
-  if (n === "social-v2" && typeof setV2MainTab === "function") {
+  if (t === "social-v2" && typeof setV2MainTab === "function") {
     if (e === "section-v2-factcheck" || e === "section-v2-trpg" || e === "section-v2-tabletop" || e === "section-v2-qzone" || e === "section-v2-idiom") {
       if (typeof setV2AddonTab === "function")
         setV2AddonTab(e, { animate: false });
@@ -118,60 +118,60 @@ function revealConsoleSections(n, t, e, s) {
     const i = document.getElementById("v2AddonsSubTabs");
     const a = document.getElementById("section-v2-factcheck");
     const o = document.getElementById("section-v2-trpg");
-    const d = document.getElementById("section-v2-tabletop");
-    const c = document.getElementById("section-v2-qzone");
-    const p = document.getElementById("section-v2-idiom");
+    const c = document.getElementById("section-v2-tabletop");
+    const d = document.getElementById("section-v2-qzone");
+    const u = document.getElementById("section-v2-idiom");
     if (i)
       i.hidden = true;
     if (a)
       a.hidden = true;
     if (o)
       o.hidden = true;
-    if (d)
-      d.hidden = true;
     if (c)
       c.hidden = true;
-    if (p)
-      p.hidden = true;
+    if (d)
+      d.hidden = true;
+    if (u)
+      u.hidden = true;
   }
-  if (n === "persona" && typeof setPersonaMainTab === "function") {
+  if (t === "persona" && typeof setPersonaMainTab === "function") {
     const i = e ? document.getElementById(e)?.dataset?.personaPanel : "";
     setPersonaMainTab(i || (typeof currentPersonaTab === "string" ? currentPersonaTab : "role"), {
       animate: false
     });
   }
   if (e && typeof window.revealSectionInSubTabs === "function") {
-    window.revealSectionInSubTabs(n, e);
+    window.revealSectionInSubTabs(t, e);
   } else if (typeof window.syncActivePageSubTabs === "function") {
-    window.syncActivePageSubTabs(n);
+    window.syncActivePageSubTabs(t);
   }
-  if (e && (n === "sessions" || n === "access" || n === "operations" || n === "onboarding")) {
-    const i = n === "sessions" ? "sessionsJumpNav" : n === "access" ? "accessJumpNav" : n === "operations" ? "opsJumpNav" : "obJumpNav";
+  if (e && (t === "sessions" || t === "access" || t === "operations" || t === "onboarding")) {
+    const i = t === "sessions" ? "sessionsJumpNav" : t === "access" ? "accessJumpNav" : t === "operations" ? "opsJumpNav" : "obJumpNav";
     const a = document.getElementById(i);
     if (a) {
       a.querySelectorAll("[data-jump-target]").forEach((o) => {
-        const d = o.dataset.jumpTarget === e;
-        o.classList.toggle("is-active", d);
-        o.setAttribute("aria-selected", String(d));
+        const c = o.dataset.jumpTarget === e;
+        o.classList.toggle("is-active", c);
+        o.setAttribute("aria-selected", String(c));
       });
     }
   }
 }
-function markActiveNavigation(n) {
-  syncLiquidBottomDock(n);
-  const t = { button: null };
+function markActiveNavigation(t) {
+  syncLiquidBottomDock(t);
+  const n = { button: null };
   const e = document.getElementById("mainNav");
   (e && typeof e.querySelectorAll === "function" ? e.querySelectorAll("[data-view]") : []).forEach((i) => {
-    const a = i.dataset.view === n;
+    const a = i.dataset.view === t;
     i.classList.toggle("active", a);
     if (a) {
       i.setAttribute("aria-current", "page");
-      t.button = i;
+      n.button = i;
     } else {
       i.removeAttribute("aria-current");
     }
   });
-  const s = t.button;
+  const s = n.button;
   if (s && typeof window !== "undefined" && Number(window.innerWidth) > 0 && window.innerWidth <= 860) {
     const i = document.getElementById("mainNav");
     if (i && (Number(i.scrollWidth) || 0) > (Number(i.clientWidth) || 0) + 4) {
@@ -188,175 +188,185 @@ function markActiveNavigation(n) {
     }
   }
   if (typeof window.onConsolePageChangedForSidebar === "function") {
-    window.onConsolePageChangedForSidebar(n);
+    window.onConsolePageChangedForSidebar(t);
   }
 }
-function scheduleIndicatorFrame(n) {
+function scheduleIndicatorFrame(t) {
   if (pageLifecycle.sliderFrame && typeof cancelAnimationFrame === "function") {
     cancelAnimationFrame(pageLifecycle.sliderFrame);
     pageLifecycle.sliderFrame = 0;
   }
   pageLifecycle.sliderFrame = requestAnimationFrame(() => {
     pageLifecycle.sliderFrame = 0;
-    if (currentConsolePage !== n)
+    if (currentConsolePage !== t)
       return;
-    document.querySelector(`.page-jump-nav[data-page="${n}"]`)?.__lgSeg?.sync?.({ immediate: true });
-    document.querySelectorAll(`[data-page="${n}"].has-lg-thumb, [data-page="${n}"] .has-lg-thumb, [data-page="${n}"] .v2-main-tabs, [data-page="${n}"] .sess-filter-tabs, #lgBottomDockHost .lg-bottom-dock:not([hidden])`).forEach((t) => {
-      t?.__lgSeg?.sync?.({ immediate: true });
+    document.querySelector(`.page-jump-nav[data-page="${t}"]`)?.__lgSeg?.sync?.({ immediate: true });
+    document.querySelectorAll(`[data-page="${t}"].has-lg-thumb, [data-page="${t}"] .has-lg-thumb, [data-page="${t}"] .v2-main-tabs, [data-page="${t}"] .sess-filter-tabs, #lgBottomDockHost .lg-bottom-dock:not([hidden])`).forEach((n) => {
+      n?.__lgSeg?.sync?.({ immediate: true });
     });
-    if (n === "overview" && typeof syncLiquidEffortThumb === "function")
+    if (t === "overview" && typeof syncLiquidEffortThumb === "function")
       syncLiquidEffortThumb({ immediate: true });
-    if (n === "slang" && typeof syncSlangTabIndicator === "function")
+    if (t === "slang" && typeof syncSlangTabIndicator === "function")
       syncSlangTabIndicator();
-    if (n === "sessions" && typeof syncSessTabIndicators === "function")
+    if (t === "sessions" && typeof syncSessTabIndicators === "function")
       syncSessTabIndicators({ immediate: true });
   });
 }
-function bindNavDrag(n, t, e, s, i) {
+function projectNavRelease(t, n, e, s, i) {
+  const a = s * Math.max(0, 1 - i / 80) ** 2;
+  const o = (t.ty + t.ty2) * 0.5 + Math.max(-t.th, Math.min(t.th, a * 0.025));
+  let c = n[0];
+  let d = Infinity;
+  let u = t.ty;
+  for (const _ of n) {
+    const r = e(_);
+    const h = r.y + _.offsetHeight * 0.5;
+    const f = Math.abs(h - o);
+    if (f < d) {
+      d = f;
+      c = _;
+      u = r.y;
+    }
+  }
+  const b = Math.abs(u - t.y);
+  const g = Math.min(960, b * 14);
+  const w = Math.max(-g, Math.min(g, a * 0.55));
+  return { best: c, handoffVy: w };
+}
+function bindNavDrag(t, n, e, s, i) {
   let a = null;
   let o = 0;
-  let d = 0;
   let c = 0;
-  let p = 0;
-  let E = 0;
-  let v = null;
-  const h = () => {
+  let d = 0;
+  let u = 0;
+  let b = 0;
+  let g = null;
+  const w = () => {
     if (a == null)
       return;
-    v = null;
+    g = null;
     a = null;
     window.__lgNavDragging = false;
-    t.pressing = false;
-    t.dragging = false;
-    n.classList?.remove?.("is-nav-pressing", "is-nav-dragging");
+    n.pressing = false;
+    n.dragging = false;
+    t.classList?.remove?.("is-nav-pressing", "is-nav-dragging");
     e({ immediate: true });
   };
-  n.addEventListener?.("pointerdown", (r) => {
+  t.addEventListener?.("pointerdown", (r) => {
     if (r.button !== 0)
       return;
     if (r.target?.closest?.(".nav-drag-handle") || document.documentElement?.dataset?.sidebarDragging === "1")
       return;
-    const b = r.target?.closest?.(".nav-item.active");
-    if (!b || window.innerWidth <= 860)
+    const h = r.target?.closest?.(".nav-item.active");
+    if (!h || window.innerWidth <= 860)
       return;
     a = r.pointerId;
     o = r.clientY;
-    d = t.y;
-    c = r.clientY;
-    p = Date.now();
-    E = 0;
-    const y = Array.from(n.querySelectorAll(".nav-item")).filter((l) => !l.hidden && l.offsetHeight > 0 && l.style.display !== "none");
-    const u = y.map((l) => {
-      const g = s(l);
-      return { el: l, top: g.y, cy: g.y + l.offsetHeight * 0.5 };
+    c = n.y;
+    d = r.clientY;
+    u = Date.now();
+    b = 0;
+    const f = Array.from(t.querySelectorAll(".nav-item")).filter((l) => !l.hidden && l.offsetHeight > 0 && l.style.display !== "none");
+    const m = f.map((l) => {
+      const p = s(l);
+      return { el: l, top: p.y, cy: p.y + l.offsetHeight * 0.5 };
     });
-    v = u.length ? {
-      minY: u[0].top,
-      maxY: u[u.length - 1].top,
-      boxes: u
+    g = m.length ? {
+      minY: m[0].top,
+      maxY: m[m.length - 1].top,
+      boxes: m
     } : null;
     window.__lgNavDragging = true;
-    t.pressing = true;
-    t.dragging = false;
-    n.classList?.add?.("is-nav-pressing");
-    if (!t.raf && typeof requestAnimationFrame === "function") {
-      t.lastTs = 0;
-      t.raf = requestAnimationFrame(i);
+    n.pressing = true;
+    n.dragging = false;
+    t.classList?.add?.("is-nav-pressing");
+    if (!n.raf && typeof requestAnimationFrame === "function") {
+      n.lastTs = 0;
+      n.raf = requestAnimationFrame(i);
     }
   });
   window.addEventListener?.("pointermove", (r) => {
     if (a == null || r.pointerId != null && r.pointerId !== a)
       return;
     if (document.documentElement?.dataset?.sidebarDragging === "1") {
-      h();
+      w();
       return;
     }
-    const b = r.clientY - o;
-    if (!t.dragging && Math.abs(b) < 5)
+    const h = r.clientY - o;
+    if (!n.dragging && Math.abs(h) < 5)
       return;
-    t.dragging = true;
-    const y = Date.now();
-    const u = Math.max(4, y - p) / 1e3;
-    const l = (r.clientY - c) / u;
-    E = E * 0.35 + l * 0.65;
-    c = r.clientY;
-    p = y;
-    if (!v)
+    n.dragging = true;
+    const f = Date.now();
+    const m = Math.max(4, f - u) / 1e3;
+    const l = (r.clientY - d) / m;
+    const p = b * l < 0 ? 0 : 0.35;
+    b = b * p + l * (1 - p);
+    d = r.clientY;
+    u = f;
+    if (!g)
       return;
-    const { minY: g, maxY: w } = v;
-    let f = d + b;
-    if (f < g)
-      f = g - (1 - Math.exp(-(g - f) / 28)) * 7;
-    else if (f > w)
-      f = w + (1 - Math.exp(-(f - w) / 28)) * 7;
-    t.ty = f;
-    t.ty2 = f + t.th;
-    if (!t.raf && typeof requestAnimationFrame === "function")
-      t.raf = requestAnimationFrame(i);
+    const { minY: E, maxY: y } = g;
+    let v = c + h;
+    if (v < E)
+      v = E - (1 - Math.exp(-(E - v) / 28)) * 7;
+    else if (v > y)
+      v = y + (1 - Math.exp(-(v - y) / 28)) * 7;
+    n.ty = v;
+    n.ty2 = v + n.th;
+    if (!n.raf && typeof requestAnimationFrame === "function")
+      n.raf = requestAnimationFrame(i);
   });
-  const S = (r) => {
+  const _ = (r) => {
     if (a == null || r?.pointerId != null && r.pointerId !== a)
       return;
     if (document.documentElement?.dataset?.sidebarDragging === "1") {
-      h();
+      w();
       return;
     }
-    const b = t.dragging;
-    const y = v;
-    v = null;
+    const h = n.dragging;
+    const f = g;
+    g = null;
     a = null;
     window.__lgNavDragging = false;
-    t.pressing = false;
-    t.dragging = false;
-    n.classList?.remove?.("is-nav-pressing", "is-nav-dragging");
-    if (!b) {
-      if (!t.raf && typeof requestAnimationFrame === "function") {
-        t.lastTs = 0;
-        t.raf = requestAnimationFrame(i);
+    n.pressing = false;
+    n.dragging = false;
+    t.classList?.remove?.("is-nav-pressing", "is-nav-dragging");
+    if (!h) {
+      if (!n.raf && typeof requestAnimationFrame === "function") {
+        n.lastTs = 0;
+        n.raf = requestAnimationFrame(i);
       }
       return;
     }
-    const u = y ? y.boxes.map((m) => m.el) : Array.from(n.querySelectorAll(".nav-item")).filter((m) => !m.hidden && m.offsetHeight > 0 && m.style.display !== "none");
-    if (!u.length) {
+    const m = f ? f.boxes.map((y) => y.el) : Array.from(t.querySelectorAll(".nav-item")).filter((y) => !y.hidden && y.offsetHeight > 0 && y.style.display !== "none");
+    if (!m.length) {
       e({ fromDrag: true });
       return;
     }
-    const l = Date.now() - p > 80 ? 0 : E;
-    const g = (t.ty + t.ty2) * 0.5 + Math.max(-t.th, Math.min(t.th, l * 0.025));
-    let w = u[0];
-    let f = Infinity;
-    for (const m of u) {
-      const T = s(m);
-      const L = T.y + m.offsetHeight * 0.5;
-      const P = Math.abs(L - g);
-      if (P < f) {
-        f = P;
-        w = m;
-      }
-    }
-    const _ = Math.max(-960, Math.min(960, l * 0.55));
-    t.vy += _;
-    t.vy2 += _;
-    if (w?.dataset?.view) {
-      n.__suppressNextClick = true;
+    const { best: l, handoffVy: p } = projectNavRelease(n, m, s, b, Math.max(0, Date.now() - u));
+    const E = Math.min(72, Math.abs(p) * 0.16);
+    n.vy += p - E;
+    n.vy2 += p + E;
+    if (l?.dataset?.view) {
+      t.__suppressNextClick = true;
       setTimeout(() => {
-        n.__suppressNextClick = false;
+        t.__suppressNextClick = false;
       }, 60);
-      setConsolePage(w.dataset.view, { focus: false });
+      setConsolePage(l.dataset.view, { focus: false });
       e({ fromDrag: true });
     } else {
       e({ fromDrag: true });
     }
   };
-  window.addEventListener?.("pointerup", S);
+  window.addEventListener?.("pointerup", _);
   window.addEventListener?.("pointercancel", (r) => {
     if (r.pointerId === a)
-      h();
+      w();
   });
-  window.addEventListener?.("blur", h);
-  window.addEventListener?.("pagehide", h);
+  window.addEventListener?.("blur", w);
+  window.addEventListener?.("pagehide", w);
   document.addEventListener?.("visibilitychange", () => {
     if (document.hidden)
-      h();
+      w();
   });
 }

@@ -1,16 +1,20 @@
+import { publicKnowledgeFilter, supportsKnowledgeChecks } from '../v5/sleep-knowledge.js';
+const groupKnowledge = Object.freeze({ plain: publicKnowledgeFilter(), fts: publicKnowledgeFilter('f') });
+const privateKnowledge = Object.freeze({ plain: publicKnowledgeFilter('', false), fts: publicKnowledgeFilter('f', false) });
 // Shared by lexical search, hybrid search and the final visibility check.
-export function createRecallScope({ expandQqCompatibleScopes, findIdentityLink, buildClusterWhereSql, resolveOwnerQq, resolveOwnerWechatId, }) {
+export function createRecallScope({ db, expandQqCompatibleScopes, findIdentityLink, buildClusterWhereSql, resolveOwnerQq, resolveOwnerWechatId, }) {
+    const allowed = db && supportsKnowledgeChecks(db) ? groupKnowledge : privateKnowledge;
     function isPrivateMemoryScope(rawScope = '') {
         const s = String(rawScope || '').trim();
         return /^desktop:pet$/i.test(s) || /^(?:(?:qq|wechat):)?private:/i.test(s);
     }
     function buildOwnerInteropPlan(rawScope = '', isPrivate = false, cleanOwner = '', isWechatScope = false, ownerInterop = null) {
         const sc = String(rawScope || '').trim();
+        const knowledge = isPrivate ? privateKnowledge : allowed;
         const baseScopes = sc && sc !== 'global'
             ? [...expandQqCompatibleScopes(/^desktop:pet$/i.test(sc) ? 'desktop:pet' : sc), 'global']
             : ['global'];
-        const hasInterop = Boolean(isPrivate && ownerInterop && typeof ownerInterop === 'object');
-        if (!hasInterop || !ownerInterop) {
+        if (!isPrivate || !ownerInterop || typeof ownerInterop !== 'object') {
             const link = cleanOwner ? findIdentityLink(cleanOwner, isWechatScope) : null;
             const peerUid = link ? (isWechatScope ? link.qq : link.wechat) : '';
             const scopes = new Set(baseScopes);
@@ -42,7 +46,7 @@ export function createRecallScope({ expandQqCompatibleScopes, findIdentityLink, 
             const nonPrivGuardF = "(f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%' AND LOWER(f.scope) <> 'desktop:pet')";
             const nonPrivGuardP = "(scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%' AND LOWER(scope) <> 'desktop:pet')";
             return {
-                scopes: uniqScopes,
+                scopes: uniqScopes, knowledge,
                 crossScopeOwnerFts: cwFts ? ` OR (${cwFts.sql} AND ${nonPrivGuardF})` : '',
                 crossScopeOwnerPlain: cwPlain ? ` OR (${cwPlain.sql} AND ${nonPrivGuardP})` : '',
                 crossOwnerArgs: cwFts ? cwFts.args : [],
@@ -81,7 +85,7 @@ export function createRecallScope({ expandQqCompatibleScopes, findIdentityLink, 
             args.push(cleanOwner, wcFlag, wcFlag);
         }
         return {
-            scopes: uniqScopes,
+            scopes: uniqScopes, knowledge,
             crossScopeOwnerFts: ftsParts.length ? ` OR ${ftsParts.join(' OR ')}` : '',
             crossScopeOwnerPlain: plainParts.length ? ` OR ${plainParts.join(' OR ')}` : '',
             crossOwnerArgs: args,

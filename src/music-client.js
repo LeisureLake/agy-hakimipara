@@ -6,7 +6,7 @@ import { resolveDataDir } from './runtime-paths.js';
 import { validateFetchUrl } from './safe-fetch.js';
 import { proxyAwareFetch } from './system-proxy.js';
 import { createListening } from './v5/music-listen.js';
-import { createProviders } from './v5/music-services.js';
+import { createProviders, openMusicPreferences } from './v5/music-services.js';
 /**
  * AGY哈基米控制台 —— 网易云音乐 & QQ 音乐双平台原生听歌与点歌客户端 (src/music-client.js)
  *
@@ -478,7 +478,7 @@ function createRuntime(paths) {
         parseBilingualLyrics,
     };
 }
-export function createMusicClient({ dataDir = resolveDataDir(), log = () => { }, fetchImpl = proxyAwareFetch, validateUrlImpl = validateFetchUrl, } = {}) {
+export function createMusicClient({ extensionManager, dataDir = resolveDataDir(), log = () => { }, fetchImpl = proxyAwareFetch, validateUrlImpl = validateFetchUrl, } = {}) {
     const stateDir = path.join(dataDir, 'state');
     const credFile = path.join(stateDir, 'music-credentials.json');
     const ncmStateFile = path.join(stateDir, 'ncm-together.json');
@@ -486,9 +486,14 @@ export function createMusicClient({ dataDir = resolveDataDir(), log = () => { },
     const runtime = createRuntime({ ncmStateFile, credFile, stateDir, fetchImpl, validateUrlImpl });
     const { loadCredentials, saveCredentials, getMaskedCredentialStatus, resolveShortRedirectTarget } = runtime;
     const providers = createProviders(runtime);
-    const { searchMusic, fetchNeteaseSongDetail, fetchQqSongDetail, resolveNeteaseAudioStream, resolveQqAudioStream, } = providers;
+    const { fetchNeteaseSongDetail, fetchQqSongDetail, resolveNeteaseAudioStream, resolveQqAudioStream, } = providers;
+    async function searchMusic(query, opts) {
+        const policy = !opts?.platform || opts.platform === 'auto' ? await openMusicPreferences(extensionManager) : undefined;
+        return providers.searchMusic(query, opts, policy);
+    }
     const listenMusic = createListening({
         ...providers,
+        searchMusic,
         resolveShortRedirectTarget,
         formatDurationMmSs,
         normalizeMusicClipSec,
@@ -496,7 +501,7 @@ export function createMusicClient({ dataDir = resolveDataDir(), log = () => { },
         mediaCacheDir,
         log,
     });
-    async function resolveSongForShare(targetOrQuery, { platform = 'auto' } = {}) {
+    async function findShareSong(targetOrQuery, platform, policy) {
         let parsed = extractMusicTargetFromInput(targetOrQuery);
         if (parsed.kind === 'empty')
             throw new Error('请提供要分享的歌曲名称、链接或 ID');
@@ -511,7 +516,7 @@ export function createMusicClient({ dataDir = resolveDataDir(), log = () => { },
             song = await fetchQqSongDetail({ songMid: parsed.songMid, songId: parsed.songId });
         }
         else {
-            const searchRes = await searchMusic((parsed.kind === 'search' && parsed.query) || String(targetOrQuery), { platform, limit: 5 });
+            const searchRes = await providers.searchMusic((parsed.kind === 'search' && parsed.query) || String(targetOrQuery), { platform, limit: 5 }, policy);
             const candidate = searchRes.items?.[0];
             if (!candidate)
                 throw new Error(`未搜到可分享的歌曲：${targetOrQuery}`);
@@ -525,6 +530,13 @@ export function createMusicClient({ dataDir = resolveDataDir(), log = () => { },
                     ? await fetchQqSongDetail({ songMid: candidate.songMid, songId: candidate.songId }).catch(() => candidate)
                     : await fetchNeteaseSongDetail(candidate.id).catch(() => candidate);
         }
+        return song;
+    }
+    async function resolveSongForShare(targetOrQuery, { platform = 'auto', format = 'card' } = {}) {
+        const policy = await openMusicPreferences(extensionManager);
+        const song = await findShareSong(targetOrQuery, platform, policy);
+        if (format === 'auto' && policy?.()?.linkOnly)
+            return { ...song, audioStreamUrl: '', linkOnly: true };
         let audioStreamUrl = '';
         try {
             const st = song.platform === 'qq'

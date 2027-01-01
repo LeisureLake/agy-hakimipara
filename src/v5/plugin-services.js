@@ -69,7 +69,11 @@ const policies = new WeakMap();
 export function openPolicy(manager, id) {
     return manager ? policies.get(manager)?.(id) : undefined;
 }
-const policyIds = new Set(['idiom-analyzer', 'video-extractor', 'repeat-chain', 'search-ranking']);
+const policyIds = new Set(['idiom-analyzer', 'video-extractor', 'repeat-chain', 'search-ranking', 'music-policy', 'fact-check-policy', 'sticker-learning']);
+const learning = new WeakMap();
+export function stickerLearningRules(manager) {
+    return manager ? learning.get(manager)?.() : undefined;
+}
 function image(value) {
     if (typeof value !== 'string' || value.length > 262144 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(value))
         return;
@@ -156,12 +160,17 @@ export function createPluginServices(stateDir, active) {
             if (registry.has(id)) {
                 absent.delete(id);
                 // Synchronous group handling must know about an earlier opt-in even when disabled.
-                if (id === 'repeat-chain' && await adoptedPolicy(id))
+                if ((id === 'repeat-chain' || id === 'sticker-learning') && await adoptedPolicy(id))
                     adopted.set(id, true);
             }
             else if (!absent.has(id)) {
-                if (await adoptedPolicy(id) && adopted.has(id))
-                    await revokeRemoved(id);
+                if (await adoptedPolicy(id)) {
+                    // An unreadable grant must neither restore automatic learning nor be overwritten.
+                    if (adopted.has(id))
+                        await revokeRemoved(id);
+                    else
+                        adopted.set(id, true);
+                }
                 absent.add(id);
             }
         }
@@ -287,17 +296,28 @@ export function createPluginServices(stateDir, active) {
     }
     function close() { for (const id of entries.keys())
         forget(id); }
-    return { repeatRules: repeatRules(adopted, entries, active), bindPolicies: (manager, run) => bindCommandPolicies(manager, run, adoptedPolicy, entries, active), describe, refresh, invalidate, close, execute, capture, setHostAccess, bindModel(fn) { model = fn; } };
+    const rules = declarativeRules(adopted, entries, active);
+    function bindPolicies(manager, run, settings) {
+        bindCommandPolicies(manager, run, adoptedPolicy, entries, active);
+        learning.set(manager, () => rules.sticker(settings));
+    }
+    return { repeatRules: rules.repeat, bindPolicies, describe, refresh, invalidate, close, execute, capture, setHostAccess, bindModel(fn) { model = fn; } };
 }
-function repeatRules(adopted, entries, active) {
-    return (settings) => {
-        const id = 'repeat-chain';
-        if (!adopted.get(id))
-            return undefined;
-        const entry = entries.get(id);
-        if (!entry || !active(entry.plugin) || !entry.granted.includes('policy'))
-            return null;
-        const cfg = settings.get(id);
-        return { epoch: entry.generation.signal, textOnly: cfg?.textOnly === true, threePeople: cfg?.threePeople === true };
+function declarativeRules(adopted, entries, active) {
+    function reader(id, parse) {
+        return (settings) => {
+            if (!adopted.get(id))
+                return undefined;
+            const entry = entries.get(id);
+            if (!entry || !active(entry.plugin) || !entry.granted.includes('policy'))
+                return null;
+            return { epoch: entry.generation.signal, ...parse(settings.get(id)) };
+        };
+    }
+    return {
+        repeat: reader('repeat-chain', cfg => ({ textOnly: cfg?.textOnly === true, threePeople: cfg?.threePeople === true })),
+        sticker: reader('sticker-learning', cfg => ({
+            groupsOnly: cfg?.groupsOnly === true, messageOnly: cfg?.messageOnly === true, requireRemark: cfg?.requireRemark === true,
+        })),
     };
 }

@@ -1,3 +1,4 @@
+import { publicKnowledgeFilter, supportsKnowledgeChecks, sleepFactWriter } from '../v5/sleep-knowledge.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 /**
  * 猫的记忆：结构化 Wiki 知识页、DLQ 死信队列、增量水位线、关系图谱边与冲突裁决 (src/memory/wiki-dlq-and-relations.js)
@@ -200,13 +201,13 @@ function createGroups({ isClosed, expandQqCompatibleScopes, db, writeAudit }) {
         const meta = getGroupMemory(sc);
         const facts = db
             .prepareCached(`
-      SELECT * FROM memory_facts WHERE scope IN (${scopePlaceholders}) AND archived = 0 AND COALESCE(visibility, 'public') <> 'dm'
+      SELECT * FROM memory_facts WHERE ${publicKnowledgeFilter('', supportsKnowledgeChecks(db))} AND scope IN (${scopePlaceholders}) AND archived = 0 AND COALESCE(visibility, 'public') <> 'dm'
       ORDER BY importance DESC, updated_at DESC LIMIT 120
     `)
             .all(...compatScopes);
         const archivedFacts = db
             .prepareCached(`
-      SELECT * FROM memory_facts WHERE scope IN (${scopePlaceholders}) AND archived = 1 AND COALESCE(visibility, 'public') <> 'dm'
+      SELECT * FROM memory_facts WHERE ${publicKnowledgeFilter('', supportsKnowledgeChecks(db))} AND scope IN (${scopePlaceholders}) AND archived = 1 AND COALESCE(visibility, 'public') <> 'dm'
       ORDER BY updated_at DESC LIMIT 80
     `)
             .all(...compatScopes);
@@ -292,12 +293,15 @@ function createConflicts({ isClosed, db, archiveFact, writeAudit, markHasSuperse
             return [];
         const lim = Math.min(100, Math.max(1, Number(limit) || 40));
         const st = String(status || 'pending').trim();
+        const visible = `SELECT c.* FROM memory_conflicts c
+      JOIN memory_facts l ON l.id=c.left_fact_id JOIN memory_facts r ON r.id=c.right_fact_id
+      WHERE ${publicKnowledgeFilter('l', supportsKnowledgeChecks(db))} AND ${publicKnowledgeFilter('r', supportsKnowledgeChecks(db))}`;
         const rows = st === 'all'
             ? db
-                .prepareCached(`SELECT * FROM memory_conflicts ORDER BY created_at DESC, id DESC LIMIT ?`)
+                .prepareCached(`${visible} ORDER BY c.created_at DESC, c.id DESC LIMIT ?`)
                 .all(lim)
             : db
-                .prepareCached(`SELECT * FROM memory_conflicts WHERE status = ? ORDER BY created_at DESC, id DESC LIMIT ?`)
+                .prepareCached(`${visible} AND c.status = ? ORDER BY c.created_at DESC, c.id DESC LIMIT ?`)
                 .all(st, lim);
         const getFact = db.prepareCached(`SELECT * FROM memory_facts WHERE id = ?`);
         return rows.map((c) => ({
@@ -360,7 +364,85 @@ function createConflicts({ isClosed, db, archiveFact, writeAudit, markHasSuperse
     }
     return { listConflicts, resolveConflict };
 }
+function sleepReplayScope(row, payload) {
+    const sc = row.scope || payload.scope || '';
+    if (typeof sc !== 'string' || (payload.scope && payload.scope !== sc))
+        return '';
+    return /^(?:(?:qq|wechat):)?(?:group|private):[1-9]\d*$/i.test(sc) ? sc : '';
+}
+// QQ aliases share recall, but each raw stream has its own write cursor.
+function sleepBatchCovered(db, sc, payload) {
+    if (!payload.maxEventId)
+        return false;
+    return Boolean(db.prepareCached('SELECT 1 FROM memory_watermarks WHERE scope = ? AND last_event_id >= ?').get(sc, payload.maxEventId));
+}
 function createReplay({ isClosed, db, writeAudit, addFact, consolidateMemberAsync }, { saveGroupMemory }, { setWatermark }) {
+    const active = new Set();
+    function persist(sc, payload, events, out, nowMs) {
+        let factsAdded = 0;
+        const privM = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(sc);
+        const isPriv = Boolean(privM);
+        const prepare = sleepFactWriter(sc, events, nowMs);
+        for (const f of Array.isArray(out?.facts) ? out.facts : []) {
+            const gCheck = groundSleepFact(f?.content, events);
+            if (!gCheck.ok) {
+                writeAudit('ground_reject', 'fact', sc, '', `${gCheck.reason}: ${String(f?.content || '').slice(0, 72)}`, nowMs);
+                continue;
+            }
+            const prepared = prepare(f, gCheck.quote);
+            const added = addFact(prepared);
+            if (added.ok && prepared.scope === 'global') {
+                writeAudit('promote', 'fact', sc, prepared.factKey, '公共知识卡片', nowMs);
+            }
+            if (added.ok && !added.merged)
+                factsAdded += 1;
+        }
+        if (!isPriv && out?.summary)
+            saveGroupMemory({ scope: sc, summary: out.summary, nowMs });
+        if (payload.maxEventId) {
+            setWatermark(sc, {
+                lastEventId: payload.maxEventId,
+                lastEventTs: payload.maxEventTs || nowMs,
+                nowMs,
+            });
+        }
+        return factsAdded;
+    }
+    async function replaySleep(row, payload, run, nowMs) {
+        const sc = sleepReplayScope(row, payload);
+        if (!sc)
+            throw new Error('dlq_invalid_scope');
+        if (payload.maxEventId !== undefined && (!Number.isSafeInteger(payload.maxEventId) || payload.maxEventId < 0))
+            throw new Error('dlq_invalid_cursor');
+        const id = Number(row.id);
+        const { events } = filterEventsWithAntiFeedbackFirewall(payload.events || []);
+        const out = sleepBatchCovered(db, sc, payload) ? null : await run({ scope: sc, events });
+        if (isClosed())
+            return { ok: false, error: 'closed' };
+        // Claim the unchanged payload and commit derived data atomically. Never hold
+        // the SQLite write lock while waiting for inference.
+        db.exec('SAVEPOINT replay_sleep');
+        try {
+            const claimed = db.prepareCached(`
+        UPDATE memory_dlq SET status='replayed', retry_count=retry_count+1, error_message='', updated_at=?
+        WHERE id=? AND status='pending' AND scope=? AND payload_json=?
+      `).run(nowMs, id, row.scope, row.payload_json);
+            if (!Number(claimed.changes)) {
+                const current = db.prepareCached('SELECT status FROM memory_dlq WHERE id=?').get(id);
+                db.exec('RELEASE replay_sleep');
+                if (current?.status === 'pending')
+                    return { ok: false, id, error: 'dlq_source_changed_retry' };
+                return { ok: true, id, discarded: current?.status !== 'replayed', factsAdded: 0 };
+            }
+            const factsAdded = out && !sleepBatchCovered(db, sc, payload) ? persist(sc, payload, events, out, nowMs) : 0;
+            db.exec('RELEASE replay_sleep');
+            return { ok: true, id, factsAdded };
+        }
+        catch (error) {
+            db.exec('ROLLBACK TO replay_sleep; RELEASE replay_sleep');
+            throw error;
+        }
+    }
     return async function replayDlqItem(id, { llmConsolidate = null, llmMemberConsolidate = null, nowMs = Date.now() } = {}) {
         if (isClosed())
             return { ok: false, error: 'closed' };
@@ -368,65 +450,25 @@ function createReplay({ isClosed, db, writeAudit, addFact, consolidateMemberAsyn
         const row = db.prepareCached(`SELECT * FROM memory_dlq WHERE id = ?`).get(jobId);
         if (!row)
             return { ok: false, error: 'dlq_item_not_found' };
+        if (row.status !== 'pending')
+            return { ok: true, id: jobId, discarded: row.status === 'discarded', factsAdded: 0 };
+        if (active.has(jobId))
+            return { ok: false, id: jobId, error: 'dlq_busy' };
         let payload = {};
         try {
             payload = JSON.parse(row.payload_json || '{}');
         }
         catch (cause) {
             fallbackChannel.publish('memory.wiki-dlq-and-relations:lookup:replayDlqItem.parse', cause);
+            return { ok: false, id: jobId, error: 'dlq_invalid_payload' };
         }
+        active.add(jobId);
         try {
             let factsAdded = 0;
             if (row.task_type === 'sleep_scope_llm') {
                 if (typeof llmConsolidate !== 'function')
                     throw new Error('llmConsolidate 未配置');
-                const sc = row.scope || payload.scope || '';
-                const fw = filterEventsWithAntiFeedbackFirewall(payload.events || []);
-                const out = await llmConsolidate({ scope: sc, events: fw.events });
-                // A profile deletion may remove the task or redact its source events
-                // while the model is running. Do not commit a stale model response.
-                const currentJob = db
-                    .prepareCached(`SELECT payload_json, status FROM memory_dlq WHERE id = ?`)
-                    .get(jobId);
-                if (!currentJob || currentJob.status === 'discarded')
-                    return { ok: true, id: jobId, discarded: true, factsAdded: 0 };
-                if (currentJob.payload_json !== row.payload_json)
-                    return { ok: false, id: jobId, error: 'dlq_source_changed_retry' };
-                const privM = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(sc);
-                const isPriv = Boolean(privM);
-                const ownerUid = privM ? privM[1] : '';
-                for (const f of Array.isArray(out?.facts) ? out.facts : []) {
-                    const gCheck = groundSleepFact(f?.content, fw.events);
-                    if (!gCheck.ok) {
-                        writeAudit('ground_reject', 'fact', sc, '', `${gCheck.reason}: ${String(f?.content || '').slice(0, 72)}`, nowMs);
-                        continue;
-                    }
-                    const added = addFact({
-                        scope: sc,
-                        kind: 'llm_sleep',
-                        source: 'sleep_llm',
-                        category: f.category || '其他',
-                        factKey: f.factKey || '',
-                        ownerUid: f.ownerUid || ownerUid,
-                        visibility: isPriv ? 'dm' : 'public',
-                        content: f.content,
-                        hooks: f.hooks,
-                        quote: gCheck.quote,
-                        importance: f.importance || 3,
-                        nowMs,
-                    });
-                    if (added.ok && !added.merged)
-                        factsAdded += 1;
-                }
-                if (!isPriv && out?.summary)
-                    saveGroupMemory({ scope: sc, summary: out.summary, nowMs });
-                if (payload.maxEventId && payload.maxEventId > 0) {
-                    setWatermark(sc, {
-                        lastEventId: payload.maxEventId,
-                        lastEventTs: payload.maxEventTs || nowMs,
-                        nowMs,
-                    });
-                }
+                return await replaySleep(row, payload, llmConsolidate, nowMs);
             }
             else if (row.task_type === 'member_consolidate_llm') {
                 const fn = llmMemberConsolidate || llmConsolidate;
@@ -463,12 +505,17 @@ function createReplay({ isClosed, db, writeAudit, addFact, consolidateMemberAsyn
             return { ok: true, id: jobId, factsAdded };
         }
         catch (err) {
+            if (isClosed())
+                return { ok: false, error: 'closed' };
             const msg = String(err instanceof Error ? err.message : err).slice(0, 500);
             db.prepareCached(`
         UPDATE memory_dlq SET retry_count = retry_count + 1, error_message = ?, updated_at = ?
-        WHERE id = ?
+        WHERE id = ? AND status = 'pending'
       `).run(msg, nowMs, jobId);
             return { ok: false, id: jobId, error: msg };
+        }
+        finally {
+            active.delete(jobId);
         }
     };
 }
@@ -482,7 +529,7 @@ function createReplayBatch({ listDlq }, replayDlqItem) {
         for (const item of items) {
             const r = await replayDlqItem(item.id, { llmConsolidate, llmMemberConsolidate, nowMs });
             results.push(r);
-            if (r.discarded)
+            if ('discarded' in r && r.discarded)
                 discarded += 1;
             else if (r.ok)
                 replayed += 1;

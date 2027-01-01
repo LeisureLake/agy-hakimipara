@@ -118,7 +118,9 @@ export interface CommandContext extends Context {
 export interface Message extends Context { text:string }
 export interface Wake extends Context { recentUserText?:string; isOwnerSession?:boolean }
 export interface Tick { nowMs:number; minuteKey:string; config:Context['config']; signal?:AbortSignal }
+/** policy only applies to host-defined integrations. Installation never grants access. */
 export type HostAccess = 'storage'|'model'|'media'|'policy';
+/** previousKey reads a legacy key within the same plugin and session. It never removes the legacy value. */
 export type HostRequest =
   | {kind:'get'|'increment'|'remove';key:string;previousKey?:string}
   | {kind:'set';key:string;value:string}
@@ -823,6 +825,12 @@ export default {
 hostAccess 和 capabilities 分开处理。扩展管理表中按项启用 storage、media 和 model。授权绑定扩展 ID、版本、入口名、入口文件内容和服务声明。普通配置修改不能增加权限。撤销或停用会取消正在等待的模型请求，已经向服务商发出的请求仍可能产生费用。宿主在最终发往 QQ 前再次检查授权。菜单、设置页与 onTick 沿用现有注册机制，定时白名单独立管理。
 
 该机制限制宿主代办操作，不代替操作系统权限隔离。入口文件的摘要不覆盖外部依赖，安装前仍需审查完整扩展。卸载保留会话数据，不要把密钥存入计数、设置或会话存储。
+
+### 离线安装与策略权限
+
+在「插件商店 → 源与开发」选择增强组合，可补装点歌、事实核查和表情学习策略。先检查版本和来源，再到「已安装」逐个授权 policy。组合保留同名插件，更新入口代码后请重新审核。policy 仅供宿主明确支持的策略，第三方插件不能自选接管点或借此取得聊天记录。
+
+点歌策略只能选择偏好，自动核查策略只接收载体标记。表情学习规则由宿主本地判断，曾授权后停用会暂停 AI 收藏。移除插件保留会话数据，重装不会恢复授权。旧键迁移可通过 previousKey 读取，写入新键时保留旧键，回退旧版前请核对两份值。
 
 ~~~~~
 

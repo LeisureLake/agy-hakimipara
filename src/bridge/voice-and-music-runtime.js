@@ -350,7 +350,7 @@ function createMusicDelivery({ getBotForKey, sendChainFor, sleep, randInt, remem
     const NATIVE_MUSIC_NEG_CACHE_TTL_MS = 10 * 60_000;
     async function deliverMusic(key, chatPlat, kind, id, song, assertSendAllowed, format) {
         // QQ may acknowledge a card that the receiver cannot render.
-        const linkOnly = format === 'link' || (format === 'auto' && chatPlat === 'qq' && song.platform === 'qq');
+        const linkOnly = format === 'link' || (format === 'auto' && (song.linkOnly || (chatPlat === 'qq' && song.platform === 'qq')));
         let deliveryMode = 'card';
         let messageId = null;
         const activeBot = getBotForKey(key);
@@ -464,7 +464,7 @@ function createMusicShare({ getCfg, getState, getMusicClient, captureSendGuard, 
             Object.assign(rateErr, { statusCode: 429 });
             throw rateErr;
         }
-        const song = await musicClient.resolveSongForShare(targetInput, { platform });
+        const song = await musicClient.resolveSongForShare(targetInput, { platform, format });
         for (let i = 0; i < neededSlots; i++)
             st.sendTimes.push(now);
         if (st.sendTimes.length > 500)

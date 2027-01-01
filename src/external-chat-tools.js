@@ -1,3 +1,4 @@
+import { bindKnowledgeChecks, publicKnowledgeFilter } from './v5/sleep-knowledge.js';
 import { createToolCatalog } from './v5/external-tool-catalog.js';
 // 外部聊天后端（OpenAI 兼容 & Google Gemini 官方 API）原生 Function Calling 受控工具集与协议适配层 (src/external-chat-tools.js)
 //
@@ -211,6 +212,11 @@ function queryInProcessCatMemory({ sqliteMemory = null, sessionKey = '', query =
         return null;
     }
 }
+function externalKnowledgeFilter(columns, isGroup) {
+    const required = ['kind', 'category', 'owner_uid', 'visibility', 'fact_key', 'quote', 'hooks', 'event_date'];
+    return required.every(name => columns.has(name)) ? publicKnowledgeFilter('', isGroup) :
+        columns.has('kind') ? "NOT (scope='global' AND kind='llm_sleep')" : "scope<>'global'";
+}
 function queryLocalCatMemoryReadOnly({ stateDir = '', sessionKey = '', query = '', limit = 6, }) {
     const q = String(query || '').trim();
     if (!q || !stateDir)
@@ -230,7 +236,8 @@ function queryLocalCatMemoryReadOnly({ stateDir = '', sessionKey = '', query = '
             .prepare('PRAGMA table_info(memory_facts)')
             .all()
             .map((c) => String(c?.name || '').toLowerCase()));
-        const guardClauses = [];
+        bindKnowledgeChecks(db);
+        const guardClauses = [externalKnowledgeFilter(cols, isGroup)];
         if (cols.has('archived'))
             guardClauses.push('COALESCE(archived, 0) = 0');
         if (cols.has('no_inject'))
@@ -298,7 +305,7 @@ function queryLocalCatMemoryReadOnly({ stateDir = '', sessionKey = '', query = '
         FROM memory_facts
         WHERE ${baseWhere}
           ${visClause}
-          AND scope NOT LIKE '%private:%'
+          AND scope = 'global'
           AND (${matchExpr})
         ORDER BY importance DESC, updated_at DESC
         LIMIT ?

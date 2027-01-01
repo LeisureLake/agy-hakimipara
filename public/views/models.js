@@ -640,6 +640,7 @@ const __lgSlider = {
   lastPaintH: -1,
   lastBorderRadius: '',
   lastLiveClass: false,
+  textLensOn: false,
   lastVars: Object.create(null),
   cachedPills: null,
   cachedChildCount: -1,
@@ -657,6 +658,11 @@ const __lgSlider = {
   },
 };
 function stepLiquidEffortThumb(now) {
+  // Coalesce sub-4ms refreshes. Keep the timestamp and latest drag target until the next integration.
+  if (now > __lgSlider.lastT && now - __lgSlider.lastT < 3.8) {
+    __lgSlider.raf = requestAnimationFrame(stepLiquidEffortThumb);
+    return;
+  }
   if (typeof __lgSlider.pendingDragFn === 'function') {
     const fn = __lgSlider.pendingDragFn;
     __lgSlider.pendingDragFn = null;
@@ -669,47 +675,7 @@ function stepLiquidEffortThumb(now) {
     return;
   }
   if (__lgSlider.isBypassed()) {
-    __lgSlider.x = __lgSlider.tx;
-    __lgSlider.y = __lgSlider.ty;
-    __lgSlider.w = __lgSlider.tw;
-    __lgSlider.h = __lgSlider.th;
-    __lgSlider.vx = 0;
-    __lgSlider.vy = 0;
-    __lgSlider.vw = 0;
-    __lgSlider.vh = 0;
-    __lgSlider.pressP = 0;
-    __lgSlider.vPress = 0;
-    __lgSlider.gelX = 0;
-    __lgSlider.vGelX = 0;
-    __lgSlider.gelY = 0;
-    __lgSlider.vGelY = 0;
-    __lgSlider.skew = 0;
-    __lgSlider.vSkew = 0;
-    __lgSlider.overRatio = 0;
-    __lgSlider.lastLiveClass = false;
-    track.classList?.remove?.('is-droplet-live');
-    setEffortTrackVar(track, '--seg-press-p', '0');
-    setEffortTrackVar(track, '--seg-gel', '0');
-    setEffortTrackVar(track, '--seg-skew', '0deg');
-    setEffortTrackVar(track, '--seg-chroma', '0');
-    const restW = Math.max(20, __lgSlider.w);
-    const restH = Math.max(20, __lgSlider.h);
-    __lgSlider.liveBaseW = restW;
-    __lgSlider.liveBaseH = restH;
-    __lgSlider.lastPaintW = restW;
-    __lgSlider.lastPaintH = restH;
-    if (__lgSlider.lastBorderRadius !== '') {
-      thumb.style.borderRadius = '';
-      __lgSlider.lastBorderRadius = '';
-    }
-    thumb.style.width = `${restW.toFixed(2)}px`;
-    thumb.style.height = `${restH.toFixed(2)}px`;
-    const restTf = `translate3d(${__lgSlider.x.toFixed(2)}px, ${__lgSlider.y.toFixed(2)}px, 0) scale(1, 1)`;
-    if (__lgSlider.lastTransform !== restTf) {
-      thumb.style.transform = restTf;
-      __lgSlider.lastTransform = restTf;
-    }
-    if (typeof window.__lgSyncDropletLens === 'function') window.__lgSyncDropletLens(track, { active: false });
+    resetEffortThumb(track, thumb);
     __lgSlider.raf = 0;
     return;
   }
@@ -722,7 +688,7 @@ function stepLiquidEffortThumb(now) {
   const c = __lgSlider.dragging ? 42 : 37.5;
   const glideSpan = Math.max(28, (__lgSlider.tw || __lgSlider.w || 80) * 0.52);
   const glideP = Math.min(0.92, Math.hypot(__lgSlider.x - __lgSlider.tx, __lgSlider.y - __lgSlider.ty) / glideSpan);
-  const tPress = __lgSlider.pressed || __lgSlider.dragging ? 1 : glideP > 0.06 ? glideP : 0;
+  const tPress = __lgSlider.pressed || __lgSlider.dragging ? 1 : glideP > 0.004 ? glideP : 0;
   const noMag = __lgSlider.isNoMagnetic();
   for (let s = 0; s < 4; s += 1) {
     __lgSlider.vx += (-k * (__lgSlider.x - __lgSlider.tx) - c * __lgSlider.vx) * subDt;
@@ -733,18 +699,18 @@ function stepLiquidEffortThumb(now) {
     __lgSlider.w += __lgSlider.vw * subDt;
     __lgSlider.vh += (-k * (__lgSlider.h - __lgSlider.th) - c * __lgSlider.vh) * subDt;
     __lgSlider.h += __lgSlider.vh * subDt;
-    const kPress = tPress > __lgSlider.pressP ? 1850 : 210;
-    const cPress = tPress > __lgSlider.pressP ? 86.0 : 29.0;
+    const kPress = tPress > __lgSlider.pressP ? 1850 : 320;
+    const cPress = tPress > __lgSlider.pressP ? 86.0 : 33.0;
     __lgSlider.vPress += (-kPress * (__lgSlider.pressP - tPress) - cPress * __lgSlider.vPress) * subDt;
     __lgSlider.pressP += __lgSlider.vPress * subDt;
     const tGelX = noMag ? 0 : Math.min(0.145, Math.abs(__lgSlider.vx) * 0.000125);
     const tGelY = noMag ? 0 : Math.min(0.095, Math.abs(__lgSlider.vy) * 0.000095);
-    __lgSlider.vGelX += (-240 * (__lgSlider.gelX - tGelX) - 31.0 * __lgSlider.vGelX) * subDt;
+    __lgSlider.vGelX += (-465 * (__lgSlider.gelX - tGelX) - 37.5 * __lgSlider.vGelX) * subDt;
     __lgSlider.gelX += __lgSlider.vGelX * subDt;
-    __lgSlider.vGelY += (-240 * (__lgSlider.gelY - tGelY) - 31.0 * __lgSlider.vGelY) * subDt;
+    __lgSlider.vGelY += (-465 * (__lgSlider.gelY - tGelY) - 37.5 * __lgSlider.vGelY) * subDt;
     __lgSlider.gelY += __lgSlider.vGelY * subDt;
     const tSkew = noMag ? 0 : Math.max(-9.5, Math.min(9.5, -__lgSlider.vx * 0.0062 - __lgSlider.overRatio * 4.2));
-    __lgSlider.vSkew += (-340 * (__lgSlider.skew - tSkew) - 21 * __lgSlider.vSkew) * subDt;
+    __lgSlider.vSkew += (-465 * (__lgSlider.skew - tSkew) - 37.5 * __lgSlider.vSkew) * subDt;
     __lgSlider.skew += __lgSlider.vSkew * subDt;
   }
   const { speedX, speedY, targetSkewNow } = paintEffortThumb(track, thumb, noMag);

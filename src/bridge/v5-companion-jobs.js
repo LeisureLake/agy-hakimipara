@@ -43,7 +43,9 @@ export function createMemoryTasks(ports) {
         }
     }
     async function runSleepWithSemantic() {
-        const sc = getCfg().semanticAux || {};
+        const cfg = getCfg();
+        const sc = cfg.semanticAux || {};
+        const budget = cfg.socialV2?.memoryV2;
         const semanticAux = getSemanticAux();
         const chatReady = memoryTaskReady(sc);
         const embedReady = sc.enabled && sc.embeddingEnabled;
@@ -51,6 +53,10 @@ export function createMemoryTasks(ports) {
             return sqliteMemory.runSleepConsolidation();
         }
         return sqliteMemory.runSleepConsolidationAsync({
+            ...(budget?.sleepMaxScopes ? { maxScopes: budget.sleepMaxScopes } : {}),
+            ...(budget?.sleepBatchSize ? { batchSize: budget.sleepBatchSize } : {}),
+            ...(budget?.sleepMaxBatchesPerScope ? { maxBatchesPerScope: budget.sleepMaxBatchesPerScope } : {}),
+            ...(budget?.sleepMaxTotalBatches ? { maxTotalBatches: budget.sleepMaxTotalBatches } : {}),
             llmConsolidate: chatReady && sc.sleepLlmEnabled
                 ? ({ scope, events }) => semanticAux.consolidateEventsWithLlm({
                     scope,
@@ -136,16 +142,7 @@ export async function runQueuedMember(ports, task) {
     const userId = String(payload.userId ?? '').trim();
     if (auto && (!autoAvailable(cfg) || !aux || /(^|:)private$/i.test(groupId)))
         return { mode: 'disabled' };
-    const heartbeat = setInterval(() => {
-        try {
-            runtimeDb.heartbeatTask(task);
-        }
-        catch (error) {
-            fallbackChannel.publish('memory.member.heartbeat', error);
-        }
-    }, 30000);
-    heartbeat.unref();
-    try {
+    return withTaskHeartbeat(runtimeDb, task, async () => {
         const res = await sqliteMemory.consolidateMemberAsync({
             groupId, userId, drainAllBatches: auto, maxBatches: 1, expectedProfileGen: String(payload.profileGen ?? ''),
             recordDlqOnError: !auto || task.attempts >= task.maxAttempts,
@@ -157,6 +154,20 @@ export async function runQueuedMember(ports, task) {
         if (!auto)
             return res;
         return finishNightlyMember(runtimeDb, task, payload, res);
+    });
+}
+export async function withTaskHeartbeat(runtimeDb, task, run) {
+    const heartbeat = setInterval(() => {
+        try {
+            runtimeDb.heartbeatTask(task);
+        }
+        catch (error) {
+            fallbackChannel.publish('memory.task.heartbeat', error);
+        }
+    }, 30000);
+    heartbeat.unref();
+    try {
+        return await run();
     }
     finally {
         clearInterval(heartbeat);
@@ -212,7 +223,7 @@ function createDrain(ports, runSleepWithSemantic) {
                     const fetchMediaData = getFetchMediaData();
                     let out = null;
                     if (task.taskType === 'sleep_consolidation') {
-                        out = await runSleepWithSemantic();
+                        out = await withTaskHeartbeat(runtimeDb, task, runSleepWithSemantic);
                         if (record(task.payload) && typeof task.payload.day === 'string')
                             queueNightlyMembers(ports, task.payload.day);
                     }
@@ -220,7 +231,7 @@ function createDrain(ports, runSleepWithSemantic) {
                         out = sqliteMemory.rebuildWikiPages?.() ?? null;
                     }
                     else if (task.taskType === 'dlq_replay') {
-                        out = await replayBackgroundDlq(ports, cfg, semanticAux);
+                        out = await withTaskHeartbeat(runtimeDb, task, () => replayBackgroundDlq(ports, cfg, semanticAux));
                     }
                     else if (task.taskType === 'member_consolidate') {
                         out = await runQueuedMember(ports, task);

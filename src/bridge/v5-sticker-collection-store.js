@@ -1,9 +1,30 @@
 import crypto from 'node:crypto';
+// The platform or local importer has committed. Preserve the scope, never retry the write.
+function canContinueLearning(job) {
+    try {
+        job.opts.checkLearning?.();
+        job.assertSendAllowed();
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+function finishCollection(job, emojiId, via, { findSticker, getStickerEntries, stickerForScope }, allowed = true) {
+    const receipt = {
+        emojiId, via, compressed: Boolean(job.comp.compressed), compressNote: job.comp.note || '',
+    };
+    if (!allowed || !canContinueLearning(job)) {
+        return { ...receipt, learningSkipped: true, remark: '', entry: null };
+    }
+    job.recordCollectionNotes(emojiId);
+    const entry = findSticker(getStickerEntries(), emojiId);
+    return { ...receipt, entry: stickerForScope(entry, job.key), remark: job.cleanRemark };
+}
 function createOfficialWriter(services) {
-    const { getStickerEntries, findSticker, normalizeStickerEntry, setStickerEntries, saveStickerStoreSafe, syncStickerLibrary, stickerForScope, } = services;
+    const { getStickerEntries, findSticker, normalizeStickerEntry, setStickerEntries, saveStickerStoreSafe, syncStickerLibrary, } = services;
     return async function commitOfficial(job, emojiId, stampCollectedScope) {
-        const { assertSendAllowed, imgMd5, imgDhash, imgHashInfo, collectionScope, recordCollectionNotes, key, cleanRemark, comp, } = job;
-        assertSendAllowed();
+        const { imgMd5, imgDhash, imgHashInfo, collectionScope, } = job;
         const currentEntries = getStickerEntries();
         const existingEntry = findSticker(currentEntries, emojiId);
         if (!existingEntry) {
@@ -44,24 +65,18 @@ function createOfficialWriter(services) {
             saveStickerStoreSafe();
         }
         stampCollectedScope(emojiId);
-        await syncStickerLibrary(true, { afterMutation: true });
-        stampCollectedScope(emojiId);
-        recordCollectionNotes(emojiId);
-        const entry = findSticker(getStickerEntries(), emojiId);
-        return {
-            emojiId,
-            entry: stickerForScope(entry, key),
-            remark: cleanRemark,
-            compressed: Boolean(comp.compressed),
-            compressNote: comp.note || '',
-            via: 'qq_official',
-        };
+        const allowed = canContinueLearning(job);
+        if (allowed) {
+            await syncStickerLibrary(true, { afterMutation: true });
+            stampCollectedScope(emojiId);
+        }
+        return finishCollection(job, emojiId, 'qq_official', services, allowed);
     };
 }
 function createLocalWriter(services) {
-    const { log, getStickerEntries, getStickerPrivacyScope, USER_STICKERS_DIR, importStickerBatchAsync, importStickerBatch, findSticker, setStickerEntries, mergeLocalStickersIntoLibrary, saveStickerStoreSafe, stickerForScope, } = services;
+    const { log, getStickerEntries, getStickerPrivacyScope, USER_STICKERS_DIR, importStickerBatchAsync, importStickerBatch, findSticker, setStickerEntries, mergeLocalStickersIntoLibrary, saveStickerStoreSafe, } = services;
     return async function commitLocal(job, officialErrMsg, stampCollectedScope) {
-        const { comp, collectionScope, ffmpegPath, recordCollectionNotes, key, cleanRemark } = job;
+        const { comp, collectionScope, ffmpegPath } = job;
         if (officialErrMsg) {
             log(`[sticker] add_custom_face 未入库（${officialErrMsg}），自动降级保存到本地 collected 表情包`);
         }
@@ -97,16 +112,7 @@ function createLocalWriter(services) {
         setStickerEntries(mergeLocalStickersIntoLibrary(getStickerEntries()));
         stampCollectedScope(localId);
         saveStickerStoreSafe();
-        recordCollectionNotes(localId);
-        const localEntry = findSticker(getStickerEntries(), localId);
-        return {
-            emojiId: localId,
-            entry: stickerForScope(localEntry, key),
-            remark: cleanRemark,
-            compressed: Boolean(comp.compressed),
-            compressNote: comp.note || '',
-            via: 'local_pack',
-        };
+        return finishCollection(job, localId, 'local_pack', services);
     };
 }
 export function createCollectionStore(services) {
@@ -117,6 +123,7 @@ export function createCollectionStore(services) {
         const { bot, cfg, comp, key, collectionScope } = job;
         let emojiId = '';
         let officialErrMsg = '';
+        job.opts.checkLearning?.();
         const canTryOfficial = Boolean(bot?.isConnected || cfg.onebot?.httpUrl);
         if (canTryOfficial) {
             try {
@@ -162,8 +169,9 @@ export function createCollectionStore(services) {
                 }
             }
         }
-        return emojiId
-            ? commitOfficial(job, emojiId, stampCollectedScope)
-            : commitLocal(job, officialErrMsg, stampCollectedScope);
+        if (emojiId)
+            return commitOfficial(job, emojiId, stampCollectedScope);
+        job.opts.checkLearning?.();
+        return commitLocal(job, officialErrMsg, stampCollectedScope);
     };
 }

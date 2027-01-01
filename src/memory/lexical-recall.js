@@ -57,6 +57,10 @@ function planRecall({ isClosed, isPrivateMemoryScope, buildOwnerInteropPlan }, {
     const isWechatScope = /^wechat:/i.test(String(scope || ''));
     const interopPlan = buildOwnerInteropPlan(scope, isPrivate, cleanOwner, isWechatScope, ownerInterop);
     const scopes = interopPlan.scopes;
+    const knowledge = interopPlan.knowledge ?? {
+        fts: "NOT (f.scope='global' AND f.kind='llm_sleep')",
+        plain: "NOT (scope='global' AND kind='llm_sleep')",
+    };
     const placeholders = scopes.map(() => '?').join(', ');
     const visClause = allowDm
         ? '1 = 1'
@@ -64,8 +68,9 @@ function planRecall({ isClosed, isPrivateMemoryScope, buildOwnerInteropPlan }, {
     const visClausePlain = allowDm
         ? '1 = 1'
         : "(COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%' AND LOWER(scope) <> 'desktop:pet')";
-    const noInjectClauseF = `NOT (f.kind = 'habit' AND f.category = '候选习惯') AND ${includeNoInject ? '1 = 1' : 'COALESCE(f.no_inject, 0) = 0'}`;
-    const noInjectClausePlain = `NOT (kind = 'habit' AND category = '候选习惯') AND ${includeNoInject ? '1 = 1' : 'COALESCE(no_inject, 0) = 0'}`;
+    const injectionGuard = (prefix) => includeNoInject ? '1 = 1' : `COALESCE(${prefix}no_inject, 0) = 0`;
+    const noInjectClauseF = `${knowledge.fts} AND NOT (f.kind = 'habit' AND f.category = '候选习惯') AND ${injectionGuard('f.')}`;
+    const noInjectClausePlain = `${knowledge.plain} AND NOT (kind = 'habit' AND category = '候选习惯') AND ${injectionGuard('')}`;
     const crossScopeOwnerFts = interopPlan.crossScopeOwnerFts;
     const crossScopeOwnerPlain = interopPlan.crossScopeOwnerPlain;
     const crossOwnerArgs = interopPlan.crossOwnerArgs;

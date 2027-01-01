@@ -1,3 +1,4 @@
+import { bindKnowledgeChecks } from '../v5/sleep-knowledge.js';
 import { DatabaseSync } from 'node:sqlite';
 import { createAffectionSync } from '../memory/affection-sync.js';
 import { createGrowthStore } from '../memory/growth-store.js';
@@ -27,6 +28,7 @@ export function openMemoryDatabase(filename, { stateDir = '', affectionConfig = 
     fs.mkdirSync(stateDir, { recursive: true });
     const dbPath = path.join(stateDir, filename);
     const db = new DatabaseSync(dbPath);
+    bindKnowledgeChecks(db);
     const state = {
         closed: false,
         affCfg: normalizeAffectionConfig(affectionConfig),
@@ -123,7 +125,7 @@ export function createMemoryIdentity({ stateDir, getOwnerQq, getOwnerWechatId, g
         state.affCfg = normalizeAffectionConfig(nextCfg, state.affCfg);
         return getAffectionConfig();
     }
-    initSqliteMemorySchema(db, log);
+    initSqliteMemorySchema(db, log, { graphIndexes: true });
     const { getSchemaVersion, createHotBackup } = createBackupAndRunStartupMigrations({
         db,
         stateDir,

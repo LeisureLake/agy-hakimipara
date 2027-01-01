@@ -1,3 +1,4 @@
+import { stickerLearningRules } from './v5/plugin-services.js';
 import { truncateText } from './md-to-plain.js';
 import { nowIso, sanitizeStickerText, BUILTIN_STICKER_ID_RE, isBuiltinStickerEntry, inferStickerPack, getStickerPack, normalizeDisabledPacks, getStickerPrivacyScope, isSamePlatformGroupScope, filterStickerEntries, normalizeStickerEntry, normalizeNoteScope, noteScopeVisible, loadStickerStore, saveStickerStore, isRecord, } from './v5/sticker-records.js';
 export { nowIso, sanitizeStickerText, BUILTIN_STICKER_ID_RE, isBuiltinStickerEntry, inferStickerPack, getStickerPack, normalizeDisabledPacks, getStickerPrivacyScope, isSamePlatformGroupScope, filterStickerEntries, normalizeStickerEntry, normalizeNoteScope, noteScopeVisible, loadStickerStore, saveStickerStore, };
@@ -767,4 +768,30 @@ export function markStickerUsed(entries, id, context = '') {
         return { entries: list, entry: null };
     list[idx] = next;
     return { entries: list, entry: next };
+}
+/** Only the collection endpoint knows the requested source; the wake prompt checks the scope. */
+export function stickerLearningGate(manager, group, source) {
+    function denied(rules) {
+        if (rules === null)
+            return '表情学习已暂停，请检查插件开关和授权';
+        if (rules?.groupsOnly && !group)
+            return '表情学习仅限群聊';
+        if (source) {
+            if (rules?.messageOnly && source.external)
+                return '表情学习仅允许当前会话消息中的图片';
+            if (rules?.requireRemark && !source.hasRemark)
+                return '表情学习需要填写备注';
+        }
+        return '';
+    }
+    const rules = stickerLearningRules(manager);
+    const error = denied(rules);
+    if (error)
+        return error;
+    // A settings edit can tighten the policy without changing the plugin generation.
+    return () => {
+        const current = stickerLearningRules(manager);
+        if (current?.epoch !== rules?.epoch || denied(current))
+            throw Error('表情学习授权已变更');
+    };
 }

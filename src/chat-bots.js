@@ -362,6 +362,7 @@ function createConnection(key, config, { archive, running, history }) {
     const { signal } = controller;
     const state = {
         controller,
+        voiceController: new AbortController(),
         config,
         status: '连接中',
         error: '',
@@ -550,7 +551,7 @@ function acceptInbound(connection, services, m, send, proactive, receive) {
         }
         active.set(sessionKey, id);
     }
-    return { channelId, sessionKey, owner, id, m, send, proactive, rate };
+    return { channelId, sessionKey, owner, id, m, send, proactive, rate, voiceSignal: state.voiceController.signal };
 }
 function recordInbound({ avatars, config, state, senders, dirty }, { redact }, { m, sessionKey, send, proactive, rate }) {
     const clean = (value) => redact(value.replaceAll(config.token, '[已隐藏]'));
@@ -606,10 +607,13 @@ function recordInbound({ avatars, config, state, senders, dirty }, { redact }, {
 }
 async function decodeVoice(voice, text, { signal, config }, { transcribe }, { row, clean }) {
     try {
+        if (!config.voice || signal.aborted)
+            throw Error();
         const audio = await voice(AbortSignal.any([signal, AbortSignal.timeout(15000)]));
-        if (signal.aborted || !config.voice || audio.toString('ascii', 0, 4) !== 'OggS')
+        if (signal.aborted || audio.toString('ascii', 0, 4) !== 'OggS')
             throw Error();
         const transcript = await transcribe(audio);
+        signal.throwIfAborted();
         if (!transcript?.trim())
             throw Error();
         text = text.replace('[语音]', '[语音] ' + transcript).slice(0, 8000);
@@ -617,16 +621,17 @@ async function decodeVoice(voice, text, { signal, config }, { transcribe }, { ro
         return text;
     }
     catch {
-        row.prediction = row.status = '语音识别失败，请检查 ASR 配置';
+        row.prediction = row.status = signal.aborted ? '语音识别已取消' : '语音识别失败，请检查 ASR 配置';
         return;
     }
 }
-async function processReply({ state, config, signal, active, dirty }, services, { m, sessionKey, send, owner, id, channelId, proactive }, { row, recentMessages, clean }) {
+async function processReply({ state, config, signal: channelSignal, active, dirty }, services, { m, sessionKey, send, owner, id, channelId, proactive, voiceSignal }, { row, recentMessages, clean }) {
     const { predict, reply, currentOwner, synthesize, stickers } = services;
-    if (signal.aborted)
+    if (channelSignal.aborted)
         return;
     let text = proactive ? '' : m.text.slice(0, 8000);
-    const voice = !proactive && config.voice && m.loadVoice;
+    const voice = !proactive && m.loadVoice;
+    const signal = voice ? AbortSignal.any([channelSignal, voiceSignal]) : channelSignal;
     if (voice) {
         const decoded = await decodeVoice(voice, text, { signal, config }, services, { row, clean, recentMessages });
         if (decoded === undefined)
@@ -796,6 +801,10 @@ export function createChatBots(options) {
             const { images, quote, preview, persist, voice, speak } = config;
             const toggles = { images, quote, preview, persist, voice, speak };
             if (JSON.stringify({ ...current.config, ...toggles }) === JSON.stringify(config)) {
+                if (voice !== current.config.voice) {
+                    current.voiceController.abort();
+                    current.voiceController = new AbortController();
+                }
                 Object.assign(current.config, toggles);
                 current.flush();
                 return;

@@ -1,3 +1,4 @@
+import { publicKnowledgeFilter } from '../v5/sleep-knowledge.js';
 import { extractBigramsAndWords } from './text-and-member-heuristics.js';
 /**
  * 猫的记忆 — 夜间 4 阶段记忆巩固、立体画像异步归纳与积压消化子模块 (src/memory/sleep-consolidation.js)
@@ -30,7 +31,7 @@ function createBacklogMaintenance({ db, isClosed, writeAudit, expandQqCompatible
         const rows = db
             .prepareCached(`
       SELECT * FROM memory_facts
-      WHERE scope IN (${compat.map(() => '?').join(', ')}) AND archived = 0
+      WHERE ${publicKnowledgeFilter('', false)} AND scope IN (${compat.map(() => '?').join(', ')}) AND archived = 0
       ORDER BY updated_at DESC LIMIT 120
     `)
             .all(...compat);

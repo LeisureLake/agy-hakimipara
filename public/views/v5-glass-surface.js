@@ -569,3 +569,273 @@ let configureGlassOptics;
         return { opts, bindTuner };
     };
 }
+const NAV_CAPTURE_MARGIN = 18;
+const NAV_WALLPAPER_SHADER = `
+  precision mediump float;
+  varying vec2 vUv;
+  uniform sampler2D photo;
+  uniform vec2 extent;
+  uniform vec4 material; // dark theme, scrim, frost spread, curvature
+  uniform vec2 finish;   // saturation and dispersion
+  vec3 readAt(vec2 point) {
+    return texture2D(photo, (point + ${NAV_CAPTURE_MARGIN}.0) / (extent + ${NAV_CAPTURE_MARGIN * 2}.0)).rgb;
+  }
+  void main() {
+    vec2 p = vec2(vUv.x, 1.0-vUv.y) * extent;
+    vec2 center = extent * .5;
+    float radius = min(26.0, min(center.x,center.y));
+    vec2 q = p - center;
+    vec2 edge = q - clamp(q, radius-center, center-radius);
+    float edgeLength = length(edge);
+    float depth = max(0.0, radius-edgeLength);
+    float bevel = max(0.,1.-depth/13.);
+    float bend = bevel*bevel*(3.-2.*bevel);
+    vec2 normal = edge/max(1.0,edgeLength);
+    float travel = bevel*bevel*(.72+.28*bevel);
+    vec2 sampleAt = p - normal*(travel*10.0*material.w);
+    vec2 axis = vec2(material.z,0.0);
+    vec3 haze = readAt(sampleAt-axis) + readAt(sampleAt+axis)
+              + readAt(sampleAt-axis.yx) + readAt(sampleAt+axis.yx);
+    vec3 sharp = readAt(sampleAt);
+    if (bend > 0.0 && finish.y != 0.) {
+      vec2 split = normal*(finish.y*bend);
+      sharp.r = readAt(sampleAt-split).r;
+      sharp.b = readAt(sampleAt+split).b;
+    }
+    vec3 color = mix(haze*.25, sharp, .27+.45*bend);
+    vec3 tint = mix(vec3(.96,.98,1.),vec3(.035,.066,.14),material.x);
+    color = mix(vec3(dot(color,vec3(.22,.70,.08))),color,finish.x);
+    // Compress the brightest wallpaper detail behind light labels and
+    // darken the rim slightly on white backgrounds, without GPU readback.
+    float light = smoothstep(.60,.98,dot(color,vec3(.22,.70,.08)));
+    color = mix(color,tint,min(1.,.43+.51*material.y+.14*material.x*light));
+    float key = max(0.,dot(normal,vec2(-.48,-.877)));
+    float lip = 1.-smoothstep(.0,1.55,depth);
+    float shoulder = 1.-smoothstep(.0,4.8,depth);
+    float gleam = lip*(.045+.12*key*key+.04*abs(normal.y))+.026*key*shoulder;
+    color *= 1.-.055*(shoulder-lip)*(1.-.55*key);
+    gl_FragColor = vec4(mix(color,vec3(1.),gleam*(1.-.42*light)),1.);
+  }`;
+function createNavWallpaperPainter(surface, strip) {
+    const optics = window.__lgOpticsMath;
+    const root = document.documentElement;
+    const margin = NAV_CAPTURE_MARGIN;
+    const gl = surface.getContext('webgl', {
+        antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'low-power',
+    });
+    const crop = strip.getContext('2d', { alpha: false });
+    if (!gl || !crop)
+        return null;
+    const program = optics.createProg(gl, optics.VS_FULL, NAV_WALLPAPER_SHADER);
+    if (!program)
+        return null;
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const extent = gl.getUniformLocation(program, 'extent');
+    const material = gl.getUniformLocation(program, 'material');
+    const finish = gl.getUniformLocation(program, 'finish');
+    const layout = (box, low) => {
+        const scale = low ? .75 : 1;
+        const width = Math.round(box.width * scale), height = Math.round(box.height * scale);
+        if (surface.width !== width || surface.height !== height || !strip.width) {
+            surface.width = width;
+            surface.height = height;
+            strip.width = Math.ceil((box.width + margin * 2) * scale * .5);
+            strip.height = Math.ceil((box.height + margin * 2) * scale * .5);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, strip.width, strip.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        }
+        surface.style.width = box.width + 'px';
+        surface.style.height = box.height + 'px';
+        gl.viewport(0, 0, width, height);
+        gl.uniform2f(extent, box.width, box.height);
+        const style = getComputedStyle(root);
+        const value = (key, fallback) => parseFloat(style.getPropertyValue(key) || String(fallback));
+        const dark = root.dataset.theme === 'dark';
+        const blur = value('--custom-bg-blur', 0);
+        gl.uniform4f(material, +dark, value('--custom-bg-scrim-alpha', .28), 4.5, Math.min(1.4, value('--lg-curvature', 1)));
+        gl.uniform2f(finish, Math.min(1.6, value('--lg-vibrancy', 1.2)), value('--lg-disp', .32) * 5);
+        crop.fillStyle = dark ? '#0c142a' : '#f7faff';
+        crop.filter = blur > 0 ? 'blur(' + blur * scale * .5 + 'px)' : 'none';
+    };
+    const draw = (src, rect) => {
+        const filter = crop.filter;
+        if (filter !== 'none')
+            crop.filter = 'none';
+        crop.fillRect(0, 0, strip.width, strip.height);
+        if (filter !== 'none')
+            crop.filter = filter;
+        crop.drawImage(src, ...rect, 0, 0, strip.width, strip.height);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, strip);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (surface.hidden)
+            surface.hidden = false;
+    };
+    return { layout, draw };
+}
+function navWallpaperCrop(src, box) {
+    const margin = NAV_CAPTURE_MARGIN;
+    const bounds = src.getBoundingClientRect();
+    const w = src instanceof HTMLVideoElement ? src.videoWidth : src.naturalWidth;
+    const h = src instanceof HTMLVideoElement ? src.videoHeight : src.naturalHeight;
+    const fit = getComputedStyle(src).objectFit;
+    const scale = (fit === 'contain' ? Math.min : Math.max)(bounds.width / w, bounds.height / h);
+    if (!w || !h || !scale)
+        return null;
+    return [
+        (box.left - margin - bounds.left - bounds.width / 2) / scale + w / 2,
+        (box.top - margin - bounds.top - bounds.height / 2) / scale + h / 2,
+        (box.width + margin * 2) / scale, (box.height + margin * 2) / scale,
+    ];
+}
+// The dock only needs the strip under its viewport. Crop before upload so a 4K
+// wallpaper never requires a second full-size GL texture or a framebuffer read.
+(function mountNavWallpaper() {
+    const nav = document.getElementById('mainNav');
+    const stage = document.getElementById('customBgLayer');
+    const optics = window.__lgOpticsMath;
+    if (!nav || !stage || !optics?.createProg || typeof ResizeObserver !== 'function')
+        return;
+    const root = document.documentElement;
+    const surface = document.createElement('canvas');
+    surface.className = 'nav-glass-base';
+    surface.setAttribute('aria-hidden', 'true');
+    surface.hidden = true;
+    const strip = document.createElement('canvas');
+    strip.width = 0;
+    function activeMedia() {
+        const data = root.dataset;
+        if (document.hidden || innerWidth < 861 || data.hasCustomBg !== '1' ||
+            data.themeVariant?.startsWith('google-') || data.reducedTransparency === '1' ||
+            root.classList.contains('lg-reduced-transparency') || !nav?.isConnected)
+            return null;
+        if (stage?.querySelector('#customBgWebFrame:not([hidden])'))
+            return null;
+        return stage?.querySelector('#customBgVideo:not([hidden])') ??
+            stage?.querySelector('#customBgImg:not([hidden])');
+    }
+    let painter;
+    let pending = 0, videoFrame = 0;
+    let playback = null;
+    function cancel() {
+        if (pending)
+            cancelAnimationFrame(pending);
+        if (videoFrame)
+            playback?.cancelVideoFrameCallback(videoFrame);
+        pending = videoFrame = 0;
+        playback = null;
+    }
+    function anchor() {
+        surface.style.transform = 'translateY(' + (nav?.scrollTop || 0) + 'px)';
+    }
+    function refresh() {
+        pending = 0;
+        const src = activeMedia();
+        if (!src || !nav || !nav.clientWidth || !nav.clientHeight) {
+            surface.hidden = true;
+            return;
+        }
+        const box = nav.getBoundingClientRect();
+        const rect = navWallpaperCrop(src, box);
+        if (!rect) {
+            surface.hidden = true;
+            return;
+        }
+        const low = root.dataset.lgPowerMode === 'low-power';
+        if (painter === undefined)
+            painter = createNavWallpaperPainter(surface, strip);
+        if (!painter)
+            return;
+        if (!surface.isConnected)
+            nav.prepend(surface);
+        anchor();
+        painter.layout(box, low);
+        let last = -Infinity;
+        function paint(now) {
+            if (!src || !rect || !painter)
+                return;
+            try {
+                painter.draw(src, rect);
+                last = now;
+            }
+            catch {
+                // A cross-origin resource must never taint the next wallpaper.
+                strip.width = strip.width;
+                surface.hidden = true;
+                cancel();
+                globalThis.noteFallback?.('liquid-glass:nav-wallpaper:unreadable');
+            }
+        }
+        paint(performance.now());
+        if (surface.hidden || !(src instanceof HTMLVideoElement) || src.paused)
+            return;
+        playback = src;
+        const tick = (now) => {
+            if (playback !== src || document.hidden || src.paused)
+                return;
+            if (now - last >= (low ? 65 : 32))
+                paint(now);
+            if (playback)
+                videoFrame = src.requestVideoFrameCallback(tick);
+        };
+        if (typeof src.requestVideoFrameCallback === 'function')
+            videoFrame = src.requestVideoFrameCallback(tick);
+    }
+    function queue() {
+        cancel();
+        if (!document.hidden)
+            pending = requestAnimationFrame(refresh);
+    }
+    surface.addEventListener('webglcontextlost', event => {
+        event.preventDefault();
+        cancel();
+        surface.hidden = true;
+        painter = null;
+    });
+    surface.addEventListener('webglcontextrestored', () => {
+        painter = undefined;
+        surface.width = 0;
+        queue();
+    });
+    nav.addEventListener('scroll', anchor, { passive: true });
+    new ResizeObserver(queue).observe(nav);
+    // Optical settings can change without a preset or a new wallpaper.
+    const materialKey = () => ['--custom-bg-blur', '--custom-bg-scrim-alpha', '--lg-disp', '--lg-vibrancy', '--lg-curvature']
+        .map(key => root.style.getPropertyValue(key)).join('/');
+    let previousMaterial = materialKey();
+    new MutationObserver(() => {
+        if (root.dataset.hasCustomBg !== '1')
+            return;
+        const next = materialKey();
+        if (next !== previousMaterial) {
+            previousMaterial = next;
+            queue();
+        }
+    }).observe(root, { attributes: true, attributeFilter: ['style'] });
+    new MutationObserver(queue).observe(stage, {
+        subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'hidden'],
+    });
+    new MutationObserver(queue).observe(root, { attributes: true, attributeFilter: [
+            'data-has-custom-bg', 'data-theme', 'data-theme-variant', 'data-custom-bg-fit',
+            'data-reduced-transparency', 'data-lg-power-mode', 'data-optics-preset', 'class',
+        ] });
+    for (const event of ['load', 'loadeddata', 'playing', 'pause', 'seeked', 'emptied', 'resize']) {
+        stage.addEventListener(event, queue, true);
+    }
+    stage.addEventListener('timeupdate', event => {
+        if (event.target instanceof HTMLVideoElement && !('requestVideoFrameCallback' in event.target))
+            queue();
+    }, true);
+    window.addEventListener('resize', queue);
+    window.addEventListener('pagehide', cancel);
+    window.addEventListener('pageshow', queue);
+    document.addEventListener('visibilitychange', queue);
+    queue();
+})();

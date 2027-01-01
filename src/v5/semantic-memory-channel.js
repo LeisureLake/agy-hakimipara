@@ -1,4 +1,5 @@
 export const memoryDefaults = Object.freeze({
+    autoPromoteGlobalKnowledge: false,
     memoryModelBackend: 'inherit', memoryAntigravityModel: '', memoryOpenaiBaseUrl: '',
     memoryOpenaiApiKey: '', memoryOpenaiModel: '', memoryModelFallbackToDefault: true,
     autoMemberConsolidateEnabled: false, autoMemberConsolidateMaxMembers: 5, autoMemberConsolidateMinPending: 5,
@@ -28,6 +29,7 @@ export function normalizeMemoryOptions(src, prev, primary) {
     const backend = src.memoryModelBackend ?? prev.memoryModelBackend;
     const { invalid, base, key } = memoryCredentials(src, prev, primary);
     return {
+        autoPromoteGlobalKnowledge: (src.autoPromoteGlobalKnowledge === undefined ? prev : src).autoPromoteGlobalKnowledge === true,
         memoryModelBackend: backend === 'antigravity' || backend === 'openai-compatible' ? backend : 'inherit',
         memoryAntigravityModel: String(src.memoryAntigravityModel ?? prev.memoryAntigravityModel ?? '').trim().slice(0, 80),
         memoryOpenaiBaseUrl: base, memoryOpenaiApiKey: key.slice(0, 240),

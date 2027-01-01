@@ -124,10 +124,11 @@ function createSegmentModel(track, itemSelector) {
         pendingTugDelta: 0,
         hasPendingTug: false,
         lastLiveClass: false,
+        textLensOn: false,
     };
     return { track, thumb, st, resolveCapRadius, isBypassed, items, isNoMag, MAX_OVER_PX, OVER_TAU_PX, pending };
 }
-function createSegmentGraphics({ track, thumb, st, resolveCapRadius, isBypassed, items, pending }) {
+function createSegmentGraphics({ track, thumb, st, resolveCapRadius, items, pending }) {
     // v3.5.0-beta.40: 飞行/拖拽途中将 thumb.style.width/height 锁定为恒定基准尺寸，通过 GPU compositor scale 承载变宽插值，实现动画帧内 0 次 DOM Layout Reflow
     let liveBaseW = 0;
     let liveBaseH = 0;
@@ -147,11 +148,11 @@ function createSegmentGraphics({ track, thumb, st, resolveCapRadius, isBypassed,
         lastVars[prop] = val;
         track.style?.setProperty?.(prop, val);
     };
-    const qSegPress = (v) => (v <= 0.004 ? '0' : v >= 0.985 ? '1' : (Math.round(v * 40) / 40).toFixed(3));
+    const qSegPress = (v) => (v <= 0.004 ? '0' : v >= 0.985 ? '1' : (Math.round(v * 80) / 80).toFixed(3));
     const qSegGel = (v) => (v <= 0.003 ? '0' : (Math.round(v * 60) / 60).toFixed(3));
     const qSegChroma = (v) => (v <= 0.01 ? '0' : (Math.round(v * 32) / 32).toFixed(3));
     const qSegSkew = (v) => (Math.abs(v) < 0.12 ? '0deg' : `${(Math.round(v * 4) / 4).toFixed(2)}deg`);
-    const paint = (sx, sy, liftY = 0, skewDeg = 0, liveLens = false, liveTextLens = liveLens) => {
+    const paint = (sx, sy, liftY = 0, skewDeg = 0, liveLens = false, lensLift = 0) => {
         const curW = Math.max(20, st.w);
         const curH = Math.max(20, st.h);
         const curY = st.y + liftY;
@@ -213,10 +214,12 @@ function createSegmentGraphics({ track, thumb, st, resolveCapRadius, isBypassed,
             }
             setThumbTf(`translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${effSx.toFixed(4)}, ${effSy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`);
         }
-        if (typeof window.__lgSyncDropletLens === 'function') {
-            const lensOn = Boolean(liveTextLens && !isBypassed());
-            window.__lgSyncDropletLens(track, {
+        const lensOn = lensLift > 0.025;
+        if (lensOn || pending.textLensOn) {
+            pending.textLensOn = lensOn;
+            window.__lgSyncDropletLens?.(track, {
                 active: lensOn,
+                lift: lensLift,
                 items: lensOn ? items() : null,
                 x: st.x,
                 y: curY,
@@ -252,28 +255,61 @@ function createSegmentGraphics({ track, thumb, st, resolveCapRadius, isBypassed,
         pending.hasPendingTug = false;
         lastPaintW = -1;
         lastPaintH = -1;
-        if (pending.lastLiveClass) {
-            pending.lastLiveClass = false;
-            track.classList?.remove?.('is-droplet-live');
-        }
-        else {
-            track.classList?.remove?.('is-droplet-live');
-        }
+        pending.lastLiveClass = false;
+        track.classList?.remove?.('is-droplet-live');
         setTrackVar('--seg-press-p', '0');
         setTrackVar('--seg-gel', '0');
         setTrackVar('--seg-skew', '0deg');
         setTrackVar('--seg-chroma', '0');
-        paint(1, 1, 0, 0, false, false);
+        paint(1, 1);
     };
     return { snap, paint, setTrackVar, qSegPress, qSegGel, qSegSkew, qSegChroma };
 }
+function advanceSegmentSpring(st, now, noMag) {
+    const dt = Math.min(0.032, Math.max(0.001, (now - st.lastT) / 1000 || 0.016));
+    st.lastT = now;
+    const sub = dt * 0.25;
+    // v3.5.0-beta.54: 点选飞行升级为近似临界阻尼弹簧 (k=465, c=37.5, zeta=0.87)，~24 帧干脆落位零尾端回弹拖泥带水
+    const k = st.dragging ? 780 : 465;
+    const c = st.dragging ? 42 : 37.5;
+    const glideSpan = Math.max(28, (st.tw || st.w || 80) * 0.52);
+    const glideP = Math.min(0.92, Math.hypot(st.x - st.tx, st.y - st.ty) / glideSpan);
+    const tPress = st.pressed || st.dragging ? 1 : glideP > 0.004 ? glideP : 0;
+    // The pressure envelope eases both ends of the faster descent. Stop once its rendered tail is subpixel.
+    for (let i = 0; i < 4; i += 1) {
+        st.vx += (-k * (st.x - st.tx) - c * st.vx) * sub;
+        st.x += st.vx * sub;
+        st.vy += (-k * (st.y - st.ty) - c * st.vy) * sub;
+        st.y += st.vy * sub;
+        st.vw += (-k * (st.w - st.tw) - c * st.vw) * sub;
+        st.w += st.vw * sub;
+        st.vh += (-k * (st.h - st.th) - c * st.vh) * sub;
+        st.h += st.vh * sub;
+        const kPress = tPress > st.pressP ? 1850 : 320;
+        const cPress = tPress > st.pressP ? 86.0 : 33.0;
+        st.vPress += (-kPress * (st.pressP - tPress) - cPress * st.vPress) * sub;
+        st.pressP += st.vPress * sub;
+        const tGelX = noMag ? 0 : Math.min(0.145, Math.abs(st.vx) * 0.000125);
+        const tGelY = noMag ? 0 : Math.min(0.095, Math.abs(st.vy) * 0.000095);
+        st.vGelX += (-465 * (st.gelX - tGelX) - 37.5 * st.vGelX) * sub;
+        st.gelX += st.vGelX * sub;
+        st.vGelY += (-465 * (st.gelY - tGelY) - 37.5 * st.vGelY) * sub;
+        st.gelY += st.vGelY * sub;
+        const tSkew = noMag ? 0 : Math.max(-9.5, Math.min(9.5, -st.vx * 0.0062 - st.overRatio * 4.2));
+        st.vSkew += (-465 * (st.skew - tSkew) - 37.5 * st.vSkew) * sub;
+        st.skew += st.vSkew * sub;
+    }
+    return tPress;
+}
 function createSegmentStep({ track, st, isBypassed, isNoMag, pending }, { snap, paint, setTrackVar, qSegPress, qSegGel, qSegSkew, qSegChroma }) {
     const step = (now) => {
-        if (typeof pending.pendingFollowFn === 'function') {
-            const fn = pending.pendingFollowFn;
-            pending.pendingFollowFn = null;
-            fn();
+        if (now > st.lastT && now - st.lastT < 3.8) {
+            st.raf = requestAnimationFrame(step);
+            return;
         }
+        const follow = pending.pendingFollowFn;
+        pending.pendingFollowFn = null;
+        follow?.();
         if (track.offsetParent === null) {
             st.raf = 0;
             return;
@@ -286,47 +322,15 @@ function createSegmentStep({ track, st, isBypassed, isNoMag, pending }, { snap, 
         }
         if (pending.hasPendingTug) {
             pending.hasPendingTug = false;
-            if (st.dragging && typeof window.applySubTabDragTug === 'function') {
-                window.applySubTabDragTug(track, pending.pendingTugDelta, true, false);
-            }
+            if (st.dragging)
+                window.applySubTabDragTug?.(track, pending.pendingTugDelta, true, false);
         }
-        const dt = Math.min(0.032, Math.max(0.001, (now - st.lastT) / 1000 || 0.016));
-        st.lastT = now;
-        const sub = dt * 0.25;
-        // v3.5.0-beta.54: 点选飞行升级为近似临界阻尼弹簧 (k=465, c=37.5, zeta=0.87)，~24 帧干脆落位零尾端回弹拖泥带水
-        const k = st.dragging ? 780 : 465;
-        const c = st.dragging ? 42 : 37.5;
-        const glideSpan = Math.max(28, (st.tw || st.w || 80) * 0.52);
-        const glideP = Math.min(0.92, Math.hypot(st.x - st.tx, st.y - st.ty) / glideSpan);
-        const tPress = st.pressed || st.dragging ? 1 : glideP > 0.06 ? glideP : 0;
         const noMag = isNoMag();
-        // shayann07/liquidglass 非对称成形/消融临界阻尼弹簧 (~110ms form / ~330ms subside, 零 scale-bounce) + 滞后 gelSpring
-        for (let i = 0; i < 4; i += 1) {
-            st.vx += (-k * (st.x - st.tx) - c * st.vx) * sub;
-            st.x += st.vx * sub;
-            st.vy += (-k * (st.y - st.ty) - c * st.vy) * sub;
-            st.y += st.vy * sub;
-            st.vw += (-k * (st.w - st.tw) - c * st.vw) * sub;
-            st.w += st.vw * sub;
-            st.vh += (-k * (st.h - st.th) - c * st.vh) * sub;
-            st.h += st.vh * sub;
-            const kPress = tPress > st.pressP ? 1850 : 210;
-            const cPress = tPress > st.pressP ? 86.0 : 29.0;
-            st.vPress += (-kPress * (st.pressP - tPress) - cPress * st.vPress) * sub;
-            st.pressP += st.vPress * sub;
-            const tGelX = noMag ? 0 : Math.min(0.145, Math.abs(st.vx) * 0.000125);
-            const tGelY = noMag ? 0 : Math.min(0.095, Math.abs(st.vy) * 0.000095);
-            st.vGelX += (-240 * (st.gelX - tGelX) - 31.0 * st.vGelX) * sub;
-            st.gelX += st.vGelX * sub;
-            st.vGelY += (-240 * (st.gelY - tGelY) - 31.0 * st.vGelY) * sub;
-            st.gelY += st.vGelY * sub;
-            const tSkew = noMag ? 0 : Math.max(-9.5, Math.min(9.5, -st.vx * 0.0062 - st.overRatio * 4.2));
-            st.vSkew += (-340 * (st.skew - tSkew) - 21 * st.vSkew) * sub;
-            st.skew += st.vSkew * sub;
-        }
+        const tPress = advanceSegmentSpring(st, now, noMag);
         const spX = Math.abs(st.vx);
         const spY = Math.abs(st.vy);
-        const pClamped = Math.max(0, Math.min(1.02, st.pressP));
+        const pressure = Math.max(0, Math.min(1, st.pressP));
+        const pClamped = pressure * pressure * (3 - 2 * pressure);
         const gelXClamped = Math.max(0, Math.min(0.16, st.gelX));
         const gelYClamped = Math.max(0, Math.min(0.11, st.gelY));
         const absOver = Math.min(1, Math.abs(st.overRatio));
@@ -341,11 +345,12 @@ function createSegmentStep({ track, st, isBypassed, isNoMag, pending }, { snap, 
         const segGel = Math.min(0.25, gelXClamped + gelYClamped);
         const segChroma = Math.min(1.45, pClamped * 0.86 + Math.min(0.68, Math.max(spX / 320, gelXClamped * 4.6)));
         const distRem = Math.hypot(st.x - st.tx, st.y - st.ty) + Math.abs(st.w - st.tw) * 0.5;
-        const isLive = Boolean(distRem > 0.65 || pClamped > 0.08 || segChroma > 0.08 || segGel > 0.008 || st.pressed || st.dragging);
+        const isLive = Boolean(distRem > 0.65 || pClamped > 0.004 || segChroma > 0.08 || segGel > 0.008 || st.pressed || st.dragging);
         const layoutBottomDock = () => {
             const isBottomDock = Boolean(track.classList?.contains?.('lg-bottom-dock'));
-            // 点选飞行进入目标 2.2px 着陆区内即提前卸载软件 SVG feDisplacementMap 透镜；底部胶囊 Dock 仅在主动拖拽时启用曲边文字透镜，普通点击走纯 GPU 合成零卡顿
-            const liveTextLens = isBottomDock ? Boolean(st.dragging) : Boolean(st.pressed || st.dragging || distRem > 2.2);
+            // Keep the text lens through the release, then retire it before the
+            // spring's subpixel tail. The bottom dock only lenses on a drag.
+            const lensLift = isBottomDock && !st.dragging ? 0 : pClamped;
             if (pending.lastLiveClass !== isLive) {
                 pending.lastLiveClass = isLive;
                 track.classList?.toggle?.('is-droplet-live', isLive);
@@ -356,7 +361,7 @@ function createSegmentStep({ track, st, isBypassed, isNoMag, pending }, { snap, 
             setTrackVar('--seg-chroma', qSegChroma(segChroma));
             if (spX > 4)
                 setTrackVar('--seg-dir', st.vx >= 0 ? '1' : '-1');
-            paint(sx, sy, liftY, skewDeg, isLive, liveTextLens);
+            paint(sx, sy, liftY, skewDeg, isLive, lensLift);
             const targetSkewNow = noMag ? 0 : Math.max(-9.5, Math.min(9.5, -st.vx * 0.0062 - st.overRatio * 4.2));
             const settled = Math.abs(st.x - st.tx) < 0.15 &&
                 Math.abs(st.y - st.ty) < 0.15 &&
@@ -364,8 +369,8 @@ function createSegmentStep({ track, st, isBypassed, isNoMag, pending }, { snap, 
                 Math.abs(st.h - st.th) < 0.15 &&
                 spX < 0.8 &&
                 spY < 0.8 &&
-                Math.abs(st.pressP - tPress) < 0.004 &&
-                Math.abs(st.vPress) < 0.025 &&
+                Math.abs(st.pressP - tPress) < 0.012 &&
+                Math.abs(st.vPress) < 0.22 &&
                 Math.abs(st.gelX) < 0.0025 &&
                 Math.abs(st.vGelX) < 0.018 &&
                 Math.abs(st.gelY) < 0.0025 &&
@@ -394,14 +399,13 @@ function createSegmentStep({ track, st, isBypassed, isNoMag, pending }, { snap, 
                     st.skew = targetSkewNow;
                     st.vSkew = 0;
                     const stillLive = Boolean(tPress > 0.08 || st.pressed || st.dragging);
-                    const stillTextLens = isBottomDock ? Boolean(st.dragging) : Boolean(st.pressed || st.dragging);
                     pending.lastLiveClass = stillLive;
                     track.classList?.toggle?.('is-droplet-live', stillLive);
                     setTrackVar('--seg-press-p', qSegPress(tPress));
                     setTrackVar('--seg-gel', '0');
                     setTrackVar('--seg-skew', qSegSkew(targetSkewNow));
                     setTrackVar('--seg-chroma', qSegChroma(tPress * 0.86));
-                    paint(sx, sy, liftY, targetSkewNow, stillLive, stillTextLens);
+                    paint(sx, sy, liftY, targetSkewNow, stillLive, lensLift);
                 }
                 st.raf = 0;
             }
@@ -569,7 +573,7 @@ function bindSegmentDrag(model, { snap }, { sync, wake }, { itemSelector, active
                 suppressClick = false;
             }, 0);
             // Emil apple-design / gestures: 轻拂动量前向投射（88ms 惯性视野）并将释放速度无缝移交着陆弹簧
-            const freshVx = !canceled && performance.now() - lastTs < 90 ? gestureVx : 0;
+            const freshVx = canceled ? 0 : gestureVx * Math.max(0, 1 - (performance.now() - lastTs) / 90) ** 2;
             if (Math.abs(freshVx) > 140) {
                 follow(lastX + freshVx * 0.088, lastY);
                 if (!isBypassed() && !isNoMag()) {

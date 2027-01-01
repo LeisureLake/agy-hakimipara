@@ -1,3 +1,4 @@
+import { publicKnowledgeFilter } from './sleep-knowledge.js';
 import { createHash } from 'node:crypto';
 import { getAffectionBeijingDate } from '../affection-system.js';
 import { tokenizeMultilingual } from '../bm25-search.js';
@@ -260,6 +261,7 @@ function resolveConflicts(ports, nowMs) {
         JOIN memory_facts l ON l.id = c.left_fact_id
         JOIN memory_facts r ON r.id = c.right_fact_id
         WHERE c.status = 'pending' AND l.archived = 0 AND r.archived = 0
+          AND ${publicKnowledgeFilter('l', false)} AND ${publicKnowledgeFilter('r', false)}
         LIMIT 50
       `)
         .all();

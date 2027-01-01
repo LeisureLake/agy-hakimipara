@@ -57,7 +57,9 @@ function initializeTurn({ provider = 'openai-compat', extCfg = {}, conversationS
     onInit?.({ conversationId: activeConvId, model: resolvedModel });
     const abortCtrl = new AbortController();
     if (turnState && typeof turnState === 'object') {
-        turnState.cancelClientLs = async () => {
+        const cancel = async () => {
+            if (turnState.cancelClientLs !== cancel)
+                return;
             turnState.aborted = true;
             try {
                 abortCtrl.abort(new Error('turn aborted'));
@@ -66,6 +68,7 @@ function initializeTurn({ provider = 'openai-compat', extCfg = {}, conversationS
                 fallbackChannel.publish('external-chat-backend:cleanup:executeExternalChatTurn.abort', cause);
             }
         };
+        turnState.cancelClientLs = cancel;
         if (turnState.aborted) {
             try {
                 abortCtrl.abort(new Error('turn aborted'));
@@ -114,8 +117,7 @@ function turnImages(options, vision, input) {
     const { stateDir, workspaceDir, promptText } = input;
     return options.botImages ?? loadTurnImages(promptText, { stateDir, workspaceDir, sessionKey: input.sessionKey, signal: input.abortCtrl.signal });
 }
-async function prepareTurn(options) {
-    const input = initializeTurn(options);
+async function prepareTurn(options, input) {
     const { enableBuiltinTools, extCfg, promptText, tools, executeToolCall, sessionKey, boundToken, incomingBiliDmReply, bridgeControlUrl, stateDir, workspaceDir, fetchImpl, effProvider, normCfg, resolvedModel, conversationStore, activeConvId, } = input;
     const effectiveEnableBuiltinTools = enableBuiltinTools !== 'auto' ? enableBuiltinTools : extCfg?.enableBuiltinTools !== undefined ? extCfg.enableBuiltinTools : 'auto';
     const isV2EnvelopeTurn = isSocialV2WakePrompt(promptText);
@@ -309,7 +311,18 @@ async function continueTurn(ctx, runner, rawResult, firstDeltaRecorded) {
  * 完整对齐 `executeClientLsTurn` 的流式回调、工具事件与会话轮转语义。
  */
 export async function executeExternalChatTurn(options = {}) {
-    const ctx = await prepareTurn(options);
+    const input = initializeTurn(options);
+    const state = input.turnState;
+    const cancel = state?.cancelClientLs;
+    try {
+        return await runPreparedTurn(await prepareTurn(options, input));
+    }
+    finally {
+        if (state && state.cancelClientLs === cancel)
+            state.cancelClientLs = null;
+    }
+}
+async function runPreparedTurn(ctx) {
     const { timeline, effProvider, normCfg, resolvedModel, systemInstruction, historyMessages, effectiveUserPrompt, images, activeTools, activeExecutor, roundLimit, isV2EnvelopeTurn, timeoutMs, abortCtrl, fetchImpl, onThinking, onTextDelta, onToolCall, onToolResult, onAssistantStep, conversationStore, turnState, hadExistingExtConv, activeConvId, promptText, reasoningModel, startedAt, } = ctx;
     if (timeline)
         timeline.sentAt ??= Date.now();

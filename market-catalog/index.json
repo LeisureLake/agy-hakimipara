@@ -235,6 +235,81 @@
         "官方",
         "可选"
       ]
+    },
+    {
+      "id": "music-policy",
+      "name": "点歌 · 来源与分享偏好",
+      "version": "1.0.0",
+      "api": 1,
+      "minPluginVersion": "5.0.0-rc.2",
+      "description": "双源自动搜索中为同分候选指定优先平台，可选在自动分享时改用链接。无需读取歌名、会话或账号。",
+      "author": "HakimiPara contributors",
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "module": "daily",
+      "capabilities": [],
+      "hostAccess": [
+        "policy"
+      ],
+      "path": "packages/music-policy-v1.0.0.zip",
+      "capsuleId": "music-policy",
+      "capsuleLabel": "点歌 · 来源与分享偏好",
+      "sizeBytes": 7345,
+      "sha256": "fbdec5047dfd76ee1979535efcadee47707a575dc0eeb97d534cc687b3782477",
+      "requires": [],
+      "tags": [
+        "官方",
+        "可选"
+      ]
+    },
+    {
+      "id": "fact-check-policy",
+      "name": "基米求真 · 自动降噪",
+      "version": "1.0.0",
+      "api": 1,
+      "minPluginVersion": "5.0.0-rc.2",
+      "description": "减少 QQ 群长图文分享引起的自动求真，保留手动求真和风险提示。",
+      "author": "HakimiPara contributors",
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "module": "daily",
+      "capabilities": [],
+      "hostAccess": [
+        "policy"
+      ],
+      "path": "packages/fact-check-policy-v1.0.0.zip",
+      "capsuleId": "fact-check-policy",
+      "capsuleLabel": "基米求真 · 自动降噪",
+      "sizeBytes": 7191,
+      "sha256": "7ad2893c628d57096cc4ea0a3fa51cd6110212f2e6420fa0d2cd3489ff636c41",
+      "requires": [],
+      "tags": [
+        "官方",
+        "可选"
+      ]
+    },
+    {
+      "id": "sticker-learning",
+      "name": "表情学习规则",
+      "version": "1.0.0",
+      "api": 1,
+      "minPluginVersion": "5.0.0-rc.2",
+      "description": "限制 AI 收藏表情的场景和来源，保留原有表情库与手动导入。",
+      "author": "HakimiPara contributors",
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "module": "daily",
+      "capabilities": [],
+      "hostAccess": [
+        "policy"
+      ],
+      "path": "packages/sticker-learning-v1.0.0.zip",
+      "capsuleId": "sticker-learning",
+      "capsuleLabel": "表情学习规则",
+      "sizeBytes": 6862,
+      "sha256": "e66ba205e339b5030ea88fc0661892e41d228cd214a417533a32945fbc4b7c21",
+      "requires": [],
+      "tags": [
+        "官方",
+        "可选"
+      ]
     }
   ],
   "revoked": []

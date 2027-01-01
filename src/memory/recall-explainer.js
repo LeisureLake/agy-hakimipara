@@ -1,3 +1,4 @@
+import { publicKnowledgeFilter } from '../v5/sleep-knowledge.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 /**
  * 猫的记忆 — 白盒召回诊断器子模块 (src/memory/recall-explainer.js)
@@ -53,7 +54,7 @@ function prepareDiagnostics({ db, isClosed, resolveOwnerQq, ensureOwnerFirstEraS
     const inspectRows = db
         .prepareCached(`
       SELECT * FROM memory_facts
-      WHERE (scope IN (${placeholders})${extraOwnerSql})
+      WHERE ${publicKnowledgeFilter()} AND (scope IN (${placeholders})${extraOwnerSql})
         AND (NOT (kind = 'habit' AND category = '候选习惯') OR (scope = ? AND owner_uid = ?))
       ORDER BY archived ASC, importance DESC, updated_at DESC
       LIMIT 100

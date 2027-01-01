@@ -15,11 +15,21 @@ let hostSpeech;
 export function attachEdgeSpeechProvider(provider) {
     if (typeof provider !== 'function')
         throw new TypeError('需要语音合成函数');
-    const registration = { provider };
+    const lifetime = new AbortController();
+    const scoped = request => {
+        const signal = AbortSignal.any([request.signal, lifetime.signal]);
+        signal.throwIfAborted();
+        return raceWithAbortSignal(provider({ ...request, signal }), signal);
+    };
+    const previous = hostSpeech;
+    const registration = { provider: scoped, lifetime };
     hostSpeech = registration;
+    previous?.lifetime.abort();
     return () => {
-        if (hostSpeech === registration)
-            hostSpeech = undefined;
+        if (hostSpeech !== registration)
+            return;
+        hostSpeech = undefined;
+        lifetime.abort();
     };
 }
 export function edgeSpeechStatus(provider = hostSpeech?.provider) {

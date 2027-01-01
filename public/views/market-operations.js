@@ -70,7 +70,7 @@ async function postMarketWithProgress(e, a) {
     t.hidden = false;
   let l = true;
   let s;
-  const c = async () => {
+  const u = async () => {
     if (!l)
       return;
     try {
@@ -80,24 +80,24 @@ async function postMarketWithProgress(e, a) {
         return;
       const d = { index: "校验索引", download: "下载安装包", install: "校验并解压", start: "热加载插件" };
       const m = i.batch ? `(${i.batch.index}/${i.batch.total}) ` : "";
-      let u = i.stage === "index" ? 15 : i.stage === "install" ? 75 : i.stage === "start" ? 92 : 40;
+      let c = i.stage === "index" ? 15 : i.stage === "install" ? 75 : i.stage === "start" ? 92 : 40;
       if (i.stage === "download" && i.total > 0) {
-        u = Math.max(20, Math.min(70, Math.round(i.received / i.total * 50) + 20));
+        c = Math.max(20, Math.min(70, Math.round(i.received / i.total * 50) + 20));
       }
       if (n)
         n.textContent = `${m}${i.name || i.id} · ${d[i.stage] || "处理中"}…`;
       if (r)
-        r.textContent = `${u}%`;
+        r.textContent = `${c}%`;
       if (o)
-        o.style.width = `${u}%`;
+        o.style.width = `${c}%`;
     } catch {
       globalThis.noteFallback?.("market-operations:fallback:tick.api");
     } finally {
       if (l)
-        s = setTimeout(c, 350);
+        s = setTimeout(u, 350);
     }
   };
-  s = setTimeout(c, 350);
+  s = setTimeout(u, 350);
   try {
     return await api(e, "POST", a);
   } finally {
@@ -141,9 +141,9 @@ async function installMarketBundle(e) {
     return;
   if (e === "lite")
     return uiAlert("轻量组合无需加装插件。现有插件保持不变。");
-  if (e !== "standard" && e !== "full")
+  if (e !== "standard" && e !== "full" && e !== "enhanced")
     return;
-  const a = [["idiom-analyzer", "成语解析"], ["repeat-chain", "群聊复读"]];
+  const a = e === "enhanced" ? [["music-policy", "点歌偏好"], ["fact-check-policy", "事实核查降噪"], ["sticker-learning", "表情学习"]] : [["idiom-analyzer", "成语解析"], ["repeat-chain", "群聊复读"]];
   if (e === "full")
     a.push(["video-extractor", "外链视频"], ["search-ranking", "搜索排序"]);
   if (!await uiConfirm("从本地随包目录补装以下插件？\n" + a.map((t) => t[1]).join("、") + "\n已有插件原样保留，不会自动授权。"))

@@ -1,3 +1,5 @@
+import { openPolicy } from './plugin-services.js';
+import { withTimeout } from './extension-definition.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { encryptWeapi, filterAndRankMusicCandidates, isNeteaseDecoySongList, normalizeMusicQueryTokens, scoreMusicCandidateRelevance, } from '../ncm-together.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
@@ -479,6 +481,29 @@ function createQqExtras({ loadCredentials, musicHttpRequest, QQ_U_ORIGIN, QQ_STR
     }
     return { fetchQqHotComments, resolveQqAudioStream };
 }
+// The sandbox receives no request, media, session or authentication data.
+// Check the lease again after the host's own network operations.
+export async function openMusicPreferences(manager) {
+    if (!manager)
+        return;
+    try {
+        const grant = await openPolicy(manager, 'music-policy');
+        if (!grant?.current())
+            return;
+        const reply = await withTimeout(grant.call('preferences', {}), 600, 'music-policy');
+        const source = reply?.source;
+        const linkOnly = reply?.linkOnly;
+        if (source !== 'auto' && source !== 'qq' && source !== 'netease')
+            return;
+        if (typeof linkOnly !== 'boolean')
+            return;
+        return () => grant.current() ? { source, linkOnly } : null;
+    }
+    catch (cause) {
+        fallbackChannel.publish('music-services:preferences', cause);
+        return;
+    }
+}
 export function createProviders(runtime) {
     const { musicHttpRequest, QQ_U_ORIGIN, QQ_GTIMG_ORIGIN, QQ_ORIGIN, QQ_I_ORIGIN } = runtime;
     const searchNeteaseSongs = createNeteaseSearch(runtime, createSearchMapper(runtime));
@@ -532,7 +557,7 @@ export function createProviders(runtime) {
         })
             .filter((s) => (s.songMid || s.songId) && s.title);
     }
-    async function searchMusic(query, { platform = 'auto', limit = 6 } = {}) {
+    async function searchMusic(query, { platform = 'auto', limit = 6 } = {}, preference) {
         const q = String(query ?? '').trim();
         if (!q)
             throw new Error('搜歌关键词不能为空');
@@ -562,6 +587,7 @@ export function createProviders(runtime) {
             if (qqItems[i])
                 merged.push(qqItems[i]);
         }
+        const source = preference?.()?.source;
         const ranked = merged
             .map((item) => ({ item, rel: scoreMusicCandidateRelevance(item, q) }))
             .filter((x) => x.rel > 0)
@@ -570,7 +596,7 @@ export function createProviders(runtime) {
                 return b.rel - a.rel;
             if (Boolean(a.item.isVip) !== Boolean(b.item.isVip))
                 return a.item.isVip ? 1 : -1;
-            return b.rel - a.rel;
+            return b.rel - a.rel || Number(b.item.platform === source) - Number(a.item.platform === source);
         })
             .slice(0, cleanLimit)
             .map((x) => x.item);

@@ -1,3 +1,4 @@
+import { publicKnowledgeFilter } from '../v5/sleep-knowledge.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 /**
  * 猫猫自述事实 (SelfFacts)、约定提醒 (Promises)、纪念日 (SpecialDays)、词图共现 (WordGraph)、
@@ -488,7 +489,7 @@ function createWordGraphs({ db, isClosed }, wordGraphCache) {
         const factRows = db
             .prepareCached(`
       SELECT ('f_' || id) AS id, content AS text, updated_at AS ts FROM memory_facts
-      WHERE scope IN (${holders}) AND archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯')
+      WHERE ${publicKnowledgeFilter()} AND scope IN (${holders}) AND archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯')
       ORDER BY updated_at DESC LIMIT 160
     `)
             .all(...compat);
@@ -526,7 +527,7 @@ function createDormantRecall({ db, isClosed }, { isPrivateMemoryScope, buildOwne
         const rows = db
             .prepareCached(`
       SELECT * FROM memory_facts
-      WHERE archived = 0 AND COALESCE(no_inject, 0) = 0 AND updated_at <= ?
+      WHERE ${plan.knowledge.plain} AND archived = 0 AND COALESCE(no_inject, 0) = 0 AND updated_at <= ?
         AND (importance >= 3 OR COALESCE(intrinsic_weight, 0) >= 3 OR COALESCE(first_era, 0) = 1)
         AND ${visSql}
         AND (scope IN (${holders})${plan.crossScopeOwnerPlain})

@@ -28,6 +28,7 @@ function renderMarketSourcePanel(t) {
         <option value="lite">轻量 · 不加装插件</option>
         <option value="standard">标准 · 成语解析、群聊复读</option>
         <option value="full">完整 · 标准加外链视频、搜索排序</option>
+        <option value="enhanced">增强 · 点歌、事实核查、表情学习策略</option>
       </select>
       <button type="button" class="small" id="mktApplyBundle">应用组合</button>
     </div>

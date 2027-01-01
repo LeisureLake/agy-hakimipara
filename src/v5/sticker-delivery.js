@@ -1,7 +1,7 @@
 import { recordReplySuccess } from '../reply-completion.js';
 import { sessionSendConfig } from '../send-limits.js';
 import { truncateText } from '../md-to-plain.js';
-import { evaluateStickerTurnGate, filterStickerEntries, formatStickerList, stickerForScope, } from '../sticker-lib.js';
+import { evaluateStickerTurnGate, stickerLearningGate, filterStickerEntries, formatStickerList, stickerForScope, } from '../sticker-lib.js';
 import { validateRouteSessionTarget } from '../platform-key.js';
 export async function postSocialV2StickerNote({ ctx, sendJson, readBody, req, }) {
     if (!ctx.stickerEnabled()) {
@@ -279,6 +279,15 @@ async function deliverSticker(ctx, sendJson, key, stickerId, id, hasStickerAt, a
     }
     return true;
 }
+function collectionNotice(result) {
+    if (result.learningSkipped) {
+        return { learningSkipped: true, note: '表情已收藏，授权或设置已变更，未写入备注，请勿重复提交' };
+    }
+    if (result.deduplicated) {
+        return { note: `库存中已存在同款或高度相似表情（id=${result.emojiId}），已自动跳过重复上传并复用已有收藏` };
+    }
+    return {};
+}
 export async function postSocialV2CollectSticker({ ctx, sendJson, readBody, req, }) {
     if (!ctx.stickerEnabled()) {
         sendJson({ ok: false, error: '表情包体系已关闭' }, 403);
@@ -318,6 +327,14 @@ export async function postSocialV2CollectSticker({ ctx, sendJson, readBody, req,
         sendJson({ ok: false, error: target.error }, target.status);
         return true;
     }
+    const checkLearning = stickerLearningGate(ctx.extensionManager, target.kind === 'group', {
+        external: Boolean(imageUrl || fallbackUrl),
+        hasRemark: typeof body.remark === 'string' && Boolean(remark),
+    });
+    if (typeof checkLearning === 'string') {
+        sendJson({ ok: false, error: checkLearning }, 403);
+        return true;
+    }
     const collectSticker = async () => {
         const st = ctx.getSocialV2State(key);
         const collectCfg = ctx.cfg.socialV2?.sticker?.collect ?? {};
@@ -341,6 +358,12 @@ export async function postSocialV2CollectSticker({ ctx, sendJson, readBody, req,
             st.stickerCollectTimes = st.stickerCollectTimes.slice(-500);
         try {
             const result = await ctx.collectStickerV2(key, {
+                checkLearning() {
+                    checkLearning();
+                    if (!ctx.stickerEnabled() || ctx.cfg.socialV2?.sticker?.collect?.enabled === false) {
+                        throw Error('AI 收藏表情功能已关闭');
+                    }
+                },
                 messageId: messageRef,
                 imageIndex,
                 imageUrl,
@@ -369,11 +392,7 @@ export async function postSocialV2CollectSticker({ ctx, sendJson, readBody, req,
                 compressNote: result.compressNote || '',
                 via: result.via || 'qq_official',
                 deduplicated: Boolean(result.deduplicated),
-                ...(result.deduplicated
-                    ? {
-                        note: `库存中已存在同款或高度相似表情（id=${result.emojiId}），已自动跳过重复上传并复用已有收藏`,
-                    }
-                    : {}),
+                ...collectionNotice(result),
                 ...(result.duplicateOf ? { duplicateOf: result.duplicateOf } : {}),
                 ...(result.matchReason ? { matchReason: result.matchReason } : {}),
                 ...(result.matchDistance !== undefined ? { matchDistance: result.matchDistance } : {}),

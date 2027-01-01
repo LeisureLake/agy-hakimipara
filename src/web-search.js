@@ -39,14 +39,25 @@ function num(value, fallback, min, max) {
 }
 /** 读取 config.json 里的 webSearch 段（不存在就用默认值）。 */
 export function loadSearchConfig(root) {
-    let file = {};
     try {
-        const text = fs.readFileSync(path.join(root, 'config.json'), 'utf8');
-        file = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+        return parseSearchConfig(fs.readFileSync(path.join(root, 'config.json'), 'utf8'));
     }
     catch (cause) {
         fallbackChannel.publish('web-search:lookup:loadSearchConfig.readFileSync', cause);
+        return parseSearchConfig('{}');
     }
+}
+async function readSearchConfig(root) {
+    try {
+        return parseSearchConfig(await fs.promises.readFile(path.join(root, 'config.json'), 'utf8'));
+    }
+    catch (cause) {
+        fallbackChannel.publish('web-search:lookup:readSearchConfig.readFile', cause);
+        return parseSearchConfig('{}');
+    }
+}
+function parseSearchConfig(text) {
+    const file = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
     const raw = file?.webSearch && typeof file.webSearch === 'object' && !Array.isArray(file.webSearch) ? file.webSearch : {};
     const provider = raw.provider === 'deepseek' || raw.provider === 'bing' || raw.provider === 'searxng' ? raw.provider : 'auto';
     return {
@@ -76,16 +87,18 @@ export function readDshCredential(ref) {
     if (!name)
         return '';
     try {
-        const doc = YAML.load(fs.readFileSync(path.join(resolveDshHome(), '.credentials.yaml'), 'utf8'));
-        const value = doc?.refs?.[name];
-        return typeof value === 'string' ? value.trim() : '';
+        return parseDshKey(fs.readFileSync(path.join(resolveDshHome(), '.credentials.yaml'), 'utf8'), name);
     }
     catch {
         return '';
     }
 }
-/** 解析搜索用的 DeepSeek key；返回 { key, source } —— key 只在这里出现，不落日志。 */
-export function resolveSearchApiKey(config) {
+function parseDshKey(text, name) {
+    const doc = YAML.load(text);
+    const value = doc?.refs?.[name];
+    return typeof value === 'string' ? value.trim() : '';
+}
+function configuredSearchKey(config) {
     const literal = String(config?.apiKey ?? '').trim();
     if (literal)
         return { key: literal, source: 'config' };
@@ -93,7 +106,25 @@ export function resolveSearchApiKey(config) {
     const fromEnv = String(process.env[envName] ?? '').trim();
     if (fromEnv)
         return { key: fromEnv, source: 'env' };
-    const fromDsh = readDshCredential(envName);
+    return { key: '', source: 'none', name: envName.trim() };
+}
+async function onlineSearchKey(config) {
+    const selected = configuredSearchKey(config);
+    if (selected.key || !selected.name)
+        return selected.key;
+    try {
+        const text = await fs.promises.readFile(path.join(resolveDshHome(), '.credentials.yaml'), 'utf8');
+        return parseDshKey(text, selected.name);
+    }
+    catch {
+        return '';
+    }
+}
+export function resolveSearchApiKey(config) {
+    const selected = configuredSearchKey(config);
+    if (selected.key)
+        return selected;
+    const fromDsh = readDshCredential(selected.name);
     if (fromDsh)
         return { key: fromDsh, source: 'dsh-credentials' };
     return { key: '', source: 'none' };
@@ -226,7 +257,7 @@ async function postJson(url, addresses, options) {
 }
 /** DeepSeek 原生联网搜索。失败时抛出带稳定 code 的错误，由调用方决定是否回退。 */
 export async function deepseekSearch(query, config = defaultConfig) {
-    const { key } = resolveSearchApiKey(config);
+    const key = await onlineSearchKey(config);
     if (!key) {
         throw Object.assign(new Error('没有可用的 DeepSeek API key'), { code: 'NO_KEY' });
     }
@@ -314,10 +345,17 @@ async function bingHtmlDirectSearch(query, { maxResults = 8, fetchImpl = safeFet
         return [];
     return parseBingHtml(res.body, maxResults);
 }
-const cache = new Map();
+function searchCacheKey(root, config, parts) {
+    const source = [path.resolve(root), resolveDshHome(), config, process.env.DEEPSEEK_SEARCH_BASE_URL,
+        process.env[config?.apiKeyEnv || DEFAULT_API_KEY_ENV], parts];
+    return crypto.createHash('sha256').update(JSON.stringify(source)).digest('hex');
+}
+// In-flight searches retain their own cache when the host invalidates a provider.
+let activeSearchCache = new Map();
 // `${provider}|${query}` -> { at, value }
 export function clearSearchCache() {
-    cache.clear();
+    activeSearchCache = new Map();
+    clearMemeLookupCache();
 }
 /**
  * 统一入口：按配置选择 provider；`auto` 先试 DeepSeek（与 DSH 同源），失败回退 Bing。
@@ -327,9 +365,12 @@ export async function webSearch(query, options = {}) {
     const q = String(query ?? '').trim();
     if (!q)
         throw new Error('查询词为空');
-    const config = { ...loadSearchConfig(options.root ?? process.cwd()), ...(options.config ?? {}) };
+    const cache = activeSearchCache;
+    const root = options.root ?? process.cwd();
+    const config = { ...(options.snapshot ?? await readSearchConfig(root)), ...options.config };
+    config.maxResults = num(options.maxResults, config.maxResults, 1, 20);
     const wanted = options.provider ?? config.provider;
-    const cacheKey = `${wanted}|${q}|${config.maxResults}`;
+    const cacheKey = searchCacheKey(root, config, [wanted, q, options.pageno, options.timeRange]);
     const cached = cache.get(cacheKey);
     if (cached && Date.now() - cached.at < CACHE_TTL_MS)
         return cached.value;
@@ -467,9 +508,9 @@ export async function webImageSearch(query, { maxResults = 6, fetchImpl = safeFe
     }
     return value;
 }
-const memeLookupCache = new Map();
+let activeMemeLookupCache = new Map();
 export function clearMemeLookupCache() {
-    memeLookupCache.clear();
+    activeMemeLookupCache = new Map();
 }
 async function fetchZhWikiSearchSnippets(term, { limit = 2, fetchImpl = safeFetch } = {}) {
     const clean = String(term ?? '').trim();
@@ -517,8 +558,12 @@ export async function lookupMemeOnline(query, { mode = 'slang', maxResults = 4, 
     const normMode = mode === 'web' ? 'web' : 'slang';
     const limit = Math.max(1, Math.min(8, Math.round(Number(maxResults) || 4)));
     const { searchQuery, coreTerm, isMemeQuery } = buildMemeSearchQuery(cleanTerm, { mode: normMode, selfNames });
-    const cacheHash = crypto.createHash('sha1').update(`${normMode}|${searchQuery}|${limit}`).digest('hex').slice(0, 20);
+    const memeLookupCache = activeMemeLookupCache;
+    let snapshot;
+    let cacheHash = '';
     if (!searchFn) {
+        snapshot = await readSearchConfig(root);
+        cacheHash = searchCacheKey(root, snapshot, [normMode, searchQuery, limit]);
         const cached = memeLookupCache.get(cacheHash);
         if (cached && Date.now() - cached.at < CACHE_TTL_MS)
             return cached.value;
@@ -528,19 +573,24 @@ export async function lookupMemeOnline(query, { mode = 'slang', maxResults = 4, 
     const execOneQuery = (qStr, cTerm, tierName = 'full_meme') => (typeof searchFn === 'function'
         ? Promise.resolve(searchFn(qStr, { root, maxResults: limit, mode: normMode, rawTerm: cleanTerm, coreTerm: cTerm, tier: tierName }))
         : webSearch(qStr, {
-            root,
+            root, snapshot,
             config: {
                 maxResults: fetchCount,
                 timeoutMs: Math.max(5000, effTimeout),
             },
         }));
-    const runWithDeadline = (promise, fallbackVal) => Promise.race([
-        promise,
-        new Promise((resolve) => {
-            const t = setTimeout(() => resolve(fallbackVal), effTimeout);
-            t.unref?.();
-        }),
-    ]);
+    const runWithDeadline = async (promise, fallbackVal) => {
+        let timer;
+        try {
+            return await Promise.race([promise, new Promise(resolve => {
+                    timer = setTimeout(() => resolve(fallbackVal), effTimeout);
+                    timer.unref?.();
+                })]);
+        }
+        finally {
+            clearTimeout(timer);
+        }
+    };
     let primaryError = '';
     const [webOut, wikiHits] = await Promise.all([
         runWithDeadline(execOneQuery(searchQuery, coreTerm, 'full_meme').catch((err) => {

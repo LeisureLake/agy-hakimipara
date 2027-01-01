@@ -1,3 +1,4 @@
+import { publicKnowledgeFilter } from '../v5/sleep-knowledge.js';
 import { storedMessageSender } from '../v5/legacy-storage.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 /**
@@ -316,7 +317,7 @@ export function buildMemoryOverview(ctx, { groupId = '', scope = '', factQuery =
             const allPublicFacts = db
                 .prepareCached(`
         SELECT * FROM memory_facts
-        WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm'
+        WHERE ${publicKnowledgeFilter()} AND archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND LOWER(scope)<>'desktop:pet'
           AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
         ORDER BY importance DESC, updated_at DESC LIMIT 400
       `)
@@ -332,7 +333,7 @@ export function buildMemoryOverview(ctx, { groupId = '', scope = '', factQuery =
         facts = db
             .prepareCached(`
       SELECT * FROM memory_facts
-      WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
+      WHERE ${publicKnowledgeFilter()} AND archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND LOWER(scope)<>'desktop:pet' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
       ORDER BY updated_at DESC LIMIT 50
     `)
             .all();
@@ -376,7 +377,7 @@ export function buildMemoryArchiveIndex(ctx, { scope = '', includeDm = false } =
         .prepareCached(`
     SELECT id, category, fact_key, content, updated_at
     FROM memory_facts
-    WHERE archived = 0 AND COALESCE(no_inject, 0) = 1 AND ${visSql}
+    WHERE ${publicKnowledgeFilter()} AND archived = 0 AND COALESCE(no_inject, 0) = 1 AND ${visSql}
       AND (scope IN (${scopePlaceholders}) OR scope = 'global')
     ORDER BY importance DESC, updated_at DESC
     LIMIT 15
@@ -385,7 +386,7 @@ export function buildMemoryArchiveIndex(ctx, { scope = '', includeDm = false } =
     const activeFactCount = Number(db
         .prepareCached(`
     SELECT COUNT(*) AS c FROM memory_facts
-    WHERE archived = 0 AND COALESCE(no_inject, 0) = 0 AND ${visSql}
+    WHERE ${publicKnowledgeFilter()} AND archived = 0 AND COALESCE(no_inject, 0) = 0 AND ${visSql}
       AND (scope IN (${scopePlaceholders}) OR scope = 'global')
   `)
         .get(...compatScopes)?.c) || 0;

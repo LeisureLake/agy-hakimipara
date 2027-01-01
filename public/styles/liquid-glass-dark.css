@@ -579,6 +579,7 @@ html[data-theme="dark"]:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav
   }
 }
 
+@media not all and (min-width: 861px) {
 /* C: the moving surface stays behind the only copy of each label. */
 html:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) #mainNav.has-lg-nav-thumb .lg-nav-thumb {
   --drop-tint: rgb(255 255 255 / 12%);
@@ -592,6 +593,101 @@ html:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):n
 }
 html[data-theme="dark"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]) #mainNav.has-lg-nav-thumb .lg-nav-thumb {
   --drop-tint: rgb(16 25 54 / 12%);
+}
+}
+#mainNav > :is(.nav-glass-base, .nav-glass-lens) {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  z-index: 0;
+}
+#mainNav > .nav-glass-lens {
+  z-index: 3;
+  transform-origin: 0 0;
+  border-radius: 999px;
+  backdrop-filter: saturate(115%);
+  box-shadow: inset 0 1px 1px var(--dock-glint), inset 0 -1px 1px var(--dock-edge);
+}
+#mainNav > .nav-glass-lens[hidden],
+#mainNav:not(.is-nav-live) > .nav-glass-lens,
+html:is([data-sidebar-dragging="1"], [data-theme-variant^="google-"], [data-reduced-transparency="1"], .lg-reduced-transparency, .spring-reduced-motion) #mainNav > .nav-glass-lens {
+  display: none !important;
+}
+@media (max-width: 860px), (prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce) {
+  #mainNav > .nav-glass-lens { display: none !important; }
+}
+/* Vertical dock. Keep a single readable label above the lens, even mid-drag. */
+@media (min-width: 861px) {
+  html:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency):not([data-sidebar-dragging="1"]) .sidebar #mainNav.has-lg-nav-thumb {
+    --dock-ink: var(--accent, #2563eb);
+    --dock-wash: #ffffff52;
+    --dock-edge: #ffffffdc;
+    --dock-plate: color-mix(in srgb, var(--dock-ink) 11%, #e9edf48c);
+    --dock-shadow: #21396540;
+    --dock-glint: #fffffff5;
+    margin-inline: -6px;
+    padding-inline: 8px;
+    border-radius: 26px;
+    background: linear-gradient(155deg, var(--dock-wash), transparent 55%, var(--dock-wash));
+    box-shadow: inset 0 0 0 1px var(--dock-edge), inset 0 -1px 3px #617ca52b, 0 5px 16px -8px var(--dock-shadow);
+
+    &:is(html[data-theme="dark"] *) {
+      --dock-ink: #92c4ff;
+      --dock-wash: #aacfff12;
+      --dock-edge: #d1e7ff30;
+      --dock-plate: #030b1b99;
+      --dock-shadow: #0009;
+      --dock-glint: #eefaffb0;
+    }
+    /* Overlap already drives the ink on every spring step. Avoid restarting
+       a second color tween across the previous items as the lens passes. */
+    &.is-nav-live :is(.nav-item, .nav-group-chevron) {
+      transition: none !important;
+    }
+    & .lg-nav-thumb {
+      border: 0;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--dock-plate) calc(100% - 90% * var(--nav-flight, 0)), transparent) !important;
+      box-shadow: inset 0 1px 2px #13285612, inset 0 -1px 1px var(--dock-edge) !important;
+    }
+    & .lg-nav-thumb::before {
+      content: "";
+      position: absolute;
+      inset: calc(-2px * var(--nav-lift, 0)) 0;
+      border-radius: inherit;
+      opacity: var(--nav-flight, 0);
+      background:
+        radial-gradient(ellipse 44% 32% at 30% 0%, var(--dock-glint), transparent),
+        radial-gradient(ellipse 32% 24% at 75% 100%, var(--dock-glint), transparent),
+        linear-gradient(175deg, #ffffff38, transparent 45%, #80baff1f);
+      box-shadow: inset 0 1.6px 1px var(--dock-glint), inset 0 -1.5px 1px var(--dock-edge),
+        inset 2px 0 4px #57cbff54, inset -2px 0 4px #c094fa45,
+        inset 0 0 8px #27427140, 0 5px 10px -3px var(--dock-shadow);
+    }
+    & .lg-nav-thumb::after {
+      transition: none;
+      inset: calc(-2px * var(--nav-lift, 0)) 0;
+      padding: 1px;
+      background: conic-gradient(from 118deg, #fff2, var(--dock-glint) 13%, #8ddfff70 28%, #fff1 40%, var(--dock-glint) 61%, #e1ccff77 79%, #fff2);
+    }
+    &:not(.is-nav-live) .nav-item.active {
+      color: var(--dock-ink) !important;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      &:is(html:not(.spring-reduced-motion) *).is-nav-live .lg-nav-thumb {
+        backdrop-filter: saturate(150%) blur(2px);
+      }
+      &:is(html:not(.spring-reduced-motion) *).is-nav-live .nav-item:not(.is-dragging) {
+        transform-origin: 15% center;
+        scale: calc(1 + .048 * var(--lg-nav-zoom, 0));
+      }
+      &:is(html:not(.spring-reduced-motion) *).is-nav-live .nav-icon {
+        scale: calc(1 + 0.12 * var(--lg-nav-zoom, 0));
+      }
+    }
+  }
 }
 html:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) .sidebar > .lg-sidebar-lens {
   --lg-sidebar-blur: calc(var(--lg-bar-blur, 10px) * .5);
@@ -2909,3 +3005,83 @@ html[data-optics-preset="crystal"][data-theme="dark"]:not([data-theme-variant^="
 #v2AddonsSubTabs.v2-addons-tabs[hidden] { display: none !important; }
 #section-social-v2 > .v2-head-bar, #section-social-v2 > .v2-head-bar + .meta { display: none !important; }
 html[data-lg-has-bottom-dock="1"] #section-social-v2.is-addons-only { display: none !important; }
+
+/* Shared optical finish. Only the moving surface receives per-frame values. */
+html:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) {
+  --glass-key: 255 255 255;
+  --glass-key-alpha: .94;
+  --glass-cast: 24 45 82;
+  --glass-depth: .2;
+  --glass-panel: 248 251 255;
+  --glass-panel-alpha: clamp(.78, var(--lg-popover-alpha, .82), .97);
+  --glass-panel-blur: clamp(10px, var(--lg-bar-blur, 16px), 20px);
+  &[data-theme="dark"] {
+    --glass-key-alpha: .46;
+    --glass-cast: 1 5 16;
+    --glass-depth: .46;
+    --glass-panel: 15 23 42;
+    --glass-panel-alpha: clamp(.82, var(--lg-popover-alpha, .86), .97);
+  }
+  &[data-lg-power-mode="low-power"] {
+    --glass-panel-blur: 6px;
+    --glass-panel-alpha: .94;
+  }
+
+  &:not(.spring-reduced-motion) :is(.ms-effort-track, .has-lg-thumb).is-droplet-live > :is(.ms-lg-thumb, .lg-seg-thumb) {
+    --lift: clamp(0, var(--seg-press-p, 0), 1);
+    --split: calc(var(--seg-dir, 1) * var(--lift) * min(1.6, var(--lg-disp-gain, 1)) * 1.8px);
+    background: radial-gradient(ellipse 52% 32% at 27% 0%, rgb(var(--glass-key) / calc(.56 * var(--lift))), transparent),
+      linear-gradient(165deg, rgb(var(--glass-key) / calc(.18 * var(--lift))), transparent 58%, #7bb9ff24) !important;
+    box-shadow:
+      inset 0 1px 1px rgb(var(--glass-key) / calc(var(--glass-key-alpha) * var(--lift))),
+      inset var(--split) 0 3px rgb(255 133 163 / calc(.28 * var(--lift))),
+      inset calc(-1 * var(--split)) 0 3px rgb(54 201 246 / calc(.32 * var(--lift))),
+      inset 0 -1px 2px rgb(var(--glass-cast) / .1),
+      0 calc(5px * var(--lift)) 11px -4px rgb(var(--glass-cast) / calc(var(--glass-depth) * var(--lift))) !important;
+  }
+
+  &:not(.spring-reduced-motion) label.v2-switch.lg-toggle-live > input + span::after {
+    --lift: clamp(0, var(--tg-press, 0), 1);
+    transition: none !important;
+    background: radial-gradient(ellipse 60% 38% at 32% 7%, #fffe, transparent),
+      radial-gradient(ellipse 42% 28% at 68% 97%, #cdf5ff9e, transparent),
+      rgb(248 251 255 / calc(.98 - .95 * var(--lift))) !important;
+    border-color: rgb(var(--glass-key) / calc(.96 - .4 * var(--lift))) !important;
+    box-shadow: inset 0 1px 1px #fffe, inset 0 -1px 2px #6084b94d,
+      0 calc(2px + 2px * var(--lift)) 6px -1px rgb(var(--glass-cast) / var(--glass-depth)) !important;
+  }
+
+  &:not([data-pet-overlay="1"]) :is(.modal-overlay > .modal, #bgSettingsPopover, .lg-tuner-pop, .aq-select-menu, .mem-more-menu) {
+    background: linear-gradient(150deg, rgb(var(--glass-key) / calc(.22 * var(--glass-key-alpha))), transparent 38%, transparent 76%, #93bdff0d),
+      rgb(var(--glass-panel) / var(--glass-panel-alpha)) !important;
+    backdrop-filter: blur(var(--glass-panel-blur)) saturate(155%) !important;
+    border-color: rgb(var(--glass-key) / calc(.64 * var(--glass-key-alpha))) !important;
+    box-shadow: inset 0 1px 1px rgb(var(--glass-key) / var(--glass-key-alpha)),
+      inset 1px 0 1px #bceaff40, inset -1px 0 1px #f2cfff24,
+      inset 0 -1px 2px #7996bc30, 0 18px 48px -12px rgb(var(--glass-cast) / var(--glass-depth)),
+      0 3px 10px -4px rgb(var(--glass-cast) / var(--glass-depth)) !important;
+  }
+}
+
+/* Dialogs settle in place. Menus unfold from their existing trigger origin. */
+@keyframes glassDialogSettle {
+  from { opacity: 0; transform: scale(1.064); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes glassMenuReveal {
+  from { opacity: 0; transform: scale(.94,.87); }
+  to { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: no-preference) and (prefers-reduced-transparency: no-preference) {
+  html:not(.spring-reduced-motion, .lg-reduced-transparency, [data-theme-variant^="google-"], [data-reduced-transparency="1"], [data-lg-power-mode="low-power"], [data-pet-overlay="1"]) {
+    & .modal-overlay.open:not(.is-closing) > .modal {
+      animation: glassDialogSettle .32s cubic-bezier(.17,.84,.25,1) backwards;
+    }
+    & .modal-overlay.is-closing > .modal {
+      animation-name: lgModalBackdropOut;
+    }
+    & :is(.lg-tuner-pop, #bgSettingsPopover, .aq-select-menu):not([hidden], .is-pop-closing) {
+      animation: glassMenuReveal .21s cubic-bezier(.15,.89,.27,1) backwards;
+    }
+  }
+}

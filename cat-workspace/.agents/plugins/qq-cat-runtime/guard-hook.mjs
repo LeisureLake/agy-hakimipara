@@ -347,7 +347,7 @@ function isAllowedMcpSchemaPath(rawPath) {
     return true;
 }
 const ALLOWED_OFFLOADED_MEDIA_RE = /^(?:[0-9a-f-]+\/\.system_generated\/steps\/\d+\/(?:media_\d+\.(?:png|jpe?g|webp|gif)|(?:output|mcp_output)\.(?:txt|json))|[0-9a-f-]+\/[^/\\]+\.(?:png|jpe?g|webp|gif))$/i;
-const ALLOWED_NATIVE_MEDIA_FILE_RE = /^(?:(?:vid|aud)_[0-9a-f]{12,40}(?:_s\d+_t\d+)?\.(?:mp4|webm|mov|mp3|wav|m4a|ogg|aac)|bili_[0-9a-f]{12,40}\.mp4|img_[0-9a-f]{12,40}\.(?:png|jpe?g|webp|gif))$/i;
+const ALLOWED_NATIVE_MEDIA_FILE_RE = /^(?:(?:vid|aud)_[0-9a-f]{12,40}(?:_s\d+_t\d+)?\.(?:mp4|webm|mov|mp3|wav|m4a|ogg|aac)|bili_[0-9a-f]{12,40}\.mp4|img_[0-9a-f]{12,40}\.(?:png|jpe?g|webp|gif|mp4))$/i;
 function getAllowedMediaCacheDirs() {
     return getAllowedStateSubdirs('media-cache');
 }

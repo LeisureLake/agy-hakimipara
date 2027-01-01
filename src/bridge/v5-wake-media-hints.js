@@ -4,12 +4,12 @@ import { buildTurnTtsPromptAndAutoVoicePlan } from '../group-enhancements.js';
 import { buildSuspectedMemeTurnHint, hasConfirmedLocalSlangMatch } from '../meme-suspect.js';
 import { resolveTurnComposerOwnerContext } from '../v5/turn-rollover.js';
 import { sniffWakePromptIntents } from '../v5/wake-intents.js';
-import { buildStickerContext, buildStickerStrategyHint, evaluateStickerTurnGate } from '../sticker-lib.js';
+import { buildStickerContext, buildStickerStrategyHint, evaluateStickerTurnGate, stickerLearningGate } from '../sticker-lib.js';
 import { evaluateKaomojiTurnGate, buildKaomojiPromptLine } from '../kaomoji-lib.js';
 import { buildQqFacePromptHint, isQqFaceEnabled, normalizeQqFaceConfig } from '../qq-faces.js';
 import { managedStudio } from '../v5/studio-fallback.js';
 import { buildRefImagePromptHint } from '../ref-image-lib.js';
-import { isPrivateSessionKey } from '../platform-key.js';
+import { isGroupSessionKey, isPrivateSessionKey } from '../platform-key.js';
 function captureMediaSources(deps, checkOwnerChat, studioSupport) {
     const { cfg, refImageStore, agyDailySchedule, stickerVectorIndex = null, extensionManager, botPermissions = null, autoVoiceRng = Math.random, getStickerEntries, getSelfNickCandidates, confirmedSlangListV2, resolveSessionRole, getVisibleStickerEntries, v2ToolEnabled, resolveSelfAvatarPath = null, } = deps;
     return {
@@ -223,8 +223,14 @@ function buildImageReferences({ v2ToolEnabled, agyDailySchedule, refImageStore, 
     const refImageLine = hint ? `${hint}\n\n` : '';
     return { turnRefs, refImageLine };
 }
+function allowStickerLearning({ cfg, extensionManager, v2ToolEnabled }, key) {
+    const sticker = cfg.socialV2?.sticker;
+    if (sticker?.enabled === false || sticker?.collect?.enabled === false || !v2ToolEnabled('collectSticker'))
+        return false;
+    return typeof stickerLearningGate(extensionManager, isGroupSessionKey(key)) === 'function';
+}
 function buildDeliveryHints({ cfg, v2ToolEnabled, resolveSessionRole, botPermissions, autoVoiceRng, checkOwnerChat, extensionManager }, { st, key, reason }, { intentSniff }) {
-    const canStealSticker = cfg.socialV2?.sticker?.enabled !== false && v2ToolEnabled('collectSticker');
+    const canStealSticker = allowStickerLearning({ cfg, extensionManager, v2ToolEnabled }, key);
     const unreadImgIds = canStealSticker
         ? [
             ...new Set((Array.isArray(st.unread) ? st.unread : [])

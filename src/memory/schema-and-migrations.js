@@ -251,13 +251,15 @@ const BASE_SCHEMA = EVENT_AND_FACT_SCHEMA +
     PROFILE_AND_RELATION_SCHEMA +
     RECALL_AND_AUDIT_SCHEMA +
     AFFECTION_AND_MAINTENANCE_SCHEMA;
-export function initSqliteMemorySchema(db, log = () => { }) {
+// The shared initializer retains the portable 4.9 schema. Only engines with the
+// ranked star map need the extra disk space and per-write index maintenance.
+export function initSqliteMemorySchema(db, log = () => { }, { graphIndexes = false } = {}) {
     db.exec(BASE_SCHEMA);
     migrateEventAndFactColumns(db);
     rebuildMissingEventIndex(db, log);
     migrateMemberProfiles(db);
     migrateFactSearchTrigger(db);
-    installHistoryAndSearchSchema(db);
+    installHistoryAndSearchSchema(db, graphIndexes);
 }
 function ensureColumns(db, table, columnDefs) {
     const cols = new Set(db
@@ -390,7 +392,15 @@ function migrateFactSearchTrigger(db) {
         }
     }
 }
-function installHistoryAndSearchSchema(db) {
+const GRAPH_INDEXES = `
+    CREATE INDEX IF NOT EXISTS idx_facts_graph_rank
+      ON memory_facts(scope, (category='群友画像'), importance DESC, hits DESC, updated_at DESC, id DESC)
+      WHERE archived=0 AND COALESCE(visibility,'public') <> 'dm';
+    CREATE INDEX IF NOT EXISTS idx_facts_global_rank
+      ON memory_facts(scope, importance DESC, hits DESC, updated_at DESC, id DESC)
+      WHERE scope='global' AND archived=0 AND COALESCE(visibility,'public') <> 'dm';
+`;
+function installHistoryAndSearchSchema(db, graphIndexes) {
     db.exec(`
     CREATE TABLE IF NOT EXISTS memory_kv_meta (
       meta_key TEXT PRIMARY KEY,
@@ -476,6 +486,7 @@ function installHistoryAndSearchSchema(db) {
       ON role_persona_diaries(role_name, peer_key, created_at DESC, id DESC);
 
     CREATE INDEX IF NOT EXISTS idx_facts_active_vis ON memory_facts(archived, scope, visibility, owner_uid);
+    ${graphIndexes ? GRAPH_INDEXES : ''}
     CREATE INDEX IF NOT EXISTS idx_facts_lower_scope_time ON memory_facts(LOWER(scope), archived, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_facts_recall_date
       ON memory_facts(event_date,scope,owner_uid) WHERE archived=0 AND event_date<>'';
