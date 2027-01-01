@@ -464,10 +464,38 @@ export function createGeneratedImageArchive({
     }
   }
 
+  function getStats({ nowMs = Date.now() } = {}) {
+    syncFromDiskIfChanged();
+    const cfg = getConfig();
+    const now = Math.round(Number(nowMs) || Date.now());
+    let activeCount = 0;
+    let totalBytes = 0;
+    for (const entry of entries) {
+      if (now - entry.createdAt >= cfg.retentionMs) continue;
+      const fp = resolveSafeFilePath(entry.fileName);
+      if (!fp) continue;
+      activeCount += 1;
+      try {
+        totalBytes += fs.statSync(fp).size;
+      } catch {
+        totalBytes += Number(entry.bytes) || 0;
+      }
+    }
+    return {
+      enabled: cfg.enabled,
+      retentionDays: cfg.retentionDays,
+      cleanupIntervalHours: cfg.cleanupIntervalHours,
+      count: activeCount,
+      totalBytes,
+      lastCleanupAt,
+    };
+  }
+
   return {
     archiveDir,
     indexPath,
     getConfig,
+    getStats,
     record,
     findMedia,
     isMediaAvailable,
@@ -476,6 +504,71 @@ export function createGeneratedImageArchive({
     startDailyCleanupTimer,
     stopDailyCleanupTimer,
   };
+}
+
+
+export function handleGeneratedImageArchiveAdminRoute(req, url, ctx, sendJson) {
+  if (req.method === 'GET' && url.pathname === '/api/socialV2/generated-image-archive/status') {
+    if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+      sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+      return true;
+    }
+    const archCfg = ctx.cfg?.socialV2?.media?.generatedImageArchive || {};
+    const stats = ctx.generatedImageArchive?.getStats?.() || {
+      enabled: archCfg.enabled !== false,
+      retentionDays: Number(archCfg.retentionDays) || DEFAULT_RETENTION_DAYS,
+      cleanupIntervalHours: Number(archCfg.cleanupIntervalHours) || DEFAULT_CLEANUP_INTERVAL_HOURS,
+      count: 0,
+      totalBytes: 0,
+      lastCleanupAt: 0,
+    };
+    sendJson({ ok: true, ...stats });
+    return true;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/socialV2/generated-image-archive/prune') {
+    if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+      sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+      return true;
+    }
+    if (typeof ctx.generatedImageArchive?.pruneExpired !== 'function') {
+      sendJson({ ok: false, error: '生成图归档模块未初始化' }, 503);
+      return true;
+    }
+    const resPrune = ctx.generatedImageArchive.pruneExpired({ force: true });
+    const stats = ctx.generatedImageArchive.getStats();
+    sendJson({ ok: true, ...resPrune, stats });
+    return true;
+  }
+  return false;
+}
+
+export async function resolveCodexReferenceBuffers(ctx, { key, kind, id, platform, refIds }) {
+  const refBuffers = [];
+  for (const refId of refIds) {
+    let mediaItems = ctx.findMessageMedia(key, refId);
+    if (!mediaItems.length && typeof ctx.resolveReplyInfo === 'function' && /^-?[1-9]\d*$/.test(refId)) {
+      try {
+        const remoteReply = await ctx.resolveReplyInfo(kind, id, refId, ctx.selfUserId ?? null, platform);
+        if (Array.isArray(remoteReply?.media) && remoteReply.media.length > 0) {
+          mediaItems = remoteReply.media;
+        }
+      } catch {}
+    }
+    if (mediaItems.length > 0) {
+      const fetchedList = await ctx.fetchMediaData(mediaItems.slice(0, 2));
+      for (const img of fetchedList) {
+        if (img?.data) {
+          refBuffers.push({
+            buffer: Buffer.from(img.data, 'base64'),
+            mimeType: img.mimeType || 'image/jpeg',
+          });
+        }
+        if (refBuffers.length >= 3) break;
+      }
+    }
+    if (refBuffers.length >= 3) break;
+  }
+  return refBuffers;
 }
 
 function runCli(argv) {

@@ -1358,3 +1358,215 @@ document.getElementById('refOutfitSaveBtn')?.addEventListener('click', async fun
     this.disabled = false;
   }
 });
+
+
+// ── 生成图归档 / 收藏表情画质 / 图片与看图媒体限制 WebUI 绑定 ──────────
+(function initMediaAndArchiveSettingsUi() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
+  function fmtArchiveBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(2) + ' MB';
+    if (n >= 1024) return Math.round(n / 1024) + ' KB';
+    return n + ' B';
+  }
+
+  function fmtArchiveTime(ts) {
+    const n = Number(ts) || 0;
+    if (!n) return '尚未执行';
+    try {
+      return new Date(n).toLocaleString('zh-CN', { hour12: false });
+    } catch {
+      return new Date(n).toISOString();
+    }
+  }
+
+  function renderGenImgArchiveStats(stats) {
+    const el = document.getElementById('studioGenArchiveStats');
+    if (!el || !stats) return;
+    const count = Number(stats.count) || 0;
+    const sizeText = fmtArchiveBytes(stats.totalBytes || 0);
+    const days = Number(stats.retentionDays) || 30;
+    const lastText = fmtArchiveTime(stats.lastCleanupAt);
+    el.textContent = `当前已归档 ${count} 张生成图 · 占用 ${sizeText} · 保留期 ${days} 天 · 上次清理：${lastText}`;
+  }
+
+  async function loadGenImgArchiveStatus() {
+    if (!document.getElementById('studioGenArchiveStats')) return;
+    try {
+      const r = await api('/api/socialV2/generated-image-archive/status');
+      if (!r?.ok) return;
+      const en = document.getElementById('studioGenArchiveEnabled');
+      const days = document.getElementById('studioGenArchiveDays');
+      const interval = document.getElementById('studioGenArchiveIntervalH');
+      if (en) en.checked = r.enabled !== false;
+      if (days && r.retentionDays != null) days.value = String(r.retentionDays);
+      if (interval && r.cleanupIntervalHours != null) interval.value = String(r.cleanupIntervalHours);
+      renderGenImgArchiveStats(r);
+    } catch {}
+  }
+
+  async function loadMediaAndStickerQualityConfig() {
+    const hasStickerBox = Boolean(document.getElementById('stickerCollectQualityBox'));
+    const hasMediaBox = Boolean(document.getElementById('section-media-limits'));
+    const hasArchiveBox = Boolean(document.getElementById('studioGenImgArchiveDetails'));
+    if (!hasStickerBox && !hasMediaBox && !hasArchiveBox) return;
+    try {
+      const r = await api('/api/socialV2/config');
+      const cfg = r?.config || {};
+      const col = cfg.sticker?.collect || {};
+      const maxEdgeEl = document.getElementById('stickerCollectMaxEdge');
+      const maxMbEl = document.getElementById('stickerCollectMaxBytesMb');
+      const gifEdgeEl = document.getElementById('stickerCollectGifMaxEdge');
+      if (maxEdgeEl) maxEdgeEl.value = String(Number(col.maxEdge) > 0 ? col.maxEdge : 1280);
+      if (maxMbEl) {
+        const bytes = Number(col.maxBytes) > 0 ? col.maxBytes : 2 * 1024 * 1024;
+        maxMbEl.value = String(Math.round((bytes / 1024 / 1024) * 10) / 10);
+      }
+      if (gifEdgeEl) gifEdgeEl.value = String(Number(col.gifMaxEdge) > 0 ? col.gifMaxEdge : 480);
+
+      const media = cfg.media || {};
+      const mediaMbEl = document.getElementById('v2MediaMaxBytesMb');
+      const mediaEdgeEl = document.getElementById('v2MediaMaxLongEdge');
+      const mediaGifEl = document.getElementById('v2MediaGifFrames');
+      const mediaMsgEl = document.getElementById('v2MediaLimitsMsg');
+      const curMb = Math.max(1, Math.min(20, Math.round((Number(media.maxBytes) || 8 * 1024 * 1024) / 1024 / 1024)));
+      if (mediaMbEl) mediaMbEl.value = String(curMb);
+      if (mediaEdgeEl) mediaEdgeEl.value = String(Number(media.maxLongEdge) > 0 ? media.maxLongEdge : 1280);
+      if (mediaGifEl) mediaGifEl.value = String(Number(media.gifFrames) > 0 ? media.gifFrames : 6);
+      if (mediaMsgEl) {
+        mediaMsgEl.textContent = `当前生效：收图上限 ${curMb} MB · 看图长边 ${mediaEdgeEl?.value || 1280}px · 动图 ${mediaGifEl?.value || 6} 帧`;
+        mediaMsgEl.className = 'meta';
+      }
+
+      const arch = media.generatedImageArchive || {};
+      const en = document.getElementById('studioGenArchiveEnabled');
+      const days = document.getElementById('studioGenArchiveDays');
+      const interval = document.getElementById('studioGenArchiveIntervalH');
+      if (en) en.checked = arch.enabled !== false;
+      if (days) days.value = String(Number(arch.retentionDays) > 0 ? arch.retentionDays : 30);
+      if (interval) interval.value = String(Number(arch.cleanupIntervalHours) > 0 ? arch.cleanupIntervalHours : 24);
+    } catch {}
+    await loadGenImgArchiveStatus();
+  }
+
+  document.getElementById('studioGenArchiveSaveBtn')?.addEventListener('click', async function () {
+    const msgEl = document.getElementById('studioGenArchiveMsg');
+    this.disabled = true;
+    if (msgEl) { msgEl.textContent = '保存中…'; msgEl.className = 'meta'; }
+    try {
+      const enabled = document.getElementById('studioGenArchiveEnabled')?.checked !== false;
+      const retentionDays = Math.min(365, Math.max(1, Math.round(Number(document.getElementById('studioGenArchiveDays')?.value) || 30)));
+      const cleanupIntervalHours = Math.min(168, Math.max(1, Math.round(Number(document.getElementById('studioGenArchiveIntervalH')?.value) || 24)));
+      const r = await api('/api/socialV2/config', 'POST', {
+        media: { generatedImageArchive: { enabled, retentionDays, cleanupIntervalHours } },
+      });
+      if (r?.ok) {
+        if (msgEl) { msgEl.textContent = `✅ 已保存（${enabled ? '开启' : '关闭'} · 保留 ${retentionDays} 天）`; msgEl.className = 'meta ok'; }
+        if (typeof showConsoleToast === 'function') showConsoleToast('✅ 生成图归档设置已保存并热生效');
+        await loadGenImgArchiveStatus();
+      } else if (msgEl) {
+        msgEl.textContent = '❌ ' + (r?.error || '保存失败');
+        msgEl.className = 'meta err';
+      }
+    } catch (err) {
+      if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+    } finally {
+      this.disabled = false;
+    }
+  });
+
+  document.getElementById('studioGenArchivePruneBtn')?.addEventListener('click', async function () {
+    const msgEl = document.getElementById('studioGenArchiveMsg');
+    this.disabled = true;
+    if (msgEl) { msgEl.textContent = '清理中…'; msgEl.className = 'meta'; }
+    try {
+      const r = await api('/api/socialV2/generated-image-archive/prune', 'POST', {});
+      if (r?.ok) {
+        const removedTotal = (Number(r.removed) || 0) + (Number(r.removedOrphans) || 0);
+        const freedText = fmtArchiveBytes(r.freedBytes || 0);
+        if (msgEl) {
+          msgEl.textContent = removedTotal > 0
+            ? `✅ 已清理 ${removedTotal} 张超期图，释放 ${freedText}`
+            : '✅ 检查完成，暂无超过保留期的图片';
+          msgEl.className = 'meta ok';
+        }
+        if (r.stats) renderGenImgArchiveStats(r.stats);
+        if (typeof showConsoleToast === 'function') showConsoleToast('✅ 生成图归档清理检查完成');
+      } else if (msgEl) {
+        msgEl.textContent = '❌ ' + (r?.error || '清理失败');
+        msgEl.className = 'meta err';
+      }
+    } catch (err) {
+      if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+    } finally {
+      this.disabled = false;
+    }
+  });
+
+  document.getElementById('stickerCollectQualitySaveBtn')?.addEventListener('click', async function () {
+    const msgEl = document.getElementById('stickerCollectQualityMsg');
+    this.disabled = true;
+    if (msgEl) { msgEl.textContent = '保存中…'; msgEl.className = 'meta'; }
+    try {
+      const maxEdge = Math.min(1280, Math.max(128, Math.round(Number(document.getElementById('stickerCollectMaxEdge')?.value) || 1280)));
+      const rawMb = Number(document.getElementById('stickerCollectMaxBytesMb')?.value);
+      const maxBytes = Math.min(5 * 1024 * 1024, Math.max(64 * 1024, Math.round((Number.isFinite(rawMb) && rawMb > 0 ? rawMb : 2) * 1024 * 1024)));
+      const gifMaxEdge = Math.min(720, Math.max(128, Math.round(Number(document.getElementById('stickerCollectGifMaxEdge')?.value) || 480)));
+      const r = await api('/api/socialV2/config', 'POST', {
+        sticker: { collect: { maxEdge, maxBytes, gifMaxEdge } },
+      });
+      if (r?.ok) {
+        const savedMb = Math.round((maxBytes / 1024 / 1024) * 10) / 10;
+        if (msgEl) { msgEl.textContent = `✅ 已保存（${maxEdge}px / ${savedMb}MB / 动图 ${gifMaxEdge}px）`; msgEl.className = 'meta ok'; }
+        if (typeof showConsoleToast === 'function') showConsoleToast('✅ 收藏表情画质上限已保存并热生效');
+      } else if (msgEl) {
+        msgEl.textContent = '❌ ' + (r?.error || '保存失败');
+        msgEl.className = 'meta err';
+      }
+    } catch (err) {
+      if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+    } finally {
+      this.disabled = false;
+    }
+  });
+
+  document.getElementById('v2MediaLimitsSaveBtn')?.addEventListener('click', async function () {
+    const msgEl = document.getElementById('v2MediaLimitsMsg');
+    this.disabled = true;
+    if (msgEl) { msgEl.textContent = '保存中…'; msgEl.className = 'meta'; }
+    try {
+      const mb = Math.min(20, Math.max(1, Math.round(Number(document.getElementById('v2MediaMaxBytesMb')?.value) || 8)));
+      const maxLongEdge = Math.min(2048, Math.max(256, Math.round(Number(document.getElementById('v2MediaMaxLongEdge')?.value) || 1280)));
+      const gifFrames = Math.min(9, Math.max(2, Math.round(Number(document.getElementById('v2MediaGifFrames')?.value) || 6)));
+      const r = await api('/api/socialV2/config', 'POST', {
+        media: { maxBytes: mb * 1024 * 1024, maxLongEdge, gifFrames },
+      });
+      if (r?.ok) {
+        if (msgEl) { msgEl.textContent = `✅ 已热生效：收图上限 ${mb} MB · 看图长边 ${maxLongEdge}px · 动图 ${gifFrames} 帧`; msgEl.className = 'meta ok'; }
+        if (typeof showConsoleToast === 'function') showConsoleToast(`✅ 图片与媒体限制已保存（收图上限 ${mb} MB）`);
+      } else if (msgEl) {
+        msgEl.textContent = '❌ ' + (r?.error || '保存失败');
+        msgEl.className = 'meta err';
+      }
+    } catch (err) {
+      if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+    } finally {
+      this.disabled = false;
+    }
+  });
+
+  window.loadMediaAndStickerQualityConfig = loadMediaAndStickerQualityConfig;
+  window.loadGenImgArchiveStatus = loadGenImgArchiveStatus;
+
+  document.addEventListener('click', (ev) => {
+    const t = ev.target?.closest?.('[data-view="operations"], [data-view="persona"], [data-jump-target="section-maintenance"], [data-persona-tab="studio"], [data-persona-tab="stickers"]');
+    if (t) setTimeout(() => { void loadMediaAndStickerQualityConfig(); }, 60);
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => { void loadMediaAndStickerQualityConfig(); });
+  } else {
+    void loadMediaAndStickerQualityConfig();
+  }
+})();

@@ -189,7 +189,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
   ['src', 'plugin-hosts.js'], ['src', 'proactive-topic-preview.js'],
   ['src', 'prompt-audit.js'], ['src', 'prompt-profile.js'], ['src', 'prompt-prefix-cache.js'], ['src', 'model-fallback-guard.js'],
   ['src', 'qq-model-view.js'], ['src', 'quota-sense-sync.js'],
-  ['src', 'qzone-client.js'], ['src', 'ref-image-lib.js'],
+  ['src', 'qzone-client.js'], ['src', 'ref-image-lib.js'], ['src', 'generated-image-archive.js'],
   ['src', 'qzone-browse-history.js'],
   ['src', 'reminders.js'], ['src', 'remote-task-routing.js'],
   ['src', 'remote-task-runner.js'], ['src', 'role-card.js'],

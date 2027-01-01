@@ -11,6 +11,7 @@ import { handleExtDeliverVoiceRoute } from './route-guards.js';
 import { generateImageWithCodex } from '../codex-imagegen.js';
 import { generateImageViaComfyUi, generateImageViaOpenAiCompat } from '../ref-image-lib.js';
 import { getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media-pipeline.js';
+import { handleGeneratedImageArchiveAdminRoute, resolveCodexReferenceBuffers } from '../generated-image-archive.js';
 import { truncateText } from '../md-to-plain.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { normalizeGeneratedTaskSessionKey, sendImageCaptionIfAny, verifyGeneratedImageResend } from '../generated-preview.js';
@@ -25,6 +26,7 @@ export function createSocialV2MediaRoutes(ctx) {
   const handleWaitAndInspectRoutes = createWaitAndInspectRoutes(ctx);
   let lastForcedAgentStickerSync = 0; // AI 强制刷新表情库的最小间隔保护
   return async function handleSocialV2MediaRoutes(req, res, url, { readBody, sendJson, closedAgentMedia = false }) {
+    if (handleGeneratedImageArchiveAdminRoute(req, url, ctx, sendJson)) return true;
     if (req.method === 'GET' && url.pathname === '/api/socialV2/sticker-image') {
       if (!ctx.stickerEnabled()) { sendJson({ ok: false, error: '表情包体系已关闭' }, 403); return true; }
       const key = String(url.searchParams.get('key') ?? '').trim();
@@ -398,41 +400,12 @@ export function createSocialV2MediaRoutes(ctx) {
         const refIds = Array.isArray(body.referenceMessageIds)
           ? body.referenceMessageIds.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 3)
           : [];
-        const refBuffers = [];
-        for (const refId of refIds) {
-          let mediaItems = ctx.findMessageMedia(key, refId);
-          if (!mediaItems.length && typeof ctx.resolveReplyInfo === 'function' && /^-?[1-9]\d*$/.test(refId)) {
-            try {
-              const remoteReply = await ctx.resolveReplyInfo(kind, id, refId, ctx.selfUserId ?? null, platform);
-              if (Array.isArray(remoteReply?.media) && remoteReply.media.length > 0) {
-                mediaItems = remoteReply.media;
-              }
-            } catch {}
-          }
-          if (mediaItems.length > 0) {
-            const fetchedList = await ctx.fetchMediaData(mediaItems.slice(0, 2));
-            for (const img of fetchedList) {
-              if (img?.data) {
-                refBuffers.push({
-                  buffer: Buffer.from(img.data, 'base64'),
-                  mimeType: img.mimeType || 'image/jpeg',
-                });
-              }
-              if (refBuffers.length >= 3) break;
-            }
-          }
-          if (refBuffers.length >= 3) break;
-        }
+        const refBuffers = await resolveCodexReferenceBuffers(ctx, { key, kind, id, platform, refIds });
         if (refIds.length > 0 && refBuffers.length === 0) {
           if (igGuardRes.reservation) ctx.refImageStore?.imagegenGuard?.rollback?.(igGuardRes.reservation);
-          if (codexReserve.committed) {
-            ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: canonicalKey, reservation: codexReserve.reservation });
-          }
+          if (codexReserve.committed) ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: canonicalKey, reservation: codexReserve.reservation });
           ctx.log(`[codex-imagegen] 取消盲画 ${key}: 未找到引用消息(${refIds.join(',')})中的可用参考图片`);
-          sendJson({
-            ok: false,
-            error: `未找到引用消息（${refIds.join(', ')}）中的可用参考图片（可能原消息不含图片，或历史生成图已超过保留期被清理），已取消本次生图以避免盲画；请重新发送原图后再编辑。`,
-          }, 400);
+          sendJson({ ok: false, error: `未找到引用消息（${refIds.join(', ')}）中的可用参考图片（可能原消息不含图片，或历史生成图已超过保留期被清理），已取消本次生图以避免盲画；请重新发送原图后再编辑。` }, 400);
           return true;
         }
         const studioCfg = ctx.refImageStore?.getStudioConfig?.({ maskSecret: false });

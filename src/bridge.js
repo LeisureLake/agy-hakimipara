@@ -501,28 +501,17 @@ async function main() {
   });
   void api.refreshClientLsStatus({ force: true }).catch(() => {});
 
-  const generatedImageArchive = createGeneratedImageArchive({
-    stateDir: STATE_DIR,
-    getCfg: () => cfg,
-    log,
-  });
+  const generatedImageArchive = createGeneratedImageArchive({ stateDir: STATE_DIR, getCfg: () => cfg, log });
   generatedImageArchive.startDailyCleanupTimer();
-
   const {
     MAX_MEDIA_COUNT, MAX_MEDIA_BYTES, MAX_MEDIA_PIXELS, MAX_MEDIA_STORE_PER_KEY,
     MEDIA_FETCH_ALLOW_PORTS, toModelMedia, fetchOneBotImage, fetchOneBotAvBuffer,
     fetchFaceMedia, resolveMediaList, fetchMediaData, mediaHintFor, findMessageMedia,
   } = createMediaPipeline({
-    rootDir: ROOT,
-    getCfg: () => cfg,
-    getCurrentMode: () => currentMode,
-    getBot: () => bot,
-    getBotForMedia: (media, opts) => resolveBotForMedia(media, opts),
-    getSocialV2: () => socialV2,
-    getSocialV2State: (k) => getSocialV2State(k),
-    getMessageMediaStore: () => messageMediaStore,
-    generatedImageArchive,
-    extractMediaFromSegments, log,
+    rootDir: ROOT, getCfg: () => cfg, getCurrentMode: () => currentMode, getBot: () => bot,
+    getBotForMedia: (media, opts) => resolveBotForMedia(media, opts), getSocialV2: () => socialV2,
+    getSocialV2State: (k) => getSocialV2State(k), getMessageMediaStore: () => messageMediaStore,
+    generatedImageArchive, extractMediaFromSegments, log,
   });
 
   // ── 记忆、权限、弹性轮转与快慢通道数据库 ─────────────────────────────────
@@ -1448,7 +1437,7 @@ async function main() {
         getCfg: () => cfg, getState: () => state, setState: (v) => { state = v; }, getStateWritable, getStateDirHardened: () => stateDirHardened, setStateDirHardened: (v) => { stateDirHardened = v; }, getApi: () => api, getIsAgyBackend: () => isAgyBackend, getBot: () => bot, getWechatBot: () => wechatBot, getWechatLauncher: () => wechatLauncher, wechatHealth, onebotHealth, getDshReady: () => dshReady, setDshReady: (v) => { dshReady = v; }, getCurrentMode: () => currentMode, setCurrentMode: (v) => { currentMode = v; }, getLastMode, setLastMode,
         getClosedAgentPreset: () => closedAgentPreset, setClosedAgentPreset: (v) => { closedAgentPreset = v; }, getSessionEpoch: () => sessionEpoch, setSessionEpoch: (v) => { sessionEpoch = v; }, getModelSelectionEpoch: () => modelSelectionEpoch, setModelSelectionEpoch: (v) => { modelSelectionEpoch = v; }, getRoleInjectMaxChars: () => roleInjectMaxChars, setRoleInjectMaxChars: (v) => { roleInjectMaxChars = v; }, getSelfDisplayName: () => selfDisplayName, setSelfDisplayName: (v) => { selfDisplayName = v; }, getSelfNickname: () => selfNickname, setSelfNickname: (v) => { selfNickname = v; }, getSelfUserId: () => selfUserId, setSelfUserId: (v) => { selfUserId = v; },
         getStickerEntries: () => stickerEntries, setStickerEntries: (v) => { stickerEntries = Array.isArray(v) ? v : []; }, getStickerStoreWritable: () => stickerStoreWritable, setStickerStoreWritable: (v) => { stickerStoreWritable = v; }, getStickerSyncedAt, setStickerSyncedAt, getSlangEntries: () => slangEntries, setSlangEntries: (v) => { slangEntries = v; }, getSlangStoreWritable: () => slangStoreWritable, setSlangStoreWritable: (v) => { slangStoreWritable = v; }, getInitialPromptsWritable, setInitialPromptsWritable, getPending: () => pending, setPending: (v) => { pending = v; }, setConsoleServerRef: (s) => { consoleServerRef = s; },
-        social, socialV2, biliRuntime, activeWaits, sessionTransportMap, qqEntityIds, wechatEntityIds, collectors, feedbackTimes, forwardMediaRefs, initialPrompts, markReadCalledKeys, memContactsCache, messageMediaStore, modelAppliedSessions, pendingCarryoverReasons, pendingSendToolCalls, pendingWakeKeys, activeTurnReadOnlyLeases, queued, queuedHintAt, reverse, seenForwardIds, sendToolSucceededSessions, sessionModels, sessionPromises, slangExtractionCooldowns, slangResearchingIds, slangSubmitTimes, slangWindows, toolCallNames, turnLeaseNoted, v2TurnStartAt, wakeConfigMissCount, wakeConfigUpdatedKeys, selfRefShownSessions,
+        social, socialV2, biliRuntime, activeWaits, sessionTransportMap, qqEntityIds, wechatEntityIds, collectors, feedbackTimes, forwardMediaRefs, initialPrompts, markReadCalledKeys, memContactsCache, messageMediaStore, generatedImageArchive, modelAppliedSessions, pendingCarryoverReasons, pendingSendToolCalls, pendingWakeKeys, activeTurnReadOnlyLeases, queued, queuedHintAt, reverse, seenForwardIds, sendToolSucceededSessions, sessionModels, sessionPromises, slangExtractionCooldowns, slangResearchingIds, slangSubmitTimes, slangWindows, toolCallNames, turnLeaseNoted, v2TurnStartAt, wakeConfigMissCount, wakeConfigUpdatedKeys, selfRefShownSessions,
         ownerContext, botPermissions, silenceJudge, sqliteMemory, semanticAux, sharedMemory, genericAdapter, whaleWechatAdapter, biliClient, BiliAuthError, companionState, agyDailySchedule, groupStyleManager, douyinCdp, douyinWatch, qzoneClient, runAutonomousQzonePost, resolveDynamicQzoneImages, syncQzoneAutoScheduler, tokenLedger, runtimeDb, slowWorkerPool, elasticRollover, promptAudit, runtimeMetrics, onebotLauncher, priceTable, extensionManager, extensionMarket, refImageStore, trpgStore, factCheckStore, idiomHistoryStore, reminderStore, musicClient, ncmTogether, autoHealWatchdog,
         drainSlowRuntimeQueue, readConfigObject, atomicWriteJson, atomicWriteText, readJsonSafe, normalizeSemanticAuxConfig, maskSemanticAuxConfig, runSleepWithSemantic, embedSingleFactQuietly, currentEmbeddingModelLabel, getMemContactsCached, getContactsCacheControls, setContactsCachePaused, dismissFriendProfile, undismissFriendProfile, sanitizeDisplayName, normalizeSharedMemoryConfig, normalizeGenericChannelConfig, getAllowedBiliMids, isOwnerBiliSessionKey, isOwnerQqSessionKey, isOwnerWechatSessionKey, isOwnerChatSessionKey, isOwnerPrivateSessionKey, isOwnerUser, resolveWechatUid, resolveOwnerWechatUid, getResolvedIdentityLinks, resolveLinkedPeer, sendToQQ, canonicalV2Key,
         normalizeBiliConfig, parseRoamShareTargets, normalizeCompanionConfig, normalizeGroupStyleConfig, getGroupRecentMessagesForStyle, getBiliShareCandidates, isSessionAllowedInCurrentMode, normalizeDouyinConfig, scheduleBiliWatch, triggerBiliRoamShare, resolveBiliStickerFilePath, rememberProtectedCredential, hasKnownTokenFragment, redactSensitiveText, redactKnownTokensOnly, onebotHealthSnapshot, wechatHealthSnapshot, isAgyEngineReady, getLocalVersionInfo, getInstalledPluginDir, checkPluginUpdate, performOnlineUpdate, discoverClientLanguageServer, callClientLsRpc,

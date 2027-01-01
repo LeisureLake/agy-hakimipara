@@ -384,8 +384,58 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
               merged.sticker.collect[k] = Number.isFinite(n) ? Math.max(0, Math.round(n)) : current.sticker?.collect?.[k] ?? 0;
             }
           }
+          for (const [k, minV, maxV, fallbackV] of [
+            ['maxBytes', 64 * 1024, 5 * 1024 * 1024, 2 * 1024 * 1024],
+            ['maxEdge', 128, 1280, 1280],
+            ['gifMaxEdge', 128, 720, 480],
+          ]) {
+            if (body.sticker.collect[k] !== undefined) {
+              const n = Number(body.sticker.collect[k]);
+              merged.sticker.collect[k] = Number.isFinite(n) && n > 0
+                ? Math.min(maxV, Math.max(minV, Math.round(n)))
+                : (current.sticker?.collect?.[k] ?? fallbackV);
+            }
+          }
         } else if (body.sticker.collect !== undefined) {
           merged.sticker.collect = current.sticker?.collect ?? {};
+        }
+      }
+      // media：收图体积上限、模型看图归一化与自发生成图归档参数
+      if (isPlainObj(body.media)) {
+        merged.media = { ...(current.media ?? {}), ...body.media };
+        if (body.media.normalize !== undefined) merged.media.normalize = body.media.normalize !== false;
+        for (const [k, minV, maxV, fallbackV] of [
+          ['maxBytes', 256 * 1024, 20 * 1024 * 1024, 8 * 1024 * 1024],
+          ['maxPixels', 1_000_000, 64_000_000, 64_000_000],
+          ['maxCount', 1, 8, 5],
+          ['maxModelBytes', 64 * 1024, Math.floor(3.0 * 1024 * 1024), 1024 * 1024],
+          ['maxLongEdge', 256, 2048, 1280],
+          ['gifFrames', 2, 9, 6],
+          ['gifTile', 96, 360, 240],
+          ['normalizeTimeoutMs', 3000, 60000, 25000],
+        ]) {
+          if (body.media[k] !== undefined) {
+            const n = Number(body.media[k]);
+            merged.media[k] = Number.isFinite(n) && n > 0
+              ? Math.min(maxV, Math.max(minV, Math.round(n)))
+              : (current.media?.[k] ?? fallbackV);
+          }
+        }
+        if (isPlainObj(body.media.generatedImageArchive)) {
+          const prevArch = isPlainObj(current.media?.generatedImageArchive) ? current.media.generatedImageArchive : {};
+          const nextArch = { ...prevArch, ...body.media.generatedImageArchive };
+          if (nextArch.enabled !== undefined) nextArch.enabled = nextArch.enabled !== false;
+          if (nextArch.retentionDays !== undefined) {
+            const n = Number(nextArch.retentionDays);
+            nextArch.retentionDays = Number.isFinite(n) && n > 0 ? Math.min(365, Math.max(1, Math.round(n))) : (prevArch.retentionDays ?? 30);
+          }
+          if (nextArch.cleanupIntervalHours !== undefined) {
+            const n = Number(nextArch.cleanupIntervalHours);
+            nextArch.cleanupIntervalHours = Number.isFinite(n) && n > 0 ? Math.min(168, Math.max(1, Math.round(n))) : (prevArch.cleanupIntervalHours ?? 24);
+          }
+          merged.media.generatedImageArchive = nextArch;
+        } else if (body.media.generatedImageArchive !== undefined) {
+          merged.media.generatedImageArchive = isPlainObj(current.media?.generatedImageArchive) ? current.media.generatedImageArchive : {};
         }
       }
       // kaomoji：颜文字开关与发送频率归一化

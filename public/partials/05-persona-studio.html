@@ -560,6 +560,28 @@
               </div>
             </div>
           </details>
+          <details id="studioGenImgArchiveDetails" class="lg-inset-box" style="margin-top:8px;padding:8px 10px" open>
+            <summary class="meta" style="cursor:pointer;font-weight:600">自发生成图本地归档与引用改图（防盲画）</summary>
+            <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px">
+              <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center">
+                <label class="meta u-m-0" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+                  <input type="checkbox" id="studioGenArchiveEnabled" checked> 启用自发生成图本地归档（支持直接引用机器人画的图进行二创改图，跨重启保留）
+                </label>
+              </div>
+              <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
+                <label class="meta u-m-0" for="studioGenArchiveDays">保留天数：</label>
+                <input type="number" id="studioGenArchiveDays" min="1" max="365" step="1" value="30" style="width:74px" aria-label="生成图归档保留天数">
+                <span class="meta">天</span>
+                <label class="meta u-m-0" for="studioGenArchiveIntervalH">清理检查间隔：</label>
+                <input type="number" id="studioGenArchiveIntervalH" min="1" max="168" step="1" value="24" style="width:74px" aria-label="清理检查间隔小时">
+                <span class="meta">小时</span>
+                <button type="button" class="small primary" id="studioGenArchiveSaveBtn">保存归档设置</button>
+                <button type="button" class="small" id="studioGenArchivePruneBtn">立即清理过期图</button>
+                <span class="meta" id="studioGenArchiveMsg" role="status"></span>
+              </div>
+              <div class="meta" id="studioGenArchiveStats">正在读取归档统计…</div>
+            </div>
+          </details>
         </details>
         <div id="refImageGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(205px,100%),1fr));gap:10px;margin-top:10px">
           <div class="meta" style="grid-column:1/-1;padding:10px 0">加载参考图库中…</div>
@@ -1132,6 +1154,26 @@
         <div class="meta u-mt-6">
           内置 48 类情绪与场景词库（支持 <code>{{k:开心}}</code> / <code>{{k:猫猫}}</code> / <code>{{k:傲娇}}</code> / <code>{{k:贴贴}}</code> / <code>{{k:吃瓜}}</code> / <code>{{k:摸鱼}}</code> / <code>{{k:敲代码}}</code> 洗牌不重样替换）：<code>(*^▽^*)</code> · <code>≽^•⩊•^≼</code> · <code>(๑•̀ㅂ•́)و✧</code> · <code>(*/ω＼*)</code> · <code>( ◜ᴗ◝ )੭</code> · <code>|ू･ω･` )</code>
         </div>
+      </div>
+
+      <div id="stickerCollectQualityBox" class="setting-list lg-inset-box" style="margin-top:10px">
+        <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+          <div>
+            <strong>收藏表情画质与体积上限</strong>
+            <div class="meta">控制 AI 自动收藏本地表情时的无损放行与压缩阈值，保存后立即热生效。</div>
+          </div>
+        </div>
+        <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin-top:8px">
+          <label class="meta u-m-0" for="stickerCollectMaxEdge">静态图最大边长(px)：</label>
+          <input type="number" id="stickerCollectMaxEdge" min="128" max="1280" step="64" value="1280" style="width:82px" aria-label="收藏表情静态图最大边长">
+          <label class="meta u-m-0" for="stickerCollectMaxBytesMb">单图上限(MB)：</label>
+          <input type="number" id="stickerCollectMaxBytesMb" min="0.2" max="5" step="0.1" value="2" style="width:74px" aria-label="收藏表情单图体积上限MB">
+          <label class="meta u-m-0" for="stickerCollectGifMaxEdge">动图最大边长(px)：</label>
+          <input type="number" id="stickerCollectGifMaxEdge" min="128" max="720" step="32" value="480" style="width:82px" aria-label="收藏表情动图最大边长">
+          <button type="button" class="small primary" id="stickerCollectQualitySaveBtn">保存收藏画质</button>
+          <span class="meta" id="stickerCollectQualityMsg" role="status"></span>
+        </div>
+        <div class="meta u-mt-6">静态图边长 ≤ 1.5 倍上限且体积未超限时原图无损直存；推荐默认 <code>1280px / 2MB / 动图 480px</code>。</div>
       </div>
 
       <div id="officialStickerPacksBox" class="lg-inset-box" style="margin-top:12px">

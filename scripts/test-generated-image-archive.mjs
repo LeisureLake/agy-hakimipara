@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createGeneratedImageArchive } from '../src/generated-image-archive.js';
 import { createMediaPipeline } from '../src/bridge/media-pipeline.js';
 import { createSocialV2MediaRoutes } from '../src/routes/social-v2-media.js';
+import { createSocialV2WakeAndWaitRoutes } from '../src/routes/social-v2-wake-and-wait.js';
 
 // Minimal valid 1x1 transparent PNG built from raw bytes (avoids base64 high-entropy false positives in privacy-scan).
 const PNG_1X1 = Buffer.from([
@@ -70,6 +71,7 @@ test('generated image archive: 30-day retention, session isolation, restart relo
     assert.equal(archive.findMedia('qq:private:100000001', '-31000001', { nowMs: now }).length, 0);
     assert.equal(archive.isMediaAvailable(mDay31, { nowMs: now }), false);
     assert.equal(archive.readImageBuffer(mDay31.archiveFile, 1024 * 1024, { nowMs: now }), null);
+    assert.equal(archive.getStats({ nowMs: now }).count, 3);
 
     // Path traversal & symlink protection
     const secretFile = path.join(tmpDir, 'secret.png');
@@ -208,3 +210,114 @@ test('codex-generate-image cancels blind draw and rolls back quota when referenc
   }
 });
 
+test('WebUI media/archive/sticker-collect routes clamp config, block agent tokens, and expose UI controls', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-webui-media-test-'));
+  const stateDir = path.join(tmpDir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  try {
+    const cfg = {
+      socialV2: {
+        media: { maxBytes: 8 * 1024 * 1024, maxLongEdge: 1280, gifFrames: 6 },
+        sticker: { collect: { enabled: true, maxPerMinute: 2, maxPerHour: 10, maxRemarkChars: 20 } },
+      },
+    };
+    const archive = createGeneratedImageArchive({ stateDir, getCfg: () => cfg });
+    archive.record({ key: 'qq:private:100000001', messageId: '-200001', buffer: PNG_1X1, mimeType: 'image/png' });
+
+    const mediaRoutes = createSocialV2MediaRoutes({
+      ROOT: tmpDir,
+      STATE_DIR: stateDir,
+      currentMode: 'reserved2',
+      cfg,
+      generatedImageArchive: archive,
+      log: () => {},
+    });
+
+    // Agent calls must be rejected with 403
+    let st = 0;
+    let payload = null;
+    await mediaRoutes(
+      { method: 'GET', headers: { 'x-agent-token': 't' } },
+      {},
+      new URL('http://127.0.0.1/api/socialV2/generated-image-archive/status'),
+      { readBody: async () => ({}), sendJson: (p, s = 200) => { payload = p; st = s; } },
+    );
+    assert.equal(st, 403);
+
+    // Console admin status & prune succeed
+    await mediaRoutes(
+      { method: 'GET', headers: {} },
+      {},
+      new URL('http://127.0.0.1/api/socialV2/generated-image-archive/status'),
+      { readBody: async () => ({}), sendJson: (p, s = 200) => { payload = p; st = s; } },
+    );
+    assert.equal(st, 200);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.count, 1);
+
+    await mediaRoutes(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1/api/socialV2/generated-image-archive/prune'),
+      { readBody: async () => ({}), sendJson: (p, s = 200) => { payload = p; st = s; } },
+    );
+    assert.equal(st, 200);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.stats.count, 1);
+
+    // POST /api/socialV2/config validates & clamps media + generatedImageArchive + sticker.collect
+    const diskConfig = {};
+    const wakeRoutes = createSocialV2WakeAndWaitRoutes({
+      ROOT: tmpDir,
+      cfg,
+      socialV2: { conversations: new Map() },
+      readConfigObject: () => ({ ...diskConfig }),
+      atomicWriteJson: (_fp, data) => { Object.assign(diskConfig, data); },
+      refreshAllDefaultWakeConfigsV2: () => {},
+      syncProactiveTimersV2: () => {},
+      log: () => {},
+    });
+    await wakeRoutes(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1/api/socialV2/config'),
+      {
+        readBody: async () => ({
+          media: {
+            maxBytes: 99 * 1024 * 1024, // clamped to 20MB
+            maxLongEdge: 1600,
+            gifFrames: 8,
+            generatedImageArchive: { enabled: true, retentionDays: 45, cleanupIntervalHours: 12 },
+          },
+          sticker: {
+            collect: { maxEdge: 1280, maxBytes: 2 * 1024 * 1024, gifMaxEdge: 480 },
+          },
+        }),
+        sendJson: (p, s = 200) => { payload = p; st = s; },
+      },
+    );
+    assert.equal(st, 200);
+    assert.equal(payload.ok, true);
+    assert.equal(cfg.socialV2.media.maxBytes, 20 * 1024 * 1024);
+    assert.equal(cfg.socialV2.media.maxLongEdge, 1600);
+    assert.equal(cfg.socialV2.media.gifFrames, 8);
+    assert.equal(cfg.socialV2.media.generatedImageArchive.retentionDays, 45);
+    assert.equal(cfg.socialV2.media.generatedImageArchive.cleanupIntervalHours, 12);
+    assert.equal(cfg.socialV2.sticker.collect.maxEdge, 1280);
+    assert.equal(cfg.socialV2.sticker.collect.maxBytes, 2 * 1024 * 1024);
+    assert.equal(cfg.socialV2.sticker.collect.gifMaxEdge, 480);
+    // Sibling sticker.collect fields preserved
+    assert.equal(cfg.socialV2.sticker.collect.enabled, true);
+
+    // WebUI partial & tab wiring checks
+    const personaHtml = fs.readFileSync(path.resolve('public/partials/05-persona-studio.html'), 'utf8');
+    const opsHtml = fs.readFileSync(path.resolve('public/partials/08-access-ops-market.html'), 'utf8');
+    const tabsJs = fs.readFileSync(path.resolve('public/views/social-v2-proactive-and-groups.js'), 'utf8');
+    assert.ok(personaHtml.includes('id="studioGenImgArchiveDetails"') && personaHtml.includes('id="studioGenArchiveSaveBtn"') && personaHtml.includes('id="studioGenArchivePruneBtn"'));
+    assert.ok(personaHtml.includes('id="stickerCollectQualityBox"') && personaHtml.includes('id="stickerCollectQualitySaveBtn"'));
+    assert.ok(opsHtml.includes('id="section-media-limits"') && opsHtml.includes('id="v2MediaMaxBytesMb"') && opsHtml.includes('id="v2MediaLimitsSaveBtn"'));
+    assert.ok(tabsJs.includes("'section-media-limits'"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
