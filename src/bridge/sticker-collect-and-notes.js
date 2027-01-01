@@ -194,12 +194,14 @@ export function createStickerCollectAndNotesRuntime({
     }) || null;
     const collectCfg = cfg.socialV2?.sticker?.collect || {};
     const defaultMaxBytes = Number(collectCfg.maxBytes) > 0 ? Math.round(Number(collectCfg.maxBytes)) : 2 * 1024 * 1024;
+    const defaultGifMaxBytes = Number(collectCfg.gifMaxBytes) > 0 ? Math.round(Number(collectCfg.gifMaxBytes)) : defaultMaxBytes;
     const defaultMaxEdge = Number(collectCfg.maxEdge) > 0 ? Math.round(Number(collectCfg.maxEdge)) : 1280;
     const defaultGifMaxEdge = Number(collectCfg.gifMaxEdge) > 0 ? Math.round(Number(collectCfg.gifMaxEdge)) : 480;
     const comp = await compressImageForSticker(rawBuf, {
       maxBytes: defaultMaxBytes,
+      gifMaxBytes: defaultGifMaxBytes,
       maxEdge: customEdge || defaultMaxEdge,
-      gifMaxEdge: customEdge ? Math.min(customEdge, 640) : defaultGifMaxEdge,
+      gifMaxEdge: customEdge ? Math.min(customEdge, 3840) : defaultGifMaxEdge,
       force: compress,
       ffmpegPath,
     });

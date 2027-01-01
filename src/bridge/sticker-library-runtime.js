@@ -268,7 +268,14 @@ export function createStickerLibraryRuntime({
       }
       const stat = fs.statSync(resolved);
       if (!stat.isFile()) throw new Error(`无效的本地表情文件：${rel}`);
-      if (stat.size > maxMediaBytes) throw new Error(`本地表情过大（超过 ${Math.round(maxMediaBytes / 1024 / 1024)}MB）`);
+      const fallbackMediaMaxBytes = Number(maxMediaBytes) > 0 ? Math.round(Number(maxMediaBytes)) : 8 * 1024 * 1024;
+      const liveMediaMaxBytes = Number(cfg?.socialV2?.media?.maxBytes) > 0
+        ? Math.round(Number(cfg.socialV2.media.maxBytes))
+        : fallbackMediaMaxBytes;
+      const localStickerMaxBytes = Math.max(liveMediaMaxBytes, 10 * 1024 * 1024);
+      if (stat.size > localStickerMaxBytes) {
+        throw new Error(`本地表情过大（超过 ${Math.round(localStickerMaxBytes / 1024 / 1024)}MB）`);
+      }
       const buffer = fs.readFileSync(resolved);
       putLocalStickerCache(cacheKey, {
         resolved,

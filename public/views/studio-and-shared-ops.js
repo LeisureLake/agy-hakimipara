@@ -1391,19 +1391,71 @@ document.getElementById('refOutfitSaveBtn')?.addEventListener('click', async fun
     el.textContent = `当前已归档 ${count} 张生成图 · 占用 ${sizeText} · 保留期 ${days} 天 · 上次清理：${lastText}`;
   }
 
-  async function loadGenImgArchiveStatus() {
+  function syncArchiveInputs({ enabled, retentionDays, cleanupIntervalHours }) {
+    const en = document.getElementById('studioGenArchiveEnabled');
+    const days = document.getElementById('studioGenArchiveDays');
+    const interval = document.getElementById('studioGenArchiveIntervalH');
+    if (en) en.checked = enabled !== false;
+    if (days && retentionDays != null) days.value = String(retentionDays);
+    if (interval && cleanupIntervalHours != null) interval.value = String(cleanupIntervalHours);
+  }
+
+  async function loadGenImgArchiveStatus({ syncInputs = true } = {}) {
     if (!document.getElementById('studioGenArchiveStats')) return;
     try {
       const r = await api('/api/socialV2/generated-image-archive/status');
       if (!r?.ok) return;
-      const en = document.getElementById('studioGenArchiveEnabled');
-      const days = document.getElementById('studioGenArchiveDays');
-      const interval = document.getElementById('studioGenArchiveIntervalH');
-      if (en) en.checked = r.enabled !== false;
-      if (days && r.retentionDays != null) days.value = String(r.retentionDays);
-      if (interval && r.cleanupIntervalHours != null) interval.value = String(r.cleanupIntervalHours);
+      if (syncInputs) syncArchiveInputs(r);
       renderGenImgArchiveStats(r);
     } catch {}
+  }
+
+  function formatStickerCollectMb(bytes) {
+    const mb = bytes / 1024 / 1024;
+    const rounded = Math.round(mb * 10) / 10;
+    // 常规步进显示一位小数，保留 64KB 等自定义值，避免再次保存时改变阈值。
+    return String(Math.round(rounded * 1024 * 1024) === bytes ? rounded : Number(mb.toFixed(4)));
+  }
+
+  function clampStickerCollectLimits({ maxEdge, maxBytes, gifMaxEdge, gifMaxBytes }) {
+    const clamp = (value, min, max, fallback) => Number.isFinite(value)
+      ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
+    const staticBytes = clamp(maxBytes, 64 * 1024, 6 * 1024 * 1024, 2 * 1024 * 1024);
+    return {
+      maxEdge: clamp(maxEdge, 128, 7680, 1280),
+      maxBytes: staticBytes,
+      gifMaxEdge: clamp(gifMaxEdge, 128, 3840, 480),
+      gifMaxBytes: clamp(gifMaxBytes, 64 * 1024, 10 * 1024 * 1024, staticBytes),
+    };
+  }
+
+  function renderStickerCollectEffective({ maxEdge, maxBytes, gifMaxEdge, gifMaxBytes }) {
+    const staticPassEdge = Math.min(7680, Math.round(maxEdge * 1.5));
+    const gifPassEdge = Math.min(3840, Math.round(gifMaxEdge * 1.5));
+    const staticMb = formatStickerCollectMb(maxBytes);
+    const gifMb = formatStickerCollectMb(gifMaxBytes);
+    const maxEdgeEl = document.getElementById('stickerCollectMaxEdge');
+    const maxMbEl = document.getElementById('stickerCollectMaxBytesMb');
+    const gifEdgeEl = document.getElementById('stickerCollectGifMaxEdge');
+    const gifMbEl = document.getElementById('stickerCollectGifMaxBytesMb');
+    if (maxEdgeEl) maxEdgeEl.value = String(maxEdge);
+    if (maxMbEl) maxMbEl.value = staticMb;
+    if (gifEdgeEl) gifEdgeEl.value = String(gifMaxEdge);
+    if (gifMbEl) gifMbEl.value = gifMb;
+    const line = document.getElementById('stickerCollectEffectiveLine');
+    if (line) {
+      line.textContent = `当前实际生效：静图 ≤ ${staticPassEdge}px 且 ≤ ${staticMb}MB 原图直存（超限按 ${maxEdge}px 阶梯压缩至 ≤ ${staticMb}MB）`
+        + ` · 动图 ≤ ${gifPassEdge}px 且 ≤ ${gifMb}MB 原图直存（超限按 ${gifMaxEdge}px 阶梯压缩至 ≤ ${gifMb}MB）`;
+    }
+  }
+
+  function syncMediaInputs({ maxBytes, maxLongEdge, gifFrames }) {
+    const mediaMbEl = document.getElementById('v2MediaMaxBytesMb');
+    const mediaEdgeEl = document.getElementById('v2MediaMaxLongEdge');
+    const mediaGifEl = document.getElementById('v2MediaGifFrames');
+    if (mediaMbEl) mediaMbEl.value = formatStickerCollectMb(maxBytes);
+    if (mediaEdgeEl) mediaEdgeEl.value = String(maxLongEdge);
+    if (mediaGifEl) mediaGifEl.value = String(gifFrames);
   }
 
   async function loadMediaAndStickerQualityConfig() {
@@ -1415,37 +1467,31 @@ document.getElementById('refOutfitSaveBtn')?.addEventListener('click', async fun
       const r = await api('/api/socialV2/config');
       const cfg = r?.config || {};
       const col = cfg.sticker?.collect || {};
-      const maxEdgeEl = document.getElementById('stickerCollectMaxEdge');
-      const maxMbEl = document.getElementById('stickerCollectMaxBytesMb');
-      const gifEdgeEl = document.getElementById('stickerCollectGifMaxEdge');
-      if (maxEdgeEl) maxEdgeEl.value = String(Number(col.maxEdge) > 0 ? col.maxEdge : 1280);
-      if (maxMbEl) {
-        const bytes = Number(col.maxBytes) > 0 ? col.maxBytes : 2 * 1024 * 1024;
-        maxMbEl.value = String(Math.round((bytes / 1024 / 1024) * 10) / 10);
-      }
-      if (gifEdgeEl) gifEdgeEl.value = String(Number(col.gifMaxEdge) > 0 ? col.gifMaxEdge : 480);
+      const positive = (value) => Number(value) > 0 ? Number(value) : undefined;
+      renderStickerCollectEffective(clampStickerCollectLimits({
+        maxEdge: positive(col.maxEdge),
+        maxBytes: positive(col.maxBytes),
+        gifMaxEdge: positive(col.gifMaxEdge),
+        gifMaxBytes: positive(col.gifMaxBytes),
+      }));
 
       const media = cfg.media || {};
-      const mediaMbEl = document.getElementById('v2MediaMaxBytesMb');
-      const mediaEdgeEl = document.getElementById('v2MediaMaxLongEdge');
-      const mediaGifEl = document.getElementById('v2MediaGifFrames');
       const mediaMsgEl = document.getElementById('v2MediaLimitsMsg');
-      const curMb = Math.max(1, Math.min(20, Math.round((Number(media.maxBytes) || 8 * 1024 * 1024) / 1024 / 1024)));
-      if (mediaMbEl) mediaMbEl.value = String(curMb);
-      if (mediaEdgeEl) mediaEdgeEl.value = String(Number(media.maxLongEdge) > 0 ? media.maxLongEdge : 1280);
-      if (mediaGifEl) mediaGifEl.value = String(Number(media.gifFrames) > 0 ? media.gifFrames : 6);
+      const maxBytes = positive(media.maxBytes) ?? 8 * 1024 * 1024;
+      const maxLongEdge = positive(media.maxLongEdge) ?? 1280;
+      const gifFrames = positive(media.gifFrames) ?? 6;
+      syncMediaInputs({ maxBytes, maxLongEdge, gifFrames });
       if (mediaMsgEl) {
-        mediaMsgEl.textContent = `当前生效：收图上限 ${curMb} MB · 看图长边 ${mediaEdgeEl?.value || 1280}px · 动图 ${mediaGifEl?.value || 6} 帧`;
+        mediaMsgEl.textContent = `当前生效：收图上限 ${formatStickerCollectMb(maxBytes)} MB · 看图长边 ${maxLongEdge}px · 动图 ${gifFrames} 帧`;
         mediaMsgEl.className = 'meta';
       }
 
       const arch = media.generatedImageArchive || {};
-      const en = document.getElementById('studioGenArchiveEnabled');
-      const days = document.getElementById('studioGenArchiveDays');
-      const interval = document.getElementById('studioGenArchiveIntervalH');
-      if (en) en.checked = arch.enabled !== false;
-      if (days) days.value = String(Number(arch.retentionDays) > 0 ? arch.retentionDays : 30);
-      if (interval) interval.value = String(Number(arch.cleanupIntervalHours) > 0 ? arch.cleanupIntervalHours : 24);
+      syncArchiveInputs({
+        enabled: arch.enabled,
+        retentionDays: positive(arch.retentionDays) ?? 30,
+        cleanupIntervalHours: positive(arch.cleanupIntervalHours) ?? 24,
+      });
     } catch {}
     await loadGenImgArchiveStatus();
   }
@@ -1462,9 +1508,16 @@ document.getElementById('refOutfitSaveBtn')?.addEventListener('click', async fun
         media: { generatedImageArchive: { enabled, retentionDays, cleanupIntervalHours } },
       });
       if (r?.ok) {
-        if (msgEl) { msgEl.textContent = `✅ 已保存（${enabled ? '开启' : '关闭'} · 保留 ${retentionDays} 天）`; msgEl.className = 'meta ok'; }
+        const arch = r.config?.media?.generatedImageArchive;
+        const saved = {
+          enabled: arch?.enabled ?? enabled,
+          retentionDays: arch?.retentionDays ?? retentionDays,
+          cleanupIntervalHours: arch?.cleanupIntervalHours ?? cleanupIntervalHours,
+        };
+        syncArchiveInputs(saved);
+        if (msgEl) { msgEl.textContent = `✅ 已保存（${saved.enabled ? '开启' : '关闭'} · 保留 ${saved.retentionDays} 天）`; msgEl.className = 'meta ok'; }
         if (typeof showConsoleToast === 'function') showConsoleToast('✅ 生成图归档设置已保存并热生效');
-        await loadGenImgArchiveStatus();
+        await loadGenImgArchiveStatus({ syncInputs: false });
       } else if (msgEl) {
         msgEl.textContent = '❌ ' + (r?.error || '保存失败');
         msgEl.className = 'meta err';
@@ -1509,16 +1562,32 @@ document.getElementById('refOutfitSaveBtn')?.addEventListener('click', async fun
     this.disabled = true;
     if (msgEl) { msgEl.textContent = '保存中…'; msgEl.className = 'meta'; }
     try {
-      const maxEdge = Math.min(1280, Math.max(128, Math.round(Number(document.getElementById('stickerCollectMaxEdge')?.value) || 1280)));
-      const rawMb = Number(document.getElementById('stickerCollectMaxBytesMb')?.value);
-      const maxBytes = Math.min(5 * 1024 * 1024, Math.max(64 * 1024, Math.round((Number.isFinite(rawMb) && rawMb > 0 ? rawMb : 2) * 1024 * 1024)));
-      const gifMaxEdge = Math.min(720, Math.max(128, Math.round(Number(document.getElementById('stickerCollectGifMaxEdge')?.value) || 480)));
+      const readNumber = (id) => Number(document.getElementById(id)?.value || NaN);
+      const raw = {
+        maxEdge: readNumber('stickerCollectMaxEdge'),
+        maxBytes: Math.round(readNumber('stickerCollectMaxBytesMb') * 1024 * 1024),
+        gifMaxEdge: readNumber('stickerCollectGifMaxEdge'),
+        gifMaxBytes: Math.round(readNumber('stickerCollectGifMaxBytesMb') * 1024 * 1024),
+      };
+      const { maxEdge, maxBytes, gifMaxEdge, gifMaxBytes } = clampStickerCollectLimits(raw);
       const r = await api('/api/socialV2/config', 'POST', {
-        sticker: { collect: { maxEdge, maxBytes, gifMaxEdge } },
+        sticker: { collect: { maxEdge, maxBytes, gifMaxEdge, gifMaxBytes } },
       });
       if (r?.ok) {
-        const savedMb = Math.round((maxBytes / 1024 / 1024) * 10) / 10;
-        if (msgEl) { msgEl.textContent = `✅ 已保存（${maxEdge}px / ${savedMb}MB / 动图 ${gifMaxEdge}px）`; msgEl.className = 'meta ok'; }
+        const col = r.config?.sticker?.collect;
+        const saved = {
+          maxEdge: col?.maxEdge ?? maxEdge,
+          maxBytes: col?.maxBytes ?? maxBytes,
+          gifMaxEdge: col?.gifMaxEdge ?? gifMaxEdge,
+          gifMaxBytes: col?.gifMaxBytes ?? gifMaxBytes,
+        };
+        renderStickerCollectEffective(saved);
+        if (msgEl) {
+          const adjusted = Object.keys(raw).some((key) => raw[key] !== saved[key]);
+          msgEl.textContent = `✅ 已保存（静图 ${saved.maxEdge}px/${formatStickerCollectMb(saved.maxBytes)}MB · 动图 ${saved.gifMaxEdge}px/${formatStickerCollectMb(saved.gifMaxBytes)}MB）`
+            + (adjusted ? '，超范围项已自动收敛' : '');
+          msgEl.className = 'meta ok';
+        }
         if (typeof showConsoleToast === 'function') showConsoleToast('✅ 收藏表情画质上限已保存并热生效');
       } else if (msgEl) {
         msgEl.textContent = '❌ ' + (r?.error || '保存失败');
@@ -1543,8 +1612,16 @@ document.getElementById('refOutfitSaveBtn')?.addEventListener('click', async fun
         media: { maxBytes: mb * 1024 * 1024, maxLongEdge, gifFrames },
       });
       if (r?.ok) {
-        if (msgEl) { msgEl.textContent = `✅ 已热生效：收图上限 ${mb} MB · 看图长边 ${maxLongEdge}px · 动图 ${gifFrames} 帧`; msgEl.className = 'meta ok'; }
-        if (typeof showConsoleToast === 'function') showConsoleToast(`✅ 图片与媒体限制已保存（收图上限 ${mb} MB）`);
+        const media = r.config?.media;
+        const saved = {
+          maxBytes: media?.maxBytes ?? mb * 1024 * 1024,
+          maxLongEdge: media?.maxLongEdge ?? maxLongEdge,
+          gifFrames: media?.gifFrames ?? gifFrames,
+        };
+        syncMediaInputs(saved);
+        const savedMb = formatStickerCollectMb(saved.maxBytes);
+        if (msgEl) { msgEl.textContent = `✅ 已热生效：收图上限 ${savedMb} MB · 看图长边 ${saved.maxLongEdge}px · 动图 ${saved.gifFrames} 帧`; msgEl.className = 'meta ok'; }
+        if (typeof showConsoleToast === 'function') showConsoleToast(`✅ 图片与媒体限制已保存（收图上限 ${savedMb} MB）`);
       } else if (msgEl) {
         msgEl.textContent = '❌ ' + (r?.error || '保存失败');
         msgEl.className = 'meta err';

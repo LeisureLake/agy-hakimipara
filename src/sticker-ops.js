@@ -21,7 +21,7 @@ import {
 } from './image-dhash-decoder.js';
 
 const MAX_IMPORT_FILES = 30;
-const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
 
 export function detectImageExtension(buf) {
   if (!Buffer.isBuffer(buf) || buf.length < 12) return '';

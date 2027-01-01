@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { crc32, deflateSync } from 'node:zlib';
+import { runInNewContext } from 'node:vm';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +12,9 @@ import { createMediaPipeline, getImageDimensions } from '../src/bridge/media-pip
 import { createSocialV2MediaRoutes } from '../src/routes/social-v2-media.js';
 import { createWaitAndInspectRoutes } from '../src/routes/social-v2-wait-and-inspect.js';
 import { createSocialV2WakeAndWaitRoutes } from '../src/routes/social-v2-wake-and-wait.js';
-import { compressImageForSticker } from '../src/media-normalize.js';
+import { compressImageForSticker, sniffImage } from '../src/media-normalize.js';
+import { importStickerBatch } from '../src/sticker-ops.js';
+import { createStickerLibraryRuntime } from '../src/bridge/sticker-library-runtime.js';
 import { resolveFfmpeg } from '../src/voice-core.js';
 import { createGroupMemberAndReplyResolver } from '../src/bridge/group-member-reply-resolver.js';
 
@@ -445,6 +450,32 @@ test('WebUI media/archive/sticker-collect routes clamp config, block agent token
     assert.equal(cfg.socialV2.sticker.collect.maxBytes, 2 * 1024 * 1024);
     assert.equal(cfg.socialV2.sticker.collect.gifMaxEdge, 480);
     assert.equal(cfg.socialV2.sticker.collect.enabled, true);
+    assert.equal(cfg.socialV2.sticker.collect.gifMaxBytes, undefined);
+
+    const saveCollect = async (collect) => {
+      await wakeRoutes(
+        { method: 'POST', headers: {} }, {}, new URL('http://127.0.0.1/api/socialV2/config'),
+        {
+          readBody: async () => ({ sticker: { collect } }),
+          sendJson: (p) => { payload = p; },
+        },
+      );
+      assert.equal(payload.ok, true);
+      return payload.config.sticker.collect;
+    };
+    const inherited = await saveCollect({ maxBytes: 12 * 1024 * 1024, gifMaxBytes: 0 });
+    assert.equal(inherited.maxBytes, 6 * 1024 * 1024);
+    assert.equal(inherited.gifMaxBytes, inherited.maxBytes);
+    const capped = await saveCollect({ maxEdge: 9000, gifMaxEdge: 5000, gifMaxBytes: 12 * 1024 * 1024 });
+    assert.equal(capped.maxEdge, 7680);
+    assert.equal(capped.gifMaxEdge, 3840);
+    assert.equal(capped.gifMaxBytes, 10 * 1024 * 1024);
+    assert.equal((await saveCollect({ gifMaxBytes: 'invalid' })).gifMaxBytes, capped.gifMaxBytes);
+    const minimum = await saveCollect({ maxEdge: 1, gifMaxEdge: 1, maxBytes: 1, gifMaxBytes: 1 });
+    assert.equal(minimum.maxEdge, 128);
+    assert.equal(minimum.gifMaxEdge, 128);
+    assert.equal(minimum.maxBytes, 64 * 1024);
+    assert.equal(minimum.gifMaxBytes, 64 * 1024);
 
     const personaHtml = fs.readFileSync(path.resolve('public/partials/05-persona-studio.html'), 'utf8');
     const opsHtml = fs.readFileSync(path.resolve('public/partials/08-access-ops-market.html'), 'utf8');
@@ -461,7 +492,9 @@ test('WebUI media/archive/sticker-collect routes clamp config, block agent token
 test('compressImageForSticker uses configured gifMaxEdge (>360) as first compression tier', async (t) => {
   // Always assert tier-construction contract even on CI runners without ffmpeg.
   const normalizeSrc = fs.readFileSync(new URL('../src/media-normalize.js', import.meta.url), 'utf8');
-  assert.match(normalizeSrc, /gifMaxEdge > 360 \? \[\{ edge: gifMaxEdge, fps: 14, colors: 128 \}\] : \[\]/);
+  assert.match(normalizeSrc, /gifMaxEdge > 720 \? \[\{ edge: gifMaxEdge, fps: 14, colors: 128 \}\] : \[\]/);
+  assert.match(normalizeSrc, /gifMaxEdge > 480 \? \[\{ edge: Math\.min\(gifMaxEdge, 720\), fps: 14, colors: 128 \}\] : \[\]/);
+  assert.match(normalizeSrc, /gifMaxEdge > 360 \? \[\{ edge: Math\.min\(gifMaxEdge, 480\), fps: 14, colors: 128 \}\] : \[\]/);
   assert.match(normalizeSrc, /scale='min\(\$\{tier\.edge\},iw\)':'min\(\$\{tier\.edge\},ih\)':force_original_aspect_ratio=decrease/);
 
   const ffmpegPath = resolveFfmpeg({ ffmpegPath: process.env.FFMPEG_PATH || null });
@@ -807,4 +840,173 @@ test('generated image archive aborts record and pruneExpired when forced disk in
     fs.statSync = origStatSync;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+const MiB = 1024 * 1024;
+
+// One grayscale row and a private ancillary chunk keep the exact byte boundary cheap to test.
+function stickerPng(width, bytes) {
+  const chunk = (type, data) => {
+    const out = Buffer.alloc(data.length + 12);
+    out.writeUInt32BE(data.length);
+    out.write(type, 4, 'ascii');
+    data.copy(out, 8);
+    out.writeUInt32BE(crc32(out.subarray(4, -4)), out.length - 4);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(1, 4);
+  header[8] = 8;
+  const row = chunk('IDAT', deflateSync(Buffer.alloc(width + 1)));
+  const padding = chunk('paDd', Buffer.alloc(bytes - 8 - 25 - row.length - 12 - 12));
+  return Buffer.concat([PNG_1X1.subarray(0, 8), chunk('IHDR', header), padding, row, chunk('IEND', Buffer.alloc(0))]);
+}
+
+function stickerGif() {
+  // Two 1×1 frames on a 600×600 canvas, followed by 255-byte GIF comment sub-blocks.
+  const frame = (pixel) => Buffer.from([
+    0x21, 0xf9, 4, 0, 10, 0, 0, 0,
+    0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0,
+    2, 2, pixel, 1, 0,
+  ]);
+  const comments = Buffer.alloc(22_000 * 256, 0x41);
+  for (let i = 0; i < comments.length; i += 256) comments[i] = 255;
+  return Buffer.concat([
+    Buffer.from('GIF89a'),
+    Buffer.from([0x58, 2, 0x58, 2, 0x80, 0, 0, 0, 0, 0, 255, 255, 255]),
+    frame(0x44), frame(0x4c), Buffer.from([0x21, 0xfe]), comments, Buffer.from([0, 0x3b]),
+  ]);
+}
+
+test('sticker collection applies separate 8K/6MB and 4K/10MB limits without requiring ffmpeg', async (t) => {
+  const filters = [];
+  const mockSpawn = t.mock.method(childProcess, 'spawn', (_bin, args) => {
+    filters.push(args[args.indexOf('-vf') + 1]);
+    throw new Error('ffmpeg unavailable');
+  });
+  syncBuiltinESMExports();
+  try {
+    const png = stickerPng(7680, 6 * MiB);
+    const opts = { maxEdge: 7680, maxBytes: 6 * MiB, ffmpegPath: process.execPath };
+    const passed = await compressImageForSticker(png, opts);
+    assert.equal(passed.compressed, false);
+    assert.equal(passed.buffer, png);
+    assert.equal(passed.note, '');
+    const over = { ...opts, maxEdge: 9000, maxBytes: 12 * MiB };
+    const wide = await compressImageForSticker(stickerPng(7681, 6 * MiB), over);
+    assert.equal(wide.ok, true);
+    assert.ok(wide.note); // Fallback after compression attempts, not a direct pass.
+    assert.equal(filters.length, 4);
+    filters.length = 0;
+    assert.equal((await compressImageForSticker(stickerPng(3000, 6 * MiB + 1), over)).ok, false);
+    assert.equal(filters.length, 4);
+    assert.match(filters[1], /^scale=2160:/);
+
+    const gif = stickerGif();
+    assert.equal(sniffImage(gif).frames, 2);
+    assert.ok(gif.length > 5 * MiB && gif.length < 6 * MiB);
+    const animated = { ...opts, maxBytes: 2 * MiB, gifMaxEdge: 3840 };
+    filters.length = 0;
+    const original = await compressImageForSticker(gif, { ...animated, gifMaxBytes: 10 * MiB });
+    assert.equal(original.buffer, gif);
+    assert.equal(original.compressed, false);
+    assert.equal(original.note, '');
+    assert.equal(filters.length, 0);
+    assert.equal((await compressImageForSticker(gif, animated)).ok, false);
+    assert.deepEqual(filters.map((vf) => Number(/min\((\d+),iw/.exec(vf)[1])), [600, 480, 360, 280, 220]);
+  } finally {
+    mockSpawn.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('sticker import accepts a 5.4MB GIF and local reads allow 10MB even with an 8MB media limit', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-sticker-limits-'));
+  try {
+    const gif = stickerGif();
+    const result = importStickerBatch({
+      userStickersDir: dir,
+      files: [{ name: 'anim.gif', buffer: gif }, { name: 'large.gif', buffer: Buffer.alloc(10 * MiB + 1) }],
+    });
+    assert.equal(result.importedCount, 1);
+    assert.deepEqual(result.skipped, [{ name: 'large.gif', reason: 'too_large' }]);
+    const cfg = { socialV2: { media: { maxBytes: 8 * MiB } } };
+    const { readStickerImageBuffer } = createStickerLibraryRuntime({
+      cfg, userStickersDir: dir, builtinStickersDir: dir, maxMediaBytes: 8 * MiB,
+    });
+    const [entry] = result.imported;
+    assert.ok((await readStickerImageBuffer(entry)).buffer.equals(gif));
+    const file = path.join(dir, entry.url.slice('local://'.length));
+    fs.truncateSync(file, 10 * MiB);
+    assert.equal((await readStickerImageBuffer(entry)).buffer.length, 10 * MiB);
+    fs.truncateSync(file, 10 * MiB + 1);
+    await assert.rejects(readStickerImageBuffer(entry), /10MB/);
+    cfg.socialV2.media.maxBytes = 12 * MiB;
+    assert.equal((await readStickerImageBuffer(entry)).buffer.length, 10 * MiB + 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sticker quality controls match the route and local read ceilings', () => {
+  const read = (file) => fs.readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+  const html = read('public/partials/05-persona-studio.html');
+  assert.doesNotMatch(html, /<script\b/i);
+  assert.ok(html.includes('id="stickerCollectEffectiveLine"'));
+  for (const [field, max] of [['MaxEdge', 7680], ['MaxBytesMb', 6], ['GifMaxEdge', 3840], ['GifMaxBytesMb', 10]]) {
+    assert.match(html, new RegExp('<input[^>]*id="stickerCollect' + field + '"[^>]*max="' + max + '"'));
+  }
+  const route = read('src/routes/social-v2-wake-and-wait.js');
+  assert.ok(route.includes("['maxBytes', 64 * 1024, 6 * 1024 * 1024,"));
+  assert.ok(route.includes("['gifMaxBytes', 64 * 1024, 10 * 1024 * 1024,"));
+  assert.ok(route.includes("['maxEdge', 128, 7680, 1280]"));
+  assert.ok(route.includes("['gifMaxEdge', 128, 3840, 480]"));
+  assert.ok(read('src/bridge/sticker-library-runtime.js').includes('Math.max(liveMediaMaxBytes, 10 * 1024 * 1024)'));
+});
+
+test('WebUI loads inherited sticker limits and echoes authoritative saves for all three forms', async () => {
+  const source = fs.readFileSync(new URL('../public/views/studio-and-shared-ops.js', import.meta.url), 'utf8');
+  assert.ok(source.includes('renderStickerCollectEffective(saved)') && source.includes('gifMaxBytes'));
+  const elements = {};
+  const document = {
+    readyState: 'loading',
+    addEventListener() {},
+    getElementById(id) {
+      return elements[id] ??= { addEventListener(event, handler) { this[event] = handler; } };
+    },
+  };
+  let posted;
+  let config = { sticker: { collect: { maxBytes: 2.5 * MiB } } };
+  const api = async (url, method, body) => {
+    if (url.endsWith('/status')) return { ok: true, enabled: true, retentionDays: 30 };
+    if (method === 'POST') posted = body;
+    return { ok: true, config };
+  };
+  const window = {};
+  const start = source.indexOf('(function initMediaAndArchiveSettingsUi()');
+  assert.ok(start >= 0);
+  runInNewContext(source.slice(start, source.indexOf('})();', start) + 5), { window, document, api });
+  await window.loadMediaAndStickerQualityConfig();
+  const fields = ['stickerCollectMaxEdge', 'stickerCollectMaxBytesMb', 'stickerCollectGifMaxEdge', 'stickerCollectGifMaxBytesMb'];
+  const values = (ids) => ids.map((id) => elements[id].value);
+  assert.deepEqual(values(fields), ['1280', '2.5', '480', '2.5']);
+  assert.match(elements.stickerCollectEffectiveLine.textContent, /1920px.*2\.5MB.*720px.*2\.5MB/);
+  fields.forEach((id, i) => { elements[id].value = ['9999', '8', '5000', '14'][i]; });
+  config = { sticker: { collect: { maxBytes: 5 * MiB, gifMaxBytes: 9 * MiB } } };
+  await elements.stickerCollectQualitySaveBtn.click();
+  assert.deepEqual({ ...posted.sticker.collect }, { maxEdge: 7680, maxBytes: 6 * MiB, gifMaxEdge: 3840, gifMaxBytes: 10 * MiB });
+  assert.deepEqual(values(fields), ['7680', '5', '3840', '9']);
+  assert.match(elements.stickerCollectEffectiveLine.textContent, /7680px.*5MB.*3840px.*9MB/);
+  assert.match(elements.stickerCollectQualityMsg.textContent, /7680px\/5MB.*3840px\/9MB.*超范围项已自动收敛/);
+
+  config = { media: {
+    maxBytes: 12 * MiB, maxLongEdge: 1600, gifFrames: 7,
+    generatedImageArchive: { enabled: false, retentionDays: 60, cleanupIntervalHours: 8 },
+  } };
+  await elements.v2MediaLimitsSaveBtn.click();
+  assert.deepEqual(values(['v2MediaMaxBytesMb', 'v2MediaMaxLongEdge', 'v2MediaGifFrames']), ['12', '1600', '7']);
+  await elements.studioGenArchiveSaveBtn.click();
+  assert.equal(elements.studioGenArchiveEnabled.checked, false);
+  assert.deepEqual(values(['studioGenArchiveDays', 'studioGenArchiveIntervalH']), ['60', '8']);
 });

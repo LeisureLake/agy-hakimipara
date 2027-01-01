@@ -385,15 +385,22 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
             }
           }
           for (const [k, minV, maxV, fallbackV] of [
-            ['maxBytes', 64 * 1024, 5 * 1024 * 1024, 2 * 1024 * 1024],
-            ['maxEdge', 128, 1280, 1280],
-            ['gifMaxEdge', 128, 720, 480],
+            ['maxBytes', 64 * 1024, 6 * 1024 * 1024, 2 * 1024 * 1024],
+            ['gifMaxBytes', 64 * 1024, 10 * 1024 * 1024, 2 * 1024 * 1024],
+            ['maxEdge', 128, 7680, 1280],
+            ['gifMaxEdge', 128, 3840, 480],
           ]) {
             if (body.sticker.collect[k] !== undefined) {
               const n = Number(body.sticker.collect[k]);
+              const positiveInt = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.round(Number(v)) : undefined);
+              // maxBytes 已先归一化，旧配置未单独设置动图上限时沿用静图上限。
+              const prevValid = positiveInt(current.sticker?.collect?.[k]);
+              const fallback = k === 'gifMaxBytes'
+                ? (positiveInt(merged.sticker.collect.maxBytes) ?? positiveInt(current.sticker?.collect?.maxBytes) ?? fallbackV)
+                : fallbackV;
               merged.sticker.collect[k] = Number.isFinite(n) && n > 0
                 ? Math.min(maxV, Math.max(minV, Math.round(n)))
-                : (current.sticker?.collect?.[k] ?? fallbackV);
+                : (prevValid ?? fallback);
             }
           }
         } else if (body.sticker.collect !== undefined) {

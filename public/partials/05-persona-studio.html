@@ -1165,15 +1165,23 @@
         </div>
         <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin-top:8px">
           <label class="meta u-m-0" for="stickerCollectMaxEdge">静态图最大边长(px)：</label>
-          <input type="number" id="stickerCollectMaxEdge" min="128" max="1280" step="64" value="1280" style="width:82px" aria-label="收藏表情静态图最大边长">
-          <label class="meta u-m-0" for="stickerCollectMaxBytesMb">单图上限(MB)：</label>
-          <input type="number" id="stickerCollectMaxBytesMb" min="0.2" max="5" step="0.1" value="2" style="width:74px" aria-label="收藏表情单图体积上限MB">
+          <input type="number" id="stickerCollectMaxEdge" min="128" max="7680" step="64" value="1280" style="width:82px" aria-label="收藏表情静态图最大边长">
+          <label class="meta u-m-0" for="stickerCollectMaxBytesMb">静图上限(MB)：</label>
+          <input type="number" id="stickerCollectMaxBytesMb" min="0.2" max="6" step="0.1" value="2" style="width:74px" aria-label="收藏表情静图体积上限MB">
+        </div>
+        <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin-top:8px">
           <label class="meta u-m-0" for="stickerCollectGifMaxEdge">动图最大边长(px)：</label>
-          <input type="number" id="stickerCollectGifMaxEdge" min="128" max="720" step="32" value="480" style="width:82px" aria-label="收藏表情动图最大边长">
+          <input type="number" id="stickerCollectGifMaxEdge" min="128" max="3840" step="32" value="480" style="width:82px" aria-label="收藏表情动图最大边长">
+          <label class="meta u-m-0" for="stickerCollectGifMaxBytesMb">动图上限(MB)：</label>
+          <input type="number" id="stickerCollectGifMaxBytesMb" min="0.2" max="10" step="0.1" value="2" style="width:74px" aria-label="收藏表情动图体积上限MB">
           <button type="button" class="small primary" id="stickerCollectQualitySaveBtn">保存收藏画质</button>
           <span class="meta" id="stickerCollectQualityMsg" role="status"></span>
         </div>
-        <div class="meta u-mt-6">静态图边长 ≤ 1.5 倍上限且体积未超限时原图无损直存；推荐默认 <code>1280px / 2MB / 动图 480px</code>。</div>
+        <div class="meta u-mt-6" id="stickerCollectEffectiveLine">正在读取当前收藏画质设置…</div>
+        <div class="meta u-mt-6">
+          推荐静图 <code>1280px / 2MB</code>（最高 8K 7680px / 6MB），动图 <code>480~720px / 2~5MB</code>（最高 4K 3840px / 10MB）。<br>
+          原图长边不超过设定值的 1.5 倍（静图封顶 8K，动图封顶 4K）且体积未超限时无损直存，超限则按设定边长逐级压缩。动图过大（超过 5~10MB 或分辨率过高）容易导致 QQ 发送超时、客户端加载卡顿，也会占用更多本地磁盘空间。
+        </div>
       </div>
 
       <div id="officialStickerPacksBox" class="lg-inset-box" style="margin-top:12px">
