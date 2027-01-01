@@ -1,361 +1,312 @@
 /**
- * 群聊年度/月度战绩总结 (group-recap v1.0.0)
- *
- * 严格遵循 AGY HakimiPara 5.0 规范：
- * 1. 仅在明确 QQ 群聊（qq:group:<id> / group:<id>）内生效，私聊/桌宠/跨群零读取；
- * 2. 以只读模式打开本群 memory-v2.sqlite 与 slang.json，不建表、不写库、不锁生产；
- * 3. 自然语言提示词（onBeforeWake）命中年度/月度/战绩盘点时按需注入 ≤480 字真实统计；
- * 4. 平时普通聊天 0 毫秒、0 字节返回；同时提供 /年度总结、/月度总结、/战绩榜 0-Token 指令。
+ * 群聊年度/月度战绩总结 v2.0.0（5.0 专属高颜值长图海报版）
+ * - 通过宿主只读租约 RPC getGroupRecapStats 获取本群多维聚合统计（绝不越权读私聊/跨群）；
+ * - 优先通过本机 Chrome/Edge 无头渲染高清 PNG 长图，自动适配 3000ms 命令预算；
+ * - 无浏览器或发图失败时自动降级为精美排版纯文本。
  */
 
-import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
-
-const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
-const SIBLING_STATE_DIR = path.resolve(PLUGIN_DIR, '..', '..', 'state');
+import { buildRecapPosterHtml } from './poster-html.mjs';
+import {
+  findBrowserExecutable,
+  isLoopbackHttpUrl,
+  renderHtmlToPng,
+  sendOneBotGroupImage,
+  sendOneBotGroupText,
+} from './render-browser.mjs';
 
 const NATURAL_TRIGGER_RE =
-  /(?:(?:年度|年终|月度|本月|上月|上个月|今年|去年|近?\d{1,3}天|\d{4}年?)\s*.*(?:总结|战绩|盘点|排行|榜单|报告|回顾|水群王|话痨|最活跃))|(?:(?:总结|盘点|统计|回顾)(?:一下|下|个)?\s*.*(?:群友|本群|群里|战绩|排行|活跃|年度|年终|月度))/i;
+  /(?:年度|年终|今年|去年|20\d{2}年?|本月|这个月|上个月|上月|最近|近期|群聊|本群|群友).{0,10}(?:战绩|总结|盘点|报告|排行|榜单|龙王|话痨|水群|活跃|回顾)|(?:总结|盘点|回顾|统计|看看).{0,10}(?:20\d{2}年?|今年|去年|本月|上月|本群|群聊|群友).{0,8}(?:战绩|聊天|发言|排行|活跃|数据|报告)|(?:谁最话痨|谁是龙王|群聊年度报告|群友战绩|水群榜)/i;
+
+const FAST_BUDGET_MS = 1700;
+const recentPosterSent = new Map();
 
 function parseGroupId(sessionKey) {
   const m = /^(?:qq:)?group:([1-9]\d{4,18})$/.exec(String(sessionKey || '').trim());
   return m ? m[1] : '';
 }
 
-function resolveStateDir(config, ctx) {
-  const candidates = [
-    ctx?.stateDir,
-    config?.stateDir,
-    SIBLING_STATE_DIR,
-    process.env.QQ_CAT_STATE_DIR,
-    process.env.HAKIMI_STATE_DIR,
-    process.env.QQ_CAT_DATA_DIR ? path.join(process.env.QQ_CAT_DATA_DIR, 'state') : '',
-  ]
-    .map((p) => String(p || '').trim())
-    .filter(Boolean);
-  for (const dir of candidates) {
-    if (fs.existsSync(path.join(dir, 'memory-v2.sqlite'))) return dir;
-  }
-  return candidates[0] || '';
+function parseThemeArg(raw, fallback = 'editorial') {
+  const s = String(raw || '').toLowerCase();
+  if (/赛博|暗黑|深色|cyber|dark/.test(s)) return 'cyber';
+  if (/杂志|极简|清新|magazine|light/.test(s)) return 'magazine';
+  if (/报刊|复古|典藏|editorial|paper/.test(s)) return 'editorial';
+  return fallback || 'editorial';
 }
 
-/** 按自然语言或指令参数解析统计时间窗口（东八区口径）。 */
-export function parseRecapWindow(text, nowMs = Date.now()) {
-  const raw = String(text || '').trim();
-  const bjOffset = 8 * 3600_000;
-  const nowBj = new Date(nowMs + bjOffset);
-  const curYear = nowBj.getUTCFullYear();
-  const curMonth = nowBj.getUTCMonth(); // 0-11
+function parseTimeWindow(kind, rawArg, now = new Date()) {
+  const arg = String(rawArg || '').trim();
+  const tzOffsetMs = 8 * 3600 * 1000;
+  const bjNow = new Date(now.getTime() + tzOffsetMs);
+  const curYear = bjNow.getUTCFullYear();
+  const curMonth = bjNow.getUTCMonth();
 
-  const yearMatch = /\b(20\d{2})\s*年?/.exec(raw);
-  if (yearMatch) {
-    const y = Number(yearMatch[1]);
-    return {
-      label: `${y}年度`,
-      startMs: Date.UTC(y, 0, 1) - bjOffset,
-      endMs: Date.UTC(y + 1, 0, 1) - bjOffset,
-    };
+  const bjRange = (y1, m1, d1, y2, m2, d2, label) => ({
+    label,
+    startMs: Date.UTC(y1, m1, d1, 0, 0, 0) - tzOffsetMs,
+    endMs: Date.UTC(y2, m2, d2, 0, 0, 0) - tzOffsetMs,
+  });
+
+  if (kind === 'year') {
+    const yearMatch = arg.match(/\b(20\d{2})\b/);
+    let targetYear = curYear;
+    if (yearMatch) targetYear = Number(yearMatch[1]);
+    else if (/去年/.test(arg)) targetYear = curYear - 1;
+    else if (!/今年/.test(arg) && curMonth === 0 && bjNow.getUTCDate() <= 15) targetYear = curYear - 1;
+    return bjRange(targetYear, 0, 1, targetYear + 1, 0, 1, `${targetYear}年度`);
   }
-  if (/去年/.test(raw)) {
-    const y = curYear - 1;
-    return {
-      label: `${y}年度`,
-      startMs: Date.UTC(y, 0, 1) - bjOffset,
-      endMs: Date.UTC(y + 1, 0, 1) - bjOffset,
-    };
-  }
-  if (/年度|年终/.test(raw)) {
-    // 元旦前 15 天默认盘点上一年，其余时间盘点当年
-    const isEarlyJan = curMonth === 0 && nowBj.getUTCDate() <= 15;
-    const y = /今年/.test(raw) ? curYear : isEarlyJan ? curYear - 1 : curYear;
-    return {
-      label: `${y}年度`,
-      startMs: Date.UTC(y, 0, 1) - bjOffset,
-      endMs: Date.UTC(y + 1, 0, 1) - bjOffset,
-    };
-  }
-  if (/上个?月/.test(raw)) {
-    const y = curMonth === 0 ? curYear - 1 : curYear;
-    const m = curMonth === 0 ? 11 : curMonth - 1;
-    return {
-      label: `${y}年${m + 1}月`,
-      startMs: Date.UTC(y, m, 1) - bjOffset,
-      endMs: Date.UTC(y, m + 1, 1) - bjOffset,
-    };
-  }
-  if (/本月|月度|这个月/.test(raw)) {
-    return {
-      label: `${curYear}年${curMonth + 1}月`,
-      startMs: Date.UTC(curYear, curMonth, 1) - bjOffset,
-      endMs: nowMs + 1000,
-    };
-  }
-  const dayMatch = /(\d{1,3})\s*天/.exec(raw);
-  const days = dayMatch ? Math.max(1, Math.min(365, Number(dayMatch[1]))) : 30;
-  return {
-    label: `近${days}天`,
-    startMs: nowMs - days * 86_400_000,
-    endMs: nowMs + 1000,
-  };
-}
-
-function sanitizeLabel(text, maxLen = 20) {
-  return String(text || '')
-    .replace(/[\r\n\t\[\]<>]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, maxLen);
-}
-
-function loadGroupSlangTerms(stateDir, groupId, limit = 5) {
-  const file = path.join(stateDir, 'slang.json');
-  if (!fs.existsSync(file)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.entries) ? parsed.entries : [];
-    const scopes = new Set([`qq:group:${groupId}`, `group:${groupId}`]);
-    return list
-      .filter((e) => e && e.status === 'confirmed' && scopes.has(String(e.scope || '').toLowerCase()) && e.content)
-      .sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0))
-      .slice(0, limit)
-      .map((e) => sanitizeLabel(e.content, 16))
-      .filter(Boolean);
-  } catch {
-    return [];
-  }
-}
-
-/** 只读查询单个群在指定时间窗口内的统计数据（绝不跨群、绝不输出 user_id）。 */
-export function queryGroupRecapStats({
-  stateDir,
-  groupId,
-  startMs,
-  endMs,
-  topMembers = 5,
-  maxFacts = 5,
-}) {
-  const dbPath = path.join(stateDir, 'memory-v2.sqlite');
-  if (!groupId || !stateDir || !fs.existsSync(dbPath)) return null;
-
-  const s1 = `qq:group:${groupId}`;
-  const s2 = `group:${groupId}`;
-  const db = new DatabaseSync(dbPath, { readOnly: true });
-  try {
-    const totalRow = db
-      .prepare(
-        `SELECT COUNT(*) AS total, COUNT(DISTINCT COALESCE(NULLIF(TRIM(nickname), ''), '匿名群友')) AS activeMembers
-         FROM raw_events
-         WHERE scope IN (?, ?) AND is_self = 0 AND created_at >= ? AND created_at < ?`,
-      )
-      .get(s1, s2, startMs, endMs);
-
-    const topRows = db
-      .prepare(
-        `SELECT COALESCE(NULLIF(TRIM(nickname), ''), '匿名群友') AS name, COUNT(*) AS cnt
-         FROM raw_events
-         WHERE scope IN (?, ?) AND is_self = 0 AND created_at >= ? AND created_at < ?
-         GROUP BY name
-         ORDER BY cnt DESC, name ASC
-         LIMIT ?`,
-      )
-      .all(s1, s2, startMs, endMs, Math.max(1, Math.min(10, Number(topMembers) || 5)));
-
-    const peakRow = db
-      .prepare(
-        `SELECT CAST(((created_at + 28800000) / 3600000) % 24 AS INTEGER) AS hr, COUNT(*) AS cnt
-         FROM raw_events
-         WHERE scope IN (?, ?) AND is_self = 0 AND created_at >= ? AND created_at < ?
-         GROUP BY hr
-         ORDER BY cnt DESC
-         LIMIT 1`,
-      )
-      .get(s1, s2, startMs, endMs);
-
-    let factRows = db
-      .prepare(
-        `SELECT content, importance, hits
-         FROM memory_facts
-         WHERE scope IN (?, ?)
-           AND COALESCE(archived, 0) = 0
-           AND COALESCE(no_inject, 0) = 0
-           AND COALESCE(visibility, 'public') <> 'dm'
-           AND updated_at >= ? AND updated_at < ?
-         ORDER BY importance DESC, hits DESC, updated_at DESC
-         LIMIT ?`,
-      )
-      .all(s1, s2, startMs, endMs, Math.max(1, Math.min(8, Number(maxFacts) || 5)));
-
-    // 若所选窗口内无新写入事实，回退取本群公开高光长期记忆（仍严格限本群且排除 dm）
-    if (!factRows.length) {
-      factRows = db
-        .prepare(
-          `SELECT content, importance, hits
-           FROM memory_facts
-           WHERE scope IN (?, ?)
-             AND COALESCE(archived, 0) = 0
-             AND COALESCE(no_inject, 0) = 0
-             AND COALESCE(visibility, 'public') <> 'dm'
-           ORDER BY importance DESC, hits DESC, updated_at DESC
-           LIMIT ?`,
-        )
-        .all(s1, s2, Math.max(1, Math.min(8, Number(maxFacts) || 5)));
+  if (kind === 'month') {
+    if (/上个?月/.test(arg)) {
+      const y = curMonth === 0 ? curYear - 1 : curYear;
+      const m = curMonth === 0 ? 11 : curMonth - 1;
+      return bjRange(y, m, 1, curYear, curMonth, 1, `${y}年${m + 1}月`);
     }
-
-    let totalMessages = Number(totalRow?.total) || 0;
-    let activeMembers = Number(totalRow?.activeMembers) || 0;
-    let membersList = topRows.map((r) => ({ name: sanitizeLabel(r.name, 20), count: Number(r.cnt) || 0 }));
-    let fallbackProfileMode = false;
-
-    // 若该时段 raw_events 已被清理或为空，回退只读本群 member_profiles 累计群友战绩（绝不读 dm_* 字段与 user_id）
-    if (totalMessages === 0) {
-      try {
-        const profSummary = db
-          .prepare(
-            `SELECT SUM(COALESCE(msg_count, 0)) AS totalMsgs, COUNT(*) AS activeCnt
-             FROM member_profiles
-             WHERE group_id = ? AND (COALESCE(msg_count, 0) > 0 OR COALESCE(interaction_count, 0) > 0)`,
-          )
-          .get(String(groupId));
-        const profRows = db
-          .prepare(
-            `SELECT COALESCE(NULLIF(TRIM(nickname), ''), '匿名群友') AS name,
-                    COALESCE(msg_count, 0) AS msgs,
-                    COALESCE(interaction_count, 0) AS inters,
-                    COALESCE(summary, '') AS summary
-             FROM member_profiles
-             WHERE group_id = ? AND (COALESCE(msg_count, 0) > 0 OR COALESCE(interaction_count, 0) > 0)
-             ORDER BY msgs DESC, inters DESC, name ASC
-             LIMIT ?`,
-          )
-          .all(String(groupId), Math.max(1, Math.min(10, Number(topMembers) || 5)));
-        if (profRows.length > 0) {
-          fallbackProfileMode = true;
-          totalMessages = Number(profSummary?.totalMsgs) || profRows.reduce((s, r) => s + (Number(r.msgs) || Number(r.inters) || 0), 0);
-          activeMembers = Number(profSummary?.activeCnt) || profRows.length;
-          membersList = profRows.map((r) => ({
-            name: sanitizeLabel(r.name, 20),
-            count: Number(r.msgs) || Number(r.inters) || 0,
-            summary: sanitizeLabel(r.summary, 28),
-          }));
-        }
-      } catch {
-        // 旧库无 member_profiles 表时静默忽略
-      }
-    }
-
-    const slangs = loadGroupSlangTerms(stateDir, groupId, 5);
-    return {
-      totalMessages,
-      activeMembers,
-      topMembers: membersList,
-      peakHour: peakRow && peakRow.hr != null ? Number(peakRow.hr) : null,
-      highlights: factRows.map((r) => sanitizeLabel(r.content, 48)).filter(Boolean),
-      slangs,
-      fallbackProfileMode,
-    };
-  } finally {
-    db.close();
+    return bjRange(curYear, curMonth, 1, curYear, curMonth + 1, 1, `${curYear}年${curMonth + 1}月`);
   }
+  const daysMatch = arg.match(/\b(\d{1,3})\b/);
+  const days = Math.max(1, Math.min(365, Number(daysMatch?.[1] || 30)));
+  return { label: `近${days}天`, startMs: now.getTime() - days * 86_400_000, endMs: now.getTime() + 1000 };
 }
 
-export function formatRecapCard(label, stats) {
-  if (!stats || (stats.totalMessages === 0 && stats.highlights.length === 0 && !stats.topMembers?.length)) {
-    return `📊 本群【${label}】暂无足够本地聊天记录或记忆存档。`;
+function inferWindowFromText(text, now = new Date()) {
+  const t = String(text || '');
+  const yearMatch = t.match(/(20\d{2})\s*年?/);
+  if (yearMatch) return parseTimeWindow('year', yearMatch[1], now);
+  if (/去年|年度|年终|今年/.test(t)) return parseTimeWindow('year', t, now);
+  if (/上个?月|本月|这个月|月度/.test(t)) return parseTimeWindow('month', t, now);
+  const daysMatch = t.match(/(\d{1,3})\s*天/);
+  if (daysMatch) return parseTimeWindow('days', daysMatch[1], now);
+  return parseTimeWindow('days', '30', now);
+}
+
+function formatTextFallback(stats, win) {
+  if (!stats || (!stats.totalMessages && !stats.topMembers?.length)) {
+    return `📊 本群【${win.label}】暂无足够本地聊天记录或记忆存档。`;
   }
-  const scopeNote = stats.fallbackProfileMode ? ' · 累计档案战绩' : '';
-  const lines = [`📊 本群【${label}${scopeNote}】战绩统计`];
-  if (stats.totalMessages > 0) {
-    const peak = stats.peakHour != null ? `｜最活跃时段 ${String(stats.peakHour).padStart(2, '0')}:00` : '';
-    lines.push(`累计发言 ${stats.totalMessages} 条｜活跃群友 ${stats.activeMembers} 人${peak}`);
+  const medals = ['🥇', '🥈', '🥉', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣'];
+  const lines = [
+    `📊 本群【${win.label}】战绩盘点`,
+    `━━━━━━━━━━━━━━━━━━`,
+    `💬 发言：${stats.totalMessages} 条 · ✍️ 字数：${stats.totalChars || 0} 字`,
+    `👥 活跃群友：${stats.activeMembers} 人 · 📅 活跃天数：${stats.activeDays || 0} 天`,
+  ];
+  if (stats.peakHour !== null && stats.peakHour !== undefined) {
+    lines.push(`⏰ 黄金活跃档：${String(stats.peakHour).padStart(2, '0')}:00 左右`);
   }
-  if (stats.topMembers.length) {
-    const rank = stats.topMembers
-      .map((m, i) => `${i + 1}.${m.name}(${m.count}条${m.summary ? `·${m.summary}` : ''})`)
-      .join('、');
-    lines.push(`🏆 话痨榜：${rank}`);
+  if (stats.topMembers?.length) {
+    lines.push('', '🏆 水群龙王榜：');
+    stats.topMembers.slice(0, 6).forEach((m, i) => {
+      const badge = m.badge ? ` [${m.badge}]` : '';
+      lines.push(`  ${medals[i] || `${i + 1}.`} ${m.name}${badge} — ${m.count} 条`);
+    });
   }
-  if (stats.highlights.length) {
-    lines.push(`✨ 本群高光记忆：${stats.highlights.map((h) => `「${h}」`).join('；')}`);
+  const a = stats.awards || {};
+  const awardLines = [];
+  if (a.nightOwl) awardLines.push(`  🦉 午夜电台：${a.nightOwl.name}（深夜 ${a.nightOwl.count} 条）`);
+  if (a.earlyBird) awardLines.push(`  🌅 早八战神：${a.earlyBird.name}（早间 ${a.earlyBird.count} 条）`);
+  if (a.longWriter) awardLines.push(`  📝 论文大师：${a.longWriter.name}（均 ${a.longWriter.avgChars} 字）`);
+  if (a.repeater) awardLines.push(`  🔁 复读圣经：「${a.repeater.phrase}」×${a.repeater.count}`);
+  if (awardLines.length) lines.push('', '🎖️ 群聊趣味奖项：', ...awardLines);
+  if (stats.slangs?.length || stats.topWords?.length) {
+    const words = [
+      ...(stats.slangs || []).slice(0, 5),
+      ...(stats.topWords || []).slice(0, 6).map((w) => w.word),
+    ];
+    lines.push('', `🔥 热词/黑话：${words.join(' / ')}`);
   }
-  if (stats.slangs.length) {
-    lines.push(`💬 本群高频黑话：${stats.slangs.join(' / ')}`);
+  if (stats.highlights?.length) {
+    lines.push('', '✨ 高光记忆：');
+    stats.highlights.slice(0, 4).forEach((h) => lines.push(`  • ${h}`));
   }
   return lines.join('\n');
 }
 
-export function formatRecapPrompt(label, stats) {
-  const card = formatRecapCard(label, stats);
+function buildPromptCard(stats, win, posterSent) {
+  const topStr = (stats.topMembers || [])
+    .slice(0, 6)
+    .map((m, i) => `${i + 1}.${m.name}(${m.count}条${m.badge ? `,${m.badge}` : ''})`)
+    .join('、');
+  const a = stats.awards || {};
+  const awardStr = [
+    a.nightOwl ? `午夜电台:${a.nightOwl.name}(${a.nightOwl.count}条)` : '',
+    a.earlyBird ? `早八战神:${a.earlyBird.name}(${a.earlyBird.count}条)` : '',
+    a.longWriter ? `论文大师:${a.longWriter.name}(均${a.longWriter.avgChars}字)` : '',
+    a.repeater ? `复读圣经:「${a.repeater.phrase}」×${a.repeater.count}` : '',
+  ].filter(Boolean).join('；');
   return [
-    `【群聊战绩总结数据 · 仅限本群 · ${label}】`,
-    card.slice(0, 400),
-    '请结合当前角色卡人设用风趣自然的口吻给群友做这份总结（不要说“懒得翻”，也不要变客服腔），严格依据以上真实数据，严禁编造数据外的人名、数字或事件。',
-  ].join('\n');
+    `[群聊战绩盘点 · ${win.label} · 仅本群公开统计]`,
+    posterSent ? '- 系统已将本群高清战绩海报长图直接发到群里，你可以用猫猫人设做简短有趣的点名锐评，不要再机械重复全部表格。' : '',
+    `- 总发言 ${stats.totalMessages} 条，总字数 ${stats.totalChars || 0} 字，活跃 ${stats.activeMembers} 人（${stats.activeDays || 0} 天）`,
+    topStr ? `- 龙王榜：${topStr}` : '',
+    awardStr ? `- 趣味奖项：${awardStr}` : '',
+    stats.slangs?.length ? `- 本群黑话：${stats.slangs.slice(0, 6).join('、')}` : '',
+    stats.highlights?.length ? `- 高光记忆：${stats.highlights.slice(0, 3).join('；')}` : '',
+    '- 只基于以上本群数据点评，严禁编造或提及私聊/其他群信息。',
+  ].filter(Boolean).join('\n');
 }
 
-export function createExtension() {
-  async function loadRecap({ sessionKey, config, stateDir, getGroupRecapStats, win }) {
-    const gid = parseGroupId(sessionKey);
-    if (!gid) return null;
-    const q = { startMs: win.startMs, endMs: win.endMs, topMembers: config?.topMembers, maxFacts: config?.maxFacts };
-    if (typeof getGroupRecapStats === 'function') {
-      const viaHost = await getGroupRecapStats(q);
-      if (viaHost) return viaHost;
+async function fetchStats({ sessionKey, config, getGroupRecapStats, win }) {
+  if (typeof getGroupRecapStats !== 'function') return null;
+  return await getGroupRecapStats({
+    sessionKey,
+    startMs: win.startMs,
+    endMs: win.endMs,
+    topMembers: Math.max(3, Math.min(10, Number(config?.topMembers || 8))),
+    maxFacts: Math.max(2, Math.min(8, Number(config?.maxFacts || 6))),
+  });
+}
+
+async function renderAndSendPoster({ stats, win, theme, config, dataDir, groupId }) {
+  if (config?.renderImage === false) return false;
+  const onebotUrl = String(config?.onebotHttpUrl || 'http://127.0.0.1:3002').trim();
+  const onebotToken = String(config?.onebotAccessToken || '').trim();
+  if (!isLoopbackHttpUrl(onebotUrl) || !findBrowserExecutable(config?.browserPath || '')) return false;
+  const html = buildRecapPosterHtml({ stats, win, themeName: theme });
+  const shot = await renderHtmlToPng(html, {
+    width: 760,
+    browserPath: config?.browserPath || '',
+    workDir: dataDir ? path.join(dataDir, '.render-tmp') : '',
+  });
+  return await sendOneBotGroupImage({
+    onebotHttpUrl: onebotUrl,
+    accessToken: onebotToken,
+    groupId,
+    buffer: shot.buffer,
+  });
+}
+
+export default function createExtension() {
+  async function handleCommand(ctx, kind) {
+    const groupId = parseGroupId(ctx?.sessionKey);
+    if (!groupId) {
+      return { handled: true, block: true, recordToHistory: false, recordUserMessage: false, reply: '📊 战绩总结仅支持在 QQ 群聊中使用，不会读取任何私聊内容。' };
     }
-    return queryGroupRecapStats({ stateDir: resolveStateDir(config, { stateDir }), groupId: gid, ...q });
+    const config = ctx?.config || {};
+    const win = parseTimeWindow(kind, ctx?.args || '');
+    const theme = parseThemeArg(ctx?.args || '', config?.theme || 'editorial');
+    const onebotUrl = String(config?.onebotHttpUrl || 'http://127.0.0.1:3002').trim();
+    const onebotToken = String(config?.onebotAccessToken || '').trim();
+    const canRender = config?.renderImage !== false && isLoopbackHttpUrl(onebotUrl) && Boolean(findBrowserExecutable(config?.browserPath || ''));
+
+    const stats = await fetchStats({ sessionKey: ctx.sessionKey, config, getGroupRecapStats: ctx.getGroupRecapStats, win });
+    if (!stats || (!stats.totalMessages && !stats.topMembers?.length)) {
+      return { handled: true, block: true, recordToHistory: false, recordUserMessage: false, reply: formatTextFallback(stats, win) };
+    }
+
+    if (!canRender) {
+      return { handled: true, block: true, recordToHistory: false, recordUserMessage: false, reply: formatTextFallback(stats, win) };
+    }
+
+    const job = (async () => {
+      try {
+        const sent = await renderAndSendPoster({ stats, win, theme, config, dataDir: ctx.dataDir, groupId });
+        if (!sent) {
+          await sendOneBotGroupText({ onebotHttpUrl: onebotUrl, accessToken: onebotToken, groupId, text: formatTextFallback(stats, win) });
+        }
+        return sent;
+      } catch {
+        await sendOneBotGroupText({ onebotHttpUrl: onebotUrl, accessToken: onebotToken, groupId, text: formatTextFallback(stats, win) }).catch(() => false);
+        return false;
+      }
+    })();
+
+    const race = await Promise.race([
+      job.then((ok) => ({ done: true, ok })),
+      new Promise((resolve) => setTimeout(() => resolve({ done: false }), FAST_BUDGET_MS)),
+    ]);
+
+    return {
+      handled: true,
+      block: true,
+      recordToHistory: false,
+      recordUserMessage: false,
+      reply: race.done ? '' : `🎨 正在为本群绘制【${win.label}】战绩海报长图，请稍候…`,
+    };
   }
 
   return {
-    id: 'group-recap',
-    name: '群聊年度/月度战绩总结',
-    version: '1.0.4',
-    settings: [
-      { key: 'enabled', label: '启用群聊战绩总结', type: 'boolean', default: true, description: '开启后支持在 QQ 群通过自然语言或 /年度总结 等指令盘点本群战绩。' },
-      { key: 'allowNaturalTrigger', label: '允许自然语言自动触发（提示词注入）', type: 'boolean', default: true, description: '群友说“总结一下2026年群友战绩”“本月谁最话痨”时自动统计并交给猫猫用人设锐评。' },
-      { key: 'topMembers', label: '排行榜显示人数', type: 'number', default: 5, description: '话痨榜最多展示的群友人数（1~10）。' },
-      { key: 'maxFacts', label: '高光记忆条数上限', type: 'number', default: 5, description: '本群高光记忆最多引用的条数（1~8）。' },
+    settingsSchema: [
+      {
+        key: 'theme',
+        label: '海报默认视觉主题',
+        type: 'select',
+        default: 'editorial',
+        options: [
+          { value: 'editorial', label: '复古报刊风（典藏）' },
+          { value: 'cyber', label: '深色赛博霓虹' },
+          { value: 'magazine', label: '极简现代杂志' },
+        ],
+        description: '命令中也可临时附加「报刊 / 赛博 / 杂志」切换，如：/年度总结 2026 赛博',
+      },
+      {
+        key: 'renderImage',
+        label: '启用高清长图海报渲染',
+        type: 'boolean',
+        default: true,
+        description: '调用本机 Chrome/Edge 无头渲染高颜值 PNG 长图发群；无浏览器时自动降级纯文本。',
+      },
+      {
+        key: 'naturalTrigger',
+        label: '自然语言自动触发战绩海报与锐评',
+        type: 'boolean',
+        default: true,
+        description: '群友直接问“总结一下2026年群友战绩”“本月谁最话痨”时，自动发长图并让猫猫按人设点评。',
+      },
+      {
+        key: 'onebotHttpUrl',
+        label: '本机 OneBot HTTP 地址（发图通道）',
+        type: 'text',
+        default: 'http://127.0.0.1:3002',
+        description: '仅支持本机 loopback 地址，用于将高清长图直接发送到当前群。',
+      },
+      {
+        key: 'onebotAccessToken',
+        label: 'OneBot HTTP Access Token（可选）',
+        type: 'password',
+        default: '',
+        description: '若本机 NapCat/OneBot 开启了 HTTP 鉴权请填写，未开启可留空。',
+      },
+      {
+        key: 'browserPath',
+        label: '无头浏览器路径（留空自动查找 Chrome/Edge）',
+        type: 'text',
+        default: '',
+        description: '留空自动检测系统安装的 Chrome 或 Edge。',
+      },
+      { key: 'topMembers', label: '龙王榜展示人数', type: 'number', default: 8, min: 3, max: 10 },
+      { key: 'maxFacts', label: '高光记忆摘录条数', type: 'number', default: 6, min: 2, max: 8 },
     ],
+
     commands: {
-      '/年度总结': async ({ args, sessionKey, config, stateDir, getGroupRecapStats }) => {
-        if (config?.enabled === false) return {};
-        if (!parseGroupId(sessionKey)) return { handled: true, reply: '该指令仅支持在 QQ 群聊中使用，以保障单群隐私隔离。' };
-        const win = parseRecapWindow(args ? `${args} 年度总结` : '年度总结');
-        const stats = await loadRecap({ sessionKey, config, stateDir, getGroupRecapStats, win });
-        return { handled: true, reply: formatRecapCard(win.label, stats) };
-      },
-      '/月度总结': async ({ args, sessionKey, config, stateDir, getGroupRecapStats }) => {
-        if (config?.enabled === false) return {};
-        if (!parseGroupId(sessionKey)) return { handled: true, reply: '该指令仅支持在 QQ 群聊中使用，以保障单群隐私隔离。' };
-        const win = parseRecapWindow(args ? `${args} 月度总结` : '本月总结');
-        const stats = await loadRecap({ sessionKey, config, stateDir, getGroupRecapStats, win });
-        return { handled: true, reply: formatRecapCard(win.label, stats) };
-      },
-      '/战绩榜': async ({ args, sessionKey, config, stateDir, getGroupRecapStats }) => {
-        if (config?.enabled === false) return {};
-        if (!parseGroupId(sessionKey)) return { handled: true, reply: '该指令仅支持在 QQ 群聊中使用，以保障单群隐私隔离。' };
-        const win = parseRecapWindow(args ? `${args}天` : '30天');
-        const stats = await loadRecap({ sessionKey, config, stateDir, getGroupRecapStats, win });
-        return { handled: true, reply: formatRecapCard(win.label, stats) };
-      },
+      '/年度总结': (ctx) => handleCommand(ctx, 'year'),
+      '/月度总结': (ctx) => handleCommand(ctx, 'month'),
+      '/战绩榜': (ctx) => handleCommand(ctx, 'days'),
     },
-    hooks: {
-      async onBeforeWake({ sessionKey, recentUserText, text, rawText, config, stateDir, getGroupRecapStats }) {
-        if (config?.enabled === false || config?.allowNaturalTrigger === false) return {};
-        if (!parseGroupId(sessionKey)) return {};
-        const queryText = String(recentUserText || text || rawText || '').trim();
-        if (!queryText || !NATURAL_TRIGGER_RE.test(queryText)) return {};
-        try {
-          const win = parseRecapWindow(queryText);
-          const stats = await loadRecap({ sessionKey, config, stateDir, getGroupRecapStats, win });
-          if (!stats) return {};
-          return { extraPrompt: formatRecapPrompt(win.label, stats) };
-        } catch {
-          return {};
-        }
-      },
+
+    async onBeforeWake(ctx) {
+      const config = ctx?.config || {};
+      if (config.naturalTrigger === false) return null;
+      const groupId = parseGroupId(ctx?.sessionKey);
+      if (!groupId) return null;
+      const text = String(ctx?.latestMessage || ctx?.userMessage || '').trim();
+      if (!text || text.startsWith('/') || !NATURAL_TRIGGER_RE.test(text)) return null;
+
+      const win = inferWindowFromText(text);
+      const theme = parseThemeArg(text, config?.theme || 'editorial');
+      const stats = await fetchStats({ sessionKey: ctx.sessionKey, config, getGroupRecapStats: ctx.getGroupRecapStats, win });
+      if (!stats || (!stats.totalMessages && !stats.topMembers?.length)) return null;
+
+      const cooldownKey = `${groupId}:${win.label}`;
+      const now = Date.now();
+      const canPost = now - (recentPosterSent.get(cooldownKey) || 0) > 60_000;
+      let posterTriggered = false;
+      if (canPost && config.renderImage !== false) {
+        recentPosterSent.set(cooldownKey, now);
+        posterTriggered = true;
+        void renderAndSendPoster({ stats, win, theme, config, dataDir: ctx.dataDir, groupId }).catch(() => false);
+      }
+
+      return { systemContext: buildPromptCard(stats, win, posterTriggered) };
     },
   };
 }
-
-export default createExtension();
