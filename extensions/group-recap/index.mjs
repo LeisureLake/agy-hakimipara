@@ -287,7 +287,7 @@ async function handleCommand(ctx, kind) {
 export default {
   id: 'group-recap',
   name: '群聊年度/月度战绩总结',
-  version: '2.2.0',
+  version: '2.2.1',
   settings: [
       {
         key: 'theme',
