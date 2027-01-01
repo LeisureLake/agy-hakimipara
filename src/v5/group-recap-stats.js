@@ -9,6 +9,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { extractGroupInsights, } from './group-recap-insights.js';
 const STOP_WORDS = new Set([
     '这个', '那个', '什么', '怎么', '为什么', '可以', '不是', '就是', '还是', '但是', '因为', '所以',
     '如果', '已经', '现在', '时候', '东西', '一下', '一个', '没有', '感觉', '觉得', '应该', '知道',
@@ -152,8 +153,9 @@ function queryAwardsAndWords(db, s1, s2, startMs, endMs) {
      FROM raw_events WHERE ${BASE_WHERE} GROUP BY name HAVING cnt >= 5 ORDER BY avgLen DESC, cnt DESC LIMIT 1`).get(s1, s2, startMs, endMs);
     const longAvg = Number(longRow?.avgLen ?? 0);
     const longWriter = longAvg > 0 ? { name: cleanText(longRow?.name, 20), avgChars: longAvg, count: Number(longRow?.cnt ?? 0) } : undefined;
-    const sampleRows = db.prepare(`SELECT text FROM raw_events WHERE ${BASE_WHERE} ORDER BY created_at DESC LIMIT 2500`).all(s1, s2, startMs, endMs);
+    const sampleRows = db.prepare(`SELECT ${NAME_EXPR} AS name, text, created_at FROM raw_events WHERE ${BASE_WHERE} ORDER BY created_at DESC LIMIT 3500`).all(s1, s2, startMs, endMs);
     const { topWords, repeater } = extractTopWordsAndRepeater(sampleRows);
+    const insights = extractGroupInsights(sampleRows);
     const awards = {
         ...(nightOwl ? { nightOwl } : {}),
         ...(earlyBird ? { earlyBird } : {}),
@@ -161,7 +163,7 @@ function queryAwardsAndWords(db, s1, s2, startMs, endMs) {
         ...(longWriter ? { longWriter } : {}),
         ...(repeater ? { repeater } : {}),
     };
-    return { awards, topWords };
+    return { awards, topWords, ...insights };
 }
 function toRankedMember(r, i) {
     const cnt = Number(r.cnt) || 0;
