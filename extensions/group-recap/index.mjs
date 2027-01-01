@@ -162,23 +162,35 @@ async function fetchStats({ sessionKey, config, getGroupRecapStats, win }) {
   });
 }
 
-async function renderAndSendPoster({ stats, win, theme, config, dataDir, groupId }) {
+async function renderAndSendPoster({ stats, win, theme, config, dataDir, groupId, sendGroupImage }) {
   if (config?.renderImage === false) return false;
+  if (!findBrowserExecutable(config?.browserPath || '')) return false;
+  const hasHostSend = typeof sendGroupImage === 'function';
   const onebotUrl = String(config?.onebotHttpUrl || 'http://127.0.0.1:3002').trim();
   const onebotToken = String(config?.onebotAccessToken || '').trim();
-  if (!isLoopbackHttpUrl(onebotUrl) || !findBrowserExecutable(config?.browserPath || '')) return false;
+  const canHttp = !hasHostSend && (await canReachOneBotHttp(onebotUrl));
+  if (!hasHostSend && !canHttp) return false;
+
   const html = buildRecapPosterHtml({ stats, win, themeName: theme });
   const shot = await renderHtmlToPng(html, {
     width: 760,
     browserPath: config?.browserPath || '',
     workDir: path.join(dataDir || EXT_DIR, '.render-tmp'),
+    timeoutMs: 10000,
   });
-  return await sendOneBotGroupImage({
-    onebotHttpUrl: onebotUrl,
-    accessToken: onebotToken,
-    groupId,
-    buffer: shot.buffer,
-  });
+  if (hasHostSend) {
+    const ok = await sendGroupImage(shot.buffer).catch(() => false);
+    if (ok) return true;
+  }
+  if (canHttp || (await canReachOneBotHttp(onebotUrl))) {
+    return await sendOneBotGroupImage({
+      onebotHttpUrl: onebotUrl,
+      accessToken: onebotToken,
+      groupId,
+      buffer: shot.buffer,
+    });
+  }
+  return false;
 }
 
 async function canReachOneBotHttp(onebotUrl) {
@@ -205,17 +217,29 @@ export default function createExtension() {
     const theme = parseThemeArg(ctx?.args || '', config?.theme || 'editorial');
     const onebotUrl = String(config?.onebotHttpUrl || 'http://127.0.0.1:3002').trim();
     const onebotToken = String(config?.onebotAccessToken || '').trim();
-    const canRender =
-      config?.renderImage !== false &&
-      Boolean(findBrowserExecutable(config?.browserPath || '')) &&
-      (await canReachOneBotHttp(onebotUrl));
+    const hasHostSend = typeof ctx?.sendGroupImage === 'function';
+    const hasBrowser = config?.renderImage !== false && Boolean(findBrowserExecutable(config?.browserPath || ''));
 
     const stats = await fetchStats({ sessionKey: ctx.sessionKey, config, getGroupRecapStats: ctx.getGroupRecapStats, win });
     if (!stats || (!stats.totalMessages && !stats.topMembers?.length)) {
       return { handled: true, block: true, recordToHistory: false, recordUserMessage: false, reply: formatTextFallback(stats, win) };
     }
 
-    if (!canRender) {
+    if (hasBrowser && hasHostSend) {
+      const sent = await renderAndSendPoster({
+        stats, win, theme, config, dataDir: ctx.dataDir, groupId, sendGroupImage: ctx.sendGroupImage,
+      }).catch(() => false);
+      return {
+        handled: true,
+        block: true,
+        recordToHistory: false,
+        recordUserMessage: false,
+        reply: sent ? '' : formatTextFallback(stats, win),
+      };
+    }
+
+    const canHttpRender = hasBrowser && (await canReachOneBotHttp(onebotUrl));
+    if (!canHttpRender) {
       return { handled: true, block: true, recordToHistory: false, recordUserMessage: false, reply: formatTextFallback(stats, win) };
     }
 
@@ -323,17 +347,15 @@ export default function createExtension() {
       const cooldownKey = `${groupId}:${win.label}`;
       const now = Date.now();
       const canPost = now - (recentPosterSent.get(cooldownKey) || 0) > 60_000;
-      let posterTriggered = false;
-      if (canPost && config.renderImage !== false) {
-        const onebotUrl = String(config?.onebotHttpUrl || 'http://127.0.0.1:3002').trim();
-        if (findBrowserExecutable(config?.browserPath || '') && (await canReachOneBotHttp(onebotUrl))) {
-          recentPosterSent.set(cooldownKey, now);
-          posterTriggered = true;
-          void renderAndSendPoster({ stats, win, theme, config, dataDir: ctx.dataDir, groupId }).catch(() => false);
-        }
+      let posterSent = false;
+      if (canPost && config.renderImage !== false && findBrowserExecutable(config?.browserPath || '')) {
+        posterSent = await renderAndSendPoster({
+          stats, win, theme, config, dataDir: ctx.dataDir, groupId, sendGroupImage: ctx.sendGroupImage,
+        }).catch(() => false);
+        if (posterSent) recentPosterSent.set(cooldownKey, now);
       }
 
-      const card = buildPromptCard(stats, win, posterTriggered);
+      const card = buildPromptCard(stats, win, posterSent);
       return { extraPrompt: card };
     },
   };
