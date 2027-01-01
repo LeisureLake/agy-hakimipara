@@ -138,13 +138,16 @@ function buildPromptCard(stats, win, posterSent) {
   ].filter(Boolean).join('；');
   return [
     `[群聊战绩盘点 · ${win.label} · 仅本群公开统计]`,
-    posterSent ? '- 系统已将本群高清战绩海报长图直接发到群里，你可以用猫猫人设做简短有趣的点名锐评，不要再机械重复全部表格。' : '',
-    `- 总发言 ${stats.totalMessages} 条，总字数 ${stats.totalChars || 0} 字，活跃 ${stats.activeMembers} 人（${stats.activeDays || 0} 天）`,
-    topStr ? `- 龙王榜：${topStr}` : '',
-    awardStr ? `- 趣味奖项：${awardStr}` : '',
+    posterSent
+      ? '- 系统已成功将本群高清战绩海报长图发到群里，你可以用猫猫人设做简短有趣的点名锐评，不要再重复全部表格。'
+      : '- 本次未附带长图海报，请直接基于下方真实统计数据，用你的角色人设生动播报本群年度/月度战绩并点名锐评（不要说“我刚发完/往上滑”）。',
+    `- 总发言 ${stats.totalMessages} 条，总字数 ${stats.totalChars || 0} 字，活跃 ${stats.activeMembers} 人（${stats.activeDays || 0} 天），高峰时段 ${stats.peakHour ?? '全天'}点`,
+    topStr ? `- 水群龙王榜：${topStr}` : '',
+    awardStr ? `- 群聊趣味奖项：${awardStr}` : '',
     stats.slangs?.length ? `- 本群黑话：${stats.slangs.slice(0, 6).join('、')}` : '',
+    stats.topWords?.length ? `- 热门词：${stats.topWords.slice(0, 8).map((w) => w.word).join('、')}` : '',
     stats.highlights?.length ? `- 高光记忆：${stats.highlights.slice(0, 3).join('；')}` : '',
-    '- 只基于以上本群数据点评，严禁编造或提及私聊/其他群信息。',
+    '- 只基于以上本群真实数据点评，严禁编造或提及私聊/其他群信息。',
   ].filter(Boolean).join('\n');
 }
 
@@ -178,6 +181,19 @@ async function renderAndSendPoster({ stats, win, theme, config, dataDir, groupId
   });
 }
 
+async function canReachOneBotHttp(onebotUrl) {
+  if (!isLoopbackHttpUrl(onebotUrl)) return false;
+  try {
+    await fetch(`${String(onebotUrl).replace(/\/+$/, '')}/get_status`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(260),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export default function createExtension() {
   async function handleCommand(ctx, kind) {
     const groupId = parseGroupId(ctx?.sessionKey);
@@ -189,7 +205,10 @@ export default function createExtension() {
     const theme = parseThemeArg(ctx?.args || '', config?.theme || 'editorial');
     const onebotUrl = String(config?.onebotHttpUrl || 'http://127.0.0.1:3002').trim();
     const onebotToken = String(config?.onebotAccessToken || '').trim();
-    const canRender = config?.renderImage !== false && isLoopbackHttpUrl(onebotUrl) && Boolean(findBrowserExecutable(config?.browserPath || ''));
+    const canRender =
+      config?.renderImage !== false &&
+      Boolean(findBrowserExecutable(config?.browserPath || '')) &&
+      (await canReachOneBotHttp(onebotUrl));
 
     const stats = await fetchStats({ sessionKey: ctx.sessionKey, config, getGroupRecapStats: ctx.getGroupRecapStats, win });
     if (!stats || (!stats.totalMessages && !stats.topMembers?.length)) {
@@ -307,7 +326,7 @@ export default function createExtension() {
       let posterTriggered = false;
       if (canPost && config.renderImage !== false) {
         const onebotUrl = String(config?.onebotHttpUrl || 'http://127.0.0.1:3002').trim();
-        if (isLoopbackHttpUrl(onebotUrl) && findBrowserExecutable(config?.browserPath || '')) {
+        if (findBrowserExecutable(config?.browserPath || '') && (await canReachOneBotHttp(onebotUrl))) {
           recentPosterSent.set(cooldownKey, now);
           posterTriggered = true;
           void renderAndSendPoster({ stats, win, theme, config, dataDir: ctx.dataDir, groupId }).catch(() => false);
