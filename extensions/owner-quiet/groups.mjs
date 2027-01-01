@@ -42,9 +42,9 @@ const VIDEO_URL_RE = /https?:\/\/(?:[\w-]+\.)?(?:bilibili\.com\/video|b23\.tv|v\
 const VIDEO_WATCH_RE = /(?:看|瞅|瞧|解析|分析|总结|省流|提炼|概括|提取|扒|转出|下载)(?:一下|下|看|个|这|那|上面)?(?:这个|这条|上面|那条)?(?:小|短)?视频|看片|视频(?:里|中|讲了|说了|演了|内容|总结|省流|啥|什么)|帮我看下?(?:这个|这条|上面|那条)?(?:视频|bv|b站)/i;
 export function videoMode(id) {
   const target = videoFlag(id);
-  if (!fs.existsSync(target)) return 'owner';
+  if (!fs.existsSync(target)) return 'all';
   const v = fs.readFileSync(target,'utf8').trim();
-  return v === 'all' || v === 'deny' ? v : 'owner';
+  return v === 'owner' || v === 'deny' ? v : 'all';
 }
 export function isVideoMessage(ctx) {
   const raw = String(ctx?.rawText || '');
@@ -100,7 +100,7 @@ export function control(ctx,group,data,action,args) {
   if (action === '看视频状态') {
     if (group) {
       if (args) return '请检查指令参数。';
-      return '本群看视频：'+videoLabels[videoMode(group)]+'（默认仅主人，非允许消息静默无视）。';
+      return '本群看视频：'+videoLabels[videoMode(group)]+'（默认允许，可发 /仅主人看视频 或 /禁止看视频 限制）。';
     }
     if (!args || /^\d+$/.test(args) && args.length <= 2) {
       const ids = numbers(data.allow,'groups');
@@ -137,8 +137,8 @@ export function control(ctx,group,data,action,args) {
     return label+'已'+action+'。';
   }
   if (action==='仅主人看视频' || action==='禁止看视频' || action==='允许看视频') {
-    if (action==='仅主人看视频') setFlag(videoFlag(id),false);
-    else setFlag(videoFlag(id),true,action==='允许看视频' ? 'all' : 'deny');
+    if (action==='允许看视频') setFlag(videoFlag(id),false);
+    else setFlag(videoFlag(id),true,action==='仅主人看视频' ? 'owner' : 'deny');
     return label+'看视频已设为：'+videoLabels[videoMode(id)]+'。';
   }
   if (action==='出来'||action==='取消安静') {

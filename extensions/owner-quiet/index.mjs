@@ -52,9 +52,19 @@ function isQuery([action,args],group) {
   return optionalSettings.has(action) && (!args || (!group && action.startsWith('本群') && valid(args)));
 }
 
+const localGroupOnly = new Set(['安静','出来','取消安静','只听我的','取消只听我的','无视','解除无视','群状态','仅主人看视频','禁止看视频','允许看视频','看视频状态']);
+const localAnyActions = new Set(['全体安静','全体恢复','主人菜单','功能介绍','取消执行']);
+function canSkipConsoleAuth(ctx, group, action) {
+  if (ctx.isOwner !== true || !valid(String(ctx.userId ?? ''))) return false;
+  if (String(ctx.config?.accessKey || '').trim()) return false;
+  return localAnyActions.has(action) || (Boolean(group) && localGroupOnly.has(action));
+}
+
 let queue = Promise.resolve();
 async function execute(ctx,group,[action,args],explicit) {
-  const data = await access(ctx.config);
+  const data = canSkipConsoleAuth(ctx, group, action)
+    ? { ownerQQ: String(ctx.userId), allow: { groups: group ? [group] : [] }, deny: { groups: [] } }
+    : await access(ctx.config);
   if (String(data.ownerQQ) !== String(ctx.userId)) {
     return explicit ? denied : ordinary(ctx,group,false);
   }
@@ -140,23 +150,27 @@ async function handle(ctx) {
   return ordinary(ctx,group,candidate);
 }
 
+async function verifyOwnerOrdinary(ctx, candidate) {
+  if (!candidate) return false;
+  if (!String(ctx.config?.accessKey || '').trim()) return true;
+  try {
+    return String((await access(ctx.config)).ownerQQ) === String(ctx.userId);
+  } catch {
+    return candidate;
+  }
+}
+
 async function ordinary(ctx,group,candidate) {
   if (group && muted(group)) return denied;
   if (group && ownerOnly(group)) {
-    if (!candidate) return denied;
-    try {
-      return String((await access(ctx.config)).ownerQQ) === String(ctx.userId) ? {} : denied;
-    } catch { return denied; }
+    return (await verifyOwnerOrdinary(ctx, candidate)) ? {} : denied;
   }
   if (group && ignored(group,String(ctx.userId ?? ''))) return denied;
   if (group && isVideoMessage(ctx)) {
     const mode = videoMode(group);
     if (mode === 'deny') return denied;
     if (mode === 'owner') {
-      if (!candidate) return denied;
-      try {
-        return String((await access(ctx.config)).ownerQQ) === String(ctx.userId) ? {} : denied;
-      } catch { return denied; }
+      return (await verifyOwnerOrdinary(ctx, candidate)) ? {} : denied;
     }
   }
   return {};
@@ -167,13 +181,13 @@ const ownerHelpPrompt = [
   '【主人特权插件指令参考（仅主人私聊可见；主人询问用法时请按人设自然告知对应指令，勿编造未列指令）】',
   '本机已启用「哈基米·主人特权」插件，主人可直接发送斜杠指令或自然语言（群内发不要带 @；私聊管理指定群时在指令后先写群号）：',
   '· 群安静与群控：/安静 [时长]（如 /安静 30分钟，私聊发 /安静 群号 30分钟）、/出来、/只听我的、/取消只听我的、/无视 @成员、/解除无视 @成员、/群状态、/全体安静、/全体恢复',
-  '· 看视频权限（默认仅主人，非允许消息静默无视）：/仅主人看视频、/禁止看视频、/允许看视频、/看视频状态',
+  '· 看视频权限（默认允许，可按需限制）：/仅主人看视频、/禁止看视频、/允许看视频、/看视频状态',
   '· 模型与角色：/当前模型、/当前角色、/本群模型、/本群角色、/模型列表、/角色列表、/全局模型、/全局角色、/思考强度、/本群恢复默认、/重置会话',
   '· 查询与运维：/今日花费、/今日用量、/运行状态、/今日日程、/待审列表、/同意申请、/拒绝申请、/白名单、/黑名单、/主人菜单',
 ].join('\n');
 
 export default {
-  id:'owner-quiet',name:'哈基米·主人特权',version:'1.5.5',author:'seele',
+  id:'owner-quiet',name:'哈基米·主人特权',version:'1.5.6',author:'seele',
   menuGroup:'群管运维',
   settings:[
     {key:'port',label:'本机哈基米控制台端口',type:'number',min:1,max:65535,default:3120},
