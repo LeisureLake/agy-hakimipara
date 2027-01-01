@@ -115,8 +115,7 @@ export function assembleContactsAndSessionRunner(services) {
             });
             return false;
         }
-        await sendToQQ(key, textContent, { ai: true });
-        return true;
+        return (await sendToQQ(key, textContent, { ai: true })) === true;
     }
     return {
         resolveSessionPlatform,

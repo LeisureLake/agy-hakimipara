@@ -232,7 +232,8 @@ function createStartupReader({ seedContactsCacheFromDisk, log, socialV2File, run
                     log('⚠️ state/social-v2.json 在本次加载期间被其它进程改写，跳过回写以免覆盖更新的状态（是否误开了第二个桥接实例？）');
                 }
                 else if (fromRuntime) {
-                    socialV2AsyncWriter.schedule(buildJsonOnlySnapshotObject);
+                    if (!tracked.fullPending)
+                        socialV2AsyncWriter.schedule(buildJsonOnlySnapshotObject);
                 }
                 else {
                     saveSocialV2State();
@@ -240,7 +241,7 @@ function createStartupReader({ seedContactsCacheFromDisk, log, socialV2File, run
                         return;
                 }
             }
-            if (!tracked.baseline && runtimeDb?.upsertSessionStatesBatch) {
+            if (!tracked.fullPending && !tracked.baseline && runtimeDb?.upsertSessionStatesBatch) {
                 tracked.baseline = new Map(socialV2.conversations);
                 updateFingerprintsFromObject(snapshot(socialV2.conversations.keys()));
             }

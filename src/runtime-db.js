@@ -159,14 +159,17 @@ function createSessionQueries(store) {
         return true;
     }
     function upsertSessionStatesBatch(conversationsObj = {}, meta = null, nowMs = Date.now(), { pruneMissing = true, noWait = false } = {}) {
+        // Legacy callers expect zero on rollback. Only an empty batch needs a
+        // distinct failure signal because its successful write count is also zero.
+        const entries = Object.entries(conversationsObj || {});
+        const failed = entries.length ? 0 : null;
         if (store.closed)
-            return 0;
+            return failed;
         let count = 0;
         // The bridge owns its JSON fallback and retries. Other callers retain their timeout.
         const begin = () => db.exec('BEGIN IMMEDIATE');
         withoutLockWait(db, begin, noWait);
         try {
-            const entries = Object.entries(conversationsObj || {});
             for (const [key, st] of entries) {
                 if (upsertSessionState(key, st, nowMs))
                     count += 1;
@@ -176,7 +179,7 @@ function createSessionQueries(store) {
                     db.exec('DELETE FROM kv_session_states;');
                 }
                 else {
-                    const keepSet = new Set(entries.map(([k]) => String(k || '').trim()).filter(Boolean));
+                    const keepSet = new Set(entries.map(([k]) => k.trim()).filter(Boolean));
                     const existingRows = db.prepare(`SELECT session_key FROM kv_session_states`).all();
                     const stmtDel = db.prepare(`DELETE FROM kv_session_states WHERE session_key = ?`);
                     for (const row of existingRows) {
@@ -202,8 +205,8 @@ function createSessionQueries(store) {
             catch (cause) {
                 fallbackChannel.publish('runtime-db:fallback:upsertSessionStatesBatch.exec', cause);
             }
-            log(`[runtime-db] 批量同步会话状态失败: ${err instanceof Error ? err.message : err}`);
-            return 0;
+            log(`[runtime-db] 批量同步会话状态失败: ${String(err)}`);
+            return failed;
         }
         return count;
     }
@@ -400,7 +403,9 @@ function createBillingQueries(store) {
             return queue.attempt(() => applyReceipt(receipt, values));
         return queue.submit(() => stmtUpsertTokenRollup.run(...values), deferBusy);
     }
-    function queryDailyBill({ days = 14, sessionKey = '' } = {}) {
+    // Legacy bare session keys requested filtered totals with a global ranking.
+    // Console requests always opt into strict ranking, including on old archives.
+    function queryDailyBill({ days = 14, sessionKey = '', scopeRanking = !/^(group|private):\d+$/.test(sessionKey) } = {}) {
         if (store.closed) {
             const totals = {};
             return { days: [], bySession: [], totals };
@@ -442,6 +447,7 @@ function createBillingQueries(store) {
           ORDER BY day DESC
         `)
                 .all(minDay);
+        const rankKey = scopeRanking ? filterKey : '';
         const bySession = db
             .prepare(`
       SELECT session_key AS sessionKey,
@@ -452,12 +458,12 @@ function createBillingQueries(store) {
              SUM(reasoning_tokens) AS reasoningTokens,
              ROUND(SUM(estimated_cost), 6) AS estimatedCost
       FROM token_daily_rollups
-      WHERE day >= ?
+      WHERE day >= ? ${rankKey ? 'AND session_key = ?' : ''}
       GROUP BY session_key
       ORDER BY (SUM(input_tokens) + SUM(cache_read_tokens) + SUM(output_tokens)) DESC
       LIMIT 100
     `)
-            .all(minDay);
+            .all(minDay, ...(rankKey ? [rankKey] : []));
         return {
             minDay,
             days: byDay,
@@ -556,7 +562,7 @@ function createQueueIntake(store) {
             const row = db
                 .prepare(`
         SELECT * FROM task_queue
-        WHERE lane = ? AND status = 'pending' AND next_run_at <= ?
+        WHERE lane = ? AND status = 'pending' AND next_run_at <= ? AND attempts < max_attempts
         ORDER BY priority DESC, next_run_at ASC, id ASC
         LIMIT 1
       `)
@@ -604,24 +610,26 @@ function createQueueIntake(store) {
 }
 function createTaskCompletion(store) {
     const { db } = store;
-    function completeTask(id, result = null, nowMs = Date.now()) {
+    function completeTask(id, result = null, nowMs = Date.now(), attempt = null) {
         if (store.closed)
             return false;
         const res = db
             .prepare(`
       UPDATE task_queue
       SET status = 'completed', result_json = ?, last_error = '', updated_at = ?
-      WHERE id = ?
+      WHERE id = ? AND status = 'running' AND (? IS NULL OR attempts = ?)
     `)
-            .run(result !== null && result !== undefined ? JSON.stringify(result) : '', nowMs, Number(id));
+            .run(result !== null && result !== undefined ? JSON.stringify(result) : '', nowMs, Number(id), attempt, attempt);
         return (Number(res.changes) || 0) > 0;
     }
-    function failTask(id, errorMsg = '', { backoffBaseMs = 2000, nowMs = Date.now() } = {}) {
+    function failTask(id, errorMsg = '', { backoffBaseMs = 2000, nowMs = Date.now(), attempt = null, retryable = true } = {}) {
         if (store.closed)
             return { requeued: false, dead: false };
         db.exec('BEGIN IMMEDIATE');
         try {
-            const row = db.prepare(`SELECT attempts, max_attempts FROM task_queue WHERE id = ?`).get(Number(id));
+            const row = db.prepare(`SELECT attempts, max_attempts FROM task_queue
+        WHERE id = ? AND status = 'running' AND (? IS NULL OR attempts = ?)`)
+                .get(Number(id), attempt, attempt);
             if (!row) {
                 db.exec('COMMIT');
                 return { requeued: false, dead: false };
@@ -629,7 +637,7 @@ function createTaskCompletion(store) {
             const attempts = Number(row.attempts) || 1;
             const maxAttempts = Number(row.max_attempts) || 3;
             const cleanErr = String(errorMsg || 'task failed').slice(0, 500);
-            if (attempts < maxAttempts) {
+            if (retryable && attempts < maxAttempts) {
                 const nextRun = nowMs + Math.min(300_000, backoffBaseMs * 2 ** Math.max(0, attempts - 1));
                 db.prepare(`
           UPDATE task_queue
@@ -686,18 +694,36 @@ export function createRuntimeDb(options = {}) {
     const { recordTokenTurn, queryDailyBill, resetTokenRollups } = billingQueries;
     const { enqueueTask, claimNextTask } = queueIntake;
     const { completeTask, failTask } = taskCompletion;
-    function recoverStaleRunningTasks({ staleAfterMs = 120_000, nowMs = Date.now() } = {}) {
+    function recoverStaleRunningTasks({ staleAfterMs = 120_000, nowMs = Date.now(), onExhausted } = {}) {
         if (store.closed)
             return 0;
         const cutoff = nowMs - Math.max(1000, Number(staleAfterMs) || 120_000);
         const recover = db.prepare(`
       UPDATE task_queue
-      SET status = 'pending', next_run_at = ?, updated_at = ?
-      WHERE status = 'running' AND updated_at < ?
-        AND (task_type <> 'member_consolidate' OR updated_at < ?)
+      SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'pending' END,
+          last_error = CASE WHEN attempts >= max_attempts THEN 'attempts_exhausted' ELSE 'stale_running' END,
+          next_run_at = ?, updated_at = ?
+      WHERE (status = 'running' AND updated_at < ? AND (task_type <> 'member_consolidate' OR updated_at < ?))
+         OR (status = 'pending' AND attempts >= max_attempts)
+      RETURNING id, status, task_type, CASE WHEN attempts >= max_attempts THEN payload_json END AS payload
     `);
-        const res = pollQueueWrite(db, () => recover.run(nowMs, nowMs, cutoff, nowMs - 120_000));
-        return Number(res?.changes) || 0;
+        const rows = pollQueueWrite(db, () => recover.all(nowMs, nowMs, cutoff, nowMs - 120_000));
+        let requeued = 0;
+        // Notify only after SQLite releases the write lock.
+        for (const row of rows ?? []) {
+            if (row.status === 'pending') {
+                requeued++;
+                continue;
+            }
+            store.log(`[runtime-db] 任务 #${row.id} 已达到最大尝试次数`);
+            try {
+                onExhausted?.({ id: Number(row.id), taskType: String(row.task_type), payload: JSON.parse(String(row.payload)) });
+            }
+            catch (cause) {
+                fallbackChannel.publish('runtime-db:recoverStaleRunningTasks.onExhausted', cause);
+            }
+        }
+        return requeued;
     }
     function getQueueStats() {
         if (store.closed)

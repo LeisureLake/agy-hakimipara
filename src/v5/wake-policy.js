@@ -11,7 +11,7 @@ export function wakeDeliveryDecision(result) {
 export function wakeSettlementDecision(outcome) {
     if (outcome.privateChat)
         return 'private';
-    if (outcome.fastSilentPreBlocked || outcome.hadExplicitWakeConfig || outcome.hadExplicitMarkRead)
+    if (outcome.deliveryUnknown || outcome.fastSilentPreBlocked || outcome.hadExplicitWakeConfig || outcome.hadExplicitMarkRead)
         return 'explicit';
     if (outcome.sendToolSucceeded && !outcome.preSleepWaitEnabled)
         return 'acknowledge';

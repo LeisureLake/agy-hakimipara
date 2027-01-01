@@ -27,7 +27,7 @@ export function assembleCompanionAndSlowRuntime(services) {
     const { currentEmbeddingModelLabel, embedSingleFactQuietly, runSleepWithSemantic } = memory;
     const queue = startSlowQueue({ getCfg, log, getSemanticAux, sqliteMemory, getSocialV2, getSelfDisplayName, getFetchMediaData, resolveSessionRole, runtimeDb, slowWorkerPool, canonicalV2Key, saveSocialV2State }, memory);
     const { drainSlowRuntimeQueue } = queue;
-    const { autoHealWatchdog } = startWatchdog({ getCfg, log, getSemanticAux, sqliteMemory, appendActivity, getSelfDisplayName, resolveSessionRole, runtimeDb }, cfgInit, drainSlowRuntimeQueue);
+    const { autoHealWatchdog } = startWatchdog({ getCfg, log, getSemanticAux, sqliteMemory, appendActivity, getSelfDisplayName, resolveSessionRole, runtimeDb, getSocialV2, canonicalV2Key, saveSocialV2State }, cfgInit, drainSlowRuntimeQueue);
     const checkAndNotifyOwnerUpdate = startMaintenanceTimers({ getCfg, log, STATE_DIR, atomicWriteJson, sqliteMemory, CODE_ROOT, getBot, runtimeDb, readJsonSafe, isOwnerUpdateNotifyDisabled }, queue, autoHealWatchdog);
     const { douyinCdp, douyinWatch } = createDouyinSources({ getCfg, log, STATE_DIR, readRoleState, getSemanticAux, hasKnownTokenFragment, appendActivity, sharedMemory, currentRoleHintV2, getSocialV2 }, cfgInit, companionState);
     const { qzoneClient } = setupQzoneClient({ getCfg, log, STATE_DIR, atomicWriteJson, getSemanticAux, hasKnownTokenFragment, ROOT, CODE_ROOT, getBot, getSelfUserId, proxyAwareFetch, rememberProtectedCredential }, cfgInit);

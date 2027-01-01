@@ -6,6 +6,7 @@ import { capture } from './v5-console-bindings.js';
 function memoryContext({ deps, getCfg, ROOT, CODE_ROOT, readConfigObject, atomicWriteJson, botPermissions, silenceJudge, sqliteMemory, semanticAux, getSelfDisplayName, resolveSessionRole, readRoleState, genericAdapter, whaleWechatAdapter, ownerContext, biliRuntime, isOwnerAgentToken, canonicalV2Key, socialV2, tokenEq, v2SessionAllowed, isOwnerQqSessionKey, isOwnerWechatSessionKey, isOwnerChatSessionKey, isOwnerPrivateSessionKey, isOwnerUser, resolveWechatUid, resolveOwnerWechatUid, getResolvedIdentityLinks, resolveLinkedPeer, getServer, port, biliClient, resolveAgentTokenIdentity, }) {
     return {
         sessionRegistry: deps.sessionRegistry,
+        onImageSearchSettingsChanged: deps.onImageSearchSettingsChanged,
         getCfg,
         ROOT,
         CODE_ROOT,

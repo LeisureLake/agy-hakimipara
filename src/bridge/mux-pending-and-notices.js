@@ -33,7 +33,7 @@ function retryEmptyPromise(ports, turn, canonDoneKey) {
   const { getSocialV2State, pendingWakeKeys, armPendingWakeLease, log, deliverPrompt, readThroughSeqV2, disarmPendingWakeLease } = ports;
   const { sendToolSucceeded, fastEnvelopeHandled, turnNonSendTools, emptyPromiseRetriedKeys, key, prevTurnStartAt } = turn;
   const lastSelf =
-    sendToolSucceeded && !fastEnvelopeHandled && turnNonSendTools === 0 && !emptyPromiseRetriedKeys.has(canonDoneKey)
+    !turn.deliveryUnknown && sendToolSucceeded && !fastEnvelopeHandled && turnNonSendTools === 0 && !emptyPromiseRetriedKeys.has(canonDoneKey)
       ? getSocialV2State(key)?.recentMessages?.at(-1)
       : null;
   const epSent =
@@ -105,6 +105,7 @@ function handleTurnPostWakeSettlement(ports, turn) {
     releaseWake(pendingWakeKeys, key, disarmPendingWakeLease);
     const decision = wakeSettlementDecision({
       privateChat: isPrivateSessionKey(key),
+      deliveryUnknown: turn.deliveryUnknown,
       fastSilentPreBlocked,
       hadExplicitWakeConfig,
       hadExplicitMarkRead,

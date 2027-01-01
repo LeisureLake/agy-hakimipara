@@ -1,5 +1,24 @@
 import { fallbackChannel } from './runtime-error-telemetry.js';
 import { ONEBOT_MODES, ONEBOT_PRESETS, createOneBotDiscoveryTools, } from './onebot/presets-and-local-discovery.js';
+import { normalizeGroupSendRecoveryConfig } from './onebot/group-send-recovery.js'; /**
+ * 通用 OneBot v11 协议适配器（零第三方私有依赖，基于 Node.js 原生模块实现 RFC 6455）
+ *
+ * 支持主流标准 OneBot v11 机器人框架：
+ *   - NapCatQQ
+ *   - Lagrange.OneBot
+ *   - LLOneBot / LuckyLilliaBot
+ *   - OpenShamrock / go-cqhttp / 其他 OneBot v11 实现
+ *
+ * 支持三种连接模式并可在运行时热切换（无需重启进程）：
+ *   1. ws-reverse（反向 WebSocket，推荐）：
+ *      桥接在本地 HTTP 服务上挂载 WebSocket 升级端点（默认 /onebot/v11/ws），
+ *      机器人框架作为客户端主动连入，免去在机器人侧额外开放端口与跨域配置。
+ *   2. ws（正向 WebSocket）：
+ *      桥接主动连接机器人框架开放的 WebSocket 服务端（如 ws://127.0.0.1:3001），
+ *      事件接收与 API 动作调用复用同一条全双工 WebSocket。
+ *   3. hybrid（正向 WebSocket + HTTP API）：
+ *      WebSocket 接收实时事件并优先调用动作，失败或未就绪时自动回退至 HTTP POST /<action>。
+ */
 import http from 'node:http';
 // prettier-ignore
 const ONEBOT_HTTP_KEEPALIVE_AGENT = new http.Agent({ keepAlive: true, maxSockets: 32, keepAliveMsecs: 15_000 });
@@ -65,6 +84,7 @@ export function postOneBotJsonKeepAlive(targetUrl, bodyStr, headers, timeoutMs, 
         });
         timer = setTimeout(() => {
             const err = new Error(`OneBot HTTP 请求超时 (${timeoutMs}ms)`);
+            err.code = 'ONEBOT_TIMEOUT';
             finish(err);
             req.destroy(err);
             response?.destroy();
@@ -265,6 +285,7 @@ export class OneBotClient extends OneBotActions {
         this.accessToken = norm.accessToken;
         this.httpAccessToken = norm.httpAccessToken;
         this.tokenInQuery = norm.tokenInQuery;
+        this.groupSendRecovery = normalizeGroupSendRecoveryConfig(options.groupSendRecovery);
         this.requestTimeoutMs = Number(options.requestTimeoutMs) > 0 ? Number(options.requestTimeoutMs) : 30_000;
         this.reconnect = options.reconnect !== false;
         this.strictReversePath = Boolean(options.strictReversePath);

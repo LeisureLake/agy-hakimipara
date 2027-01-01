@@ -651,7 +651,9 @@ function createAdjustments({ log }, { readConfig }, { saveDay }, { ensureDaySync
 }
 function createScheduleHint({ readConfig, isSessionEnabled }, { getDay }, { ensureDaySync }, { getCurrentSlot }) {
     let scheduleHint;
-    function buildPromptInjection(sessionKey, nowMs = Date.now(), { compact = false, stableSlot = false } = {}) {
+    function buildPromptInjection(sessionKey, nowMs = Date.now(), { compact = false, stableSlot = false, scheduleMeta } = {}) {
+        if (scheduleMeta)
+            delete scheduleMeta.slotText;
         const cfg = readConfig();
         if (!cfg.enabled)
             return '';
@@ -663,13 +665,20 @@ function createScheduleHint({ readConfig, isSessionEnabled }, { getDay }, { ensu
             return '';
         const tmr = !compact && nowInfo.hour >= 19 ? getDay(getBeijingParts(nowMs, 1).dateStr) : null;
         const minute = Math.floor(nowMs / 60000);
-        if (scheduleHint?.minute === minute && scheduleHint.day === day && scheduleHint.tmr === tmr && scheduleHint.compact === compact && scheduleHint.stableSlot === stableSlot)
+        if (scheduleHint?.minute === minute && scheduleHint.day === day && scheduleHint.tmr === tmr && scheduleHint.compact === compact && scheduleHint.stableSlot === stableSlot) {
+            if (scheduleMeta)
+                scheduleMeta.slotText = scheduleHint.slotText;
             return scheduleHint.text;
+        }
         const snap = getCurrentSlot(nowMs);
         if (!snap.current)
             return '';
         const text = renderScheduleHint(snap, compact, tmr, stableSlot);
-        scheduleHint = { minute, day: snap.day, tmr, compact, stableSlot, text };
+        // Keep the displayed clock accurate without hashing it into the slot identity.
+        const slotText = stableSlot ? text : renderScheduleHint(snap, compact, tmr, true);
+        scheduleHint = { minute, day: snap.day, tmr, compact, stableSlot, text, slotText };
+        if (scheduleMeta)
+            scheduleMeta.slotText = slotText;
         return text;
     }
     function renderScheduleHint(snap, compact, tmr, stableSlot) {

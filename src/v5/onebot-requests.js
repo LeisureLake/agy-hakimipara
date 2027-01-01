@@ -1,7 +1,7 @@
 export const isMap = (val) => val !== null && typeof val === 'object';
 const NATIVE_BOOT_FETCH = globalThis.fetch;
 import { normalizeIncomingOneBotPayload } from './onebot-messages.js';
-import { classifyGroupSendError, createConfirmedGroupMessageRegistry, normalizeGroupSendRecoveryConfig, probeGroupSendRecovery, } from '../onebot/group-send-recovery.js';
+import { classifyGroupSendError, createConfirmedGroupMessageRegistry, probeGroupSendRecovery, } from '../onebot/group-send-recovery.js';
 export class OneBotApiError extends Error {
     retcode;
     wording;
@@ -15,6 +15,23 @@ export class OneBotApiError extends Error {
         this.wording = wording;
         this.response = response;
     }
+}
+const SEND = Symbol('groupSendTransport');
+const PROBE = Symbol('historyProbe');
+export function pinnedOptions(peer, options) {
+    return { ...options, [PROBE]: peer };
+}
+function requestTimeout(options, defaultMs) {
+    const ms = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : defaultMs;
+    if (!Number.isFinite(options.deadlineMs))
+        return ms;
+    const left = Math.floor(Number(options.deadlineMs) - Date.now());
+    if (left <= 0)
+        throw Object.assign(new Error('OneBot 发送期限已过，未提交请求'), { code: 'ONEBOT_DEADLINE' });
+    return Math.min(ms, left);
+}
+function wsTimeout(action, ms) {
+    return Object.assign(new Error(`OneBot WS 请求 ${action} 超时 (${ms}ms)`), { code: 'ONEBOT_TIMEOUT' });
 }
 // ── OneBot v11 动作调用（WS 优先 + HTTP 自动兜底） ─────────────────────────
 export function _getActiveActionPeer() {
@@ -126,14 +143,43 @@ export function _pickActionSocket() {
     return active?.conn || null;
 }
 export async function requestViaWs(conn, action, params = {}, options = {}) {
+    // Only share a plain login handshake for the same connected peer. A caller
+    // with a shorter deadline can still fall back independently to HTTP.
+    const peer = action === 'get_login_info' && options.echo === undefined && !Object.keys(params).length
+        ? this._getPeerByConn(conn) : null;
+    if (!peer || peer.verifiedSelfId)
+        return sendViaWs.call(this, conn, action, params, options);
+    const timeoutMs = requestTimeout(options, this.requestTimeoutMs);
+    const pending = peer.loginQuery;
+    if (pending && pending.expiresAt >= Date.now() + timeoutMs) {
+        let timer;
+        const limit = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(wsTimeout(action, timeoutMs)), timeoutMs);
+            timer.unref?.();
+        });
+        return Promise.race([pending.promise, limit]).finally(() => clearTimeout(timer));
+    }
+    const promise = sendViaWs.call(this, conn, action, params, options);
+    peer.loginQuery = { promise, expiresAt: Date.now() + timeoutMs };
+    try {
+        return await promise;
+    }
+    finally {
+        if (peer.loginQuery?.promise === promise)
+            delete peer.loginQuery;
+    }
+}
+async function sendViaWs(conn, action, params, options) {
     const echo = options.echo ?? `ob-${process.pid}-${++this._echoSeq}-${Date.now().toString(36)}`;
     const key = String(echo);
-    const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : this.requestTimeoutMs;
+    const timeoutMs = requestTimeout(options, this.requestTimeoutMs);
     const targetPeer = this._getPeerByConn(conn);
+    if (options[SEND])
+        options[SEND].peer = targetPeer;
     const promise = new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
             this._pending.delete(key);
-            reject(new Error(`OneBot WS 请求 ${action} 超时 (${timeoutMs}ms)`));
+            reject(wsTimeout(action, timeoutMs));
         }, timeoutMs);
         timer.unref?.();
         this._pending.set(key, { resolve, reject, timer, peerId: targetPeer?.peerId || '' });
@@ -167,7 +213,9 @@ export async function requestViaHttp(action, params = {}, options = {}) {
     const token = options.accessToken !== undefined
         ? String(options.accessToken)
         : this.httpAccessToken || this.accessToken;
-    const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : this.requestTimeoutMs;
+    const timeoutMs = requestTimeout(options, this.requestTimeoutMs);
+    if (options[SEND])
+        options[SEND].peer = null;
     const cleanAction = String(action).replace(/^\/+/, '');
     const reqHeaders = {
         'content-type': 'application/json',
@@ -201,6 +249,10 @@ export async function requestViaHttp(action, params = {}, options = {}) {
  * 发送一个 OneBot v11 动作并返回原始信封 `{ status, retcode, data, wording, echo }`
  */
 export async function request(action, params = {}, options = {}) {
+    if (options[PROBE] !== undefined) {
+        const peer = options[PROBE];
+        return peer ? this.requestViaWs(peer.conn, action, params, options) : this.requestViaHttp(action, params, options);
+    }
     const startEpoch = this._connectionEpoch;
     const startHttpEpoch = this._httpEpoch;
     const lifecycleChanged = () => this._connectionEpoch !== startEpoch || this._httpEpoch !== startHttpEpoch || this._closedByUser;
@@ -245,16 +297,18 @@ export async function request(action, params = {}, options = {}) {
     if (this.mode !== 'ws-reverse' && !this._closedByUser) {
         let afterSock = null;
         try {
-            if (this.httpUrl) {
+            if (this.httpUrl || Number.isFinite(options.deadlineMs)) {
+                const budget = requestTimeout(options, this.requestTimeoutMs);
+                const waitMs = this.httpUrl ? Math.min(1200, budget) : budget;
                 let fastTimer;
                 await Promise.race([
                     this.connect(),
                     new Promise((_, rej) => {
                         fastTimer = setTimeout(() => {
-                            const err = new Error('WS 快速重连超过 1.2s，切换 HTTP 热备投递');
+                            const err = new Error('WS 快速重连等待结束，尚未发送请求');
                             err._notSentOverWs = true;
                             rej(err);
-                        }, 1200);
+                        }, waitMs);
                     }),
                 ]).finally(() => clearTimeout(fastTimer));
             }
@@ -307,47 +361,87 @@ function acceptedReply(response) {
 }
 export async function call(action, params = {}, options = {}) {
     const startedAtMs = Date.now();
+    const transport = action === 'send_group_msg' && params.group_id != null
+        ? { peer: this._getActiveActionPeer() ?? null, epoch: this._connectionEpoch, httpEpoch: this._httpEpoch }
+        : null;
+    if (transport)
+        options = { ...options, [SEND]: transport };
     try {
         const response = await this.request(action, params, options);
         if (!acceptedReply(response))
             throw new OneBotApiError(response, action);
         const data = normalizeIncomingOneBotPayload(response.data);
-        if (action === 'send_group_msg' &&
-            isMap(data) &&
-            data.message_id != null &&
-            params?.group_id != null &&
-            this.selfId) {
-            this._groupSendRegistry ??= createConfirmedGroupMessageRegistry();
-            this._groupSendRegistry.mark(this.selfId, params.group_id, data.message_id);
+        if (transport && isMap(data) && data.message_id != null) {
+            const group = String(params.group_id);
+            const id = String(data.message_id);
+            const uid = transport.peer?.verifiedSelfId;
+            if (uid && sameRoute(this, transport)) {
+                this._groupSendRegistry ??= createConfirmedGroupMessageRegistry();
+                this._groupSendRegistry.mark(uid, group, id);
+            }
+            else {
+                this._earlyGroupSends ??= createConfirmedGroupMessageRegistry();
+                this._earlyGroupSends.mark('pending', groupScope(transport, group), id);
+            }
         }
         return data;
     }
     catch (err) {
-        if (action === 'send_group_msg' && params?.group_id != null && options?.skipRecovery !== true) {
-            const kind = classifyGroupSendError(isMap(err) ? err : { message: String(err) });
-            if (kind === 'ambiguous') {
-                this._groupSendRegistry ??= createConfirmedGroupMessageRegistry();
-                const recoveryCfg = normalizeGroupSendRecoveryConfig(options?.groupSendRecovery ?? this.groupSendRecovery);
-                const recovered = await probeGroupSendRecovery({
-                    groupId: params.group_id,
-                    sentMessage: params.message,
-                    startedAtMs,
-                    config: recoveryCfg,
-                    registry: this._groupSendRegistry,
-                    getSelfId: async () => {
-                        if (this.selfId)
-                            return String(this.selfId);
-                        const info = await this.call('get_login_info', {}, { timeoutMs: 2000, skipRecovery: true }).catch(() => null);
-                        if (isMap(info) && info.user_id)
-                            this.selfId = String(info.user_id);
-                        return this.selfId || '';
-                    },
-                    fetchHistory: ({ group_id, count, timeoutMs }) => this.call('get_group_msg_history', { group_id, count }, { timeoutMs, skipRecovery: true }),
-                });
-                if (recovered)
-                    return recovered;
-            }
+        if (transport && !options.skipRecovery && classifyGroupSendError(err) === 'ambiguous') {
+            const hit = await recoverGroupSend(this, transport, params, options, startedAtMs).catch(() => null);
+            if (hit)
+                return hit;
         }
         throw err;
     }
+}
+function sameRoute(client, { peer, epoch, httpEpoch }) {
+    return !client._closedByUser && epoch === client._connectionEpoch && httpEpoch === client._httpEpoch &&
+        (!peer || peer === client._getActiveActionPeer());
+}
+function groupScope({ peer, epoch, httpEpoch }, group) {
+    return `${epoch}:${peer?.peerId || 'http-' + httpEpoch}:${group}`;
+}
+async function recoverGroupSend(client, route, params, options, startedAtMs) {
+    const { peer } = route;
+    const valid = () => sameRoute(client, route);
+    if (!valid())
+        return null;
+    const groupId = String(params.group_id);
+    const scope = groupScope(route, groupId);
+    const confirmed = client._groupSendRegistry ??= createConfirmedGroupMessageRegistry();
+    const { httpUrl, accessToken, fetchImpl } = options;
+    const probe = pinnedOptions(peer, { skipRecovery: true, httpUrl, accessToken, ...(fetchImpl ? { fetchImpl } : {}) });
+    const config = options.groupSendRecovery ?? client.groupSendRecovery;
+    const hit = await probeGroupSendRecovery({
+        groupId, sentMessage: params.message, startedAtMs,
+        config: isMap(config) ? config : {},
+        deadlineMs: Number.isFinite(options.deadlineMs) ? Number(options.deadlineMs) : Infinity,
+        registry: {
+            has: (uid, gid, mid) => confirmed.has(uid, gid, mid) || !!client._earlyGroupSends?.has('pending', scope, mid),
+            mark: confirmed.mark,
+        },
+        getSelfId: async (deadlineMs) => {
+            if (!valid())
+                return '';
+            if (peer?.verifiedSelfId)
+                return peer.verifiedSelfId;
+            const info = await client.call('get_login_info', {}, { ...probe, timeoutMs: 2000, deadlineMs });
+            if (!isMap(info) || !info.user_id || !valid())
+                return '';
+            const uid = String(info.user_id).trim();
+            if (peer?.selfId && peer.selfId !== uid)
+                return '';
+            if (peer)
+                peer.verifiedSelfId = uid;
+            return uid;
+        },
+        fetchHistory: async ({ group_id, count, timeoutMs }) => {
+            if (!valid())
+                return [];
+            const page = await client.call('get_group_msg_history', { group_id, count }, { ...probe, timeoutMs });
+            return valid() ? page : [];
+        },
+    });
+    return valid() ? hit : null;
 }

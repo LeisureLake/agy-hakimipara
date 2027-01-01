@@ -39,13 +39,15 @@ export function normalizeGroupSendRecoveryConfig(raw = {}) {
  * 永久错误严格优先：返回 'permanent'，禁止回查与补发。
  */
 export function classifyGroupSendError(error) {
-    const err = error && typeof error === 'object' ? error : undefined;
+    const err = typeof error === 'object' ? error : undefined;
     const retcode = Number(err?.retcode ?? err?.response?.retcode);
     if (retcode === 110 || retcode === 120)
         return 'permanent';
     const msg = String(err?.message ?? err?.response?.message ?? err?.response?.wording ?? error ?? '');
     if (PERMANENT_GROUP_SEND_RE.test(msg))
         return 'permanent';
+    if (err?.name === 'TimeoutError' || ['ONEBOT_TIMEOUT', 'ETIMEDOUT'].includes(String(err?.code)))
+        return 'ambiguous';
     if (retcode === 241 || AMBIGUOUS_GROUP_SEND_RE.test(msg))
         return 'ambiguous';
     return 'other';
@@ -130,8 +132,7 @@ export function extractGroupMessageFingerprint(message) {
 /**
  * 有界已确认消息 ID 集合：按 selfId + groupId 隔离，最多保留 200 群、每群 250 条。
  */
-export function createConfirmedGroupMessageRegistry({ maxGroups = 200, maxPerGroup = 250 } = {}) {
-    /** @type {Map<string, Set<string>>} */
+export function createConfirmedGroupMessageRegistry({ maxGroups = 200, maxPerGroup = 250, ttlMs = 300_000 } = {}) {
     const store = new Map();
     let lastSelfId = '';
     function bucketKey(selfId, groupId) {
@@ -151,7 +152,10 @@ export function createConfirmedGroupMessageRegistry({ maxGroups = 200, maxPerGro
             return false;
         resetIfSelfChanged(selfId);
         const set = store.get(bucketKey(selfId, groupId));
-        return Boolean(set && set.has(mid));
+        if ((set?.get(mid) ?? 0) > Date.now())
+            return true;
+        set?.delete(mid);
+        return false;
     }
     function mark(selfId, groupId, messageId) {
         const sid = String(selfId || '').trim();
@@ -168,7 +172,7 @@ export function createConfirmedGroupMessageRegistry({ maxGroups = 200, maxPerGro
                 if (oldestKey !== undefined)
                     store.delete(oldestKey);
             }
-            set = new Set();
+            set = new Map();
             store.set(key, set);
         }
         else {
@@ -176,9 +180,10 @@ export function createConfirmedGroupMessageRegistry({ maxGroups = 200, maxPerGro
             store.delete(key);
             store.set(key, set);
         }
-        set.add(mid);
+        set.delete(mid);
+        set.set(mid, Date.now() + ttlMs);
         while (set.size > maxPerGroup) {
-            const oldestId = set.values().next().value;
+            const oldestId = set.keys().next().value;
             if (oldestId !== undefined)
                 set.delete(oldestId);
             else
@@ -224,6 +229,8 @@ export function matchRecoveredGroupHistory({ historyMessages = [], selfId = '', 
     for (const item of list) {
         if (!item || typeof item !== 'object')
             continue;
+        if (item.group_id != null && String(item.group_id) !== gid)
+            continue;
         const itemUid = String(item.user_id ?? item.sender?.user_id ?? '').trim();
         if (!itemUid || itemUid !== sid)
             continue;
@@ -233,17 +240,14 @@ export function matchRecoveredGroupHistory({ historyMessages = [], selfId = '', 
         if (registry?.has?.(sid, gid, mid))
             continue;
         const tMs = normalizeHistoryTimeMs(item.time);
-        if (tMs > 0 && (tMs < minTimeMs || tMs > maxTimeMs))
+        if (!tMs || tMs < minTimeMs || tMs > maxTimeMs)
             continue;
         const itemFp = extractGroupMessageFingerprint(item.message ?? item.raw_message ?? '');
         if (itemFp.isEmpty)
             continue;
-        if (targetFp.replyId && itemFp.replyId && targetFp.replyId !== itemFp.replyId)
+        if (targetFp.replyId !== itemFp.replyId || targetFp.mediaKey !== itemFp.mediaKey)
             continue;
-        const matches = targetFp.hasText
-            ? itemFp.text === targetFp.text
-            : targetFp.isMediaOnly && itemFp.isMediaOnly && itemFp.mediaKey === targetFp.mediaKey;
-        if (matches)
+        if (itemFp.text === targetFp.text)
             candidates.push({ message_id: item.message_id, mid });
     }
     if (candidates.length === 0)
@@ -261,14 +265,16 @@ function sleep(ms) {
 /**
  * 执行 send_group_msg 歧义错误回查。
  */
-export async function probeGroupSendRecovery({ groupId, sentMessage, startedAtMs, getSelfId, fetchHistory, config = {}, registry = null, sleepImpl = sleep, } = {}) {
+export async function probeGroupSendRecovery({ groupId, sentMessage, startedAtMs, getSelfId, fetchHistory, config = {}, registry = null, sleepImpl = sleep, deadlineMs = Infinity, } = {}) {
     if (!fetchHistory || groupId == null)
         return null;
     const cfg = normalizeGroupSendRecoveryConfig(config);
     if (!cfg.enabled)
         return null;
-    const deadline = Date.now() + cfg.probeTimeoutMs;
-    const sid = String((await Promise.resolve(getSelfId?.()).catch(() => '')) || '').trim();
+    const deadline = Math.min(Date.now() + cfg.probeTimeoutMs, deadlineMs);
+    if (deadline <= Date.now() + 20)
+        return null;
+    const sid = String((await Promise.resolve().then(() => getSelfId?.(deadline)).catch(() => '')) || '').trim();
     if (!sid)
         return null;
     for (const delay of cfg.delaysMs) {
@@ -285,6 +291,8 @@ export async function probeGroupSendRecovery({ groupId, sentMessage, startedAtMs
                 count: cfg.historyCount,
                 timeoutMs: Math.min(remainForCall, cfg.probeTimeoutMs),
             });
+            if (Date.now() >= deadline)
+                return null;
             const messages = Array.isArray(res) ? res : (res?.messages ?? []);
             const hit = matchRecoveredGroupHistory({
                 historyMessages: messages,

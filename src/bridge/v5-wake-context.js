@@ -349,7 +349,8 @@ export function describeWakeStatus(services, turn) {
         ownerCircContext ? { compact: useCompactLife, circadianContext: ownerCircContext } : { compact: useCompactLife },
       );
   const companionLine = companionText ? `${companionText}\n\n` : '';
-  const scheduleText = providerActive ? '' : agyDailySchedule.buildPromptInjection(key, undefined, { compact: useCompactLife, stableSlot: true });
+  const scheduleMeta = {};
+  const scheduleText = providerActive ? '' : agyDailySchedule.buildPromptInjection(key, undefined, { compact: useCompactLife, scheduleMeta });
   const scheduleLine = scheduleText ? `${scheduleText}\n\n` : '';
   const groupStyleText = isGroupSessionKey(key) ? groupStyleManager.buildPromptInjection(key) : '';
   const describeGroupActivity = () => {
@@ -384,6 +385,7 @@ export function describeWakeStatus(services, turn) {
       wakeLine,
       companionLine,
       scheduleLine,
+      scheduleKey: scheduleMeta.slotText || scheduleLine,
       groupStyleLine,
       isLifeDetailQuery,
       initialPromptLine,

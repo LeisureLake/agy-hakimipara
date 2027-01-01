@@ -206,7 +206,6 @@ async function submitPrompt(base, turn, gate, text, livePromptPreview, snapshot,
     getCurrentMode,
     currentMode,
     auditAndSend,
-    lastSendSucceeded,
   } = base;
   const { key, opts, sessionId, providerActive, dietMeta } = turn;
   const { skipWake, wakeBlocked } = gate;
@@ -298,7 +297,7 @@ async function submitPrompt(base, turn, gate, text, livePromptPreview, snapshot,
       if (opts.farewell) social.exitingSessions.delete(sessionId);
       const plainCmd = mdToPlain(accepted.result.value.command.text);
       const sentCmd = await auditAndSend(key, plainCmd);
-      if (sentCmd && lastSendSucceeded(key)) {
+      if (sentCmd) {
         ownerContext?.recordDeliveredText?.(key, [plainCmd]);
         ownerContext?.markTurnCompleted?.(key);
       } else {
@@ -496,7 +495,6 @@ export function assembleSendChainAndPromptQueue(parts) {
       isCurrentSession: base.isCurrentSession,
       shouldAuditKey: transport.shouldAuditKey,
       auditAndSend: base.auditAndSend,
-      lastSendSucceeded: transport.lastSendSucceeded,
       groupContext: base.groupContext,
       noteModelMessagesV2: base.noteModelMessagesV2,
       getSocialV2State: base.getSocialV2State,

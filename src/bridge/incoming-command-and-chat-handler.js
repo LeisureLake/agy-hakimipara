@@ -1,3 +1,4 @@
+import { createReverseImageSearch } from './reverse-image-search.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { hasOnlyTextSegments, pickInbound } from './incoming-preprocess.js';
 import { liveReplyInput } from './reply-ticket.js';
@@ -111,6 +112,7 @@ const inboundKeys = {
     'seenForwardIds',
     'extractMediaFromSegments',
     'transcribeIncomingVoiceSegments',
+    'fetchOneBotImage',
     'fetchOneBotAvBuffer',
     'detectAudioFormat',
     'sendExtractedVideoV2',
@@ -176,7 +178,23 @@ export function createIncomingCommandAndChatHandler(options) {
   });
 }
 export function assembleIncomingCommandAndChatHandler(services) {
-  const { receiver, dispatch } = createRuntime(services);
+  const { receiver, dispatch: core } = createRuntime(services);
+  const { inboundRuntime, inboundSocial, inboundMessages, inboundMedia, inboundDelivery } = services;
+  const imageSearch = createReverseImageSearch({
+    stateDir: inboundRuntime.STATE_DIR ?? '',
+    getCfg: inboundRuntime.getCfg,
+    getBot: inboundRuntime.getBot,
+    getSelfUserId: inboundRuntime.getSelfUserId,
+    getSocialV2: inboundSocial.getSocialV2,
+    isSessionAllowedInCurrentMode: inboundMessages.isSessionAllowedInCurrentMode,
+    isGroupMutedNow: inboundMessages.isGroupMutedNow,
+    isOwnerUser: inboundMessages.isOwnerUser,
+    ignoredSender: inboundMessages.ignoredSender,
+    fetchOneBotImage: inboundMedia.fetchOneBotImage,
+    extractMediaFromSegments: inboundMedia.extractMediaFromSegments,
+    sendToQQ: inboundDelivery.sendToQQ,
+  });
+  const dispatch = { ...core, imageSearch };
   const { ownerControl } = receiver;
   const {
     getBot,
@@ -226,7 +244,13 @@ export function assembleIncomingCommandAndChatHandler(services) {
   }
   return {
     preprocessIncomingMessage,
-    recallIncoming,
+    imageSearch,
+    recallIncoming(event) {
+      recallIncoming(event);
+      if (event._channel === 'wechat') return;
+      const group = event.group_id ?? event.groupId;
+      imageSearch.recall(convKey(group != null ? 'group' : 'private', String(group ?? event.user_id), 'qq'), event.message_id ?? event.msg_id);
+    },
     handleAdminSlashCommand,
     routeNonV2IncomingMessage,
     handlePokeNoticeImpl,
@@ -259,6 +283,11 @@ async function dispatchIncoming(runtime, kind, id, event, cfg, receivedAt, prep,
       );
   }
   if ((await handlePriorityCommands({ kind, id, event, cfg, prep })) || ticket.recalled) return;
+  const lookup = runtime.imageSearch.start({ kind, id, event, prep, ticket });
+  if (lookup) {
+    void lookup.catch(() => log('[搜图] 查询或发送失败'));
+    return;
+  }
   if (
     plainContent.trimStart().startsWith('/') &&
     (await handleBuiltinCommands({

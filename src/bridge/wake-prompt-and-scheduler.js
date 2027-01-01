@@ -557,10 +557,11 @@ function assembleWakeContext(services, turn) {
     effPreSleepLine,
   } = turn;
   const allowAmbientOnDemand = !onDemandActive || isLifeDetailQuery;
-  const ambientContextBlock = companionLine + groupStyleLine;
+  const visibleCompanion = allowAmbientOnDemand ? companionLine : '';
+  const ambientContextBlock = visibleCompanion + groupStyleLine;
   const ambientContextSig = hashDietTextSig(ambientContextBlock);
   const { crossGroupSig, reuse, crossExplicit } = turn;
-  const scheduleSig = allowAmbientOnDemand ? hashDietTextSig(scheduleLine) : '';
+  const scheduleSig = allowAmbientOnDemand ? hashDietTextSig(turn.scheduleKey) : '';
   const loreSig = hashDietTextSig(rawLoreLine);
   const ambientSkipped = Boolean(
     deltaSnapshotActive && ambientContextSig && dietCursor?.lastAmbientContextSig === ambientContextSig && (Number(dietCursor?.ambientSkipStreak) || 0) < 3,
@@ -577,7 +578,7 @@ function assembleWakeContext(services, turn) {
     dietMeta.crossGroupSkipped = crossGroupSkipped;
     dietMeta.loreSkipped = loreSkipped;
   }
-  const effCompanionLine = ambientSkipped || !allowAmbientOnDemand ? '' : companionLine;
+  const effCompanionLine = ambientSkipped ? '' : visibleCompanion;
   const rawPendingExtPrompt = st.pendingExtExtraPrompt;
   st.pendingExtExtraPrompt = null;
   const rawExtPromptText =

@@ -191,7 +191,7 @@ export async function wireBackend(ctx) {
     };
     const sendGroupImage = async (sKey, b64) => {
         const m = /^(?:qq:)?group:([1-9]\d{4,18})$/.exec(String(sKey || '').trim());
-        if (!m)
+        if (!m || !Number.isSafeInteger(Number(m[1])))
             return false;
         const activeBot = ctx.stores.bot;
         if (!activeBot || typeof activeBot.call !== 'function')

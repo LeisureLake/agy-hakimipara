@@ -574,6 +574,11 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
     ['src', 'model-fallback-guard.js'],
     ['src', 'qq-model-view.js'],
     ['src', 'quota-sense-sync.js'],
+    ['src', 'reverse-image-routing.js'], ['src', 'reverse-image-specialists.js'], ['src', 'bridge', 'image-search-cache.js'],
+    ['src', 'google-lens.js'], ['src', 'google-web-detection.js'], ['src', 'reverse-image-settings.js'], ['src', 'bridge', 'reverse-image-search.js'],
+    ['scripts', 'repair-specialists.mjs'], ['scripts', 'repair-image.mjs'], ['scripts', 'repair-lens-browser.mjs'],
+    ['scripts', 'repair-onebot.mjs'], ['scripts', 'repair-queues.mjs'], ['scripts', 'repair-state.mjs'],
+    ['scripts', 'repair-recheck.mjs'], ['scripts', 'repair-measure.mjs'],
     ['scripts', 'qzone-cli.test.mjs'], ['scripts', 'qzone-cli-live.mjs'],
     ['src', 'qzone-client.js'],
     ['src', 'ref-image-lib.js'],
@@ -705,9 +710,15 @@ export const REQUIRED_DEP_FILES = Object.freeze([
     ['node_modules', 'acorn', 'package.json'],
     ['node_modules', 'tiny-inflate', 'package.json'],
 ]);
+// Keep the legacy core dependency contract. Full installations also include
+// the browser transport used only on an authorized visual-search request.
+export const RUNTIME_DEP_FILES = Object.freeze([
+    ...REQUIRED_DEP_FILES,
+    ['node_modules', 'playwright-core', 'package.json'],
+]);
 export function verifyPluginRuntimeFiles(rootDir, { requireFull = true, includeDeps = false, errorPrefix = '安装完整性校验失败', } = {}) {
     const list = requireFull ? REQUIRED_RUNTIME_FILES : MINIMAL_CORE_VERIFY_FILES;
-    const required = includeDeps ? [...list, ...REQUIRED_DEP_FILES] : list;
+    const required = includeDeps ? [...list, ...RUNTIME_DEP_FILES] : list;
     for (const segs of required) {
         const file = path.join(rootDir, ...segs);
         if (!fs.statSync(file, { throwIfNoEntry: false })?.size) {

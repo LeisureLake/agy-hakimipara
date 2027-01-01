@@ -127,12 +127,12 @@ export async function processVisionBackfillTask({ payload = {}, fetchMediaFn = n
         .slice(0, 120);
     const items = Array.isArray(payload?.items) ? payload.items.slice(0, 2) : [];
     if (!key || items.length === 0 || typeof fetchMediaFn !== 'function') {
-        return { ok: false, skipped: true, reason: 'missing_media_or_fetcher' };
+        return { ok: false, skipped: true, retryable: false, reason: 'missing_media_or_fetcher' };
     }
     const fetched = await fetchMediaFn(items, { sessionKey: key });
     const validList = (Array.isArray(fetched) ? fetched : []).filter((x) => Boolean(x?.data && x?.mimeType));
     if (validList.length === 0) {
-        return { ok: false, skipped: true, reason: 'media_fetch_empty' };
+        return { ok: false, retryable: true, reason: 'media_fetch_empty' };
     }
     const descriptions = [];
     let usedLlmVision = false;

@@ -1,3 +1,4 @@
+import { qqSendOptions } from './config-and-token-guard.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 export function createGroupNotices(services, recordSentMessagesV2) {
     const moderation = createModeration(services.moderation);
@@ -242,7 +243,7 @@ function createWelcomeHandler(deps, { groupMutedFallback, isGroupMutedNow }, rec
             try {
                 assertSendAllowed();
                 const segs = [{ type: 'at', data: { qq: memberId } }, text(' ' + res.text)];
-                const sent = await withTimeout(getBotForKey(key).sendGroupMessage(Number(gid), segs), SEND_TIMEOUT_MS, `群欢迎 ${key}`);
+                const sent = await withTimeout(getBotForKey(key).sendGroupMessage(Number(gid), segs, qqSendOptions('group', SEND_TIMEOUT_MS, channel)), SEND_TIMEOUT_MS, `群欢迎 ${key}`);
                 rememberSelfSentMessageId(key, sent?.message_id);
                 const rMsg = `@${nickname || uid} ${res.text}`;
                 const rec = [rMsg];

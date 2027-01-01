@@ -107,8 +107,8 @@ async function forwardFallback(ports, event, plain, context) {
         const stRoam = getSocialV2State(key);
         log(`[reserved2] [bili-roam] 模型裸文本分享未包标签，已自动兜底转发 (${key}) ${cleanedPrivate.length} 字`);
         appendActivity(`${key} [bili-roam] 兜底分享：${cleanedPrivate.slice(0, 80)}${cleanedPrivate.length > 80 ? '…' : ''}`);
-        await sendToQQ(key, cleanedPrivate, { ai: true });
-        if (lastSendSucceeded(key)) {
+        const receipt = await sendToQQ(key, cleanedPrivate, { ai: true });
+        if (typeof receipt === 'boolean' ? receipt : lastSendSucceeded(key)) {
             ownerContext?.recordDeliveredText?.(key, [cleanedPrivate]);
             recordSentMessagesV2(key, [cleanedPrivate]);
             if (stRoam) {
@@ -127,8 +127,8 @@ async function forwardFallback(ports, event, plain, context) {
     const snapSeq = readThroughSeqV2(pst);
     log(`[reserved2] 私聊未调发送工具，自动兜底转发文本回复 (${key}) ${cleanedPrivate.length} 字`);
     appendActivity(`${key} [reserved2] 私聊兜底回复：${cleanedPrivate.slice(0, 80)}${cleanedPrivate.length > 80 ? '…' : ''}`);
-    await sendToQQ(key, cleanedPrivate, { ai: true });
-    if (lastSendSucceeded(key)) {
+    const receipt = await sendToQQ(key, cleanedPrivate, { ai: true });
+    if (typeof receipt === 'boolean' ? receipt : lastSendSucceeded(key)) {
         ownerContext?.recordDeliveredText?.(key, [cleanedPrivate]);
         acknowledgeMessagesV2(pst, snapSeq);
         recordSentMessagesV2(key, [cleanedPrivate]);
@@ -181,8 +181,10 @@ async function deliverLegacyReply(ports, { key, isFarewell }, plain, { cfg, rese
         const messages = timeline.main;
         log(`agent 回复 (${key}) ${plain.length} 字 → ${messages.length} 条`);
         appendActivity(`${key} agent 回复：${messages[0].slice(0, 80)}${messages.length > 1 ? '（分' + messages.length + '条）' : ''}${messages[0].length > 80 ? '…' : ''}`);
+        let completed = true;
         if (messages.length > 1) {
             const delivered = await sendBurstToQQ(key, messages, cfg.social);
+            completed = delivered?.length === messages.length;
             if (delivered?.length)
                 ownerContext?.recordDeliveredText?.(key, delivered);
         }
@@ -199,7 +201,7 @@ async function deliverLegacyReply(ports, { key, isFarewell }, plain, { cfg, rese
         else if (st.phase === 'exiting') {
             log(`社交模式：${key} 退场期间旧回复完成，保持退场状态`);
         }
-        else if (lastSendSucceeded(key)) {
+        else if (completed) {
             st.lastActiveMessageAt = Date.now();
             st.lastAiReplyAt = Date.now();
             log(`社交模式：发言完成，刷新活跃时间 (${key})`);

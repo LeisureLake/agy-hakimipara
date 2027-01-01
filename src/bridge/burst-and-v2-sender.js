@@ -1,3 +1,4 @@
+import { qqSendOptions } from './config-and-token-guard.js';
 function errorText(error) {
     return error?.message;
 }
@@ -424,15 +425,15 @@ function createBurst({ beforeAiTextSend, sendChainFor, captureSendGuard, redactK
                 assertSendAllowed();
                 const faceOut = buildOutboundFaceOrTextSegments(escapeCqText(msg), getCfg(), key);
                 const outSegs = faceOut.segments.length ? faceOut.segments : text('');
+                const options = partsBurst.platform === 'wechat' ? undefined : qqSendOptions(kind, SEND_TIMEOUT_MS);
                 if (kind === 'private')
-                    await withTimeout(getBotForKey(key).sendPrivateMessage(Number(id), outSegs), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
+                    await withTimeout(getBotForKey(key).sendPrivateMessage(Number(id), outSegs, options), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
                 else
-                    await withTimeout(getBotForKey(key).sendGroupMessage(Number(id), outSegs), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
+                    await withTimeout(getBotForKey(key).sendGroupMessage(Number(id), outSegs, options), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
                 sent.push(msg);
             })
                 .catch((error) => {
                 log(`QQ 发送失败 (${key}):`, errorText(error) ?? error);
-                lastSendFailed.set(key, true);
             });
             if (!isLast) {
                 const useLong = longProb > 0 && Math.random() < longProb;
@@ -440,11 +441,19 @@ function createBurst({ beforeAiTextSend, sendChainFor, captureSendGuard, redactK
                 sendChain = sendChain.then(() => sleep(delay));
             }
         }
-        return rememberSendChain(key, sendChain).then(() => sent);
+        const result = sendChain.then(() => {
+            if (sent.length === messages.length)
+                lastSendFailed?.delete(key);
+            else
+                lastSendFailed?.set(key, true);
+            return sent;
+        });
+        rememberSendChain(key, result);
+        return result;
     }
     return { sendBurstToQQ };
 }
-function createOnebot({ getCfg, isProactiveSessionTurn, hasKnownTokenFragment, log, escapeCqText, getBotForKey, }) {
+function createOnebot({ SEND_TIMEOUT_MS, getCfg, isProactiveSessionTurn, hasKnownTokenFragment, log, escapeCqText, getBotForKey, }) {
     async function onebotSend(kind, id, message, replyToMessageId, atUserId = null, sessionKey = '', onTextAck, index = 0) {
         const cfg = getCfg();
         const segments = [];
@@ -498,7 +507,8 @@ function createOnebot({ getCfg, isProactiveSessionTurn, hasKnownTokenFragment, l
         const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
         const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
         const targetBot = sessionKey ? getBotForKey(sessionKey) : getBotForKey(`${kind}:${id}`);
-        const result = await targetBot.call(action, params, { timeoutMs: 20000 });
+        const options = sessionKey.startsWith('wechat:') ? { timeoutMs: 20000 } : qqSendOptions(kind, SEND_TIMEOUT_MS);
+        const result = await targetBot.call(action, params, options);
         if (onTextAck && kind === 'private' && sessionKey === 'qq:private:' + id) {
             // Only confirm the actual visible body, after all formatting and filtering.
             try {
@@ -674,9 +684,7 @@ function createTailQueue({ sendChainKey, runInActiveSendChain, log }, { automati
         enqueue(tailStep);
         return firstStep.then(() => {
             if (firstError) {
-                const err = new Error(`QQ 发送失败 1/${messages.length} 条：${errorText(firstError) ?? '未知错误'}`);
-                Object.assign(err, { sent: Object.assign([], { messageIds: [] }) });
-                throw err;
+                throw batchError(firstError, 1, messages.length, [], []);
             }
             firstSent.messageIds = firstMessageIds;
             firstSent.tailScheduled = true;
@@ -685,6 +693,15 @@ function createTailQueue({ sendChainKey, runInActiveSendChain, log }, { automati
         });
     }
     return { enqueueTail };
+}
+function batchError(cause, failed, total, sent, ids) {
+    const info = cause;
+    const message = `QQ 发送失败 ${failed}/${total} 条：${errorText(cause) ?? '未知错误'}`;
+    return Object.assign(new Error(message, { cause }), {
+        code: info?.code,
+        retcode: info?.retcode ?? info?.response?.retcode,
+        sent: Object.assign(sent.slice(), { messageIds: ids.slice() }),
+    });
 }
 function createMessageSender({ sleep }, { prepareBubbles }, { enqueueTail }) {
     function sendMessagesV2(key, messages, delays, replyToMessageId, atUserId = null, opts = null) {
@@ -721,10 +738,7 @@ function createMessageSender({ sleep }, { prepareBubbles }, { enqueueTail }) {
         }
         return enqueue(sendChain).then(() => {
             if (failed.length > 0) {
-                const err = new Error(`QQ 发送失败 ${failed.length}/${messages.length} 条：${errorText(failed[0]) ?? '未知错误'}`);
-                sent.messageIds = sentMessageIds;
-                Object.assign(err, { sent: Object.assign(sent.slice(), { messageIds: sentMessageIds.slice() }) });
-                throw err;
+                throw batchError(failed[0], failed.length, messages.length, sent, sentMessageIds);
             }
             sent.messageIds = sentMessageIds;
             return sent;

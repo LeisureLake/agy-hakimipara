@@ -60,6 +60,13 @@ export function formatOwnerLabel(cfg, { key = '', userId = '', isOwner = false }
   return isPrimary ? `${ownerTitle}（ownerQQ ${cfg?.ownerQQ ?? ''}）` : `${subAdminTitle}（adminQQ ${uid}）`;
 }
 export const SEND_TIMEOUT_MS = 15000;
+export function qqSendOptions(kind, budgetMs = SEND_TIMEOUT_MS, channel = 'qq') {
+  if (channel !== 'qq') return undefined;
+  const budget = Math.max(1, Math.floor(Number(budgetMs) || SEND_TIMEOUT_MS));
+  const margin = Math.min(100, Math.floor(budget / 10));
+  const reserve = kind === 'group' ? Math.min(4500, Math.floor(budget * 0.3)) : margin;
+  return { timeoutMs: budget - reserve, deadlineMs: Date.now() + budget - margin };
+}
 export const DSH_CONTROL_TIMEOUT_MS = 15000;
 export const BOUND_SESSION_ID_RE = /^qqb-[gp]-\d+(?:-[a-f0-9]{32})?$/;
 export const APPROVE_WORDS = new Set(['通过', '同意', '允许', '批准', 'yes', 'y', 'approve', 'ok']);

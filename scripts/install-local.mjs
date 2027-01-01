@@ -13,7 +13,7 @@ import path from 'node:path';
 import { execSync, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { copyTreeSafeSync, inferUpdateChannel, INSTALL_META_FILE, readGitHeadMeta, resolveRepoSlug, sameDependencies, } from '../src/self-updater.js';
-import { SIDECAR_PROFILE, desktopEntryAllowed, PRE_MANIFEST_SYNC_ITEMS, REQUIRED_DEP_FILES, verifyPluginRuntimeFiles, } from '../src/install-manifest.js';
+import { SIDECAR_PROFILE, desktopEntryAllowed, PRE_MANIFEST_SYNC_ITEMS, RUNTIME_DEP_FILES, verifyPluginRuntimeFiles, } from '../src/install-manifest.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 // A new profile never overwrites an existing desktop's hooks or user skills.
@@ -64,7 +64,7 @@ export function installLocalPlugin({ destRoot = '', sidecarOnly = false } = {}) 
     const itemsToCopy = minimal ? PRE_MANIFEST_SYNC_ITEMS.filter(desktopEntryAllowed) : PRE_MANIFEST_SYNC_ITEMS;
     const sourcePackage = path.join(repoRoot, 'package.json');
     const targetPackage = path.join(dstDir, 'package.json');
-    const hasValidDeps = (dir) => REQUIRED_DEP_FILES.every((segs) => fs.existsSync(path.join(dir, ...segs)));
+    const hasValidDeps = (dir) => RUNTIME_DEP_FILES.every((segs) => fs.existsSync(path.join(dir, ...segs)));
     const depsReusable = hasValidDeps(dstDir) &&
         sameDependencies(targetPackage, sourcePackage);
     for (const rel of itemsToCopy) {

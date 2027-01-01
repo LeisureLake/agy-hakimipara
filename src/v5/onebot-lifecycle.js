@@ -1,7 +1,22 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { normalizeOneBotConfig } from './onebot-presets.js';
-import { isMap } from './onebot-requests.js';
+import { isMap, pinnedOptions } from './onebot-requests.js';
+import { normalizeGroupSendRecoveryConfig } from '../onebot/group-send-recovery.js';
 import { normalizeIncomingOneBotPayload } from './onebot-messages.js';
+function retirePeer(conn, reason) {
+    try {
+        conn.removeAllListeners?.('message');
+    }
+    catch (cause) {
+        fallbackChannel.publish('onebot-client:cleanup:reconfigure.removeAllListeners', cause);
+    }
+    try {
+        conn.close(1000, reason);
+    }
+    catch (cause) {
+        fallbackChannel.publish('onebot-client:cleanup:reconfigure.close', cause);
+    }
+}
 /**
  * 运行时热更新配置（控制台点保存后立即切换连接，无需重启进程）
  */
@@ -28,6 +43,9 @@ export async function reconfigure(nextOptions = {}) {
     this.accessToken = nextWs;
     this.httpAccessToken = nextHttp;
     this.tokenInQuery = norm.tokenInQuery;
+    if (nextOptions.groupSendRecovery !== undefined) {
+        this.groupSendRecovery = normalizeGroupSendRecoveryConfig(nextOptions.groupSendRecovery);
+    }
     if (nextOptions.strictReversePath !== undefined) {
         this.strictReversePath = Boolean(nextOptions.strictReversePath);
     }
@@ -60,36 +78,14 @@ export async function reconfigure(nextOptions = {}) {
         if (keepReverseClients) {
             this._connectionEpoch += 1;
         }
-        try {
-            old.removeAllListeners?.('message');
-        }
-        catch (cause) {
-            fallbackChannel.publish('onebot-client:cleanup:reconfigure.removeAllListeners', cause);
-        }
-        try {
-            old.close(1000, 'reconfigure');
-        }
-        catch (cause) {
-            fallbackChannel.publish('onebot-client:cleanup:reconfigure.close', cause);
-        }
+        retirePeer(old, 'reconfigure');
     }
     if ((this.mode !== 'ws-reverse' || reverseAuthChanged) && this._reverseClients.size > 0) {
         const closeReason = this.mode !== 'ws-reverse' ? 'mode-switched' : 'auth-rotated';
         disconnectReason = closeReason;
         for (const c of [...this._reverseClients]) {
             this._reverseClients.delete(c);
-            try {
-                c.conn.removeAllListeners?.('message');
-            }
-            catch (cause) {
-                fallbackChannel.publish('onebot-client:cleanup:reconfigure.removeAllListeners', cause);
-            }
-            try {
-                c.conn.close(1000, closeReason);
-            }
-            catch (cause) {
-                fallbackChannel.publish('onebot-client:cleanup:reconfigure.close', cause);
-            }
+            retirePeer(c.conn, closeReason);
         }
     }
     if (wasConnected && !this.isConnected) {
@@ -364,7 +360,7 @@ export async function _refreshPeerMetadata(expectedSock = null) {
     const pinnedSock = expectedSock || this._pickActionSocket();
     const pinnedPeer = pinnedSock ? this._getPeerByConn(pinnedSock) : this._getActiveActionPeer();
     const [loginRes, verRes] = await Promise.allSettled([
-        this.getLoginInfo({ timeoutMs: 3500 }),
+        this.getLoginInfo(pinnedPeer ? pinnedOptions(pinnedPeer, { timeoutMs: 3500 }) : { timeoutMs: 3500 }),
         this.getVersionInfo({ timeoutMs: 3500 }),
     ]);
     if (this._closedByUser || this._connectionEpoch !== startEpoch)

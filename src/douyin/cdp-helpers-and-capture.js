@@ -256,6 +256,14 @@ export function detectSystemBrowserBinary(preferredPath = '') {
     if (preferredPath && isAllowedBrowserBinaryPath(preferredPath)) {
         return path.resolve(preferredPath);
     }
+    const candidates = browserBinaryCandidates();
+    for (const c of candidates) {
+        if (isAllowedBrowserBinaryPath(c))
+            return c;
+    }
+    return '';
+}
+export function browserBinaryCandidates() {
     const candidates = [];
     if (process.platform === 'win32') {
         const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
@@ -269,11 +277,7 @@ export function detectSystemBrowserBinary(preferredPath = '') {
     else {
         candidates.push('/usr/bin/microsoft-edge', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser');
     }
-    for (const c of candidates) {
-        if (isAllowedBrowserBinaryPath(c))
-            return c;
-    }
-    return '';
+    return candidates;
 }
 function sleep(ms) {
     return new Promise((r) => setTimeout(r, ms));

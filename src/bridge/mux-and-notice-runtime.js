@@ -214,6 +214,7 @@ function shouldUseFastPath(input) {
     currentMode === 'reserved2' &&
     key &&
     !progress.isSilentTurn &&
+    !input.streamSt?.deliveryUnknown &&
     ended.reason?.kind === 'completed' &&
     (cfg.socialV2?.fastPath?.enabled !== false || ['openai-compat', 'gemini-api'].includes(String(frame.event?.data?.backend || startedTurnBackend || ''))) &&
     !sendToolSucceededSessions.has(frame.sessionId) &&

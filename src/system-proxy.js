@@ -570,6 +570,27 @@ function receiveTunnelResponse(res, lifecycle, { method, signal, callerClose, po
     });
     resolve(response);
 }
+// Non-idempotent uploads use the environment populated at bridge startup. Never
+// probe the OS on this path, replay a POST on tunnel failure or follow a redirect.
+export async function uploadHttpsOnce(url, init) {
+    const target = new URL(url);
+    if (target.protocol !== 'https:' || init.method !== 'POST' || init.redirect !== 'error')
+        throw new Error('Expected single HTTPS upload');
+    const env = process.env;
+    const raw = env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy;
+    const exclusions = mergeNoProxyLists(DEFAULT_NO_PROXY_LIST, env.NO_PROXY || env.no_proxy || '');
+    if (!raw || shouldBypassProxy(target, exclusions))
+        return fetch(url, init);
+    const proxy = parseWindowsProxyServer(raw);
+    if (!proxy)
+        throw new Error('Invalid upload proxy');
+    const request = await prepareProxyRequest(target, init, proxy);
+    const res = await attemptHttpsOverProxy(request, describeTunnel(request), false);
+    if (res.status < 300 || res.status >= 400)
+        return res;
+    await res.body?.cancel();
+    throw new Error('Upload redirect refused');
+}
 async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
     const request = await prepareProxyRequest(targetUrl, init, proxyUrl);
     if (targetUrl.protocol === 'http:')

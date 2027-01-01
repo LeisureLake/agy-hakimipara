@@ -5,6 +5,8 @@ export function setupPersistence(options) {
     const tracked = {
         baseline: null,
         dirtyAllScan: false,
+        fullPending: false,
+        deferred: new Set(),
         batchTimer: null,
         exportTimer: null,
         retryTimer: null,
@@ -111,6 +113,9 @@ function createSnapshotCodec({ socialV2, seenForwardIds, runtimeDb, log, }) {
 }
 function createFingerprints({ tracked, dirtyKeys, socialV2, lastCommittedJsonByKey, persistenceStats, runtimeDb, }, { snapshot, commitSnapshot }) {
     function clearBatch() {
+        for (const job of tracked.deferred)
+            clearImmediate(job);
+        tracked.deferred.clear();
         if (tracked.batchTimer)
             clearTimeout(tracked.batchTimer);
         if (tracked.retryTimer)
@@ -142,15 +147,17 @@ function createFingerprints({ tracked, dirtyKeys, socialV2, lastCommittedJsonByK
         if (commitSnapshot(obj, true)) {
             tracked.baseline = new Map(socialV2.conversations);
             updateFingerprintsFromObject(obj);
+            tracked.fullPending = false;
             persistenceStats.fullCommits += 1;
             tracked.retryCount = 0;
         }
         else {
             tracked.baseline = null;
             // Keep the JSON fallback intact and repair SQLite from current memory, never an old delta.
-            if (runtimeDb?.upsertSessionStatesBatch)
+            tracked.fullPending = Boolean(runtimeDb?.upsertSessionStatesBatch);
+            if (tracked.fullPending)
                 obj.pendingRuntimeAt = Date.now();
-            if (runtimeDb?.upsertSessionStatesBatch && tracked.retryCount < 3) {
+            if (tracked.fullPending && tracked.retryCount < 3) {
                 tracked.retryTimer = setTimeout(buildSocialV2SnapshotObject, 1000 * 2 ** tracked.retryCount++);
                 tracked.retryTimer.unref?.();
             }
@@ -219,7 +226,17 @@ function createCommit({ tracked, socialV2, dirtyKeys, lastCommittedJsonByKey, pe
         catch (error) {
             log('增量保存会话失败，改用完整快照:', error?.message ?? error);
         }
+        scheduleFull();
+    }
+    function scheduleFull() {
+        // The JSON writer coalesces callbacks. An export must never displace a full DB commit.
+        tracked.fullPending = true;
         tracked.baseline = null;
+        if (tracked.batchTimer)
+            clearTimeout(tracked.batchTimer);
+        if (tracked.exportTimer)
+            clearTimeout(tracked.exportTimer);
+        tracked.batchTimer = tracked.exportTimer = null;
         socialV2AsyncWriter.schedule(buildSocialV2SnapshotObject);
     }
     const socialV2AsyncWriter = createAsyncAtomicJsonWriter(socialV2File, {
@@ -236,9 +253,9 @@ function createCommit({ tracked, socialV2, dirtyKeys, lastCommittedJsonByKey, pe
             log('保存 socialV2 状态失败:', error?.message ?? error);
         }
     }
-    return { persistChanges, socialV2AsyncWriter, flushSocialV2StateNow };
+    return { scheduleFull, persistChanges, socialV2AsyncWriter, flushSocialV2StateNow };
 }
-function createBatch({ tracked, dirtyKeys, socialV2, }, { buildSocialV2SnapshotObject }, { persistChanges, socialV2AsyncWriter, flushSocialV2StateNow }) {
+function createBatch({ tracked, dirtyKeys, socialV2, }, { scheduleFull, persistChanges, socialV2AsyncWriter, flushSocialV2StateNow }) {
     function scheduleSaveInternal(key, keys) {
         const requested = keys?.length ? keys : key ? [key] : [];
         if (requested.length && requested.every(k => tracked.baseline?.has(k))) {
@@ -249,7 +266,7 @@ function createBatch({ tracked, dirtyKeys, socialV2, }, { buildSocialV2SnapshotO
             tracked.dirtyAllScan = true;
         }
         else {
-            socialV2AsyncWriter.schedule(buildSocialV2SnapshotObject);
+            scheduleFull();
             return;
         }
         tracked.batchTimer ??= setTimeout(persistChanges, 350);
@@ -261,13 +278,17 @@ function createBatch({ tracked, dirtyKeys, socialV2, }, { buildSocialV2SnapshotO
             return;
         }
         if (defer) {
-            setImmediate(() => scheduleSaveInternal(key, keys));
+            const job = setImmediate(() => {
+                tracked.deferred.delete(job);
+                scheduleSaveInternal(key, keys);
+            });
+            tracked.deferred.add(job);
             return;
         }
         scheduleSaveInternal(key, keys);
     }
     globalThis.__qqCatFlushSocialV2State = () => {
-        if (tracked.batchTimer || tracked.exportTimer || tracked.retryTimer || socialV2AsyncWriter.isPending())
+        if (tracked.fullPending || tracked.deferred.size || tracked.batchTimer || tracked.exportTimer || socialV2AsyncWriter.isPending())
             flushSocialV2StateNow();
     };
     return { saveSocialV2State };
@@ -276,7 +297,7 @@ export function createSocialStateStorage(input) {
     const codec = createSnapshotCodec(input);
     const fingerprints = createFingerprints(input, codec);
     const commit = createCommit(input, codec, fingerprints);
-    const batch = createBatch(input, fingerprints, commit);
+    const batch = createBatch(input, commit);
     return {
         ...batch,
         ...fingerprints,

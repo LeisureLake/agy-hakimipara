@@ -182,9 +182,9 @@ export function recordWakeMessage(services, runtime, recordPassive, interactionT
     const groupSession = isGroupSessionKey(key);
     const bfImages = canBackfillVision(cfg) && groupSession ? pickBackfillableImages(safeMedia) : [];
     if (bfImages.length > 0 && runtimeDb) {
-        msg.visionStatus = 'queued';
+        msg.visionStatus = 'failed';
         try {
-            runtimeDb.enqueueTask({
+            const enqueued = runtimeDb.enqueueTask({
                 lane: 'slow',
                 taskType: 'vision_backfill',
                 scope: key,
@@ -200,6 +200,8 @@ export function recordWakeMessage(services, runtime, recordPassive, interactionT
                 },
                 priority: 40,
             });
+            if (enqueued?.ok)
+                msg.visionStatus = 'queued';
         }
         catch (cause) {
             fallbackChannel.publish('bridge.wake-prompt-and-scheduler:notify:appendSocialV2Message.enqueueTask', cause);

@@ -102,7 +102,7 @@ function handleTokenReports({ url, req, sendJson, tokenLedger, runtimeDb, priceT
             const days = Math.min(365, Math.max(1, Number(url.searchParams.get('days')) || 14));
             const key = String(url.searchParams.get('key') ?? '').trim();
             const bill = runtimeDb && typeof runtimeDb.queryDailyBill === 'function'
-                ? runtimeDb.queryDailyBill({ days, sessionKey: key })
+                ? runtimeDb.queryDailyBill({ days, sessionKey: key, scopeRanking: true })
                 : {
                     minDay: '',
                     days: [],

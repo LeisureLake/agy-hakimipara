@@ -19,6 +19,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CODE_ROOT, ensureRuntimeInitialized, resolveDataDir, resolveNodeRuntimeExecutable } from '../../src/runtime-paths.js';
+import { RUNTIME_DEP_FILES } from '../../src/install-manifest.js';
 import { readConsoleHtmlCached } from '../../src/console-template-assembler.js';
 import {
   clearSidecarGuardianStamp,
@@ -695,9 +696,8 @@ const isMainEntry = (() => {
 if (isMainEntry) {
   ensureRuntimeInitialized(resolveDataDir());
   // 若用户直接将源码克隆至 plugins/agy-hakimipara 而未手动运行 npm install，在后台异步自动补装生产依赖
-  const needsDeps =
-    !fs.existsSync(path.join(CODE_ROOT, 'node_modules', '@modelcontextprotocol', 'sdk', 'package.json')) ||
-    !fs.existsSync(path.join(CODE_ROOT, 'node_modules', 'zod', 'package.json'));
+  const checks = await Promise.allSettled(RUNTIME_DEP_FILES.map((parts) => fs.promises.access(path.join(CODE_ROOT, ...parts))));
+  const needsDeps = checks.some((result) => result.status === 'rejected');
   if (needsDeps && fs.existsSync(path.join(CODE_ROOT, 'package.json'))) {
     const lockFile = path.join(CODE_ROOT, '.npm-install.lock');
     let lockFd = null;
