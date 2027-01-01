@@ -11,18 +11,25 @@ import { createAutoHealWatchdog } from '../src/auto-heal-watchdog.js';
 
 const a = 'qq:group:10001', b = 'qq:group:10002';
 const empty = () => ({ recentMessages: [], unread: [], wakeTimes: [], sendTimes: [] });
-function tempDir(t) {
+function tempDir(t, close) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-state-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  // Node runs after hooks in registration order. Release Windows handles first.
+  t.after(() => {
+    try { close(); }
+    finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  });
   return dir;
 }
 
 test('an export cannot replace a full commit, and deferred changes survive immediate exit', async t => {
-  const stateDir = tempDir(t);
-  const file = path.join(stateDir, 'social-v2.json');
   const prev = globalThis.__qqCatFlushSocialV2State;
-  let db = createRuntimeDb({ stateDir });
-  t.after(() => { globalThis.__qqCatFlushSocialV2State = prev; db.close(); });
+  let db;
+  const stateDir = tempDir(t, () => {
+    globalThis.__qqCatFlushSocialV2State = prev;
+    db?.close();
+  });
+  const file = path.join(stateDir, 'social-v2.json');
+  db = createRuntimeDb({ stateDir });
   const make = conversations => createSocialV2Persistence({
     socialV2: { paused: false, conversations, quarantinedConversations: new Map() },
     socialV2File: file, cfg: {}, runtimeDb: db, seenForwardIds: new Map(),
@@ -125,14 +132,21 @@ for (const mode of ['unavailable', 'timeout', 'rejected', 'still_down', 'empty_t
 }
 
 test('vision jobs retry empty downloads, mark failures and only save the affected group', async t => {
-  const dir = tempDir(t);
   const db = createRuntimeDb();
   const previousClose = globalThis.__runtimeDbClose;
+  let rt;
+  const dir = tempDir(t, () => {
+    rt?.stopQzoneAutoScheduler();
+    rt?.agyDailySchedule.stopAutoScheduler();
+    if (globalThis.__runtimeDbClose !== previousClose) globalThis.__runtimeDbClose?.();
+    globalThis.__runtimeDbClose = previousClose;
+    db.close();
+  });
   const saves = [];
   let available = false;
   const messages = ['retry', 'dead', 'invalid'].map(messageId => ({ messageId, visionStatus: 'queued' }));
   const groups = new Map([[a, { unread: messages, recentMessages: messages.map(m => ({ ...m })) }]]);
-  const rt = createCompanionAndSlowRuntime({
+  rt = createCompanionAndSlowRuntime({
     ROOT: dir, CODE_ROOT: dir, STATE_DIR: dir, runtimeDb: db,
     getCfg: () => ({ doctor: { autoHeal: false }, socialV2: { memoryV2: { enabled: false } } }),
     getSocialV2: () => ({ conversations: groups }), canonicalV2Key: k => k,
@@ -141,13 +155,6 @@ test('vision jobs retry empty downloads, mark failures and only save the affecte
     getApi: () => ({}), getBot: () => null, getSelfDisplayName: () => 'test', getSelfUserId: () => '',
     readJsonSafe: () => ({}), atomicWriteJson() {}, log() {}, readRoleState: () => ({}),
     proxyAwareFetch: async () => { throw new Error('unexpected network'); },
-  });
-  t.after(() => {
-    rt.stopQzoneAutoScheduler();
-    rt.agyDailySchedule.stopAutoScheduler();
-    globalThis.__runtimeDbClose?.();
-    globalThis.__runtimeDbClose = previousClose;
-    db.close();
   });
   for (const m of messages) db.enqueueTask({
     taskType: 'vision_backfill', maxAttempts: m.messageId === 'dead' ? 1 : 2,
