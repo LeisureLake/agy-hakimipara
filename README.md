@@ -4,7 +4,7 @@
 > 所有 `test-*` 仅测试用占位包均已剔除；每个扩展包均通过 `scripts/market-check.mjs` 静态安全与能力审计。
 
 - 索引地址：`https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/index.json`
-- 收录插件数：**42**
+- 收录插件数：**43**
 
 | 插件 ID | 名称 | 版本 | 归属模块 / 胶囊 | 权限声明 | 包体积 |
 |---|---|---|---|---|---|
@@ -20,6 +20,7 @@
 | `group-ban` | 隐身封禁 (Ban) | `1.4.1` | `ops` (隐身封禁 (Ban)) | `filesystem` | `190778 B` |
 | `group-daily-analysis` | 群聊日常分析 · 活跃日报 | `1.0.0` | `daily` (群聊日报) | `filesystem` | `19188 B` |
 | `group-duel` | 恶魔轮盘 | `1.12.1` | `daily` (恶魔轮盘) | `network, filesystem, process` | `1738159 B` |
+| `group-recap` | 群聊年度/月度战绩总结 | `1.0.0` | `daily` (群聊战绩总结) | `filesystem` | `7374 B` |
 | `hachioji-vocal-studio` | Hachioji Vocal Studio · 猫猫歌姬工坊 | `3.2.1` | `daily` (猫猫歌姬) | `process, filesystem, network, onebot` | `111975 B` |
 | `haidou-hex` | 大乱斗海克斯推荐 | `1.3.0` | `daily` (大乱斗海克斯推荐) | `filesystem, network` | `45322 B` |
 | `hakimi-autostart-launcher` | 伴随自启 · 全家桶极速启动器 | `1.2.3` | `ops` (全家桶自启) | `process, filesystem, network` | `57614 B` |
