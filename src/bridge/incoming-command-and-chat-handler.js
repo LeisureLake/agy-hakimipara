@@ -1101,7 +1101,7 @@ export function createIncomingCommandAndChatHandler({
   }
 
   return {
-    preprocessIncomingMessage,
+    preprocessIncomingMessage, imageSearch,
     recallIncoming(event) {
       recallIncoming(event);
       if (event._channel === 'wechat') return;

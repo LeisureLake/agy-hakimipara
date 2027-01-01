@@ -233,7 +233,7 @@ export function evaluateReverseImageSearchAccess({ config = {}, engines = [] } =
     : cfg.allowedEngines;
   const effectiveEngines = requested.filter((e) => {
     if (!cfg.allowedEngines.includes(e)) return false;
-    if ((e === 'lens' || e === 'google_vision') && !cfg.allowPublicUpload) return false;
+    if (!cfg.allowPublicUpload) return false;
     return true;
   });
   if (effectiveEngines.length === 0) {

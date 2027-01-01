@@ -105,7 +105,6 @@ import { createBiliAndReminderRuntime } from './bridge/bili-and-reminder-schedul
 import { createTokenAndModeLifecycle } from './bridge/token-and-mode-lifecycle.js';
 import { createContactsAndSessionRunner } from './bridge/contacts-and-session-runner.js';
 import { renderConsoleAuthHtml, handleConsoleDoctorRoutes } from './bridge/console-shell.js';
-import { startConsoleServerRuntime } from './bridge/console-server-runtime.js';
 import { createSendChainAndPromptQueue } from './bridge/qq-send-chain-and-prompt-queue.js';
 import { createBurstAndV2Sender } from './bridge/burst-and-v2-sender.js';
 import { createWakeAndRoleHelpers } from './bridge/social-v2-wake-and-role-helpers.js';
@@ -1434,6 +1433,7 @@ async function main() {
       allowed, isOwnerPrivateSessionKey, getOwnerInteropContext, sanitizeUntrustedText, redactKnownTokensOnly,
       appendActivity, log,
       runtimeParams: {
+        onImageSearchSettingsChanged: imageSearch.refresh,
         PLUGIN_VERSION, ROOT, CODE_ROOT, STATE_DIR, USER_STICKERS_DIR, BUILTIN_STICKERS_DIR, ACTIVE_WAIT_LEASE_MS, ACTIVITY_LOG, CONVERSATION_TOKENS, DSH_CONTROL_TIMEOUT_MS, FEEDBACK_FILE, KNOWN_AGENT_TOKENS, MAX_MEDIA_COUNT, MAX_MEDIA_PIXELS, PRESET_BACKUP_DIR, PRESET_NAMES, ROLE_CONTENT_MAX_BYTES, ROLE_NAME_MAX, ROLE_SNAPSHOTS_DIR, SOCIAL_V2_FILE, TOOL_LOG_FILE, VALID_MODES, VoiceRateLimitError, WAKE_TRIGGER_KEYS, EDGE_TTS_VOICES, DOUBAO_TTS_VOICES, GOOGLECLOUD_TTS_VOICES, DEFAULT_TTS_CONFIG, SENSITIVE_RE,
         remoteTaskRunner, joinRequestManager, sessionRegistry, desktopPetRuntime, resolveSelfAvatarPath, genericChannelLocks, learnerSessions, learnerCollectors, waitLearnerTurn: (...a) => waitLearnerTurn(...a), ensureChatModel: (...a) => ensureChatModel(...a), fetchImpl: proxyAwareFetch, proxyAwareFetch, createBridgeRouter, handleConsoleDoctorRoutes, evaluateScopedMcpAccess, probeFfmpegExecutable, renderConsoleAuthHtml, getConsoleAssetVer,
         getCfg: () => cfg, getState: () => state, setState: (v) => { state = v; }, getStateWritable, getStateDirHardened: () => stateDirHardened, setStateDirHardened: (v) => { stateDirHardened = v; }, getApi: () => api, getIsAgyBackend: () => isAgyBackend, getBot: () => bot, getWechatBot: () => wechatBot, getWechatLauncher: () => wechatLauncher, wechatHealth, onebotHealth, getDshReady: () => dshReady, setDshReady: (v) => { dshReady = v; }, getCurrentMode: () => currentMode, setCurrentMode: (v) => { currentMode = v; }, getLastMode, setLastMode,
@@ -1493,7 +1493,7 @@ async function main() {
 
   // ── 入站消息处理、事件多路复用与 OneBot 双通道启动 ─────────────────────────
   const {
-    handleIncoming, handlePokeNotice, recallIncoming,
+    handleIncoming, handlePokeNotice, recallIncoming, imageSearch,
   } = createIncomingCommandAndChatHandler({
     botLoopGuard,
     sessionRegistry,
@@ -1654,6 +1654,8 @@ async function main() {
 
   attachWechatBotDispatch(wechatBot);
 
+  globalThis.__qqCatStopImageSearch = imageSearch.close;
+  imageSearch.refresh();
   stability.start({ reminderStore, remoteTaskRunner });
   startConsoleServer();
   void whaleWechatAdapter.syncDedicatedServer().catch(() => {});

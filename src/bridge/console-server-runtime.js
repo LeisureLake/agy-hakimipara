@@ -677,6 +677,7 @@ export function startConsoleServerRuntime(deps) {
 
   const bridgeRouter = createBridgeRouter(createDomainContextFacade({
     sessionRegistry: deps.sessionRegistry,
+    onImageSearchSettingsChanged: deps.onImageSearchSettingsChanged,
     getCfg,
     ROOT,
     CODE_ROOT,

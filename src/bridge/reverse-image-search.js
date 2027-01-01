@@ -1,23 +1,22 @@
-import { searchGoogleLens } from '../google-lens.js';
-import { GoogleWebDetectionError, searchGoogleWeb, validateSearchImage } from '../google-web-detection.js';
+import { createImageSearchCache, imageCacheKey } from './image-search-cache.js';
+import { createSearchScheduler, specialistAllowed } from '../reverse-image-routing.js';
+import { GoogleWebDetectionError } from '../google-web-detection.js';
 import { evaluateReverseImageSearchAccess } from '../p2-enhancements.js';
 import { readReverseImageSettings } from '../reverse-image-settings.js';
-import { proxyAwareFetch } from '../system-proxy.js';
 import { withTimeout } from './bootstrap-fs-and-lock.js';
 
 const image = m => m?.kind === 'image' || m?.kind === 'sticker';
-const googleFetch = (url, init) => proxyAwareFetch(url, init, { fallbackDirect: false });
 
 // Only typed text can authorize a search. A quote, OCR, voice transcript or card
 // containing the command must not select a picture for external transmission.
-function requestedIndex(event, kind, self) {
+function requestedSearch(event, kind, self) {
   if (!Array.isArray(event.message) || event.post_type !== 'message' || event.message_type !== kind
       || !self || event.user_id == null || String(event.user_id) === self
       || (event.sender?.user_id != null && String(event.sender.user_id) !== String(event.user_id))) return null;
   if (kind === 'group' && !event.message.some(s => s?.type === 'at' && String(s.data?.qq) === self)) return null;
   const text = event.message.filter(s => s?.type === 'text').map(s => s.data?.text || '').join('').trim();
-  const match = /^(?:\/搜图|\/?以图搜图|\/?查图出处)(?:\s+([0-9]+))?$/u.exec(text);
-  return match ? Number(match[1] ?? 1) : null;
+  const match = /^(?:\/搜图|\/?以图搜图|\/?查图出处)(?:\s+(动漫|插画|通用))?(?:\s+([0-9]+))?$/u.exec(text);
+  return match ? { hint: match[1] || '', index: Number(match[2] ?? 1) } : null;
 }
 
 function permitted(settings, owner) {
@@ -55,8 +54,12 @@ async function quotedSegments(bot, ref, kind, id, self) {
 export function createReverseImageSearch({
   stateDir, getCfg, getBot, getSelfUserId, getSocialV2, isSessionAllowedInCurrentMode,
   isGroupMutedNow, isOwnerUser, ignoredSender, fetchOneBotImage, sendToQQ,
-  extractMediaFromSegments, search = searchGoogleWeb, lens = searchGoogleLens, now = Date.now,
+  extractMediaFromSegments, now = Date.now, search, lens, lensPool, trace, sauce, classify,
 }) {
+  const cache = createImageSearchCache(now);
+  const scheduler = createSearchScheduler({ now, search, lens, lensPool, trace, sauce, classify });
+  let generation = 0;
+  let stopped = false;
   const pending = new Map();
   const recent = [];
   // In chat mode a recall can arrive during preprocessing, before start().
@@ -64,6 +67,7 @@ export function createReverseImageSearch({
   const recalled = new Map();
   function recall(key, messageId) {
     if (messageId == null) return;
+    cache.recall(key, messageId);
     const entry = key + ':' + messageId;
     recalled.delete(entry);
     recalled.set(entry, now() + 120_000);
@@ -72,12 +76,23 @@ export function createReverseImageSearch({
     if (job && job.refs.includes(String(messageId))) job.cancelled = true;
   }
 
+  async function reset(close = false) {
+    const version = ++generation;
+    if (close) stopped = true;
+    cache.clear();
+    await scheduler.close();
+    if (stopped || version !== generation || getSocialV2()?.paused || getCfg()?.socialV2?.tools?.getImages === false) return;
+    scheduler.warm(readReverseImageSettings(stateDir));
+  }
+
   // Return null to leave ordinary messages and disabled features on the normal path.
   function start({ kind, id, event, prep, ticket }) {
-    if (!ticket.liveOneBot || ticket.recalled || ticket.staleQuote || prep.incomingChannel !== 'qq') return null;
+    if (stopped || !ticket.liveOneBot || ticket.recalled || ticket.staleQuote || prep.incomingChannel !== 'qq') return null;
     const self = String(event.self_id ?? getSelfUserId() ?? '');
-    const index = requestedIndex(event, kind, self);
-    if (index === null) return null;
+    const request = requestedSearch(event, kind, self);
+    if (!request) return null;
+    const { index, hint } = request;
+    const version = generation;
     const { key, isOwner } = prep;
     let settings;
     try { settings = readReverseImageSettings(stateDir); } catch { return null; }
@@ -90,15 +105,15 @@ export function createReverseImageSearch({
     const job = { refs: [...refs, String(event.message_id ?? event.msg_id)], cancelled: false };
     const current = () => {
       const cfg = getCfg();
-      if (job.cancelled || ticket.recalled || ticket.staleQuote || getBot() !== bot
+      if (version !== generation || job.cancelled || ticket.recalled || ticket.staleQuote || getBot() !== bot
           || bot?._connectionEpoch !== epoch || bot?._httpEpoch !== httpEpoch
           || String(getSelfUserId() || self) !== self || !isSessionAllowedInCurrentMode(key)
           || ignoredSender(event.user_id, cfg) || isGroupMutedNow(key) || getSocialV2()?.paused
           || cfg?.socialV2?.tools?.getImages === false) return false;
       try {
         const live = readReverseImageSettings(stateDir);
-        return live.engine === settings.engine && live.visionFallback === settings.visionFallback
-          && live.apiKey === settings.apiKey && permitted(live, isOwner && isOwnerUser?.(event.user_id, 'qq'));
+        return Object.keys(settings).every(k => settings[k] === live[k])
+          && permitted(live, isOwner && isOwnerUser?.(event.user_id, 'qq'));
       } catch { return false; }
     };
     if (!current()) return Promise.resolve();
@@ -108,11 +123,15 @@ export function createReverseImageSearch({
     const msg = event.message_id ?? event.msg_id;
     if (pending.has(key) || recent.some(r => r.key === key && msg != null && r.msg === msg)) return Promise.resolve();
     const reply = text => current() && sendToQQ(key, text, { ai: false, checkCurrentTarget: current });
-    if (recent.length >= 12 || pending.size >= 2 || recent.some(r => r.key === key && time - r.time < 10000)) {
+    const cooling = recent.some(r => r.key === key && r.external && time - r.time < 10000);
+    if (recent.length >= 12 || pending.size >= 2 || (cooling && !settings.cacheEnabled)) {
       return Promise.resolve(reply('搜图较频繁，请稍后再试。'));
     }
     let download;
     const run = async () => {
+      if (hint && hint !== '通用' && !specialistAllowed(settings, hint)) {
+        return reply('未启用该专用搜图服务，请联系管理员或发送 /搜图 通用。');
+      }
       if (settings.engine === 'google_vision' && !settings.apiKey) return reply('请管理员先在控制台配置 Google Cloud Vision 密钥。');
       // Direct segments take precedence. Never substitute a previous picture from
       // the chat when a quoted message cannot be resolved in this session.
@@ -126,7 +145,8 @@ export function createReverseImageSearch({
       if (!pictures.length) return reply('请随图发送 /搜图，或引用目标图片后发送 /搜图。群聊还需 @机器人。');
       if (!pictures[index - 1]) return reply('本条消息有 ' + pictures.length + ' 张图，请用 /搜图 1 这样的格式指定序号。');
       if (recent.length >= 12) return reply('搜图较频繁，请稍后再试。');
-      recent.push({ time: now(), key, msg });
+      const attempt = { time: now(), key, msg, external: false };
+      recent.push(attempt);
       let response;
       try {
         download = Promise.resolve(fetchOneBotImage(pictures[index - 1], {
@@ -136,26 +156,18 @@ export function createReverseImageSearch({
         download = null;
         if (!current()) return;
         if (!result?.buffer) return reply('无法读取这张图片，可能已过期，请重新发图。');
-        const { engine, visionFallback, apiKey, maxResultsPerEngine: maxResults } = settings;
         const { buffer } = result;
-        if (engine === 'lens') {
-          // Local validation errors must never trigger a second upload.
-          validateSearchImage(buffer);
-          try {
-            response = await lens({ buffer, maxResults, current });
-          } catch (err) {
-            if (!visionFallback || !apiKey) throw err;
-          }
-          if (response) return reply(response);
-          if (!visionFallback || !apiKey) return reply('Google Lens 没有找到匹配链接，请换张更清晰的图片再试。');
-        }
-        // This can be a second, billable upload. Recheck even after an empty
-        // Lens response, browser error or timeout.
-        if (!current()) return;
-        response = await search({
-          buffer, apiKey, maxResults, fetchImpl: googleFetch,
-          source: engine === 'lens' ? '备用搜图 · Google Cloud Vision' : 'Google Cloud Vision',
+        const cacheId = imageCacheKey({ key, self, hint, settings, buffer });
+        const cached = cache.get(cacheId);
+        if (cached) return reply(cached);
+        if (cooling) return reply('搜图较频繁，请稍后再试。');
+        attempt.external = true;
+        response = await scheduler.run({
+          settings, buffer, hint, current, ffmpegPath: getCfg()?.socialV2?.voice?.ffmpegPath,
         });
+        if (!current()) return;
+        cache.put(cacheId, response, key, job.refs);
+        if (!response) response = 'Google Lens 没有找到匹配链接，请换张更清晰的图片再试。';
       } catch (err) {
         response = err instanceof GoogleWebDetectionError ? err.message : '读取图片失败，请稍后再试。';
       }
@@ -169,5 +181,9 @@ export function createReverseImageSearch({
       else release();
     });
   }
-  return { start, recall };
+  return {
+    start, recall,
+    refresh: () => { void reset().catch(() => {}); },
+    close: () => reset(true),
+  };
 }

@@ -459,7 +459,7 @@ export function bridgeShutdownHooks(host) {
       host.__qqCatStopSidecarOwnerWatchdog, host.__qqCatStopReminders, host.__qqCatStopExtensionScheduler, host.__qqCatStopAgySchedule,
       host.__qqCatStopDouyin, host.__qqCatStopNcm, host.__qqCatStopOnebotLauncher,
       host.__qqCatStopWechatLauncher, host.__qqCatStopWechatBot, host.__qqCatStopWhaleWechat,
-      host.__qqCatStopDesktopPet, host.__qqCatStopExtensions,
+      host.__qqCatStopDesktopPet, host.__qqCatStopExtensions, host.__qqCatStopImageSearch,
     ],
     closeWarmProcesses: () => host.__agyApiInstance?.closeAllWarmProcesses?.(),
     flushSocialV2State: () => host.__qqCatFlushSocialV2State?.(),

@@ -45,6 +45,8 @@ import {
 import { sniffOptionalChatToolIntents } from '../src/optional-chat-tool-intents.js';
 
 import { describe, it } from 'node:test';
+import './fixtures/specialist-tests.mjs';
+import { classifyDrawing } from '../src/reverse-image-routing.js';
 import { lensRequestPolicy, searchGoogleLens } from '../src/google-lens.js';
 import { GoogleWebDetectionError, searchGoogleWeb } from '../src/google-web-detection.js';
 import { createReverseImageRoutes, readReverseImageSettings } from '../src/reverse-image-settings.js';
@@ -487,9 +489,13 @@ describe('P2-18 · QQ 指令与控制台授权', () => {
 
   function fixture(t, overrides = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'image-lookup-'));
+    const savedSauce = process.env.HAKIMI_SAUCENAO_API_KEY;
+    delete process.env.HAKIMI_SAUCENAO_API_KEY;
     const saved = process.env[env];
     delete process.env[env];
     t.after(() => {
+      if (savedSauce === undefined) delete process.env.HAKIMI_SAUCENAO_API_KEY;
+      else process.env.HAKIMI_SAUCENAO_API_KEY = savedSauce;
       if (saved === undefined) delete process.env[env];
       else process.env[env] = saved;
       fs.rmSync(dir, { recursive: true, force: true });
@@ -530,6 +536,165 @@ describe('P2-18 · QQ 指令与控制台授权', () => {
   const lensOnly = { enabled: true, allowPublicUpload: true };
   const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
   const getImage = async () => ({ buffer: png });
+
+  const hit = 'Google Lens\n匹配网页\nhttps://example.org/match';
+  const specialists = { ...lensOnly, traceMoeEnabled: true, sauceNaoEnabled: true, sauceApiKey: 'test-sauce' };
+
+  it('默认仅 Google，关闭智能调度撤销第三方授权，保护两个独立密钥', async t => {
+    const f = fixture(t);
+    const defaults = (await f.config(lensOnly)).config;
+    for (const flag of ['cacheEnabled', 'prewarmEnabled', 'smartRouting']) assert.equal(defaults[flag], true);
+    for (const flag of ['traceMoeEnabled', 'sauceNaoEnabled']) assert.equal(defaults[flag], false);
+    for (const bad of [{ cacheEnabled: 1 }, { smartRouting: 'true' }, { traceMoeEnabled: 'yes' },
+      { sauceNaoEnabled: true }, { sauceApiKey: 1 }, { clearSauceApiKey: 'no' }, { prewarmEnabled: [] }]) {
+      assert.equal((await f.config(bad)).status, 400);
+    }
+    const saved = await f.config(specialists);
+    assert.equal(saved.config.sauceKeySource, 'file');
+    assert.ok(!JSON.stringify(saved).includes(specialists.sauceApiKey));
+    const disabled = (await f.config({ smartRouting: false })).config;
+    assert.equal(disabled.traceMoeEnabled || disabled.sauceNaoEnabled, false);
+    assert.equal((await f.config({ smartRouting: true })).config.sauceNaoEnabled, false);
+    const cleared = (await f.config({ clearSauceApiKey: true })).config;
+    assert.equal(cleared.hasSauceApiKey, false);
+    assert.equal(cleared.enabled, true);
+    process.env.HAKIMI_SAUCENAO_API_KEY = 'env-test';
+    assert.equal((await f.config({ sauceNaoEnabled: true })).config.sauceKeySource, 'env');
+    assert.equal((await f.config({ sauceApiKey: 'replace' })).status, 400);
+    assert.ok(!fs.readFileSync(path.join(f.dir, 'reverse-image-search.json'), 'utf8').includes('env-test'));
+  });
+
+  it('同图冷却期内复用，错图不会误命中。撤回、跨群、过期或关闭缓存重新搜索', async t => {
+    let count = 0, time = 100, data = png;
+    const f = fixture(t, { now: () => time, fetchOneBotImage: async () => ({ buffer: Buffer.from(data) }),
+      lens: async () => hit + ++count });
+    await f.config(lensOnly);
+    const send = async (ms = 11000) => {
+      time += ms;
+      f.args.event.message_id++;
+      await f.start(f.args);
+      return f.sent.at(-1)[1];
+    };
+    assert.equal(await send(), hit + '1');
+    assert.equal(await send(200), hit + '1');
+    data = Buffer.concat([png, Buffer.from([4])]);
+    assert.match(await send(200), /频繁/);
+    assert.equal(await send(), hit + '2');
+    data = png;
+    f.recall(f.args.prep.key, 45);
+    assert.equal(await send(), hit + '3');
+    f.args.id = f.args.event.group_id = '9';
+    f.args.prep.key = 'qq:group:9';
+    assert.equal(await send(), hit + '4');
+    assert.equal(await send(900001), hit + '5');
+    await f.config({ cacheEnabled: false });
+    assert.equal(await send(), hit + '6');
+    assert.equal(await send(), hit + '7');
+  });
+
+  it('未获授权的专用指令不取图。自动选择一个引擎，通用指令跳过分类', async t => {
+    const seen = [];
+    let time = 0;
+    const f = fixture(t, {
+      fetchOneBotImage: getImage, classify: async () => { seen.push('classify'); return '动漫'; },
+      trace: async opts => { seen.push(opts.apiKey || 'trace'); return 'anime'; },
+      sauce: async opts => { seen.push(opts.apiKey); return 'art'; },
+      lens: async () => { seen.push('lens'); return hit; }, now: () => time,
+    });
+    const run = async value => {
+      time += 11000;
+      f.args.event.message_id++;
+      f.args.event.message = [at, text(value), pic];
+      await f.start(f.args);
+    };
+    await f.config(lensOnly);
+    await run('/搜图 插画');
+    assert.match(f.sent.at(-1)[1], /未启用/);
+    await run('/搜图');
+    assert.deepEqual(seen, ['lens']);
+    await f.config({ ...specialists, apiKey });
+    await run('/搜图');
+    await run('/搜图 插画 1');
+    await run('/搜图 通用');
+    assert.deepEqual(seen, ['lens', 'classify', 'trace', 'test-sauce', 'lens']);
+  });
+
+  it('专用引擎未命中后回到首选，等待时失去授权或撤回不再发送', async t => {
+    for (const action of ['empty', 'error', 'revoke', 'recall']) {
+      let calls = 0;
+      const f = fixture(t, {
+        fetchOneBotImage: getImage, lens: async () => { calls++; return hit; },
+        trace: async () => {
+          if (action === 'revoke') await f.config({ traceMoeEnabled: false });
+          if (action === 'recall') f.recall(f.args.prep.key, 44);
+          if (action === 'error') throw new Error('private details');
+          return null;
+        },
+      });
+      await f.config(specialists);
+      f.args.event.message = [at, text('/搜图 动漫'), pic];
+      await f.start(f.args);
+      const expected = Number(['empty', 'error'].includes(action));
+      assert.equal(calls, expected);
+      assert.equal(f.sent.length, expected);
+      if (expected) assert.equal(f.sent[0][1], hit);
+    }
+  });
+
+  it('启用时预热，缓存命中不再次预热，关闭后释放且不响应新任务', async t => {
+    const steps = [];
+    const f = fixture(t, { fetchOneBotImage: getImage, lensPool: {
+      prewarm: async () => { steps.push('warm'); },
+      close: async () => { steps.push('close'); },
+      search: async () => { steps.push('search'); return hit; },
+    } });
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    f.refresh();
+    await tick();
+    await f.config(lensOnly);
+    f.refresh();
+    await tick();
+    await f.start(f.args);
+    f.args.event.message_id++;
+    await f.start(f.args);
+    await f.config({ prewarmEnabled: false });
+    f.refresh();
+    await tick();
+    await f.close();
+    assert.equal(f.start(f.args), null);
+    assert.deepEqual(steps, ['close', 'close', 'warm', 'search', 'warm', 'close', 'close']);
+  });
+
+  it('Lens 验证失败后两分钟内不反复拉起浏览器，失败不缓存', async t => {
+    let time = 0, attempts = 0;
+    const f = fixture(t, { now: () => time, fetchOneBotImage: getImage, lens: async () => {
+      if (++attempts === 1) throw Object.assign(new GoogleWebDetectionError('验证'), { code: 'LENS_VERIFICATION' });
+      return hit;
+    } });
+    await f.config(lensOnly);
+    await f.start(f.args);
+    time += 15000;
+    f.args.event.message_id++;
+    await f.start(f.args);
+    assert.equal(attempts, 1);
+    assert.match(f.sent.at(-1)[1], /暂停/);
+    time += 110000;
+    f.args.event.message_id++;
+    await f.start(f.args);
+    assert.equal(f.sent.at(-1)[1], hit);
+  });
+
+  it('平涂、锐边、颜色及比例共同判定，单凭 16:9 不会把照片送去查番', () => {
+    const data = Buffer.alloc(96 * 96 * 3, 170);
+    assert.equal(classifyDrawing(data, 1920, 1080), '通用');
+    for (let i = 0; i < data.length; i += 3) {
+      const v = Math.floor(i / 18);
+      data.set([v * 41 % 256, v * 9 % 256, v * 135 % 256], i);
+    }
+    assert.equal(classifyDrawing(data, 1920, 1080), '动漫');
+    assert.equal(classifyDrawing(data, 800, 1200), '插画');
+    assert.equal(classifyDrawing(data, 2000, 600), '通用');
+  });
 
   it('新配置免密钥使用 Lens，未允许外发或未启用时不会打开浏览器', async t => {
     const calls = [];
@@ -883,7 +1048,8 @@ describe('P2-18 · Google Lens 网页', () => {
 
 // Do not launch a desktop browser on machines without an explicit test binary.
 if (process.env.HAKIMI_TEST_BROWSER) {
-  const { lensBrowserFixture } = await import('./fixtures/lens-browser.mjs');
+  const { lensBrowserFixture, lensWarmupFixture } = await import('./fixtures/lens-browser.mjs');
+  it('Lens 预热空白页面、独占上传、闲置回收与退出清理', lensWarmupFixture);
   it('Lens browser returns deduplicated safe links in order, limited to two', async t => {
     const result = await lensBrowserFixture(t, 'matches');
     assert.equal(typeof result, 'string');

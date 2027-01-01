@@ -1461,20 +1461,45 @@ function bindImageSearchSettings(panel) {
   const engine = el('Engine');
   const fallback = el('Fallback');
   const key = el('Key');
+  const smart = el('Smart');
+  const trace = el('TraceMoe');
+  const sauce = el('SauceNao');
+  const sauceKey = el('SauceKey');
   const status = el('Status');
   const msg = el('Msg');
   const endpoint = '/api/reverse-image-search/config';
   let hasKey = false;
+  let hasSauceKey = false;
 
   function notify(text, error = false) {
     msg.textContent = text;
     msg.className = error ? 'meta err' : 'meta';
   }
+  function showServices(open) {
+    el('Services').hidden = !open;
+    el('ServicesToggle').setAttribute('aria-expanded', String(open));
+    el('ServicesToggle').textContent = open ? '收起动漫和插画设置' : '配置动漫和插画搜图';
+  }
+  function resetKey(input, clearButton, source, stored) {
+    input.value = '';
+    input.disabled = source === 'env';
+    input.placeholder = input.disabled ? '已使用环境变量' : stored ? '已保存，留空保留原密钥' : '输入密钥';
+    clearButton.hidden = source !== 'file';
+  }
   function updateEngineFields() {
     const lens = engine.value === 'lens';
     el('Lens').hidden = !lens;
+    el('PrewarmRow').hidden = !lens;
     if (!lens) fallback.checked = false;
     el('Vision').hidden = lens && !fallback.checked;
+    el('Specialists').hidden = !smart.checked;
+    if (!smart.checked) {
+      trace.checked = false;
+      sauce.checked = false;
+    }
+    el('SauceFields').hidden = !sauce.checked;
+    const services = [trace.checked && 'trace.moe', sauce.checked && 'SauceNAO'].filter(Boolean);
+    el('ServiceStatus').textContent = services.length ? '第三方服务 · ' + services.join('、') : '仅使用 Google';
   }
   async function sync(payload) {
     const saving = Boolean(payload);
@@ -1486,17 +1511,21 @@ function bindImageSearchSettings(panel) {
       if (!res?.ok || !res.config) throw new Error();
       const c = res.config;
       hasKey = c.hasApiKey === true;
+      hasSauceKey = c.hasSauceApiKey === true;
       engine.value = c.engine === 'google_vision' ? 'google_vision' : 'lens';
       fallback.checked = c.visionFallback === true;
+      el('Prewarm').checked = c.prewarmEnabled !== false;
+      el('Cache').checked = c.cacheEnabled !== false;
+      smart.checked = c.smartRouting !== false;
+      trace.checked = c.traceMoeEnabled === true;
+      sauce.checked = c.sauceNaoEnabled === true;
       updateEngineFields();
       el('Enabled').checked = c.enabled === true;
       el('Upload').checked = c.allowPublicUpload === true;
       el('Members').checked = c.allowMembers === true;
       el('Limit').value = String(c.maxResultsPerEngine ?? 3);
-      key.value = '';
-      key.disabled = c.keySource === 'env';
-      key.placeholder = key.disabled ? '已使用环境变量' : hasKey ? '已保存，留空保留原密钥' : '输入密钥';
-      el('Clear').hidden = c.keySource !== 'file';
+      resetKey(key, el('Clear'), c.keySource, hasKey);
+      resetKey(sauceKey, el('SauceClear'), c.sauceKeySource, hasSauceKey);
       status.textContent = c.enabled ? (engine.value === 'lens' ? 'Lens 已启用' : 'Cloud Vision 已启用') : '已关闭';
       status.className = c.enabled ? 'pill g' : 'pill';
       panel.dataset.enabled = String(c.enabled === true);
@@ -1515,6 +1544,7 @@ function bindImageSearchSettings(panel) {
     updateEngineFields();
     notify('修改后请点击「保存搜图设置」。');
   });
+  el('ServicesToggle').addEventListener('click', () => showServices(el('Services').hidden));
   el('Retry').addEventListener('click', () => void sync());
   el('Save').addEventListener('click', () => {
     const enabled = el('Enabled').checked;
@@ -1522,18 +1552,33 @@ function bindImageSearchSettings(panel) {
     const visionFallback = engine.value === 'lens' && fallback.checked;
     const useVision = engine.value === 'google_vision' || visionFallback;
     const entered = useVision && !key.disabled ? key.value.trim() : '';
+    const sauceNaoEnabled = smart.checked && sauce.checked;
+    const newSauce = sauceNaoEnabled && !sauceKey.disabled ? sauceKey.value.trim() : '';
     if (enabled && !allowPublicUpload) return notify('请先确认允许将指定图片发送给 Google。', true);
     if (enabled && useVision && !hasKey && !entered) return notify('请填写 Cloud Vision API 密钥、配置环境变量或只使用 Lens。', true);
+    if (sauceNaoEnabled && !hasSauceKey && !newSauce) {
+      showServices(true);
+      sauceKey.focus();
+      return notify('请填写 SauceNAO API 密钥、配置环境变量或取消勾选 SauceNAO。', true);
+    }
     if (!el('Limit').reportValidity()) return;
     void sync({
       enabled, engine: engine.value, visionFallback, allowPublicUpload, allowMembers: el('Members').checked,
+      prewarmEnabled: engine.value === 'lens' && el('Prewarm').checked, cacheEnabled: el('Cache').checked,
+      smartRouting: smart.checked, traceMoeEnabled: smart.checked && trace.checked, sauceNaoEnabled,
       maxResultsPerEngine: Number(el('Limit').value),
       ...(entered ? { apiKey: entered } : {}),
+      ...(newSauce ? { sauceApiKey: newSauce } : {}),
     });
   });
   el('Clear').addEventListener('click', async () => {
     if (await uiConfirm('移除本地 Cloud Vision 密钥？使用 Lens 时仅关闭备用引擎，使用 Cloud Vision 作为首选时会关闭搜图。未保存的修改将丢失。')) {
       await sync({ clearApiKey: true });
+    }
+  });
+  el('SauceClear').addEventListener('click', async () => {
+    if (await uiConfirm('移除本地 SauceNAO 密钥并撤销该服务的图片上传授权？未保存的修改将丢失。')) {
+      await sync({ clearSauceApiKey: true });
     }
   });
   void sync();
@@ -1601,7 +1646,7 @@ function renderV2FeatureHub({ animate = false, force = false } = {}) {
   }
 
   const imagePanel = document.getElementById('v2ImageSearch');
-  const imageMatch = v2HubQuery ? '以图搜图 查图 找图 反向图片搜索 图片出处 相似图片 谷歌 智能镜头 google lens google cloud vision web detection'.includes(v2HubQuery) : v2HubTab === 'media';
+  const imageMatch = v2HubQuery ? '以图搜图 查图 找图 反向图片搜索 图片出处 相似图片 谷歌 智能镜头 google lens google cloud vision web detection 动漫截图 插画 trace.moe saucenao 搜图缓存 预热'.includes(v2HubQuery) : v2HubTab === 'media';
   if (imagePanel) {
     if (imageMatch && !imagePanel.dataset.bound) {
       imagePanel.dataset.bound = '1';
