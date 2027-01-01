@@ -163,6 +163,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
   ['src', 'extensions', 'reply-subscriptions.js'],
   ['src', 'extensions', 'scheduled-text-policy.js'], ['src', 'extensions', 'scheduler.js'],
   ['src', 'extensions-loader.js'], ['src', 'external-chat-backend.js'],
+  ['src', 'google-web-detection.js'], ['src', 'reverse-image-settings.js'], ['src', 'bridge', 'reverse-image-search.js'],
   ['src', 'fact-check.js'], ['src', 'forward.js'], ['src', 'friend-proactive.js'],
   ['src', 'extension-zip.js'], ['public', 'views', 'console-search.js'],
   ['src', 'whale', 'send-permission-and-status.js'], ['src', 'routes', 'http-abort-and-error-helpers.js'], ['src', 'routes', 'route-guards.js'],

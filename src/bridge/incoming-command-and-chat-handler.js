@@ -1,5 +1,6 @@
 import { createIncomingExtensions } from './incoming-extensions.js';
 import { planIncomingWake } from './wake-policy.js';
+import { createReverseImageSearch } from './reverse-image-search.js';
 import { createPriorityCommands } from './priority-commands.js';
 import { createMessageIntake, cancelPendingRowsByCorrection } from './message-intake.js';
 import { createBotLoopGuard } from '../group-intelligence.js';
@@ -125,6 +126,7 @@ export function createIncomingCommandAndChatHandler({
   extractMediaFromSegments,
   isQuoteTargetSelf,
   transcribeIncomingVoiceSegments,
+  fetchOneBotImage,
   fetchOneBotAvBuffer,
   detectAudioFormat,
   readRoleState,
@@ -358,6 +360,10 @@ export function createIncomingCommandAndChatHandler({
     extensionManager, redactSensitiveText, recordExtensionHistoryV2, sqliteMemory, ownerContext,
     recordSentMessagesV2, saveSocialV2State, sendToQQ, appendActivity, log,
   });
+  const imageSearch = createReverseImageSearch({
+    stateDir: STATE_DIR, getCfg, getBot, getSelfUserId, getSocialV2, isSessionAllowedInCurrentMode,
+    isGroupMutedNow, isOwnerUser, ignoredSender, fetchOneBotImage, sendToQQ, extractMediaFromSegments,
+  });
   const handlePriorityCommands = createPriorityCommands({ remoteTaskRunner, joinRequestManager, handleAdminSlashCommand });
 
 
@@ -384,6 +390,13 @@ export function createIncomingCommandAndChatHandler({
     }
 
     if (await handlePriorityCommands({ kind, id, event, cfg, prep }) || ticket.recalled) return;
+
+    const lookup = imageSearch.start({ kind, id, event, prep, ticket });
+    if (lookup) {
+      // External I/O must not hold the per-session intake queue.
+      void lookup.catch(() => log('[搜图] 查询或发送失败'));
+      return;
+    }
 
     if (plainContent.trimStart().startsWith('/') && await handleBuiltinCommands({
       plainContent, cfg, extensionManager, kind, key, isOwner, event, ownerContext,
@@ -1089,7 +1102,12 @@ export function createIncomingCommandAndChatHandler({
 
   return {
     preprocessIncomingMessage,
-    recallIncoming,
+    recallIncoming(event) {
+      recallIncoming(event);
+      if (event._channel === 'wechat') return;
+      const group = event.group_id ?? event.groupId;
+      imageSearch.recall(convKey(group != null ? 'group' : 'private', String(group ?? event.user_id), 'qq'), event.message_id);
+    },
     handleAdminSlashCommand,
     routeNonV2IncomingMessage,
     handlePokeNoticeImpl,

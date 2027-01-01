@@ -14,6 +14,7 @@ import { createSocialV2CoreRoutes } from './social-v2-core.js';
 import { createSocialV2MediaRoutes } from './social-v2-media.js';
 import { createTrpgRoutes } from './trpg.js';
 import { createTabletopRoutes } from './tabletop.js';
+import { createReverseImageRoutes } from '../reverse-image-settings.js';
 import { createFactCheckRoutes } from './fact-check.js';
 import { createIdiomAnalyzerRoutes } from './idiom-analyzer.js';
 import { createReminderRoutes } from './reminders.js';
@@ -56,6 +57,7 @@ export function createBridgeRouter(ctx) {
           createTrpgRoutes(ctx),
           createTabletopRoutes(ctx),
           createFactCheckRoutes(ctx),
+          createReverseImageRoutes(ctx),
           createIdiomAnalyzerRoutes(ctx),
           createReminderRoutes(ctx),
         ]

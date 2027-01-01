@@ -44,6 +44,12 @@ import {
 } from '../src/p2-enhancements.js';
 import { sniffOptionalChatToolIntents } from '../src/optional-chat-tool-intents.js';
 
+import { describe, it } from 'node:test';
+import { GoogleWebDetectionError, searchGoogleWeb } from '../src/google-web-detection.js';
+import { createReverseImageRoutes, readReverseImageSettings } from '../src/reverse-image-settings.js';
+import { createReverseImageSearch } from '../src/bridge/reverse-image-search.js';
+import { createIncomingCommandAndChatHandler } from '../src/bridge/incoming-command-and-chat-handler.js';
+
 let passed = 0;
 async function test(name, fn) {
   try {
@@ -327,3 +333,357 @@ await test('P2-16~20: B站自动回传去重队列、SearXNG 不截坏 JSON、�
 });
 
 console.log(`=== 完成：${passed} 项通过 ===`);
+
+describe('P2-18 · Google Web Detection', () => {
+  const buffer = Buffer.from([
+    'iVBORw0KGgoAAAANSUhEUgAA',
+    'AAEAAAABCAQAAAC1HAwCAAAA',
+    'C0lEQVR42mNk+A8AAQUBAScY',
+    '42YAAAAASUVORK5CYII=',
+  ].join(''), 'base64');
+  const apiKey = 'fixture-tmp';
+  const run = (fetchImpl, options = {}) => searchGoogleWeb({ buffer, apiKey, fetchImpl, ...options });
+  const reply = webDetection => () => Response.json({ responses: [{ webDetection }] });
+
+  it('固定 Google 接口只上传一张图，按网页、同图、局部匹配、相似图展示，忽略置信分数', async () => {
+    let request;
+    const answer = await run(async (url, init) => {
+      request = { url, init };
+      return reply({
+        bestGuessLabels: [{ label: '大熊猫' }],
+        webEntities: [{ description: '大熊猫' }, { description: '动物园', score: 0.95 }],
+        pagesWithMatchingImages: [{ pageTitle: '<b>大熊猫</b> &amp; 竹子', url: 'https://example.org/panda' }],
+        fullMatchingImages: [{ url: 'https://example.org/full' }],
+        partialMatchingImages: [{ url: 'https://example.org/part' }],
+        visuallySimilarImages: [{ url: 'https://example.org/similar' }],
+      })();
+    }, { maxResults: 4 });
+    assert.equal(request.url, 'https://vision.googleapis.com/v1/images:annotate');
+    const { method, redirect, signal, headers, body } = request.init;
+    assert.equal(method, 'POST');
+    assert.equal(redirect, 'error');
+    assert.ok(signal instanceof AbortSignal);
+    assert.equal(headers['x-goog-api-key'], apiKey);
+    assert.deepEqual(JSON.parse(body), { requests: [{
+      image: { content: buffer.toString('base64') },
+      features: [{ type: 'WEB_DETECTION', maxResults: 4 }],
+    }] });
+    assert.match(answer, /可能相关：大熊猫、动物园/);
+    assert.match(answer, /匹配网页 · 大熊猫 & 竹子\nhttps:\/\/example.org\/panda/);
+    assert.match(answer, /同图\n.*full\n局部匹配\n.*part\n相似图\n.*similar/);
+    assert.match(answer, /无法确认首发/);
+    assert.doesNotMatch(answer, /<b>|0\.95|95%/);
+  });
+
+  it('过滤含凭据、本机、非网页协议和 CQ 的链接，按去除锚点后的地址去重', async () => {
+    const userInfo = new URL('https://example.org/abc');
+    userInfo.username = 'user';
+    userInfo.password = 'pwd';
+    const unsafe = [
+      'javascript:alert(1)', 'file:///abc', 'https://localhost/abc', 'https://127.1/abc',
+      'http://[::1]/abc', 'https://a.local/abc', userInfo.href,
+      'https://example.org:4443/abc', 'https://example.org/[CQ:at,qq=all]',
+      'https://example.org/?key=' + apiKey, 'https://example.org/abc\nfoo',
+    ];
+    const answer = await run(reply({
+      bestGuessLabels: [{ label: apiKey }, { label: '[CQ:at,qq=all]' }],
+      pagesWithMatchingImages: [
+        ...unsafe.map(url => ({ url })),
+        { url: 'https://example.org/ok#heading', pageTitle: '熊猫\n\u202e＠馆' },
+        { url: 'https://example.org/next', pageTitle: apiKey },
+      ],
+      fullMatchingImages: [{ url: 'https://example.org/ok' }],
+      visuallySimilarImages: [{ url: 'https://example.org/similar' }],
+    }));
+    assert.doesNotMatch(answer, /CQ:|abc|localhost|fixture-tmp|heading|\u202e/);
+    assert.equal(answer.match(/example\.org\/ok/g)?.length, 1);
+    assert.ok(answer.includes('https://example.org/next'));
+    assert.ok(answer.includes('https://example.org/similar'));
+  });
+
+  it('限制链接数量与总字数，链接不会从中间截断，空结果不伪造出处', async () => {
+    const items = Array.from({ length: 12 }, (_, i) => ({ url: 'https://example.org/' + i }));
+    const response = reply({ fullMatchingImages: items });
+    assert.equal((await run(response)).match(/https:/g)?.length, 3);
+    assert.equal((await run(response, { maxResults: 100 })).match(/https:/g)?.length, 10);
+    const long = items.map(({ url }) => ({ url: url + 'x'.repeat(333), pageTitle: '标题'.repeat(100) }));
+    const answer = await run(reply({ pagesWithMatchingImages: long }), { maxResults: 10 });
+    assert.ok(answer.length <= 900);
+    assert.ok(answer.includes(long[0].url));
+    for (const line of answer.split('\n').filter(l => l.startsWith('https:'))) {
+      assert.ok(long.some(row => row.url === line));
+    }
+    assert.match(await run(reply(undefined)), /没有找到/);
+  });
+
+  it('无密钥、无效图片和超出大小限制时不会请求网络', async () => {
+    let calls = 0;
+    const tooLarge = Buffer.alloc(6 * 1024 * 1024 + 1);
+    buffer.copy(tooLarge);
+    for (const options of [
+      { apiKey: '  ' }, { apiKey: 'bad\nkey' }, { buffer: Buffer.from('not an image') },
+      { buffer: null }, { buffer: tooLarge },
+    ]) {
+      await assert.rejects(run(() => { calls++; }, options), GoogleWebDetectionError);
+    }
+    assert.equal(calls, 0);
+  });
+
+  it('识别 HTTP 错误与单图错误，隐藏密钥、图片内容、上游和网络错误', async () => {
+    const sensitive = apiKey + buffer.toString('base64');
+    const cases = [
+      [() => new Response(sensitive, { status: 403 }), /授权/],
+      [() => new Response(sensitive, { status: 429 }), /配额/],
+      [() => new Response(sensitive, { status: 502 }), /暂时不可用/],
+      [() => Response.json({ responses: [{ error: { code: 3, message: sensitive } }] }), /格式/],
+      [() => Response.json({ responses: [{ error: { code: 8, message: sensitive } }] }), /配额/],
+      [() => Response.json({ error: sensitive }), /暂时不可用/],
+      [() => new Response(sensitive), /暂时不可用/],
+      [() => { throw new TypeError(sensitive); }, /暂时不可用/],
+    ];
+    for (const [fetchImpl, hint] of cases) {
+      await assert.rejects(run(fetchImpl), error => {
+        assert.ok(error instanceof GoogleWebDetectionError);
+        assert.match(error.message, hint);
+        assert.ok(!error.message.includes(apiKey));
+        assert.ok(!error.message.includes(buffer.toString('base64')));
+        return true;
+      });
+    }
+  });
+
+  it('按声明和实际读取的字节分别限制响应大小', async () => {
+    const size = 2 * 1024 * 1024 + 1;
+    await assert.rejects(run(() => new Response('{}', { headers: { 'Content-Length': String(size) } })), /过大/);
+    await assert.rejects(run(() => new Response(Buffer.alloc(size))), /过大/);
+  });
+
+  it('超时覆盖连接与响应读取，取消请求', async () => {
+    for (const stallBody of [false, true]) {
+      let signal;
+      await assert.rejects(run((_, init) => {
+        signal = init.signal;
+        if (!stallBody) return new Promise(() => {});
+        return new Response(new ReadableStream({
+          start(controller) {
+            signal.addEventListener('abort', () => controller.error(new Error('aborted')), { once: true });
+          },
+        }));
+      }, { timeoutMs: 20 }), /超时/);
+      assert.equal(signal.aborted, true);
+    }
+  });
+});
+
+describe('P2-18 · QQ 指令与控制台授权', () => {
+  const apiKey = 'fake-key';
+  const enabled = { enabled: true, allowPublicUpload: true, apiKey };
+  const at = { type: 'at', data: { qq: '88' } };
+  const pic = { type: 'image', data: { file: 'pic.png' } };
+  const quote = { type: 'reply', data: { id: '32' } };
+  const text = value => ({ type: 'text', data: { text: value } });
+  const env = 'HAKIMI_GOOGLE_VISION_API_KEY';
+
+  function fixture(t, overrides = {}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'image-lookup-'));
+    const saved = process.env[env];
+    delete process.env[env];
+    t.after(() => {
+      if (saved === undefined) delete process.env[env];
+      else process.env[env] = saved;
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const route = createReverseImageRoutes({ STATE_DIR: dir });
+    async function config(body, auth = true, headers = {}) {
+      let response;
+      await route({ method: body ? 'POST' : 'GET', headers }, {}, { pathname: '/api/reverse-image-search/config' }, {
+        consoleAuthenticated: auth, readBody: async () => body,
+        sendJson: (data, status = 200) => { response = { status, ...data }; },
+      });
+      return response;
+    }
+    const sent = [], fetched = [], requests = [];
+    const bot = {};
+    const deps = {
+      stateDir: dir, getCfg: () => ({}), getBot: () => bot, getSelfUserId: () => '88', getSocialV2: () => ({}),
+      isSessionAllowedInCurrentMode: () => true, isGroupMutedNow: () => false, isOwnerUser: uid => uid === '4',
+      ignoredSender: () => false,
+      extractMediaFromSegments: list => list.filter(s => ['image', 'mface'].includes(s.type))
+        .map(s => ({ kind: s.type === 'image' ? 'image' : 'sticker', file: s.data.file })),
+      fetchOneBotImage: async (m, opts) => { fetched.push({ m, opts }); return { buffer: Buffer.from(m.file) }; },
+      search: async args => { requests.push(args); return 'Google 搜图'; },
+      sendToQQ: async (key, value) => { sent.push([key, value]); return true; },
+      ...overrides,
+    };
+    const args = {
+      kind: 'group', id: '7', ticket: { liveOneBot: true },
+      event: {
+        post_type: 'message', message_type: 'group', user_id: '4', self_id: '88', message_id: 44, group_id: '7',
+        message: [at, text('/搜图'), pic],
+      },
+      prep: { key: 'qq:group:7', isOwner: true, incomingChannel: 'qq' },
+    };
+    return { dir, config, deps, bot, sent, fetched, requests, args, ...createReverseImageSearch(deps) };
+  }
+
+  it('仅控制台能读写。启用须授权和密钥，保留、替换和清除均不回显', async t => {
+    const { dir, config } = fixture(t);
+    assert.equal((await config()).config.enabled, false);
+    assert.equal((await config(enabled, false)).status, 403);
+    assert.equal((await config(enabled, true, { 'x-agent-token': '' })).status, 403);
+    assert.equal((await config(undefined, true, { 'x-agent-call': '1' })).status, 403);
+    for (const body of [{ enabled: true, apiKey }, { enabled: true, allowPublicUpload: true },
+      { enabled: 'true' }, { maxResultsPerEngine: 6 }]) assert.equal((await config(body)).status, 400);
+    assert.deepEqual(fs.readdirSync(dir), []);
+    const saved = await config(enabled);
+    assert.equal(saved.config.keySource, 'file');
+    assert.ok(!JSON.stringify(saved).includes(apiKey));
+    assert.equal((await config({ apiKey: '', maxResultsPerEngine: 4 })).config.maxResultsPerEngine, 4);
+    assert.equal(readReverseImageSettings(dir).apiKey, apiKey);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, 'reverse-image-search.json')).mode & 0o777, 0o600);
+    await config({ apiKey: 'second' });
+    assert.equal(readReverseImageSettings(dir).apiKey, 'second');
+    process.env[env] = 'test-env';
+    assert.equal((await config()).config.keySource, 'env');
+    assert.equal(readReverseImageSettings(dir).apiKey, 'test-env');
+    assert.equal((await config({ apiKey })).status, 400);
+    delete process.env[env];
+    const cleared = await config({ clearApiKey: true });
+    assert.equal(cleared.config.enabled, false);
+    assert.equal(cleared.config.hasApiKey, false);
+    assert.equal(cleared.config.allowPublicUpload, false);
+  });
+
+  it('默认关闭。非指令、关键词搜索、引用正文、伪造来源、普通群聊不触发上传', async t => {
+    const { config, args, start, fetched, sent } = fixture(t);
+    assert.equal(start(args), null);
+    await config(enabled);
+    const engines = ['google_vision'];
+    assert.equal(evaluateReverseImageSearchAccess({ config: { enabled: true, allowedEngines: engines }, engines }).allowed, false);
+    for (const message of [[pic], [at, text('这是什么'), pic], [at, text('/搜图 海滩')], [at, quote],
+      [at, text('不要以图搜图')], [text('/搜图'), pic], [{ type: 'at', data: { qq: 'all' } }, text('/搜图'), pic]]) {
+      assert.equal(start({ ...args, event: { ...args.event, message } }), null);
+    }
+    for (const override of [{ post_type: 'message_sent' }, { sender: { user_id: '77' } }, { user_id: '88' }]) {
+      assert.equal(start({ ...args, event: { ...args.event, ...override } }), null);
+    }
+    assert.equal(start({ ...args, ticket: { liveOneBot: false } }), null);
+    assert.equal(start({ ...args, prep: { ...args.prep, incomingChannel: 'wechat' } }), null);
+    args.prep.isOwner = false;
+    args.event.user_id = '99';
+    await start(args);
+    assert.deepEqual([fetched.length, sent.length], [0, 0]);
+    await config({ allowMembers: true });
+    await start(args);
+    assert.equal(fetched.length, 1);
+  });
+
+  it('附图优先，单次只发选中的图片，重复投递去重，同会话限频', async t => {
+    const { config, args, start, fetched, requests, sent } = fixture(t);
+    await config({ ...enabled, maxResultsPerEngine: 4 });
+    args.event.message = [quote, at, pic, { type: 'mface', data: { file: 'second' } }, text('/搜图 2')];
+    await start(args);
+    await start(args);
+    assert.equal(fetched[0].opts.sessionKey, args.prep.key);
+    assert.equal(requests[0].buffer.toString(), 'second');
+    assert.equal(requests[0].maxResults, 4);
+    assert.equal(requests[0].apiKey, apiKey);
+    assert.deepEqual(sent, [[args.prep.key, 'Google 搜图']]);
+    args.event.message_id++;
+    await start(args);
+    assert.equal(requests.length, 1);
+    assert.match(sent.at(-1)[1], /频繁/);
+  });
+
+  it('私聊引用只选同一会话的指定消息，拒绝串号和嵌套引用', async t => {
+    const { config, args, start, requests, sent, bot } = fixture(t);
+    await config(enabled);
+    Object.assign(args, { kind: 'private', id: '4' });
+    Object.assign(args.event, { message_type: 'private', message: [quote, text('以图搜图')] });
+    args.prep.key = 'qq:private:4';
+    args.prep.quotedMetaList = [{ messageId: '32', media: [{ kind: 'image', file: 'other' }] }];
+    const source = { message_id: 32, user_id: '4', message: [pic] };
+    for (const change of [{ group_id: '9' }, { message_id: 6 }, { user_id: '8' }, { recalled: true },
+      { self_id: '91' }, { message: [quote, text('看这个')] }]) {
+      bot.getMessage = async () => ({ ...source, ...change });
+      await start(args);
+      assert.match(sent.at(-1)[1], /随图/);
+    }
+    bot.getMessage = async () => source;
+    args.event.message = [quote, text('/搜图 2')];
+    await start(args);
+    assert.match(sent.at(-1)[1], /序号/);
+    args.event.message = [quote, text('以图搜图')];
+    await start(args);
+    assert.deepEqual(requests.map(r => r.buffer.toString()), ['pic.png']);
+  });
+
+  it('暂停、禁言、读图权限及会话授权拦截请求', async t => {
+    for (const guard of [{ getSocialV2: () => ({ paused: true }) }, { isGroupMutedNow: () => true },
+      { getCfg: () => ({ socialV2: { tools: { getImages: false } } }) }, { isSessionAllowedInCurrentMode: () => false }]) {
+      const { config, args, start, fetched } = fixture(t, guard);
+      await config(enabled);
+      await start(args);
+      assert.equal(fetched.length, 0);
+    }
+  });
+
+  it('取图期间撤回、换号或撤销授权时丢弃，搜图期间撤回不发送结果', async t => {
+    for (const action of ['recall', 'reconnect', 'disable', 'late']) {
+      const f = fixture(t, {
+        fetchOneBotImage: async () => {
+          if (action === 'recall') f.recall(f.args.prep.key, '44');
+          if (action === 'reconnect') f.bot._connectionEpoch = 2;
+          if (action === 'disable') await f.config({ enabled: false });
+          return { buffer: Buffer.from('img') };
+        },
+        search: async () => { f.requests.push(1); f.recall(f.args.prep.key, '44'); return 'discard'; },
+      });
+      await f.config(enabled);
+      await f.start(f.args);
+      assert.equal(f.requests.length, Number(action === 'late'));
+      assert.equal(f.sent.length, 0);
+    }
+  });
+
+  it('群聊引用拒绝跨群图片，原消息撤回后不再上传', async t => {
+    const f = fixture(t);
+    await f.config(enabled);
+    f.args.event.message = [quote, at, text('/搜图')];
+    const original = { group_id: '7', message_id: 32, message: [pic] };
+    f.bot.getMessage = async () => ({ ...original, group_id: '9' });
+    await f.start(f.args);
+    f.bot.getMessage = async () => { f.recall(f.args.prep.key, 32); return original; };
+    await f.start(f.args);
+    assert.equal(f.fetched.length, 0);
+    f.bot.getMessage = async () => original;
+    await f.start(f.args);
+    assert.equal(f.fetched.length, 1);
+  });
+
+  it('真实桥接入口命中群聊指令，跳过聊天模型和历史上下文，不阻塞入站队列', async t => {
+    const { config, args, dir, deps } = fixture(t);
+    await config(enabled);
+    let complete;
+    const pulled = new Promise(r => { complete = r; });
+    let delivered;
+    const reply = new Promise(r => { delivered = r; });
+    const handler = createIncomingCommandAndChatHandler({
+      ...deps, ROOT: dir, STATE_DIR: dir, MAX_MEDIA_COUNT: 4, MAX_MEDIA_STORE_PER_KEY: 10,
+      getState: () => ({}), getApi: () => ({}), getSocial: () => ({}), getCurrentMode: () => 'reserved2',
+      getSelfDisplayName: () => '猫', getSocialV2State: () => ({}), readRoleState: () => ({}),
+      sessionTransportMap: new Map(), qqEntityIds: { groups: new Set(), friends: new Set() },
+      messageMediaStore: new Map(), pending: new Map(), modeAllowed: () => true,
+      convKey: (kind, id) => 'qq:' + kind + ':' + id,
+      sanitizeDisplayName: String, appendActivity: () => {}, log: () => {},
+      fetchOneBotImage: async () => pulled,
+      sendToQQ: async (key, message) => { delivered([key, message]); return true; },
+      appendSocialV2Message: () => assert.fail('不应进入模型处理'),
+    });
+    await handler.handleIncoming('group', '7', args.event, {}, { liveOneBot: true });
+    complete(null);
+    const [key, message] = await reply;
+    assert.equal(key, args.prep.key);
+    assert.match(message, /无法读取/);
+  });
+});

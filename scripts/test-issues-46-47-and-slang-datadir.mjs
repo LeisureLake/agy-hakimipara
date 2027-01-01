@@ -612,7 +612,7 @@ test('Fix 4B & 4C (Issue #46): desktop pet inherits active Console role card & s
 test('Fix 5: /api/music/agent/* gateway allowlist, isLoopback propagation & qq_share_music target/allowed signatures', async () => {
   const gatewaySrc = fs.readFileSync(new URL('../src/bridge/console-server-runtime.js', import.meta.url), 'utf8');
   assert.match(gatewaySrc, /url\.pathname\.startsWith\('\/api\/music\/agent\/'\)/, 'gateway agentAllowed must permit /api/music/agent/');
-  assert.match(gatewaySrc, /bridgeRouter\(req,\s*res,\s*url,\s*\{\s*readBody,\s*sendJson,\s*closedAgentMedia,\s*isLoopback\s*\}\)/, 'gateway must forward isLoopback to bridgeRouter');
+  assert.match(gatewaySrc, /bridgeRouter\(req,\s*res,\s*url,\s*\{\s*readBody,\s*sendJson,\s*closedAgentMedia,\s*isLoopback,\s*consoleAuthenticated:\s*tokenMatches\s*\}\)/, 'gateway must forward isLoopback and console authentication to bridgeRouter');
 
   const bridgeSrc = readBridgeSourceTree();
   assert.match(bridgeSrc, /'\/api\/music\/agent\/listen'/);

@@ -210,7 +210,7 @@ export function formatBoundedSearchJson(items = [], maxChars = 6000) {
 export function normalizeReverseImageSearchConfig(raw = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const allowed = Array.isArray(src.allowedEngines)
-    ? src.allowedEngines.map((e) => String(e || '').trim().toLowerCase()).filter((e) => ['saucenao', 'trace_moe', 'ascii2d', 'lens'].includes(e))
+    ? src.allowedEngines.map((e) => String(e || '').trim().toLowerCase()).filter((e) => ['saucenao', 'trace_moe', 'ascii2d', 'lens', 'google_vision'].includes(e))
     : ['saucenao', 'trace_moe'];
   return {
     enabled: src.enabled === true,
@@ -233,7 +233,7 @@ export function evaluateReverseImageSearchAccess({ config = {}, engines = [] } =
     : cfg.allowedEngines;
   const effectiveEngines = requested.filter((e) => {
     if (!cfg.allowedEngines.includes(e)) return false;
-    if (e === 'lens' && !cfg.allowPublicUpload) return false;
+    if ((e === 'lens' || e === 'google_vision') && !cfg.allowPublicUpload) return false;
     return true;
   });
   if (effectiveEngines.length === 0) {

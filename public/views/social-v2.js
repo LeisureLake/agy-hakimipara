@@ -1454,6 +1454,74 @@ function v2HubPatchFeatListInPlace(gridEl, feats) {
   return true;
 }
 
+// 搜图会向第三方发送图片，必须单独保存，不参与媒体组的一键开启。
+function bindImageSearchSettings(panel) {
+  const el = (name) => document.getElementById('v2ImageSearch' + name);
+  const fields = el('Fields');
+  const key = el('Key');
+  const status = el('Status');
+  const msg = el('Msg');
+  const endpoint = '/api/reverse-image-search/config';
+  let hasKey = false;
+
+  function notify(text, error = false) {
+    msg.textContent = text;
+    msg.className = error ? 'meta err' : 'meta';
+  }
+  async function sync(payload) {
+    const saving = Boolean(payload);
+    fields.disabled = true;
+    el('Retry').hidden = true;
+    notify(saving ? '正在保存…' : '正在读取…');
+    try {
+      const res = saving ? await api(endpoint, 'POST', payload) : await api(endpoint);
+      if (!res?.ok || !res.config) throw new Error();
+      const c = res.config;
+      hasKey = c.hasApiKey === true;
+      el('Enabled').checked = c.enabled === true;
+      el('Upload').checked = c.allowPublicUpload === true;
+      el('Members').checked = c.allowMembers === true;
+      el('Limit').value = String(c.maxResultsPerEngine ?? 3);
+      key.value = '';
+      key.disabled = c.keySource === 'env';
+      key.placeholder = key.disabled ? '已使用环境变量' : hasKey ? '已保存，留空保留原密钥' : '输入密钥';
+      el('Clear').hidden = c.keySource !== 'file';
+      status.textContent = c.enabled ? '已启用' : '已关闭';
+      status.className = c.enabled ? 'pill g' : 'pill';
+      panel.dataset.enabled = String(c.enabled === true);
+      fields.disabled = false;
+      notify(saving ? '搜图设置已保存' : '');
+      if (v2HubFilter === 'on' || v2HubFilter === 'off') renderV2FeatureHub({ force: true });
+    } catch {
+      if (!saving) status.textContent = '读取失败';
+      fields.disabled = !saving;
+      el('Retry').hidden = saving;
+      notify(saving ? '保存失败，请检查密钥和设置后重试。' : '无法读取搜图设置，请检查桥接连接。', true);
+    }
+  }
+  fields.addEventListener('input', () => notify('修改后请点击「保存搜图设置」。'));
+  el('Retry').addEventListener('click', () => void sync());
+  el('Save').addEventListener('click', () => {
+    const enabled = el('Enabled').checked;
+    const allowPublicUpload = el('Upload').checked;
+    const entered = key.disabled ? '' : key.value.trim();
+    if (enabled && !allowPublicUpload) return notify('请先确认允许将指定图片发送给 Google。', true);
+    if (enabled && !hasKey && !entered) return notify('请填写 API 密钥或配置环境变量。', true);
+    if (!el('Limit').reportValidity()) return;
+    void sync({
+      enabled, allowPublicUpload, allowMembers: el('Members').checked,
+      maxResultsPerEngine: Number(el('Limit').value),
+      ...(entered ? { apiKey: entered } : {}),
+    });
+  });
+  el('Clear').addEventListener('click', async () => {
+    if (await uiConfirm('移除已保存的 Google Cloud Vision 密钥并关闭以图搜图？')) {
+      await sync({ clearApiKey: true, enabled: false, allowPublicUpload: false, allowMembers: false });
+    }
+  });
+  void sync();
+}
+
 function renderV2FeatureHub({ animate = false, force = false } = {}) {
   const body = document.getElementById('v2HubBody');
   if (!body) {
@@ -1515,6 +1583,16 @@ function renderV2FeatureHub({ animate = false, force = false } = {}) {
     }
   }
 
+  const imagePanel = document.getElementById('v2ImageSearch');
+  const imageMatch = v2HubQuery ? '以图搜图 查图 找图 反向图片搜索 图片出处 相似图片 google cloud vision web detection'.includes(v2HubQuery) : v2HubTab === 'media';
+  if (imagePanel) {
+    if (imageMatch && !imagePanel.dataset.bound) {
+      imagePanel.dataset.bound = '1';
+      bindImageSearchSettings(imagePanel);
+    }
+    const imageOn = imagePanel.dataset.enabled === 'true';
+    imagePanel.hidden = !imageMatch || !(v2HubFilter === 'all' || v2HubFilter === (imageOn ? 'on' : 'off'));
+  }
   const nextBodySig = JSON.stringify([v2HubTab, v2HubFilter, v2HubQuery, all.map((f) => [f.id, v2HubIsOn(f)])]);
   if (!animate && !force && nextBodySig === __v2HubLastBodySig && body.children.length > 0) {
     renderSlangQuickSwitches();
@@ -1573,7 +1651,7 @@ function renderV2FeatureHub({ animate = false, force = false } = {}) {
       + `<button type="button" class="v2-hub-group-count" data-hub-group-toggle="${esc(cat.id)}" title="点击一键${allOn ? '关闭' : '开启'}本组全部 ${inCat.length} 项功能">${onInCat} / ${inCat.length} 已启用</button></div>`
       + `<div class="v2-hub-grid">${shown.map(v2HubCardHtml).join('')}</div></div>`;
   }).join('');
-  body.innerHTML = groups || '<div class="v2-hub-empty">没有符合条件的功能</div>';
+  body.innerHTML = groups || (imagePanel && !imagePanel.hidden ? '' : '<div class="v2-hub-empty">没有符合条件的功能</div>');
   v2HubMountWelcomeExtra(body);
   v2HubMountMessageMergeExtra(body);
   v2HubMountPreSleepExtra(body);

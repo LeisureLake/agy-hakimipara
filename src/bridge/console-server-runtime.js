@@ -1886,7 +1886,7 @@ export function startConsoleServerRuntime(deps) {
       })) {
         return;
       }
-      if (await bridgeRouter(req, res, url, { readBody, sendJson, closedAgentMedia, isLoopback })) {
+      if (await bridgeRouter(req, res, url, { readBody, sendJson, closedAgentMedia, isLoopback, consoleAuthenticated: tokenMatches })) {
         return;
       }
       sendJson({ ok: false, error: 'not found' }, 404);

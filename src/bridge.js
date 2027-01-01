@@ -1524,7 +1524,7 @@ async function main() {
     warmSelfGroupCard: (k, uid) => resolveGroupMemberName(k, uid, 'qq'),
     segmentsToText,
     extractMediaFromSegments, isQuoteTargetSelf, transcribeIncomingVoiceSegments,
-    fetchOneBotAvBuffer, detectAudioFormat, readRoleState, writeRoleState, resolveSessionRole,
+    fetchOneBotImage, fetchOneBotAvBuffer, detectAudioFormat, readRoleState, writeRoleState, resolveSessionRole,
     sanitizeRoleName, currentRoleHint,
     handlePendingAnswer: (...a) => handlePendingAnswer(...a),
     cancelPendingEntry: (...a) => cancelPendingEntry(...a),
