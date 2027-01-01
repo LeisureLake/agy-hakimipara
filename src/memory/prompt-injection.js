@@ -92,7 +92,7 @@ function resolveInjectionServices({ db, isClosed = () => false, getAffectionConf
         recheckFacts,
     };
 }
-function prepareRequest({ isClosed, getAffectionConfig, resolveOwnerQq, expandQqCompatibleScopes, db }, { scope = '', query = '', speakerId = '', ownerInterop = null, maxChars = 640, recordTrace = false, precomputedFacts = null, recentContext = null, suppressRecentRepeats = false, delivery = null, roleName = '', promptProfile = 'standard', linkedGroups = null, nowMs = Date.now(), } = {}) {
+function prepareRequest({ isClosed, getAffectionConfig, resolveOwnerQq, expandQqCompatibleScopes, db }, { scope = '', query = '', speakerId = '', ownerInterop = null, maxChars = 680, recordTrace = false, precomputedFacts = null, recentContext = null, suppressRecentRepeats = false, delivery = null, roleName = '', promptProfile = 'standard', linkedGroups = null, nowMs = Date.now(), } = {}) {
     if (isClosed())
         return null;
     const affCfg = getAffectionConfig();
@@ -425,13 +425,27 @@ function deliverPrompt({ isClosed, markHintDelivered, proactiveRecallCooldowns, 
     if (!lines.length && !diaryReminderLine)
         return '';
     const header = isPrivate ? '【L1/L2 私聊与跨场景记忆召回】' : '【L1/L2 分层长期记忆召回】';
-    const rawBody = `${header}\n${lines.join('\n')}`;
-    const cap = Math.max(150, Math.min(1200, Number(maxChars) || 640));
-    const trimmedBody = lines.length
-        ? rawBody.length <= cap
-            ? rawBody
-            : `${rawBody.slice(0, cap - 1)}…`
-        : header;
+    const cap = Math.max(150, Math.min(1200, Number(maxChars) || 680));
+    let trimmedBody = header;
+    if (lines.length) {
+        const packed = [];
+        let used = header.length;
+        for (const line of lines) {
+            if (!line)
+                continue;
+            if (used + 1 + line.length <= cap) {
+                packed.push(line);
+                used += 1 + line.length;
+            }
+            else if (!packed.length) {
+                const room = cap - used - 2;
+                if (room > 8)
+                    packed.push(`${line.slice(0, room)}…`);
+                break;
+            }
+        }
+        trimmedBody = packed.length ? `${header}\n${packed.join('\n')}` : header;
+    }
     const finalText = diaryReminderLine ? `${trimmedBody}\n${diaryReminderLine}` : trimmedBody;
     let confirmed = false;
     const confirm = (prompt) => {
@@ -473,13 +487,18 @@ export function createPromptInjectionMethods(ports) {
             return '';
         const facts = { ...request, ...collectFacts(services, request) };
         const speakers = { ...facts, ...resolveSpeakers(services, facts) };
-        const prompt = { ...speakers, ...formatFacts(services, speakers) };
-        const { lines } = prompt;
-        appendPersonalContext(services, prompt);
-        appendProfile(services, prompt, lines);
-        lines.push(...mentionedMemberHints(services.db, prompt));
+        const factPack = formatFacts(services, speakers);
+        const factLines = factPack.lines;
+        const priorityLines = [];
+        appendProfile(services, speakers, priorityLines);
+        priorityLines.push(...mentionedMemberHints(services.db, speakers));
+        const personalLines = [];
+        appendPersonalContext(services, { ...speakers, lines: personalLines });
+        const relLines = [];
+        const prompt = { ...speakers, clearMemoryFacts: factPack.clearMemoryFacts, lines: relLines };
         const hints = appendRelationshipHints(services, prompt);
-        return deliverPrompt(services, { ...prompt, ...hints });
+        const orderedLines = [...priorityLines, ...personalLines, ...factLines, ...relLines];
+        return deliverPrompt(services, { ...prompt, lines: orderedLines, ...hints });
     }
     return {
         renderProfileHint,

@@ -166,7 +166,7 @@ export function initialSocialConfig(file) {
             sleepHour: 3,
             sleepMinute: 30,
             groupEpisodes: true,
-            injectMaxChars: 420,
+            injectMaxChars: 680,
             linkedGroups: [],
             ...(file.socialV2?.memoryV2 ?? {}),
         },
@@ -225,7 +225,7 @@ function normalizeTools(cfg, file) {
             sleepHour: 3,
             sleepMinute: 30,
             groupEpisodes: true,
-            injectMaxChars: 420,
+            injectMaxChars: 680,
             linkedGroups: Array.isArray(file.socialV2.memoryV2.linkedGroups) ? file.socialV2.memoryV2.linkedGroups : [],
             ...file.socialV2.memoryV2,
         };

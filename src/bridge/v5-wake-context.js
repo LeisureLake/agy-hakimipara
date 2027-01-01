@@ -264,7 +264,7 @@ export function selectWakeMemories(services, turn) {
             query: contextQuery,
             speakerId,
             ownerInterop: activeOwnerInterop,
-            maxChars: Number(cfg.socialV2?.memoryV2?.injectMaxChars) || 420,
+            maxChars: Number(cfg.socialV2?.memoryV2?.injectMaxChars) || 680,
             linkedGroups: cfg.socialV2?.memoryV2?.linkedGroups || [],
             recordTrace: true,
             precomputedFacts,

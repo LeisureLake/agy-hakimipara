@@ -334,7 +334,7 @@
       "sleepHour": 3,
       "sleepMinute": 30,
       "groupEpisodes": true,
-      "injectMaxChars": 420
+      "injectMaxChars": 680
     },
     "affection": {
       "enabled": true,

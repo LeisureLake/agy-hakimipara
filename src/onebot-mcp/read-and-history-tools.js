@@ -295,7 +295,7 @@ function registerSearch({ server, agentApi, serializeModelData }) {
         const parsed = Date.parse(s);
         return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
     }
-    server.tool('qq_search_history', '在当前会话的更早历史聊天记录中按关键词、发言人或时间范围分页检索（只读，严格单会话隔离）。命中后可拿条目的 id 传给 qq_get_history_context 查看前后完整上下文。', historySearchFields(z), async ({ key, token, query, sender, userId, daysAgo, startTime, endTime, limit, offset }) => {
+    server.tool('qq_search_history', '在当前会话的更早历史聊天记录中按关键词、发言人或时间范围分页检索（只读，严格单会话隔离）。命中后可拿条目的 id 作为 eventId（也兼容直接传 id）传给 qq_get_history_context 查看前后完整上下文。', historySearchFields(z), async ({ key, token, query, sender, userId, daysAgo, startTime, endTime, limit, offset }) => {
         try {
             const qs = new URLSearchParams({ key });
             if (query)
@@ -331,8 +331,11 @@ function registerSearch({ server, agentApi, serializeModelData }) {
     server.tool('qq_get_history_context', '按 QQ 快照 messageId 或历史 eventId 查看前后对话，或用 beforeId/limit 向前翻页（只读，严格单会话隔离）。', historyContextFields(z), async ({ key, token, eventId, messageId, before, after, beforeId, limit }) => {
         try {
             const qs = new URLSearchParams({ key });
-            if (Number(eventId) > 0)
-                qs.set('eventId', String(eventId));
+            const parsedEventId = eventId !== undefined && eventId !== '' ? Number(eventId) : 0;
+            if (parsedEventId > 0)
+                qs.set('eventId', String(parsedEventId));
+            else if (parsedEventId < 0 && messageId === undefined)
+                qs.set('messageId', String(parsedEventId));
             if (messageId !== undefined)
                 qs.set('messageId', String(messageId));
             if (before !== undefined)

@@ -9,6 +9,7 @@ import { generateImageWithCodex } from '../codex-imagegen.js';
 import { executeClientLsTurn } from '../client-ls-runner.js';
 import { generateImageViaOpenAiCompat } from './ref-image-studio.js';
 import { looksLikeImageBuffer } from '../safe-fetch.js';
+import { proxyAwareFetch } from '../system-proxy.js';
 import { mimeFromBuffer } from './media-formats.js';
 export function managedStudio(cfg = {}) {
     return cfg.provider === 'vertex-gemini' || ['agy-native', 'codex'].includes(cfg.provider || '') && (cfg.fallbackCli === true || cfg.fallbackApi === true);
@@ -118,7 +119,7 @@ export async function renderNative(job, turn = executeClientLsTurn, home = os.ho
 export function renderStudio(config = {}, job, active, read, cli) {
     return runStudioChain(config, async (name, allowed) => {
         if (name === 'vertex-gemini')
-            return vertexImage(job, config.vertexModel, fetch, allowed);
+            return vertexImage(job, config.vertexModel, proxyAwareFetch, allowed);
         if (name === 'agy-native')
             return renderNative(job, cli ? qzoneCliTurn(cli.agy, cli.root, true) : executeClientLsTurn, cli ? cliHome(cli.agy) : os.homedir(), Boolean(cli));
         if (name === 'codex')

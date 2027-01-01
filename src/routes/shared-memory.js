@@ -12,7 +12,7 @@ import path from 'node:path';
  */
 function resolveSharedPorts(ctx) {
     const botStore = botConfigStore(ctx);
-    const { getCfg, ROOT, readConfigObject, atomicWriteJson, sharedMemory, normalizeSharedMemoryConfig, normalizeGenericChannelConfig, genericAdapter, biliRuntime, getAllowedBiliMids, isOwnerBiliSessionKey, canonicalV2Key, socialV2, tokenEq, v2SessionAllowed, isOwnerQqSessionKey, isOwnerPrivateSessionKey, verifyDesktopOwnerCall, getBoundBridgePort, ownerContext = null, appendActivity, log, } = ctx;
+    const { getCfg, ROOT, readConfigObject, atomicWriteJson, sharedMemory, sqliteMemory = null, normalizeSharedMemoryConfig, normalizeGenericChannelConfig, genericAdapter, biliRuntime, getAllowedBiliMids, isOwnerBiliSessionKey, canonicalV2Key, socialV2, tokenEq, v2SessionAllowed, isOwnerQqSessionKey, isOwnerPrivateSessionKey, verifyDesktopOwnerCall, getBoundBridgePort, ownerContext = null, appendActivity, log, } = ctx;
     return {
         botStore,
         getCfg,
@@ -20,6 +20,7 @@ function resolveSharedPorts(ctx) {
         readConfigObject,
         atomicWriteJson,
         sharedMemory,
+        sqliteMemory,
         writes: sharedMemory?.routeWrites ?? sharedMemory,
         normalizeSharedMemoryConfig,
         normalizeGenericChannelConfig,
@@ -228,7 +229,7 @@ function createSessionCheck({ req, biliRuntime, tokenEq, getAllowedBiliMids, isO
     return verifySharedMemSession;
 }
 async function handleSessionMemory(input) {
-    const { req, url, sendJson, ownerContext, sharedMemory, writes, readBody, log, appendActivity } = input;
+    const { req, url, sendJson, ownerContext, sharedMemory, sqliteMemory, writes, readBody, log, appendActivity } = input;
     const verifySharedMemSession = createSessionCheck(input);
     if (req.method === 'GET' && url.pathname === '/api/socialV2/shared-memory') {
         const auth = verifySharedMemSession(url.searchParams.get('key'));
@@ -285,6 +286,23 @@ async function handleSessionMemory(input) {
             if (!r.entry) {
                 sendJson({ ...r, error: '共享记忆已关闭' }, 400, { safeError: true });
                 return true;
+            }
+            if (sqliteMemory?.addFact && !/^bili-dm:/i.test(auth.cKey)) {
+                try {
+                    const isPriv = /^(?:(?:qq|wechat):)?private:|^desktop:pet$/i.test(auth.cKey);
+                    const tailId = isPriv ? String(auth.cKey).split(':').at(-1) || '' : '';
+                    sqliteMemory.addFact({
+                        scope: auth.cKey,
+                        kind: 'fact',
+                        category: body?.category === 'preference' ? '喜好' : body?.category === 'event' ? '事件' : '其他',
+                        ownerUid: /^\d+$/.test(tailId) ? tailId : '',
+                        visibility: isPriv ? 'dm' : 'public',
+                        content: r.entry.content,
+                        importance: 4,
+                        source: 'agent',
+                    });
+                }
+                catch { /* keep shared-memory write non-blocking */ }
             }
             log(`[shared-memory] 猫猫会话 (${auth.cKey}) 写入共享记忆 [${r.entry.visibility}]: ${r.entry.content.slice(0, 60)}`);
             appendActivity(`共享记忆 [${auth.cKey}·${r.entry.visibility}]：${r.entry.content.slice(0, 50)}`);

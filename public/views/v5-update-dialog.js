@@ -411,6 +411,20 @@ class UpdateDialog {
     this.applyBtn.addEventListener("click", async () => {
       if (!this.remoteBranchAvailable)
         return;
+      try {
+        const st = await api("/api/status");
+        const agy = st?.agy || {};
+        const mode = agy.backendMode || "auto";
+        const ext = agy.externalApi || {};
+        const extOk = (mode === "openai-compat" && ext.openaiReady) || (mode === "gemini-api" && ext.geminiReady) || agy.quotaFallbackActive;
+        const cliOk = mode !== "client-ls" && agy.binaryExists;
+        const hostOk = agy.clientLsConnected || agy.hostStatus?.configured;
+        if (!hostOk && !cliOk && !extOk && typeof window.confirm === "function") {
+          const ok = window.confirm("⚠️ 5.0 引擎连接提醒：\n当前未通过 5.0 桌面宿主授权启动，且未检测到可用的 agy CLI 或外部 API。网页在线升级后「客户端内置引擎」无法免 CLI 自动连接，机器人会暂时处于未连接状态。\n\n建议先准备 5.0 桌面宿主或配置 agy CLI / 外部 API。仍要继续在线升级吗？");
+          if (!ok)
+            return;
+        }
+      } catch {}
       this.updateInProgress = true;
       this.applyBtn.disabled = true;
       this.checkBtn.disabled = true;

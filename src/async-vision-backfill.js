@@ -11,7 +11,7 @@ import { fallbackChannel } from './runtime-error-telemetry.js';
  *    优先调用多模态辅助描述器提炼一句话客观画面摘要，无外部视觉模型时自动回退零 Token 图像几何/格式特征摘要，
  *    随后无缝回填到会话 `recentMessages` / `unread` 与 `sqliteMemory` L0，供下一轮对话自然引用。
  */
-const DIRECT_IMAGE_QUESTION_RE = /看(?:看|一下|下)?(?:这|那|上面)?(?:张|个|幅)?(?:图|照片|截图|表情|画面|视频)|图(?:里|上|中|片里)|这(?:张|个)?图|拍得怎么样|帮我看|看得见吗|识别一下|写的什么|报错|图片|照片|截图|看下这|看看这|表情|画的|上面写/i;
+const DIRECT_IMAGE_QUESTION_RE = /看(?:看|一下|下)?(?:这|那|上面)?(?:张|个|幅)?(?:图|照片|截图|表情|画面|视频)|图(?:里|上|中|片里)|这(?:张|个)?图|拍得怎么样|帮我看|看得见吗|看[不得](?:见|到|清)|看得(?:见|到|清)|识图|缩略图|放大看|原图|识别一下|写的什么|报错|图片|照片|截图|看下这|看看这|表情|画的|上面写/i;
 function hasImage(m) {
     return m?.media?.some((item) => (item?.kind || item?.type) === 'image') ||
         Boolean(m?.hasMedia && !m.media?.length);
@@ -21,14 +21,16 @@ function recentVisionMessages(messages) {
 }
 function followsImage(reason, recent) {
     const last = recent.at(-1);
-    if (last?.quotedMessageId && hasImage(last))
+    if (last?.quotedMessageId && (hasImage(last) || /\[引用[^\]]*\[图片\d*\]/u.test(String(last.plain || last.text || '')) || recent.some(m => m !== last && m?.messageId != null && String(m.messageId) === String(last.quotedMessageId) && hasImage(m))))
         return true;
     const previous = recent.at(-2);
-    if (!/^atMention(?:[:@]|$)/i.test(reason) || !last?.userId || !hasImage(previous))
+    if (!/^atMention(?:[:@]|$)/i.test(reason) || !hasImage(previous))
         return false;
-    const elapsed = Number(last.receivedAt) - Number(previous?.receivedAt);
-    const text = String(last.plain || last.text || '').trim().replace(/^@\S+\s*/u, '');
-    return String(last.userId) === String(previous?.userId) && elapsed >= 0 && elapsed <= 60_000 && text.length <= 24;
+    const elapsed = Number(last?.receivedAt) - Number(previous?.receivedAt);
+    const text = String(last?.plain || last?.text || '').trim().replace(/^(?:@\S+\s*)+/u, '').trim();
+    if (/^[?？!！。～~]*$/u.test(text))
+        return elapsed >= 0 && elapsed <= 180_000;
+    return Boolean(last?.userId) && String(last.userId) === String(previous?.userId) && elapsed >= 0 && elapsed <= 60_000 && text.length <= 24;
 }
 // Keep ordinary captions on the fast path even when they include an attachment.
 function attachmentQuestion(reason, text, message) {

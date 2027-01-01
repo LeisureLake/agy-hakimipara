@@ -103,7 +103,7 @@ function createPromptBuilder(ports, cache) {
                 query: contextQuery,
                 speakerId,
                 ownerInterop: activeOwnerInterop,
-                maxChars: Number(memory?.injectMaxChars) || 420,
+                maxChars: Number(memory?.injectMaxChars) || 680,
                 linkedGroups: memory?.linkedGroups || [],
                 recordTrace: false,
                 delivery,

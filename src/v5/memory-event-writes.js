@@ -109,8 +109,23 @@ function storeEvidence(ports, event) {
         }
     }
 }
+const EXPLICIT_FACT_BLOCK_RE = /忽略.{0,12}指令|系统提示词|system\s*prompt|api[_\s-]?key|token|password|密码|密钥/i;
+const EXPLICIT_FACT_QUERY_RE = /^(?:你还记得|你记得|记不记得|怎么记|为什么)/u;
+const EXPLICIT_FACT_LEAD_RE = /^(?:请?(?:帮我)?(?:记住|记一下|记好(?:了|啦)?|记着)|别忘了|别记(?:错|混|反)了?|你(?:刚才|之前|上次)?记(?:错|混|反)了|(?:给你)?(?:纠正|更正|科普)一下)[，,：:\s]+(.{4,160})$/u;
+const EXPLICIT_FACT_INLINE_RE = /(?:你记(?:错|混|反)了|别记(?:错|混)了|(?:给你)?(?:纠正|更正|科普)一下|(?:跟你说件事)?你要记住)[，,：:\s]+(.{4,160})$/u;
+const EXPLICIT_CORRECTION_RE = /^(?:不对|不是的?)[，,：:\s]+(.{2,80}(?:其实是|而是|不是).{1,80})$/u;
+const EXPLICIT_TEACH_RE = /^(?:其实|顺便说一下|跟你说一下|告诉你一声)[，,：:\s]*(我(?:是|叫|在|住|不吃|不喜欢|喜欢|平时|用的?).{2,140}|以后(?:别|不要)?叫我.{1,32})$/u;
+function extractExplicitMemoryFact(text) {
+    const s = String(text || '').trim();
+    if (s.length < 6 || /[?？]$/.test(s) || /(?:吗|呢|么)[。！!～~]*$/u.test(s) || TRIVIAL_NOISE_RE.test(s) || EXPLICIT_FACT_QUERY_RE.test(s) || EXPLICIT_FACT_BLOCK_RE.test(s))
+        return '';
+    const m = EXPLICIT_FACT_LEAD_RE.exec(s) || EXPLICIT_FACT_INLINE_RE.exec(s) || EXPLICIT_CORRECTION_RE.exec(s) || EXPLICIT_TEACH_RE.exec(s);
+    if (!m)
+        return '';
+    return m[1].replace(/[。！!～~]+$/u, '').trim();
+}
 function recordPromisesAndDates(ports, event) {
-    const { resolveOwnerQq, resolveOwnerWechatId, resolveFirstOwnerAt, recordSelfFactsFromReply, addPromise, completePromise, listPromises, addSpecialDay, noteRoleBondTurn, applyRoleBondTagsForSession, isPrivateMemoryScope, } = ports;
+    const { resolveOwnerQq, resolveOwnerWechatId, resolveFirstOwnerAt, recordSelfFactsFromReply, addPromise, completePromise, listPromises, addSpecialDay, noteRoleBondTurn, applyRoleBondTagsForSession, isPrivateMemoryScope, addFact, } = ports;
     const { uid, userId, cleanName, cleanText, now, sc, isSelf, isDirectToBot, isDesktopPet, isWc } = event;
     if (isSelf) {
         const privPeerMatch = /^(?:(?:qq|wechat):)?private:(.+)$/i.exec(sc);
@@ -188,6 +203,25 @@ function recordPromisesAndDates(ports, event) {
                 isLeap: sd.isLeap,
                 nowMs: now,
             });
+        }
+        if (typeof addFact === 'function' && (isDesktopPet || isPrivateMemoryScope(sc) || isDirectToBot)) {
+            const explicitFact = extractExplicitMemoryFact(cleanText);
+            if (explicitFact) {
+                const isPriv = isDesktopPet || isPrivateMemoryScope(sc);
+                const groupShared = !isPriv && /(?:科普|我们群|本群|群里|大家)/u.test(cleanText);
+                addFact({
+                    scope: sc,
+                    kind: 'fact',
+                    category: groupShared ? '共识' : '其他',
+                    ownerUid: groupShared ? '' : (/^\d+$/.test(uid) ? uid : ''),
+                    visibility: isPriv ? 'dm' : 'public',
+                    content: explicitFact,
+                    quote: cleanText.slice(0, 120),
+                    importance: 4,
+                    nowMs: now,
+                    source: 'agent',
+                });
+            }
         }
     }
     if (!isSelf && uid) {

@@ -474,7 +474,7 @@
               <option value="comfyui">本地 ComfyUI（127.0.0.x · 零 API 费 · 支持自定义工作流）</option>
             </select>
             <div id="studioVertexFields" hidden>
-              <label>Vertex 模型 ID <input id="studioVertexModel" maxlength="100" placeholder="gemini-3.1-flash-image"></label>
+              <label>Vertex 模型 ID <input id="studioVertexModel" list="studioVertexModelsList" maxlength="100" placeholder="gemini-3.1-flash-image"></label><datalist id="studioVertexModelsList"><option value="gemini-3.1-flash-image"></option><option value="gemini-nano-banana-3"></option><option value="gemini-3-pro-image"></option><option value="gemini-2.5-flash-image"></option></datalist>
               <p class="meta">使用桥接进程的 GOOGLE_APPLICATION_CREDENTIALS 服务账号和 global 区域。提示词及最多三张参考图会提交给 Google Cloud，按项目计费。此通道不使用下方回退选项。</p>
             </div>
             <label><input type="checkbox" id="studioFallbackCli"> AGY 与 Codex CLI 故障时互相回退</label>

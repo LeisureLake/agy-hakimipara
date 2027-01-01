@@ -239,7 +239,7 @@ async function legacyReadToolAllowed() {
     const status = await agentApi('/api/status');
     return String(status?.mode ?? '') === 'closed-agent';
 }
-const sdk = new McpServer({ name: 'onebot-safe', version: '5.0.0-rc.3' });
+const sdk = new McpServer({ name: 'onebot-safe', version: '5.0.0' });
 const disabledTools = [];
 // 别名必须同时出现在 schema 与规范化入口中，否则 Zod 会先把它丢弃。
 // 只兼容已有的等价参数，不把消息里的空格解释成分条。
@@ -300,6 +300,11 @@ const TOOL_ARGUMENT_ALIASES = {
         replyText: ['comment', 'message', 'text'],
         throughSeq: ['readThroughSeq', 'seq'],
     },
+    qq_search_history: { key: ['target'], query: ['q', 'keyword'] },
+    qq_get_history_context: { key: ['target'], eventId: ['id'] },
+    qq_slang_query: { key: ['target'], q: ['query', 'keyword'] },
+    qq_shared_memory_list: { key: ['target'], keyword: ['query', 'q'] },
+    qq_shared_memory_add: { key: ['target'], content: ['text', 'fact', 'memory'] },
     ncm_room_join: { input: ['url', 'link', 'inviteUrl', 'roomUrl', 'roomId', 'room_id', 'target', 'text'] },
 };
 const foldArgumentAliases = createAliasFolder(canonicalKey, resolveBoundKey);
@@ -333,8 +338,8 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
     qq_set_wake_config: '调整当前会话潜水/活跃唤醒条件（triggers），传 throughSeq 可顺带标已读。',
     qq_get_unread_messages: '分页读取当前会话未读消息（不自动标已读）。',
     qq_get_recent_messages: '读取当前会话最近消息上下文（支持 offset 向前翻看）。',
-    qq_search_history: '在当前会话历史聊天记录中按关键词、发言人或时间检索。',
-    qq_get_history_context: '按 QQ 快照 messageId 或历史 eventId 查看前后对话，或按 beforeId 向前翻页。',
+    qq_search_history: '在当前会话历史聊天记录中按关键词、发言人或时间检索（命中后拿 id 作 eventId 传给 qq_get_history_context）。',
+    qq_get_history_context: '按历史 eventId（兼容 id）或 QQ 快照 messageId 查看前后对话，或按 beforeId 向前翻页。',
     qq_get_message_detail: '按 messageId 或 seq 查看单条消息完整原文（含快照 folded:true 折叠长消息或公众号文章全文，最长 8000 字）及发送者、引用。',
     qq_get_group_members: '查询当前群成员列表（userId、昵称、群名片）。',
     qq_get_message_images: '查看消息图片或表情（imageIndex=1..N 放大单张；超长图传 sliceIndex=2..M 分段读）。',
@@ -360,7 +365,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
     qq_adjust_affection: '独立调整会话成员好感度（不发文字仅潜水加减分时用）。',
     qq_slang_query: '查询当前群聊黑话与网络梗词典。',
     qq_shared_memory_list: '聊天会话专用（含主人私聊/群聊）：查询跨端共享记忆账本。',
-    qq_shared_memory_add: '聊天会话专用（含主人私聊/群聊）：向跨端共享记忆写入主人事项或群聊趣事。',
+    qq_shared_memory_add: '聊天会话专用（含主人私聊/群聊）：记录用户科普/纠错的新事实、主人事项或群聊趣事落盘（回复“记好了”前调用）。',
     qq_reminder_add: '设置持久化定时闹钟或每日提醒（daily/weekdays/once）。',
     qq_reminder_list: '查询当前会话已保存的定时闹钟列表。',
     qq_reminder_remove: '按 id 删除一条定时闹钟。',

@@ -48,7 +48,7 @@ function inspectWakeMedia({ cfg, getStickerEntries, refImageStore, getSelfNickCa
         selfNames: selfNameCandidates,
         isPrivate: isPrivWakeNow,
         isOwner: Boolean(checkOwnerChat(key)),
-        directedWake: isPrivWakeNow || /^(?:atMention|nameMention|bootstrap|direct)/i.test(String(reason || '')),
+        directedWake: isPrivWakeNow || /^(?:atMention|nameMention|quote|bootstrap|direct)/i.test(String(reason || '')),
         lazyEnabled: onDemandActive || cfg.socialV2?.fastPath?.lazyToolGuides !== false,
     });
     const localMemeHit = Boolean(intentSniff.needsMemeCheck &&

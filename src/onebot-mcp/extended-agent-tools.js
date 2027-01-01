@@ -372,7 +372,7 @@ export function registerSharedMemory({ server, agentApi, serializeModelData, SHA
         token: z.string().describe('当前会话令牌'),
         keyword: z.string().optional().describe('可选搜索关键词'),
     }, async (args) => (await loadSharedMemory()).qqSharedMemoryList(args, { sharedMemoryKeyGuard, canonicalSharedMemoryKey, agentApi, serializeModelData, resolveBoundKey }));
-    server.tool('qq_shared_memory_add', '【QQ / 微信 / B站 聊天会话专用（含主人私聊与公开群聊）】将值得跨端同步给主人桌面端与桌面桌宠记住的事项写入「跨端共享记忆账本」：① 在主人 QQ/微信私聊或 B站私信中记录主人交代的新近况/偏好/约定（默认 owner 私密层）；② 在群聊中遇到好玩梗或群友趣事想回去讲给主人听时记录（服务端自动锁定为 public 群聊见闻）。聊天会话（含主人私聊）写入共享记忆必须使用本工具，严禁误调 desktop_hakimi_memory_*。', {
+    server.tool('qq_shared_memory_add', '【QQ / 微信 / B站 聊天会话专用（含主人私聊与公开群聊）】将需要长期记住的事项写入共享记忆与本地分层记忆：① 对方科普新设定、纠正你的记忆偏差或交代新近况/偏好/约定时，答复“记好了/记住了”前调用本工具落盘（主人私聊默认 owner 私密层，群聊自动锁定为 public）；② 群聊遇到好玩梗或群友趣事时记录。聊天会话（含主人私聊）必须使用本工具，严禁误调 desktop_hakimi_memory_*。', {
         key: z.string().describe('当前会话 key，格式 group:群号、private:QQ号 或 bili-dm:UID'),
         token: z.string().describe('当前会话令牌'),
         content: z.string().min(1).max(360).describe('简明记录内容（勿包含任何隐私或凭据）'),

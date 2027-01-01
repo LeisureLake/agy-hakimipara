@@ -269,7 +269,8 @@ function createChatApi({ readCfg, antigravityChatFn }, callOpenAiChat) {
     async function requestChat({ images = [], systemPrompt = '', userPrompt = '', timeoutMs, configOverride = null, taskKind = '', } = {}) {
         const saved = readCfg();
         const cfg = configOverride ? normalizeSemanticAuxConfig(configOverride, saved) : saved;
-        const effTimeout = Math.min(60_000, Math.max(1500, Number(timeoutMs) || cfg.timeoutMs));
+        const maxTimeout = /^(?:sleep_consolidation|member_consolidate|memory_override)$/.test(taskKind) ? 120_000 : 60_000;
+        const effTimeout = Math.min(maxTimeout, Math.max(1500, Number(timeoutMs) || cfg.timeoutMs));
         // 只对诊断用的模型名做脱敏，发给供应商的 model 保持原值。
         const keys = [];
         protectSemanticAuxKeys(saved, (key) => keys.push(key));

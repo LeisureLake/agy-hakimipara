@@ -231,6 +231,7 @@ export function createMemoryWriters(runtime, { resolveOwnerQq, resolveOwnerWecha
         growth,
         privateTopic,
         archiveFact,
+        addFact,
         insertAffectionLog,
         isPrivateMemoryScope,
     });

@@ -661,9 +661,15 @@ export function historyContextFields(z) {
     return {
         ...sessionFields(z),
         eventId: z
-            .number()
+            .union([
+            z.number().int(),
+            z
+                .string()
+                .regex(/^-?\d+$/)
+                .refine((value) => Number.isSafeInteger(Number(value))),
+        ])
             .optional()
-            .describe('来自 qq_search_history 的历史消息 id；传入时返回该条前后的对话上下文'),
+            .describe('来自 qq_search_history 的历史消息 id（eventId）；传入时返回该条前后的对话上下文'),
         messageId: z
             .union([
             z.number().int(),

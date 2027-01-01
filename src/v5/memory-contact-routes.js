@@ -124,6 +124,7 @@ export async function getMemoryV2Overview({ url, sqliteMemory, getMemContactsCac
         groups: cfg.allow?.groups || [],
         groupNames,
         friendsCount: visibleFriends.length,
+        sleepLlmEnabled: Boolean(cfg.semanticAux?.enabled && cfg.semanticAux?.sleepLlmEnabled),
     });
     return true;
 }

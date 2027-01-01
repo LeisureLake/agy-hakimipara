@@ -31,6 +31,11 @@ function applySqliteMemoryOverviewData(e, { skipDetailRender: t = !1, loadActive
     const g = o.watermarks ? ` · 增量水位会话 ${o.watermarks}` : "", P = o.superseded ? ` · 已取代旧条 ${o.superseded}` : "";
     f.textContent = e.lastSleep ? `上次 Sleep 整理：${new Date(e.lastSleep.ran_at).toLocaleString("zh-CN", { hour12: !1 })}（合并 ${e.lastSleep.merged_facts} · 清理 ${e.lastSleep.pruned_facts} · 画像 ${e.lastSleep.updated_profiles}${g}${P}）` : "尚未运行过夜间整理（默认凌晨 03:30 按水位增量整理并生成日常纪要）";
   }
+  const sb = memNode("memSleepLlmBadge");
+  if (sb && typeof e.sleepLlmEnabled == "boolean") {
+    sb.hidden = !1;
+    sb.textContent = e.sleepLlmEnabled ? "夜间 AI 事实提炼：已开启" : "⚠️ 夜间 AI 提炼未开（仅规则清理 · 去开启）";
+  }
   if (syncMemGroupDropdowns(e), renderMemMemberList({ skipDetailRender: t }), !!n) {
     if (memUiState.topTab === "affection" && loadMemAffectionTab(), memUiState.topTab === "groups" && loadMemGroupTab(), memUiState.topTab === "conflicts" && loadMemConflictsTab(), memUiState.topTab === "events" && loadRawEventsTimeline(), memUiState.topTab === "starmap") {
       const g = Date.now() - (Number(memStarmapState.lastLoadedAt) || 0);
