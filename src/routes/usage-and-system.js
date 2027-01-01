@@ -81,6 +81,8 @@ async function backupUserDataBeforeUpdate(dataDir, log) {
 import { handleUsage, handleDiagnostics } from '../v5/usage-diagnostics.js';
 export function createUsageAndSystemRoutes(ctx) {
     const ports = resolveSystemPorts(ctx);
+    // Pin the loaded generation. Re-reading disk per request hides same-version updates from the MCP owner.
+    const codeFingerprint = computeBridgeCodeFingerprint(ports.CODE_ROOT);
     const { getCfg } = ports;
     return async function handleUsageAndSystemRoutes(req, _res, url, { readBody, sendJson }) {
         const cfg = getCfg();
@@ -95,7 +97,7 @@ export function createUsageAndSystemRoutes(ctx) {
             case '/api/system/version':
             case '/api/system/claim-owner':
             case '/api/system/update-check':
-                return handleVersion(input);
+                return handleVersion(input, codeFingerprint);
             case '/api/system/update-notify-config':
             case '/api/system/update-channel':
                 return handleUpdateSettings(input);
@@ -110,7 +112,7 @@ export function createUsageAndSystemRoutes(ctx) {
 function pathExists(file) {
     return fs.promises.access(file).then(() => true, () => false);
 }
-async function handleVersion({ req, url, resolveOwnerState, sendJson, CODE_ROOT, getConsoleAssetVer, getLocalVersionInfo, cfg, getInstalledPluginDir, readBody, checkPluginUpdate, }) {
+async function handleVersion({ req, url, resolveOwnerState, sendJson, CODE_ROOT, getConsoleAssetVer, getLocalVersionInfo, cfg, getInstalledPluginDir, readBody, checkPluginUpdate, }, codeFingerprint) {
     if (req.method === 'GET' && url.pathname === '/api/system/version') {
         const ownerState = resolveOwnerState();
         const consoleAssetVer = typeof getConsoleAssetVer === 'function' ? getConsoleAssetVer() : '';
@@ -120,7 +122,7 @@ async function handleVersion({ req, url, resolveOwnerState, sendJson, CODE_ROOT,
             bootAt: PROCESS_BOOT_AT,
             pid: process.pid,
             codeRoot: CODE_ROOT,
-            codeFingerprint: computeBridgeCodeFingerprint(CODE_ROOT),
+            codeFingerprint,
             restarting: Boolean(ownerState.restarting),
             ownerState: ownerState.snapshot(),
             uiAssetVer: consoleAssetVer,

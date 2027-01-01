@@ -1,7 +1,7 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { createPluginWorkQuota } from '../extensions/work-quota.js';
 import fs from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { parsePlatformKey } from '../platform-key.js';
@@ -361,7 +361,7 @@ function createWorker(host, options, services, lifecycle) {
                     handleDownload(proc, msg, options, services, lifecycle);
                     continue;
                 }
-                if (handleHostRecapCall(proc, msg, options.sandboxHomeDir, canonicalGroupLeaseKey, activeGroupSessions, writeChildStdin))
+                if (handleHostRecapCall(msg, options.sandboxHomeDir, pending, () => !host.closed && host.child === proc, result => writeChildStdin(proc, { hostReplyId: msg.hostCallId, ok: true, result })))
                     continue;
                 if (msg && msg.hostCallId != null && (msg.hostMethod === 'getGroupMemberName' || msg.hostMethod === 'getGroupMembers')) {
                     const callId = msg.hostCallId;
@@ -537,6 +537,9 @@ export function createPluginRuntime(options) {
                 reject(selfErr);
             }, budget);
             timer.unref?.();
+            const recapLease = leasedGroupKey ? randomUUID() : '';
+            if (recapLease)
+                params = { ...params, ctx: { ...params.ctx, recapLease: { id, key: recapLease } } };
             acquireGroupSessionLease(leasedGroupKey);
             pending.set(id, {
                 method,
@@ -544,6 +547,7 @@ export function createPluginRuntime(options) {
                 reject,
                 timer,
                 leasedGroupKey,
+                recapLease,
             });
             syncChildRefState(proc);
             if (!writeChildStdin(proc, { id, method, params })) {

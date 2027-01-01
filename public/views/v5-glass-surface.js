@@ -1,573 +1,540 @@
 let configureGlassOptics;
 {
-    const glassNode = (id) => document.getElementById(id);
-    let opts;
-    let isEmbeddedClientPanel;
-    let refreshDropletRimFilterScales;
-    let hasUserSavedOptics = false;
-    let opticsUserEdited = false;
-    let opticsRemoteTimer = 0;
-    let sdfCurvRebuildTimer = 0;
-    let preferences;
-    // ── 1. 多比例各向同性解析圆角矩形与 Apple iOS 26 凸水滴 SDF 位移贴图 + objectBoundingBox Retina 自适应 RGB 色散管线 ──
-    let cachedSdfMaps = null;
-    let cachedSdfCurvature = 1.0;
-    let __lgSdf = window.__lgOpticsMath || {};
-    let generateSliderDropletMapUrl = __lgSdf.generateSliderDropletMapUrl;
-    let generateAnalyticalSdfMapUrl = __lgSdf.generateAnalyticalSdfMapUrl;
-    let generateCapsuleSnellMapUrl = __lgSdf.generateCapsuleSnellMapUrl;
-    function setFeImageHref(id, url) {
-        if (!url)
-            return;
-        var el = glassNode(id);
-        if (!el)
-            return;
-        el.setAttribute('href', url);
-        el.setAttributeNS('http://www.w3.org/1999/xlink', 'href', url);
+  let L = function(a, i) {
+    if (!i)
+      return;
+    var r = n(a);
+    if (!r)
+      return;
+    r.setAttribute("href", i);
+    r.setAttributeNS("http://www.w3.org/1999/xlink", "href", i);
+  }, E = function(a, i) {
+    if (z[a] === i)
+      return;
+    var r = _[a];
+    if (!r || !r.isConnected) {
+      r = n(a);
+      if (r)
+        _[a] = r;
     }
-    let feScaleNodeCache = Object.create(null);
-    let lastTripletScales = Object.create(null);
-    function setFeNodeScaleCached(id, valStr) {
-        if (lastTripletScales[id] === valStr)
-            return;
-        var el = feScaleNodeCache[id];
-        if (!el || !el.isConnected) {
-            el = glassNode(id);
-            if (el)
-                feScaleNodeCache[id] = el;
-        }
-        if (el) {
-            lastTripletScales[id] = valStr;
-            el.setAttribute('scale', valStr);
-        }
+    if (r) {
+      z[a] = i;
+      r.setAttribute("scale", i);
     }
-    function setChromaticTripletScale(idR, idG, idB, baseScale, chroma) {
-        var gVal = Math.max(0, baseScale);
-        var rVal = Math.max(0, gVal * (1 - chroma));
-        var bVal = Math.max(0, gVal * (1 + chroma));
-        setFeNodeScaleCached(idR, rVal.toFixed(3));
-        setFeNodeScaleCached(idG, gVal.toFixed(3));
-        setFeNodeScaleCached(idB, bVal.toFixed(3));
+  }, C = function(a, i, r, d, o) {
+    var s = Math.max(0, d);
+    var P = Math.max(0, s * (1 - o));
+    var D = Math.max(0, s * (1 + o));
+    E(a, P.toFixed(3));
+    E(i, s.toFixed(3));
+    E(r, D.toFixed(3));
+  }, T = function() {
+    var a = ["regular", "clear", "prism"];
+    for (var i = 0; i < a.length; i++) {
+      var r = a[i];
+      var d = OPTICS_PRESETS[r];
+      if (Math.abs(e.frost - d.frost) <= 0.25 && Math.abs(e.rim - d.rim) <= 0.025 && Math.abs(e.vibrancy - d.vibrancy) <= 0.025 && Math.abs(e.cardOpacity - d.cardOpacity) <= 1) {
+        return r;
+      }
     }
-    let activeMaterialTier = 'regular';
-    let lastOpticsBaseAttr = null;
-    function detectActiveOpticsPreset() {
-        var keys = ['regular', 'clear', 'prism'];
-        for (var i = 0; i < keys.length; i++) {
-            var k = keys[i];
-            var p = OPTICS_PRESETS[k];
-            if (Math.abs(opts.frost - p.frost) <= 0.25 &&
-                Math.abs(opts.rim - p.rim) <= 0.025 &&
-                Math.abs(opts.vibrancy - p.vibrancy) <= 0.025 &&
-                Math.abs(opts.cardOpacity - p.cardOpacity) <= 1) {
-                return k;
-            }
-        }
-        return '';
+    return "";
+  }, f = function(a, i, r) {
+    if (!a || N[i] === r)
+      return false;
+    N[i] = r;
+    a.setProperty(i, r);
+    return true;
+  }, Y = function() {
+    var a = document.documentElement;
+    var i = a && a.style;
+    if (!i)
+      return;
+    var r = T();
+    if (r)
+      l = r;
+    var d = r || "custom";
+    if (a.dataset && I !== d) {
+      I = d;
+      a.dataset.opticsPreset = d;
     }
-    let lastRootOpticsVars = Object.create(null);
-    let lastOpticsPresetAttr = null;
-    let lastRimFilterSig = '';
-    let cachedBackdropSvgSupport = null;
-    function setRootOpticVar(rootStyle, prop, val) {
-        if (!rootStyle || lastRootOpticsVars[prop] === val)
-            return false;
-        lastRootOpticsVars[prop] = val;
-        rootStyle.setProperty(prop, val);
-        return true;
+    if (a.dataset && O !== l) {
+      O = l;
+      a.dataset.opticsBase = l;
     }
-    function syncRootOpticalCssVars() {
-        var rootEl = document.documentElement;
-        var rootStyle = rootEl && rootEl.style;
-        if (!rootStyle)
-            return;
-        var presetKey = detectActiveOpticsPreset();
-        if (presetKey)
-            activeMaterialTier = presetKey;
-        var nextAttr = presetKey || 'custom';
-        if (rootEl.dataset && lastOpticsPresetAttr !== nextAttr) {
-            lastOpticsPresetAttr = nextAttr;
-            rootEl.dataset.opticsPreset = nextAttr;
-        }
-        if (rootEl.dataset && lastOpticsBaseAttr !== activeMaterialTier) {
-            lastOpticsBaseAttr = activeMaterialTier;
-            rootEl.dataset.opticsBase = activeMaterialTier;
-        }
-        var curvStr = opts.curvature.toFixed(2);
-        var vibStr = opts.vibrancy.toFixed(2);
-        var dispStr = opts.disp.toFixed(3);
-        setRootOpticVar(rootStyle, '--lg-curvature', curvStr);
-        setRootOpticVar(rootStyle, '--lg-vibrancy', vibStr);
-        setRootOpticVar(rootStyle, '--lg-disp', dispStr);
-        setRootOpticVar(rootStyle, '--lg-disp-gain', (opts.disp / 0.42).toFixed(3));
-        setRootOpticVar(rootStyle, '--lg-rim-gain', (opts.rim / 0.82).toFixed(3));
-        syncGlassOpacity(rootStyle, opts, setRootOpticVar);
-        var rimSig = curvStr + '|' + dispStr + '|' + String(opts.svgScale);
-        if (lastRimFilterSig !== rimSig) {
-            lastRimFilterSig = rimSig;
-            refreshDropletRimFilterScales();
-        }
+    var o = e.curvature.toFixed(2);
+    var s = e.vibrancy.toFixed(2);
+    var P = e.disp.toFixed(3);
+    f(i, "--lg-curvature", o);
+    f(i, "--lg-vibrancy", s);
+    f(i, "--lg-disp", P);
+    f(i, "--lg-disp-gain", (e.disp / 0.42).toFixed(3));
+    f(i, "--lg-rim-gain", (e.rim / 0.82).toFixed(3));
+    syncGlassOpacity(i, e, f);
+    var D = o + "|" + P + "|" + String(e.svgScale);
+    if (x !== D) {
+      x = D;
+      w();
     }
-    let generateSegmentedDropletMapUrl = window.__lgOpticsMath && window.__lgOpticsMath.generateSegmentedDropletMapUrl;
-    function buildCapsuleDisplacementMap(scaleOverride, rebuildMaps) {
-        try {
-            syncRootOpticalCssVars();
-            var embeddedPanel = isEmbeddedClientPanel();
-            var presetKey = detectActiveOpticsPreset();
-            var baseScale = Number(scaleOverride !== undefined ? scaleOverride : opts.svgScale);
-            if (!Number.isFinite(baseScale))
-                baseScale = 22;
-            var vibRatio = Math.max(0.55, Math.min(1.75, opts.vibrancy / 1.35));
-            var satThumb = (2.05 * vibRatio).toFixed(2);
-            var satSegDrop = (1.92 * vibRatio).toFixed(2);
-            var satCap = (1.68 * vibRatio).toFixed(2);
-            var satPill = (1.72 * vibRatio).toFixed(2);
-            var satBar = (1.72 * vibRatio).toFixed(2);
-            var satCard = (1.75 * vibRatio).toFixed(2);
-            var satFallback = Math.round(192 * vibRatio) + '%';
-            // 三档材质 + 实时用户雾度滑块（opts.frost 0~16px 直接驱动全站卡片、顶栏、侧边栏与底部 Dock 的模糊半径与饱和度）
-            var tierKey = presetKey || activeMaterialTier || 'regular';
-            if (tierKey === 'crystal')
-                tierKey = 'prism';
-            var frostPx = Math.max(0, Math.min(16, Number.isFinite(Number(opts.frost))
-                ? Number(opts.frost)
-                : tierKey === 'prism'
-                    ? 3
-                    : tierKey === 'clear'
-                        ? 5
-                        : 8));
-            var cardBlurPx = Math.round(frostPx);
-            var barBlurPx = Math.round(Math.max(2, frostPx * 1.75));
-            var dockBlurPx = Math.round(Math.max(1.5, frostPx * 0.75) * 10) / 10;
-            var satDock = (1.96 * vibRatio).toFixed(2);
-            var pillBlurPx = Math.round(Math.max(2, frostPx));
-            var capBlurPx = Math.round(Math.max(4, frostPx * 1.6));
-            var rootStyleLive = document.documentElement && document.documentElement.style;
-            if (rootStyleLive) {
-                setRootOpticVar(rootStyleLive, '--lg-card-blur', cardBlurPx + 'px');
-                setRootOpticVar(rootStyleLive, '--lg-bar-blur', barBlurPx + 'px');
-                setRootOpticVar(rootStyleLive, '--lg-sidebar-blur', Math.round(Math.max(2, frostPx * 1.55) * 10) / 10 + 'px');
-                setRootOpticVar(rootStyleLive, '--lg-dock-blur', dockBlurPx + 'px');
-                setRootOpticVar(rootStyleLive, '--lg-bar-sat', Math.round(145 * vibRatio) + '%');
-                setRootOpticVar(rootStyleLive, '--lg-sidebar-sat', Math.round(168 * vibRatio) + '%');
-                setRootOpticVar(rootStyleLive, '--lg-dock-sat', Math.round(210 * vibRatio) + '%');
-            }
-            var curvBoost = 0.72 + opts.curvature * 0.28;
-            var effScale = baseScale * curvBoost;
-            var edgeBoost = tierKey === 'crystal' ? 1.64 : tierKey === 'prism' ? 1.46 : tierKey === 'clear' ? 1.3 : 1.14;
-            var chroma = Math.max(0, Math.min(0.68, opts.disp * 0.78));
-            var snellDockNode = glassNode('lgDispImgSnellDock');
-            if (snellDockNode) {
-                if (!cachedSdfMaps || !cachedSdfMaps.snellDock || rebuildMaps) {
-                    cachedSdfCurvature = opts.curvature;
-                    if (!cachedSdfMaps)
-                        cachedSdfMaps = {};
-                    cachedSdfMaps.snellDock = generateCapsuleSnellMapUrl(160, 44, opts.curvature);
-                    setFeImageHref('lgDispImgSnellDock', cachedSdfMaps.snellDock);
-                }
-                setChromaticTripletScale('lgDispSnellDockR', 'lgDispSnellDockG', 'lgDispSnellDockB', (effScale * edgeBoost) / 360, 0);
-            }
-            if (cachedBackdropSvgSupport === null) {
-                cachedBackdropSvgSupport = Boolean(window.CSS && CSS.supports && CSS.supports('backdrop-filter', 'url(#lg-disp-capsule) blur(4px)'));
-            }
-            if (!embeddedPanel && !refreshSdfMaps(rebuildMaps, effScale, chroma, edgeBoost))
-                return;
-            if (embeddedPanel || cachedBackdropSvgSupport) {
-                const style = document.documentElement && document.documentElement.style;
-                if (style)
-                    syncGlassFilters(style, embeddedPanel, {
-                        baseScale,
-                        satThumb,
-                        satFallback,
-                        satSegDrop,
-                        capBlurPx,
-                        satCap,
-                        pillBlurPx,
-                        satPill,
-                        barBlurPx,
-                        satBar,
-                        cardBlurPx,
-                        satCard,
-                        dockBlurPx,
-                        satDock,
-                    }, setRootOpticVar);
-            }
+  }, W = function(a, i) {
+    try {
+      Y();
+      var r = y();
+      var d = T();
+      var o = Number(a !== void 0 ? a : e.svgScale);
+      if (!Number.isFinite(o))
+        o = 22;
+      var s = Math.max(0.55, Math.min(1.75, e.vibrancy / 1.35));
+      var P = (2.05 * s).toFixed(2);
+      var D = (1.92 * s).toFixed(2);
+      var K = (1.68 * s).toFixed(2);
+      var h = (1.72 * s).toFixed(2);
+      var U = (1.72 * s).toFixed(2);
+      var re = (1.75 * s).toFixed(2);
+      var v = Math.round(192 * s) + "%";
+      var g = d || l || "regular";
+      if (g === "crystal")
+        g = "prism";
+      var b = Math.max(0, Math.min(16, Number.isFinite(Number(e.frost)) ? Number(e.frost) : g === "prism" ? 3 : g === "clear" ? 5 : 8));
+      var F = Math.round(b);
+      var A = Math.round(Math.max(2, b * 1.75));
+      var te = Math.round(Math.max(1.5, b * 0.75) * 10) / 10;
+      var ne = (1.96 * s).toFixed(2);
+      var me = Math.round(Math.max(2, b));
+      var pe = Math.round(Math.max(4, b * 1.6));
+      var X = document.documentElement && document.documentElement.style;
+      if (X) {
+        f(X, "--lg-card-blur", F + "px");
+        f(X, "--lg-bar-blur", A + "px");
+        f(X, "--lg-sidebar-blur", Math.round(Math.max(2, b * 1.55) * 10) / 10 + "px");
+        f(X, "--lg-dock-blur", te + "px");
+        f(X, "--lg-bar-sat", Math.round(145 * s) + "%");
+        f(X, "--lg-sidebar-sat", Math.round(168 * s) + "%");
+        f(X, "--lg-dock-sat", Math.round(210 * s) + "%");
+      }
+      var fe = 0.72 + e.curvature * 0.28;
+      var ue = o * fe;
+      var de = g === "crystal" ? 1.64 : g === "prism" ? 1.46 : g === "clear" ? 1.3 : 1.14;
+      var ge = Math.max(0, Math.min(0.68, e.disp * 0.78));
+      var he = n("lgDispImgSnellDock");
+      if (he) {
+        if (!p || !p.snellDock || i) {
+          M = e.curvature;
+          if (!p)
+            p = {};
+          p.snellDock = B(160, 44, e.curvature);
+          L("lgDispImgSnellDock", p.snellDock);
         }
-        catch (e) {
-            globalThis.noteFallback?.('liquid-glass:fallback:buildCapsuleDisplacementMap.syncRootOpticalCssVars');
-        }
+        C("lgDispSnellDockR", "lgDispSnellDockG", "lgDispSnellDockB", ue * de / 360, 0);
+      }
+      if (V === null) {
+        V = Boolean(window.CSS && CSS.supports && CSS.supports("backdrop-filter", "url(#lg-disp-capsule) blur(4px)"));
+      }
+      if (!r && !Z(i, ue, ge, de))
+        return;
+      if (r || V) {
+        const le = document.documentElement && document.documentElement.style;
+        if (le)
+          syncGlassFilters(le, r, {
+            baseScale: o,
+            satThumb: P,
+            satFallback: v,
+            satSegDrop: D,
+            capBlurPx: pe,
+            satCap: K,
+            pillBlurPx: me,
+            satPill: h,
+            barBlurPx: A,
+            satBar: U,
+            cardBlurPx: F,
+            satCard: re,
+            dockBlurPx: te,
+            satDock: ne
+          }, f);
+      }
+    } catch (le) {
+      globalThis.noteFallback?.("liquid-glass:fallback:buildCapsuleDisplacementMap.syncRootOpticalCssVars");
     }
-    function refreshSdfMaps(rebuildMaps, effScale, chroma, edgeBoost) {
-        var imgEl = glassNode('lgDispImg');
-        var dispEl = glassNode('lgDispNode');
-        if (!imgEl || !dispEl)
-            return;
-        if (!cachedSdfMaps || !cachedSdfMaps.thumb || rebuildMaps) {
-            cachedSdfCurvature = opts.curvature;
-            cachedSdfMaps = {
-                thumb: generateSliderDropletMapUrl(64, 40, opts.curvature),
-                pill: generateSegmentedDropletMapUrl(96, 48, 0.82, opts.curvature),
-                bar: generateAnalyticalSdfMapUrl(128, 32, 0.94, 0.06, opts.curvature),
-                card: generateAnalyticalSdfMapUrl(112, 72, 0.24, 0.08, opts.curvature),
-                snellDock: (cachedSdfMaps && cachedSdfMaps.snellDock) ||
-                    generateAnalyticalSdfMapUrl(160, 40, 0.96, 0.04, opts.curvature),
-            };
-            setFeImageHref('lgDispImgThumb', cachedSdfMaps.thumb);
-            setFeImageHref('lgDispImg', cachedSdfMaps.pill);
-            setFeImageHref('lgDispImgBar', cachedSdfMaps.bar);
-            setFeImageHref('lgDispImgCard', cachedSdfMaps.card);
-            setFeImageHref('lgDispImgSnellDock', cachedSdfMaps.snellDock);
-        }
-        setChromaticTripletScale('lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', (effScale * 0.72) / 32, Math.min(0.72, chroma * 1.15));
-        setChromaticTripletScale('lgDispNodeR', 'lgDispNode', 'lgDispNodeB', (effScale * 0.96) / 118, Math.min(0.72, chroma * 1.12));
-        setChromaticTripletScale('lgDispBarR', 'lgDispBarG', 'lgDispBarB', (effScale * edgeBoost) / 560, 0);
-        setChromaticTripletScale('lgDispCardR', 'lgDispCardG', 'lgDispCardB', (effScale * 0.92 * edgeBoost) / 420, 0);
-        return true;
+  }, Z = function(a, i, r, d) {
+    var o = n("lgDispImg");
+    var s = n("lgDispNode");
+    if (!o || !s)
+      return;
+    if (!p || !p.thumb || a) {
+      M = e.curvature;
+      p = {
+        thumb: H(64, 40, e.curvature),
+        pill: Q(96, 48, 0.82, e.curvature),
+        bar: k(128, 32, 0.94, 0.06, e.curvature),
+        card: k(112, 72, 0.24, 0.08, e.curvature),
+        snellDock: p && p.snellDock || k(160, 40, 0.96, 0.04, e.curvature)
+      };
+      L("lgDispImgThumb", p.thumb);
+      L("lgDispImg", p.pill);
+      L("lgDispImgBar", p.bar);
+      L("lgDispImgCard", p.card);
+      L("lgDispImgSnellDock", p.snellDock);
     }
-    // ── 3. 顶栏光学实验室面板交互 + /api/ui-prefs 跨端持久化同步 ──
-    let syncTunerUiFn = function () { };
-    function scheduleRemoteOpticsSync(delayMs) {
-        if (opticsRemoteTimer) {
-            clearTimeout(opticsRemoteTimer);
-            opticsRemoteTimer = 0;
-        }
-        if (typeof api !== 'function')
-            return;
-        var sendNow = function () {
-            opticsRemoteTimer = 0;
-            api('/api/ui-prefs', 'POST', { optics: preferences.getOpticsSnapshot() }).catch(error => { if (error?.name !== 'AbortError')
-                globalThis.noteFallback?.('v5-glass-surface:write:opticsPreferences'); });
-        };
-        if (!delayMs || delayMs <= 0) {
-            sendNow();
-        }
-        else {
-            opticsRemoteTimer = setTimeout(sendNow, delayMs);
-        }
+    C("lgDispThumbR", "lgDispThumbG", "lgDispThumbB", i * 0.72 / 32, Math.min(0.72, r * 1.15));
+    C("lgDispNodeR", "lgDispNode", "lgDispNodeB", i * 0.96 / 118, Math.min(0.72, r * 1.12));
+    C("lgDispBarR", "lgDispBarG", "lgDispBarB", i * d / 560, 0);
+    C("lgDispCardR", "lgDispCardG", "lgDispCardB", i * 0.92 * d / 420, 0);
+    return true;
+  }, J = function(a) {
+    if (m) {
+      clearTimeout(m);
+      m = 0;
     }
-    function scheduleCurvatureMapRebuild() {
-        if (sdfCurvRebuildTimer)
-            clearTimeout(sdfCurvRebuildTimer);
-        sdfCurvRebuildTimer = setTimeout(function () {
-            sdfCurvRebuildTimer = 0;
-            if (Math.abs(cachedSdfCurvature - opts.curvature) > 0.005) {
-                buildCapsuleDisplacementMap(opts.svgScale, true);
-            }
-        }, 90);
-    }
-    let opticsInteractiveRaf = 0;
-    let opticsLocalPersistTimer = 0;
-    function flushOpticsLocalPersist() {
-        if (opticsLocalPersistTimer) {
-            clearTimeout(opticsLocalPersistTimer);
-            opticsLocalPersistTimer = 0;
-        }
-        try {
-            localStorage.setItem('agy-hakimi-optics', JSON.stringify(preferences.getOpticsSnapshot()));
-        }
-        catch (e) {
-            globalThis.noteFallback?.('liquid-glass:fallback:flushOpticsLocalPersist.setItem');
-        }
-    }
-    function scheduleOpticsLocalPersist(delayMs) {
-        if (opticsLocalPersistTimer)
-            clearTimeout(opticsLocalPersistTimer);
-        opticsLocalPersistTimer = setTimeout(function () {
-            opticsLocalPersistTimer = 0;
-            try {
-                localStorage.setItem('agy-hakimi-optics', JSON.stringify(preferences.getOpticsSnapshot()));
-            }
-            catch (e) {
-                globalThis.noteFallback?.('liquid-glass:fallback:scheduleOpticsLocalPersist.setItem');
-            }
-        }, delayMs || 180);
-    }
-    function persistAndRefreshOptics(optsCfg) {
-        var cfg = optsCfg || {};
-        if (cfg.interactiveInput) {
-            buildCapsuleDisplacementMap(opts.svgScale, false);
-            syncTunerUiFn(cfg.skipInput || null);
-            if (cfg.debounceCurvMap)
-                scheduleCurvatureMapRebuild();
-            if (cfg.persistLocal !== false)
-                scheduleOpticsLocalPersist(180);
-            if (!cfg.skipRemote)
-                scheduleRemoteOpticsSync(220);
-            if (!opticsInteractiveRaf) {
-                opticsInteractiveRaf = requestAnimationFrame(function () {
-                    opticsInteractiveRaf = 0;
-                    if (typeof window.__lgWakeWebglOnce === 'function')
-                        window.__lgWakeWebglOnce();
-                    else if (typeof window.__lgRenderNow === 'function')
-                        window.__lgRenderNow();
-                });
-            }
-            return;
-        }
-        if (opticsInteractiveRaf) {
-            cancelAnimationFrame(opticsInteractiveRaf);
-            opticsInteractiveRaf = 0;
-        }
-        if (cfg.persistLocal !== false) {
-            flushOpticsLocalPersist();
-        }
-        buildCapsuleDisplacementMap(opts.svgScale, Boolean(cfg.rebuildMaps));
-        if (cfg.debounceCurvMap)
-            scheduleCurvatureMapRebuild();
-        syncTunerUiFn(cfg.skipInput || null);
-        if (typeof window.__lgRenderNow === 'function')
-            window.__lgRenderNow();
-        if (!cfg.skipRemote) {
-            scheduleRemoteOpticsSync(cfg.immediateRemote ? 0 : 220);
-        }
-    }
-    function bindTuner() {
-        window.__lgOptics = {
-            presets: OPTICS_PRESETS,
-            get: preferences.getOpticsSnapshot,
-            getActivePreset: detectActiveOpticsPreset,
-            apply: function (nextObj, cfg) {
-                preferences.assignNormalizedOptics(nextObj);
-                var rebuild = Boolean(cachedSdfMaps && Math.abs(cachedSdfCurvature - opts.curvature) > 0.005);
-                persistAndRefreshOptics({
-                    persistLocal: !cfg || cfg.persistLocal !== false,
-                    skipRemote: Boolean(cfg && cfg.skipRemote),
-                    immediateRemote: Boolean(cfg && cfg.immediateRemote),
-                    rebuildMaps: rebuild,
-                });
-            },
-            applyPreset: function (presetKey, cfg) {
-                var normKey = String(presetKey || '').toLowerCase();
-                if (normKey === 'crystal')
-                    normKey = 'prism';
-                var p = OPTICS_PRESETS[normKey];
-                if (!p)
-                    return false;
-                activeMaterialTier = normKey;
-                opticsUserEdited = true;
-                window.__lgOptics.apply(p, {
-                    persistLocal: !cfg || cfg.persistLocal !== false,
-                    skipRemote: Boolean(cfg && cfg.skipRemote),
-                    immediateRemote: !cfg || cfg.immediateRemote !== false,
-                });
-                return true;
-            },
-            applyFromRemote: function (remoteObj) {
-                if (opticsUserEdited || !remoteObj || typeof remoteObj !== 'object')
-                    return;
-                var rNum = Number(remoteObj.refract);
-                if (Number.isFinite(rNum)) {
-                    activeMaterialTier = rNum < 1.33 ? 'regular' : rNum < 1.58 ? 'clear' : 'prism';
-                }
-                window.__lgOptics.apply(remoteObj, { skipRemote: true, persistLocal: true });
-            },
-            reset: function (cfg) {
-                activeMaterialTier = 'regular';
-                preferences.assignNormalizedOptics(DEFAULT_OPTICS);
-                persistAndRefreshOptics({
-                    persistLocal: true,
-                    skipRemote: Boolean(cfg && cfg.skipRemote),
-                    immediateRemote: true,
-                    rebuildMaps: Boolean(cachedSdfMaps && Math.abs(cachedSdfCurvature - opts.curvature) > 0.005),
-                });
-            },
-        };
-        initCcVerticalSliders();
-        bindGlassInputs();
-    }
-    function bindGlassInputs() {
-        var inOpacity = glassNode('lgInOpacity');
-        var inFrost = glassNode('lgInFrost');
-        var inRim = glassNode('lgInRim');
-        var inVib = glassNode('lgInVib');
-        const presetWrap = glassNode('lgTunerPresets');
-        var vOpacity = glassNode('lgValOpacity');
-        var vFrost = glassNode('lgValFrost');
-        var vRim = glassNode('lgValRim');
-        var vVib = glassNode('lgValVib');
-        var lastUiPreset = null;
-        function setLabelIfChanged(el, txt) {
-            if (el && el.__lastOptTxt !== txt) {
-                el.__lastOptTxt = txt;
-                el.textContent = txt;
-            }
-        }
-        syncTunerUiFn = function (skipInput) {
-            if (inOpacity && inOpacity !== skipInput)
-                inOpacity.value = String(opts.cardOpacity);
-            if (inFrost && inFrost !== skipInput)
-                inFrost.value = String(opts.frost);
-            if (inRim && inRim !== skipInput)
-                inRim.value = String(opts.rim);
-            if (inVib && inVib !== skipInput)
-                inVib.value = String(opts.vibrancy);
-            setLabelIfChanged(vOpacity, Math.round(opts.cardOpacity) + '%');
-            setLabelIfChanged(vFrost, Math.round(opts.frost * 10) / 10 + 'px');
-            setLabelIfChanged(vRim, opts.rim.toFixed(2));
-            setLabelIfChanged(vVib, opts.vibrancy.toFixed(2));
-            syncCcVSliderVisual(inOpacity);
-            syncCcVSliderVisual(inFrost);
-            syncCcVSliderVisual(inRim);
-            syncCcVSliderVisual(inVib);
-            var activePreset = detectActiveOpticsPreset();
-            var displayPreset = activePreset || 'custom';
-            if (lastUiPreset !== displayPreset && presetWrap && presetWrap.children) {
-                lastUiPreset = displayPreset;
-                for (var pi = 0; pi < presetWrap.children.length; pi++) {
-                    var pb = presetWrap.children[pi];
-                    if (!pb || !pb.dataset)
-                        continue;
-                    var pk = pb.dataset.opticsPreset || (pb.getAttribute && pb.getAttribute('data-optics-preset')) || '';
-                    if (!pk)
-                        continue;
-                    var matched = pk === displayPreset;
-                    if (pb.classList)
-                        pb.classList.toggle('is-active', matched);
-                    if (pb.setAttribute)
-                        pb.setAttribute('aria-pressed', matched ? 'true' : 'false');
-                }
-                if (presetWrap.__lgSeg && typeof presetWrap.__lgSeg.sync === 'function') {
-                    presetWrap.__lgSeg.sync({ immediate: false });
-                }
-            }
-        };
-        syncTunerUiFn();
-        if (presetWrap) {
-            var handlePresetSelect = function (btn) {
-                if (!btn)
-                    return;
-                var pk = (btn.dataset && btn.dataset.opticsPreset) ||
-                    (btn.getAttribute && btn.getAttribute('data-optics-preset')) ||
-                    '';
-                if (!pk)
-                    return;
-                if (pk === 'custom') {
-                    lastUiPreset = 'custom';
-                    var kids = presetWrap.querySelectorAll
-                        ? presetWrap.querySelectorAll('.lg-tuner-preset')
-                        : [];
-                    for (var ci = 0; ci < kids.length; ci++) {
-                        var on = kids[ci] === btn;
-                        if (kids[ci].classList)
-                            kids[ci].classList.toggle('is-active', on);
-                        if (typeof kids[ci].setAttribute === 'function')
-                            kids[ci].setAttribute('aria-pressed', on ? 'true' : 'false');
-                    }
-                    if (presetWrap.__lgSeg && typeof presetWrap.__lgSeg.sync === 'function') {
-                        presetWrap.__lgSeg.sync({ immediate: false });
-                    }
-                    return;
-                }
-                window.__lgOptics.applyPreset(pk, { immediateRemote: true });
-            };
-            presetWrap.addEventListener('click', function (ev) {
-                var t = ev && ev.target;
-                const btn = t && t.closest ? t.closest('.lg-tuner-preset') : t;
-                handlePresetSelect(btn);
-            });
-            if (typeof window.mountLiquidSegmented === 'function' && !presetWrap.__lgSeg) {
-                window.mountLiquidSegmented(presetWrap, {
-                    itemSelector: '.lg-tuner-preset',
-                    activeClass: 'is-active',
-                    onPick: handlePresetSelect,
-                });
-            }
-        }
-        bindGlassPanel(presetWrap, inOpacity, inFrost, inRim, inVib);
-    }
-    function bindGlassPanel(presetWrap, inOpacity, inFrost, inRim, inVib) {
-        const ccFitTabs = glassNode('customBgFitTabs');
-        if (ccFitTabs && typeof window.mountLiquidSegmented === 'function' && !ccFitTabs.__lgSeg) {
-            window.mountLiquidSegmented(ccFitTabs, {
-                itemSelector: '.bg-fit-tab',
-                activeClass: 'is-active',
-                onPick: function (btn) {
-                    if (btn && typeof btn.click === 'function')
-                        btn.click();
-                },
-            });
-            ccFitTabs.addEventListener('click', function () {
-                if (ccFitTabs.__lgSeg && typeof ccFitTabs.__lgSeg.sync === 'function') {
-                    requestAnimationFrame(function () {
-                        ccFitTabs.__lgSeg.sync({ immediate: false });
-                    });
-                }
-            });
-        }
-        const ccPopEl = glassNode('bgSettingsPopover');
-        if (ccPopEl && typeof MutationObserver === 'function') {
-            new MutationObserver(function () {
-                if (!ccPopEl.hidden) {
-                    requestAnimationFrame(function () {
-                        if (presetWrap && presetWrap.__lgSeg && typeof presetWrap.__lgSeg.sync === 'function') {
-                            presetWrap.__lgSeg.sync({ immediate: true });
-                        }
-                        if (ccFitTabs && ccFitTabs.__lgSeg && typeof ccFitTabs.__lgSeg.sync === 'function') {
-                            ccFitTabs.__lgSeg.sync({ immediate: true });
-                        }
-                    });
-                }
-            }).observe(ccPopEl, { attributes: true, attributeFilter: ['hidden'] });
-        }
-        function bindCcOpticInput(el, handler) {
-            if (!el)
-                return;
-            el.addEventListener('input', function () {
-                opticsUserEdited = true;
-                handler(this.value);
-                persistAndRefreshOptics({ interactiveInput: true, skipInput: this });
-            });
-            el.addEventListener('change', function () {
-                flushOpticsLocalPersist();
-            });
-        }
-        bindCcOpticInput(inOpacity, function (val) {
-            preferences.assignNormalizedOptics({ cardOpacity: val });
-        });
-        bindCcOpticInput(inFrost, function (val) {
-            preferences.assignNormalizedOptics({ frost: val });
-        });
-        bindCcOpticInput(inRim, function (val) {
-            var r = preferences.clampOptFloat(val, 0, 1.5, 2, 0.82);
-            preferences.assignNormalizedOptics({ rim: r, disp: preferences.clampOptFloat(r * 0.48, 0, 0.85, 2, 0.32) });
-        });
-        bindCcOpticInput(inVib, function (val) {
-            preferences.assignNormalizedOptics({ vibrancy: val });
-        });
-        var resetBtn = glassNode('lgTunerReset');
-        if (resetBtn)
-            resetBtn.addEventListener('click', function () {
-                opticsUserEdited = true;
-                window.__lgOptics.reset({ skipRemote: false });
-            });
-    }
-    configureGlassOptics = function (env) {
-        const { isLowPowerHardware } = env;
-        isEmbeddedClientPanel = env.isEmbeddedClientPanel;
-        opts = { ...DEFAULT_OPTICS };
-        preferences = createGlassPreferences(opts);
-        try {
-            var savedOpts = JSON.parse(localStorage.getItem('agy-hakimi-optics') || 'null');
-            if (savedOpts && typeof savedOpts === 'object') {
-                hasUserSavedOptics = true;
-                preferences.assignNormalizedOptics(savedOpts);
-            }
-        }
-        catch (e) {
-            globalThis.noteFallback?.('liquid-glass:lookup:initTrueLiquidGlassEngine.parse');
-        }
-        if (window.__hydratedUiOptics && typeof window.__hydratedUiOptics === 'object') {
-            hasUserSavedOptics = true;
-            preferences.assignNormalizedOptics(window.__hydratedUiOptics);
-        }
-        if (isLowPowerHardware && !hasUserSavedOptics) {
-            preferences.assignNormalizedOptics({ svgScale: 10, frost: 6, disp: 0.16 });
-            opts.mag = 0;
-        }
-        refreshDropletRimFilterScales = setupDropletLens(env, opts);
-        buildCapsuleDisplacementMap(opts.svgScale, false);
-        return { opts, bindTuner };
+    if (typeof api !== "function")
+      return;
+    var i = function() {
+      m = 0;
+      api("/api/ui-prefs", "POST", { optics: u.getOpticsSnapshot() }).catch((r) => {
+        if (r?.name !== "AbortError")
+          globalThis.noteFallback?.("v5-glass-surface:write:opticsPreferences");
+      });
     };
+    if (!a || a <= 0) {
+      i();
+    } else {
+      m = setTimeout(i, a);
+    }
+  }, $ = function() {
+    if (c)
+      clearTimeout(c);
+    c = setTimeout(function() {
+      c = 0;
+      if (Math.abs(M - e.curvature) > 5e-3) {
+        W(e.svgScale, true);
+      }
+    }, 90);
+  }, ee = function() {
+    if (G) {
+      clearTimeout(G);
+      G = 0;
+    }
+    try {
+      localStorage.setItem("agy-hakimi-optics", JSON.stringify(u.getOpticsSnapshot()));
+    } catch (a) {
+      globalThis.noteFallback?.("liquid-glass:fallback:flushOpticsLocalPersist.setItem");
+    }
+  }, ie = function(a) {
+    if (G)
+      clearTimeout(G);
+    G = setTimeout(function() {
+      G = 0;
+      try {
+        localStorage.setItem("agy-hakimi-optics", JSON.stringify(u.getOpticsSnapshot()));
+      } catch (i) {
+        globalThis.noteFallback?.("liquid-glass:fallback:scheduleOpticsLocalPersist.setItem");
+      }
+    }, a || 180);
+  }, ae = function(a) {
+    var i = a || {};
+    if (i.interactiveInput) {
+      W(e.svgScale, false);
+      j(i.skipInput || null);
+      if (i.debounceCurvMap)
+        $();
+      if (i.persistLocal !== false)
+        ie(180);
+      if (!i.skipRemote)
+        J(220);
+      if (!q) {
+        q = requestAnimationFrame(function() {
+          q = 0;
+          if (typeof window.__lgWakeWebglOnce === "function")
+            window.__lgWakeWebglOnce();
+          else if (typeof window.__lgRenderNow === "function")
+            window.__lgRenderNow();
+        });
+      }
+      return;
+    }
+    if (q) {
+      cancelAnimationFrame(q);
+      q = 0;
+    }
+    if (i.persistLocal !== false) {
+      ee();
+    }
+    W(e.svgScale, Boolean(i.rebuildMaps));
+    if (i.debounceCurvMap)
+      $();
+    j(i.skipInput || null);
+    if (typeof window.__lgRenderNow === "function")
+      window.__lgRenderNow();
+    if (!i.skipRemote) {
+      J(i.immediateRemote ? 0 : 220);
+    }
+  }, se = function() {
+    window.__lgOptics = {
+      presets: OPTICS_PRESETS,
+      get: u.getOpticsSnapshot,
+      getActivePreset: T,
+      apply: function(a, i) {
+        u.assignNormalizedOptics(a);
+        var r = Boolean(p && Math.abs(M - e.curvature) > 5e-3);
+        ae({
+          persistLocal: !i || i.persistLocal !== false,
+          skipRemote: Boolean(i && i.skipRemote),
+          immediateRemote: Boolean(i && i.immediateRemote),
+          rebuildMaps: r
+        });
+      },
+      applyPreset: function(a, i) {
+        var r = String(a || "").toLowerCase();
+        if (r === "crystal")
+          r = "prism";
+        var d = OPTICS_PRESETS[r];
+        if (!d)
+          return false;
+        l = r;
+        t = true;
+        window.__lgOptics.apply(d, {
+          persistLocal: !i || i.persistLocal !== false,
+          skipRemote: Boolean(i && i.skipRemote),
+          immediateRemote: !i || i.immediateRemote !== false
+        });
+        return true;
+      },
+      applyFromRemote: function(a) {
+        if (t || !a || typeof a !== "object")
+          return;
+        var i = Number(a.refract);
+        if (Number.isFinite(i)) {
+          l = i < 1.33 ? "regular" : i < 1.58 ? "clear" : "prism";
+        }
+        window.__lgOptics.apply(a, { skipRemote: true, persistLocal: true });
+      },
+      reset: function(a) {
+        l = "regular";
+        u.assignNormalizedOptics(DEFAULT_OPTICS);
+        ae({
+          persistLocal: true,
+          skipRemote: Boolean(a && a.skipRemote),
+          immediateRemote: true,
+          rebuildMaps: Boolean(p && Math.abs(M - e.curvature) > 5e-3)
+        });
+      }
+    };
+    initCcVerticalSliders();
+    oe();
+  }, oe = function() {
+    var a = n("lgInOpacity");
+    var i = n("lgInFrost");
+    var r = n("lgInRim");
+    var d = n("lgInVib");
+    const o = n("lgTunerPresets");
+    var s = n("lgValOpacity");
+    var P = n("lgValFrost");
+    var D = n("lgValRim");
+    var K = n("lgValVib");
+    var h = null;
+    function U(v, g) {
+      if (v && v.__lastOptTxt !== g) {
+        v.__lastOptTxt = g;
+        v.textContent = g;
+      }
+    }
+    j = function(v) {
+      if (a && a !== v)
+        a.value = String(e.cardOpacity);
+      if (i && i !== v)
+        i.value = String(e.frost);
+      if (r && r !== v)
+        r.value = String(e.rim);
+      if (d && d !== v)
+        d.value = String(e.vibrancy);
+      U(s, Math.round(e.cardOpacity) + "%");
+      U(P, Math.round(e.frost * 10) / 10 + "px");
+      U(D, e.rim.toFixed(2));
+      U(K, e.vibrancy.toFixed(2));
+      syncCcVSliderVisual(a);
+      syncCcVSliderVisual(i);
+      syncCcVSliderVisual(r);
+      syncCcVSliderVisual(d);
+      var g = T();
+      var b = g || "custom";
+      if (h !== b && o && o.children) {
+        h = b;
+        for (var F = 0; F < o.children.length; F++) {
+          var A = o.children[F];
+          if (!A || !A.dataset)
+            continue;
+          var te = A.dataset.opticsPreset || A.getAttribute && A.getAttribute("data-optics-preset") || "";
+          if (!te)
+            continue;
+          var ne = te === b;
+          if (A.classList)
+            A.classList.toggle("is-active", ne);
+          if (A.setAttribute)
+            A.setAttribute("aria-pressed", ne ? "true" : "false");
+        }
+        if (o.__lgSeg && typeof o.__lgSeg.sync === "function") {
+          o.__lgSeg.sync({ immediate: false });
+        }
+      }
+    };
+    j();
+    if (o) {
+      var re = function(v) {
+        if (!v)
+          return;
+        var g = v.dataset && v.dataset.opticsPreset || v.getAttribute && v.getAttribute("data-optics-preset") || "";
+        if (!g)
+          return;
+        if (g === "custom") {
+          h = "custom";
+          var b = o.querySelectorAll ? o.querySelectorAll(".lg-tuner-preset") : [];
+          for (var F = 0; F < b.length; F++) {
+            var A = b[F] === v;
+            if (b[F].classList)
+              b[F].classList.toggle("is-active", A);
+            if (typeof b[F].setAttribute === "function")
+              b[F].setAttribute("aria-pressed", A ? "true" : "false");
+          }
+          if (o.__lgSeg && typeof o.__lgSeg.sync === "function") {
+            o.__lgSeg.sync({ immediate: false });
+          }
+          return;
+        }
+        window.__lgOptics.applyPreset(g, { immediateRemote: true });
+      };
+      o.addEventListener("click", function(v) {
+        var g = v && v.target;
+        const b = g && g.closest ? g.closest(".lg-tuner-preset") : g;
+        re(b);
+      });
+      if (typeof window.mountLiquidSegmented === "function" && !o.__lgSeg) {
+        window.mountLiquidSegmented(o, {
+          itemSelector: ".lg-tuner-preset",
+          activeClass: "is-active",
+          onPick: re
+        });
+      }
+    }
+    ce(o, a, i, r, d);
+  }, ce = function(a, i, r, d, o) {
+    const s = n("customBgFitTabs");
+    if (s && typeof window.mountLiquidSegmented === "function" && !s.__lgSeg) {
+      window.mountLiquidSegmented(s, {
+        itemSelector: ".bg-fit-tab",
+        activeClass: "is-active",
+        onPick: function(h) {
+          if (h && typeof h.click === "function")
+            h.click();
+        }
+      });
+      s.addEventListener("click", function() {
+        if (s.__lgSeg && typeof s.__lgSeg.sync === "function") {
+          requestAnimationFrame(function() {
+            s.__lgSeg.sync({ immediate: false });
+          });
+        }
+      });
+    }
+    const P = n("bgSettingsPopover");
+    if (P && typeof MutationObserver === "function") {
+      new MutationObserver(function() {
+        if (!P.hidden) {
+          requestAnimationFrame(function() {
+            if (a && a.__lgSeg && typeof a.__lgSeg.sync === "function") {
+              a.__lgSeg.sync({ immediate: true });
+            }
+            if (s && s.__lgSeg && typeof s.__lgSeg.sync === "function") {
+              s.__lgSeg.sync({ immediate: true });
+            }
+          });
+        }
+      }).observe(P, { attributes: true, attributeFilter: ["hidden"] });
+    }
+    function D(h, U) {
+      if (!h)
+        return;
+      h.addEventListener("input", function() {
+        t = true;
+        U(this.value);
+        ae({ interactiveInput: true, skipInput: this });
+      });
+      h.addEventListener("change", function() {
+        ee();
+      });
+    }
+    D(i, function(h) {
+      u.assignNormalizedOptics({ cardOpacity: h });
+    });
+    D(r, function(h) {
+      u.assignNormalizedOptics({ frost: h });
+    });
+    D(d, function(h) {
+      var U = u.clampOptFloat(h, 0, 1.5, 2, 0.82);
+      u.assignNormalizedOptics({ rim: U, disp: u.clampOptFloat(U * 0.48, 0, 0.85, 2, 0.32) });
+    });
+    D(o, function(h) {
+      u.assignNormalizedOptics({ vibrancy: h });
+    });
+    var K = n("lgTunerReset");
+    if (K)
+      K.addEventListener("click", function() {
+        t = true;
+        window.__lgOptics.reset({ skipRemote: false });
+      });
+  };
+  var setFeImageHref = L, setFeNodeScaleCached = E, setChromaticTripletScale = C, detectActiveOpticsPreset = T, setRootOpticVar = f, syncRootOpticalCssVars = Y, buildCapsuleDisplacementMap = W, refreshSdfMaps = Z, scheduleRemoteOpticsSync = J, scheduleCurvatureMapRebuild = $, flushOpticsLocalPersist = ee, scheduleOpticsLocalPersist = ie, persistAndRefreshOptics = ae, bindTuner = se, bindGlassInputs = oe, bindGlassPanel = ce;
+  const n = (a) => document.getElementById(a);
+  let e;
+  let y;
+  let w;
+  let S = false;
+  let t = false;
+  let m = 0;
+  let c = 0;
+  let u;
+  let p = null;
+  let M = 1;
+  let R = window.__lgOpticsMath || {};
+  let H = R.generateSliderDropletMapUrl;
+  let k = R.generateAnalyticalSdfMapUrl;
+  let B = R.generateCapsuleSnellMapUrl;
+  let _ = /* @__PURE__ */ Object.create(null);
+  let z = /* @__PURE__ */ Object.create(null);
+  let l = "regular";
+  let O = null;
+  let N = /* @__PURE__ */ Object.create(null);
+  let I = null;
+  let x = "";
+  let V = null;
+  let Q = window.__lgOpticsMath && window.__lgOpticsMath.generateSegmentedDropletMapUrl;
+  let j = function() {
+  };
+  let q = 0;
+  let G = 0;
+  configureGlassOptics = function(a) {
+    const { isLowPowerHardware: i } = a;
+    y = a.isEmbeddedClientPanel;
+    e = { ...DEFAULT_OPTICS };
+    u = createGlassPreferences(e);
+    try {
+      var r = JSON.parse(localStorage.getItem("agy-hakimi-optics") || "null");
+      if (r && typeof r === "object") {
+        S = true;
+        u.assignNormalizedOptics(r);
+      }
+    } catch (d) {
+      globalThis.noteFallback?.("liquid-glass:lookup:initTrueLiquidGlassEngine.parse");
+    }
+    if (window.__hydratedUiOptics && typeof window.__hydratedUiOptics === "object") {
+      S = true;
+      u.assignNormalizedOptics(window.__hydratedUiOptics);
+    }
+    if (i && !S) {
+      u.assignNormalizedOptics({ svgScale: 10, frost: 6, disp: 0.16 });
+      e.mag = 0;
+    }
+    w = setupDropletLens(a, e);
+    W(e.svgScale, false);
+    return { opts: e, bindTuner: se };
+  };
 }
 const NAV_CAPTURE_MARGIN = 18;
 const NAV_WALLPAPER_SHADER = `
@@ -616,226 +583,274 @@ const NAV_WALLPAPER_SHADER = `
     color *= 1.-.055*(shoulder-lip)*(1.-.55*key);
     gl_FragColor = vec4(mix(color,vec3(1.),gleam*(1.-.42*light)),1.);
   }`;
-function createNavWallpaperPainter(surface, strip) {
-    const optics = window.__lgOpticsMath;
-    const root = document.documentElement;
-    const margin = NAV_CAPTURE_MARGIN;
-    const gl = surface.getContext('webgl', {
-        antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'low-power',
-    });
-    const crop = strip.getContext('2d', { alpha: false });
-    if (!gl || !crop)
-        return null;
-    const program = optics.createProg(gl, optics.VS_FULL, NAV_WALLPAPER_SHADER);
-    if (!program)
-        return null;
-    gl.useProgram(program);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    const extent = gl.getUniformLocation(program, 'extent');
-    const material = gl.getUniformLocation(program, 'material');
-    const finish = gl.getUniformLocation(program, 'finish');
-    const layout = (box, low) => {
-        const scale = low ? .75 : 1;
-        const width = Math.round(box.width * scale), height = Math.round(box.height * scale);
-        if (surface.width !== width || surface.height !== height || !strip.width) {
-            surface.width = width;
-            surface.height = height;
-            strip.width = Math.ceil((box.width + margin * 2) * scale * .5);
-            strip.height = Math.ceil((box.height + margin * 2) * scale * .5);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, strip.width, strip.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-        }
-        surface.style.width = box.width + 'px';
-        surface.style.height = box.height + 'px';
-        gl.viewport(0, 0, width, height);
-        gl.uniform2f(extent, box.width, box.height);
-        const style = getComputedStyle(root);
-        const value = (key, fallback) => parseFloat(style.getPropertyValue(key) || String(fallback));
-        const dark = root.dataset.theme === 'dark';
-        const blur = value('--custom-bg-blur', 0);
-        gl.uniform4f(material, +dark, value('--custom-bg-scrim-alpha', .28), 4.5, Math.min(1.4, value('--lg-curvature', 1)));
-        gl.uniform2f(finish, Math.min(1.6, value('--lg-vibrancy', 1.2)), value('--lg-disp', .32) * 5);
-        crop.fillStyle = dark ? '#0c142a' : '#f7faff';
-        crop.filter = blur > 0 ? 'blur(' + blur * scale * .5 + 'px)' : 'none';
-    };
-    const draw = (src, rect) => {
-        const filter = crop.filter;
-        if (filter !== 'none')
-            crop.filter = 'none';
-        crop.fillRect(0, 0, strip.width, strip.height);
-        if (filter !== 'none')
-            crop.filter = filter;
-        crop.drawImage(src, ...rect, 0, 0, strip.width, strip.height);
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, strip);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-        if (surface.hidden)
-            surface.hidden = false;
-    };
-    return { layout, draw };
+function navCaptureDivisor(n, e) {
+  if (!n || e < 6)
+    return 2;
+  return e >= 10 ? 4 : 3;
 }
-function navWallpaperCrop(src, box) {
-    const margin = NAV_CAPTURE_MARGIN;
-    const bounds = src.getBoundingClientRect();
-    const w = src instanceof HTMLVideoElement ? src.videoWidth : src.naturalWidth;
-    const h = src instanceof HTMLVideoElement ? src.videoHeight : src.naturalHeight;
-    const fit = getComputedStyle(src).objectFit;
-    const scale = (fit === 'contain' ? Math.min : Math.max)(bounds.width / w, bounds.height / h);
-    if (!w || !h || !scale)
-        return null;
-    return [
-        (box.left - margin - bounds.left - bounds.width / 2) / scale + w / 2,
-        (box.top - margin - bounds.top - bounds.height / 2) / scale + h / 2,
-        (box.width + margin * 2) / scale, (box.height + margin * 2) / scale,
-    ];
+function createNavWallpaperPainter(n, e) {
+  const y = window.__lgOpticsMath;
+  const w = document.documentElement;
+  const S = NAV_CAPTURE_MARGIN;
+  const t = n.getContext("webgl", {
+    antialias: false,
+    alpha: false,
+    depth: false,
+    stencil: false,
+    powerPreference: "low-power"
+  });
+  const m = e.getContext("2d", { alpha: false });
+  if (!t || !m)
+    return null;
+  const c = y.createProg(t, y.VS_FULL, NAV_WALLPAPER_SHADER);
+  if (!c)
+    return null;
+  t.useProgram(c);
+  t.bindBuffer(t.ARRAY_BUFFER, t.createBuffer());
+  t.bufferData(t.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), t.STATIC_DRAW);
+  t.enableVertexAttribArray(0);
+  t.vertexAttribPointer(0, 2, t.FLOAT, false, 0, 0);
+  t.bindTexture(t.TEXTURE_2D, t.createTexture());
+  t.texParameteri(t.TEXTURE_2D, t.TEXTURE_MIN_FILTER, t.LINEAR);
+  t.texParameteri(t.TEXTURE_2D, t.TEXTURE_MAG_FILTER, t.LINEAR);
+  t.texParameteri(t.TEXTURE_2D, t.TEXTURE_WRAP_S, t.CLAMP_TO_EDGE);
+  t.texParameteri(t.TEXTURE_2D, t.TEXTURE_WRAP_T, t.CLAMP_TO_EDGE);
+  const u = t.getUniformLocation(c, "extent");
+  const p = t.getUniformLocation(c, "material");
+  const M = t.getUniformLocation(c, "finish");
+  let R = "", H = "";
+  const k = (_, z, E, C) => {
+    const l = getComputedStyle(w);
+    const O = (ee, ie) => parseFloat(l.getPropertyValue(ee) || String(ie));
+    const T = w.dataset.theme === "dark";
+    const N = O("--custom-bg-blur", 0);
+    const I = z ? 0.75 : 1;
+    const x = I / navCaptureDivisor(E, N);
+    const V = Math.ceil((_.width + S * 2) * x);
+    const f = Math.ceil((_.height + S * 2) * x);
+    const Y = Math.round(_.width * I), Q = Math.round(_.height * I);
+    if (n.width !== Y || n.height !== Q) {
+      n.width = Y;
+      n.height = Q;
+      t.viewport(0, 0, Y, Q);
+    }
+    if (e.width !== V || e.height !== f || !R) {
+      e.width = V;
+      e.height = f;
+      t.texImage2D(t.TEXTURE_2D, 0, t.RGBA, V, f, 0, t.RGBA, t.UNSIGNED_BYTE, null);
+    }
+    n.style.width = _.width + "px";
+    n.style.height = _.height + "px";
+    const W = O("--custom-bg-scrim-alpha", 0.28), Z = Math.min(1.4, O("--lg-curvature", 1));
+    const j = Math.min(1.6, O("--lg-vibrancy", 1.2)), J = O("--lg-disp", 0.32) * 5;
+    const $ = [_.width, _.height, T, W, Z, j, J].join("/");
+    if (H !== $) {
+      t.uniform2f(u, _.width, _.height);
+      t.uniform4f(p, +T, W, 4.5, Z);
+      t.uniform2f(M, j, J);
+      H = $;
+    }
+    m.fillStyle = T ? "#0c142a" : "#f7faff";
+    m.filter = N > 0 ? "blur(" + N * x + "px)" : "none";
+    const q = [T, N, x, V, f, ...C].join("/");
+    const G = R !== q;
+    R = q;
+    return G;
+  };
+  const B = (_, z) => {
+    const E = m.filter;
+    if (E !== "none")
+      m.filter = "none";
+    m.fillRect(0, 0, e.width, e.height);
+    if (E !== "none")
+      m.filter = E;
+    m.drawImage(_, ...z, 0, 0, e.width, e.height);
+    t.texSubImage2D(t.TEXTURE_2D, 0, 0, 0, t.RGBA, t.UNSIGNED_BYTE, e);
+  };
+  const L = () => {
+    t.drawArrays(t.TRIANGLES, 0, 3);
+    if (n.hidden)
+      n.hidden = false;
+  };
+  return { layout: k, upload: B, draw: L };
 }
-// The dock only needs the strip under its viewport. Crop before upload so a 4K
-// wallpaper never requires a second full-size GL texture or a framebuffer read.
-(function mountNavWallpaper() {
-    const nav = document.getElementById('mainNav');
-    const stage = document.getElementById('customBgLayer');
-    const optics = window.__lgOpticsMath;
-    if (!nav || !stage || !optics?.createProg || typeof ResizeObserver !== 'function')
+function navWallpaperCrop(n, e) {
+  const y = NAV_CAPTURE_MARGIN;
+  const w = n.getBoundingClientRect();
+  const S = n instanceof HTMLVideoElement ? n.videoWidth : n.naturalWidth;
+  const t = n instanceof HTMLVideoElement ? n.videoHeight : n.naturalHeight;
+  const m = getComputedStyle(n).objectFit;
+  const c = (m === "contain" ? Math.min : Math.max)(w.width / S, w.height / t);
+  if (!S || !t || !c)
+    return null;
+  return [
+    (e.left - y - w.left - w.width / 2) / c + S / 2,
+    (e.top - y - w.top - w.height / 2) / c + t / 2,
+    (e.width + y * 2) / c,
+    (e.height + y * 2) / c
+  ];
+}
+function observeNavWallpaper(n, e, y, w, S) {
+  const t = () => ["--custom-bg-blur", "--custom-bg-scrim-alpha", "--lg-disp", "--lg-vibrancy", "--lg-curvature"].map((c) => n.style.getPropertyValue(c)).join("/");
+  let m = t();
+  new MutationObserver(() => {
+    if (n.dataset.hasCustomBg !== "1")
+      return;
+    const c = t();
+    if (c !== m) {
+      m = c;
+      S();
+    }
+  }).observe(n, { attributes: true, attributeFilter: ["style"] });
+  new MutationObserver(w).observe(e, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ["src", "hidden"]
+  });
+  new MutationObserver(y).observe(n, { attributes: true, attributeFilter: [
+    "data-has-custom-bg",
+    "data-theme",
+    "data-theme-variant",
+    "data-custom-bg-fit",
+    "data-reduced-transparency",
+    "data-lg-power-mode",
+    "data-optics-preset",
+    "class"
+  ] });
+  for (const c of ["load", "loadeddata", "playing", "pause", "seeked", "emptied", "resize"]) {
+    e.addEventListener(c, w, true);
+  }
+  e.addEventListener("timeupdate", (c) => {
+    if (c.target instanceof HTMLVideoElement && !("requestVideoFrameCallback" in c.target))
+      w();
+  }, true);
+}
+(function n() {
+  const e = document.getElementById("mainNav");
+  const y = document.getElementById("customBgLayer");
+  const w = window.__lgOpticsMath;
+  if (!e || !y || !w?.createProg || typeof ResizeObserver !== "function")
+    return;
+  const S = document.documentElement;
+  const t = document.createElement("canvas");
+  t.className = "nav-glass-base";
+  t.setAttribute("aria-hidden", "true");
+  t.hidden = true;
+  const m = document.createElement("canvas");
+  m.width = 0;
+  function c() {
+    const l = S.dataset;
+    if (document.hidden || innerWidth < 861 || l.hasCustomBg !== "1" || l.themeVariant?.startsWith("google-") || l.reducedTransparency === "1" || S.classList.contains("lg-reduced-transparency") || !e?.isConnected)
+      return null;
+    if (y?.querySelector("#customBgWebFrame:not([hidden])"))
+      return null;
+    return y?.querySelector("#customBgVideo:not([hidden])") ?? y?.querySelector("#customBgImg:not([hidden])");
+  }
+  let u;
+  let p = true;
+  let M = 0, R = 0, H = -Infinity;
+  let k = null;
+  function B() {
+    if (M)
+      cancelAnimationFrame(M);
+    if (R)
+      k?.cancelVideoFrameCallback(R);
+    M = R = 0;
+    k = null;
+  }
+  function L() {
+    t.style.transform = "translateY(" + (e?.scrollTop || 0) + "px)";
+  }
+  function _() {
+    M = 0;
+    const l = c();
+    if (!l || !e || !e.clientWidth || !e.clientHeight) {
+      t.hidden = true;
+      return;
+    }
+    const O = e.getBoundingClientRect();
+    const T = navWallpaperCrop(l, O);
+    if (!T) {
+      t.hidden = true;
+      return;
+    }
+    const N = S.dataset.lgPowerMode === "low-power";
+    if (u === void 0)
+      u = createNavWallpaperPainter(t, m);
+    if (!u)
+      return;
+    if (!t.isConnected)
+      e.prepend(t);
+    L();
+    const I = u.layout(O, N, l instanceof HTMLVideoElement, T);
+    function x(V, f = true) {
+      if (!l || !T || !u)
         return;
-    const root = document.documentElement;
-    const surface = document.createElement('canvas');
-    surface.className = 'nav-glass-base';
-    surface.setAttribute('aria-hidden', 'true');
-    surface.hidden = true;
-    const strip = document.createElement('canvas');
-    strip.width = 0;
-    function activeMedia() {
-        const data = root.dataset;
-        if (document.hidden || innerWidth < 861 || data.hasCustomBg !== '1' ||
-            data.themeVariant?.startsWith('google-') || data.reducedTransparency === '1' ||
-            root.classList.contains('lg-reduced-transparency') || !nav?.isConnected)
-            return null;
-        if (stage?.querySelector('#customBgWebFrame:not([hidden])'))
-            return null;
-        return stage?.querySelector('#customBgVideo:not([hidden])') ??
-            stage?.querySelector('#customBgImg:not([hidden])');
-    }
-    let painter;
-    let pending = 0, videoFrame = 0;
-    let playback = null;
-    function cancel() {
-        if (pending)
-            cancelAnimationFrame(pending);
-        if (videoFrame)
-            playback?.cancelVideoFrameCallback(videoFrame);
-        pending = videoFrame = 0;
-        playback = null;
-    }
-    function anchor() {
-        surface.style.transform = 'translateY(' + (nav?.scrollTop || 0) + 'px)';
-    }
-    function refresh() {
-        pending = 0;
-        const src = activeMedia();
-        if (!src || !nav || !nav.clientWidth || !nav.clientHeight) {
-            surface.hidden = true;
-            return;
+      try {
+        if (f) {
+          u.upload(l, T);
+          H = V;
         }
-        const box = nav.getBoundingClientRect();
-        const rect = navWallpaperCrop(src, box);
-        if (!rect) {
-            surface.hidden = true;
-            return;
-        }
-        const low = root.dataset.lgPowerMode === 'low-power';
-        if (painter === undefined)
-            painter = createNavWallpaperPainter(surface, strip);
-        if (!painter)
-            return;
-        if (!surface.isConnected)
-            nav.prepend(surface);
-        anchor();
-        painter.layout(box, low);
-        let last = -Infinity;
-        function paint(now) {
-            if (!src || !rect || !painter)
-                return;
-            try {
-                painter.draw(src, rect);
-                last = now;
-            }
-            catch {
-                // A cross-origin resource must never taint the next wallpaper.
-                strip.width = strip.width;
-                surface.hidden = true;
-                cancel();
-                globalThis.noteFallback?.('liquid-glass:nav-wallpaper:unreadable');
-            }
-        }
-        paint(performance.now());
-        if (surface.hidden || !(src instanceof HTMLVideoElement) || src.paused)
-            return;
-        playback = src;
-        const tick = (now) => {
-            if (playback !== src || document.hidden || src.paused)
-                return;
-            if (now - last >= (low ? 65 : 32))
-                paint(now);
-            if (playback)
-                videoFrame = src.requestVideoFrameCallback(tick);
-        };
-        if (typeof src.requestVideoFrameCallback === 'function')
-            videoFrame = src.requestVideoFrameCallback(tick);
+        p = false;
+        u.draw();
+      } catch {
+        m.width = m.width;
+        t.hidden = true;
+        B();
+        globalThis.noteFallback?.("liquid-glass:nav-wallpaper:unreadable");
+      }
     }
-    function queue() {
-        cancel();
-        if (!document.hidden)
-            pending = requestAnimationFrame(refresh);
-    }
-    surface.addEventListener('webglcontextlost', event => {
-        event.preventDefault();
-        cancel();
-        surface.hidden = true;
-        painter = null;
-    });
-    surface.addEventListener('webglcontextrestored', () => {
-        painter = undefined;
-        surface.width = 0;
-        queue();
-    });
-    nav.addEventListener('scroll', anchor, { passive: true });
-    new ResizeObserver(queue).observe(nav);
-    // Optical settings can change without a preset or a new wallpaper.
-    const materialKey = () => ['--custom-bg-blur', '--custom-bg-scrim-alpha', '--lg-disp', '--lg-vibrancy', '--lg-curvature']
-        .map(key => root.style.getPropertyValue(key)).join('/');
-    let previousMaterial = materialKey();
-    new MutationObserver(() => {
-        if (root.dataset.hasCustomBg !== '1')
-            return;
-        const next = materialKey();
-        if (next !== previousMaterial) {
-            previousMaterial = next;
-            queue();
-        }
-    }).observe(root, { attributes: true, attributeFilter: ['style'] });
-    new MutationObserver(queue).observe(stage, {
-        subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'hidden'],
-    });
-    new MutationObserver(queue).observe(root, { attributes: true, attributeFilter: [
-            'data-has-custom-bg', 'data-theme', 'data-theme-variant', 'data-custom-bg-fit',
-            'data-reduced-transparency', 'data-lg-power-mode', 'data-optics-preset', 'class',
-        ] });
-    for (const event of ['load', 'loadeddata', 'playing', 'pause', 'seeked', 'emptied', 'resize']) {
-        stage.addEventListener(event, queue, true);
-    }
-    stage.addEventListener('timeupdate', event => {
-        if (event.target instanceof HTMLVideoElement && !('requestVideoFrameCallback' in event.target))
-            queue();
-    }, true);
-    window.addEventListener('resize', queue);
-    window.addEventListener('pagehide', cancel);
-    window.addEventListener('pageshow', queue);
-    document.addEventListener('visibilitychange', queue);
-    queue();
+    x(performance.now(), I || p || t.hidden);
+    z(l, I, N, x);
+  }
+  function z(l, O, T, N) {
+    if (t.hidden || !(l instanceof HTMLVideoElement) || l.paused)
+      return;
+    if (k === l && !O)
+      return;
+    B();
+    k = l;
+    const I = (x) => {
+      if (k !== l || document.hidden || l.paused)
+        return;
+      if (x - H >= (T ? 65 : 32))
+        N(x);
+      if (k)
+        R = l.requestVideoFrameCallback(I);
+    };
+    if (typeof l.requestVideoFrameCallback === "function")
+      R = l.requestVideoFrameCallback(I);
+  }
+  function E() {
+    B();
+    if (!document.hidden)
+      M = requestAnimationFrame(_);
+  }
+  function C() {
+    p = true;
+    E();
+  }
+  t.addEventListener("webglcontextlost", (l) => {
+    l.preventDefault();
+    B();
+    t.hidden = true;
+    u = null;
+  });
+  t.addEventListener("webglcontextrestored", () => {
+    u = void 0;
+    t.width = 0;
+    E();
+  });
+  e.addEventListener("scroll", L, { passive: true });
+  new ResizeObserver(E).observe(e);
+  observeNavWallpaper(S, y, E, C, () => {
+    if (!M && !document.hidden)
+      M = requestAnimationFrame(_);
+  });
+  window.addEventListener("resize", E);
+  window.addEventListener("pagehide", B);
+  window.addEventListener("pageshow", C);
+  document.addEventListener("visibilitychange", C);
+  E();
 })();

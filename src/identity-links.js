@@ -81,13 +81,14 @@ export function normalizeIdentityLinks(rawList) {
     }
     return out;
 }
-export function resolveWechatUidFromSources(rawRef, { friends = null, idMapEntries = null } = {}) {
+export function resolveWechatUidFromSources(rawRef, sources = {}) {
     const clean = cleanWechatAccountRef(rawRef);
     if (!clean)
         return '';
     if (/^\d+$/.test(clean))
         return clean;
     const cleanLower = clean.toLowerCase();
+    const { friends } = sources;
     if (Array.isArray(friends)) {
         const hit = friends.find((f) => {
             if (!f || (f.platform && f.platform !== 'wechat'))
@@ -104,6 +105,7 @@ export function resolveWechatUidFromSources(rawRef, { friends = null, idMapEntri
         if (/^\d+$/.test(mapped))
             return mapped;
     }
+    const { idMapEntries } = sources;
     if (idMapEntries && typeof idMapEntries === 'object' && !Array.isArray(idMapEntries)) {
         const directCandidates = [clean, `p:${clean}`, `u:${clean}`];
         for (const dk of directCandidates) {
@@ -142,12 +144,14 @@ function createOwnerIdentity({ getCfg = () => ({}), getWechatFriends = () => [],
     }
     function resolveWechatUid(rawRef, idMapEntries) {
         return resolveWechatUidFromSources(rawRef, {
-            friends: typeof getWechatFriends === 'function' ? getWechatFriends() : [],
-            idMapEntries: idMapEntries === undefined
-                ? typeof getWechatIdMap === 'function'
-                    ? getWechatIdMap()
-                    : null
-                : idMapEntries,
+            // A QQ-only bridge has no map. Evaluate each source only when needed,
+            // without caching failed lookups across identity changes.
+            get friends() { return typeof getWechatFriends === 'function' ? getWechatFriends() : []; },
+            get idMapEntries() {
+                if (idMapEntries !== undefined)
+                    return idMapEntries;
+                return typeof getWechatIdMap === 'function' ? getWechatIdMap() : null;
+            },
         });
     }
     function resolveOwnerWechatUid(idMapEntries) {

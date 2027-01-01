@@ -3085,3 +3085,49 @@ html:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):n
     }
   }
 }
+
+/* The lens travels with the selection. Its small highlight has a separate
+   release envelope, and the icon leans a little further than the caption. */
+@media (min-width: 861px) and (prefers-reduced-motion: no-preference) {
+  html:not(.spring-reduced-motion, .lg-reduced-transparency, [data-theme-variant^="google-"], [data-reduced-transparency="1"], [data-lg-power-mode="low-power"], [data-sidebar-dragging="1"]) #mainNav.has-lg-nav-thumb {
+    & .nav-touch-light {
+      display: block;
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 0;
+      pointer-events: none;
+    }
+    & .nav-touch-light::before {
+      content: "";
+      position: absolute;
+      left: -42px;
+      top: 0;
+      width: 84px;
+      height: 100%;
+      background: radial-gradient(ellipse at 50% 20%, var(--dock-glint), #b5eaff66 30%, transparent 68%);
+      transform-origin: 50% 20%;
+      opacity: 0;
+      transform: scale(2.6,1.45);
+      transition: opacity .31s ease-out, transform .36s cubic-bezier(.16,.7,.3,1);
+    }
+    & .nav-touch-light.lit::before {
+      transform: scale(1);
+      opacity: .65;
+      transition: opacity .09s ease-out;
+    }
+    &:not(.is-nav-live, .is-nav-pressing) .nav-item:not(.is-dragging, .is-drag-shifting, .is-drag-settling) {
+      &, & .nav-icon {
+        translate: var(--lg-hover-x, 0px) var(--lg-hover-y, 0px);
+        transition: translate .14s cubic-bezier(.18,.76,.28,1.1);
+      }
+      &:hover::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        border-radius: inherit;
+        background: radial-gradient(ellipse 42% 105% at calc(50% + 30 * var(--lg-hover-x, 0px)) 20%, #addaff30, transparent);
+      }
+    }
+  }
+}

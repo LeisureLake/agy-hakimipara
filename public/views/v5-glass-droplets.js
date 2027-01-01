@@ -1,660 +1,691 @@
-// The compositor already has the glyphs, icons and live wallpaper. Sample that
-// small rectangle directly so we never need a second label tree or a GPU readback.
-function glassLensEnabled(env) {
-    return !env.reducedMotion && !env.isGoogleDarkTheme() && !env.isReducedTransparencyActive();
+function glassLensEnabled(s) {
+  return !s.reducedMotion && !s.isGoogleDarkTheme() && !s.isReducedTransparencyActive();
 }
-function bindNavigationLens(env, opts, mapFor) {
-    const desktop = window.matchMedia?.('(min-width: 861px)');
-    const canRefract = typeof CSS !== 'undefined' && CSS.supports?.('backdrop-filter', 'url(#lg-lens-thumb-filter)');
-    let lens;
-    let filter;
-    let lastKey = '';
-    let lastWidth = 0;
-    let lastHeight = 0;
-    function prepare(w, h) {
-        if (!lens || !canRefract || env.isEmbeddedClientPanel() || opts.svgScale <= 0)
-            return;
-        const info = mapFor(w, h, h / 2);
-        if (!info)
-            return;
-        const key = [info.key, opts.refract, opts.disp].join('/');
-        if (key === lastKey)
-            return;
-        // The segment filter uses transparent glyph masks. For an opaque backdrop
-        // reuse the RGB channel combiner from the range control instead.
-        if (!filter) {
-            const source = document.getElementById('lg-lens-thumb-filter');
-            if (!source?.parentElement)
-                return;
-            filter = source.cloneNode(true);
-            filter.id = 'lg-navigation-refraction';
-            filter.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
-            filter.setAttribute('primitiveUnits', 'userSpaceOnUse');
-            source.parentElement.appendChild(filter);
-        }
-        const image = filter.querySelector('feImage');
-        if (!image)
-            return;
-        image.setAttribute('width', String(info.qw));
-        image.setAttribute('height', String(info.qh));
-        image.setAttribute('href', info.url);
-        const bend = Math.min(16, 6 + 4 * opts.refract);
-        const dispersion = Math.min(5, opts.disp * 9);
-        filter.querySelectorAll('feDisplacementMap').forEach((node, index) => {
-            node.setAttribute('scale', String(bend + dispersion * (index - 1)));
-        });
-        lastKey = key;
-        lastWidth = info.qw;
-        lastHeight = info.qh;
-        lens.style.width = lastWidth + 'px';
-        lens.style.height = lastHeight + 'px';
-        lens.style.backdropFilter = 'url(#lg-navigation-refraction) saturate(115%)';
-    }
-    window.__paintNavLens = (nav, x, y, w, h, scale, lift) => {
-        if (!desktop?.matches || !glassLensEnabled(env) || document.hidden || lift <= 0 || w < 1 || h < 1) {
-            if (lens && !lens.hidden) {
-                lens.hidden = true;
-                lens.style.opacity = '0';
-            }
-            return;
-        }
-        if (!lens) {
-            lens = document.createElement('span');
-            lens.className = 'nav-glass-lens';
-            lens.setAttribute('aria-hidden', 'true');
-            lens.hidden = true;
-            nav.appendChild(lens);
-        }
-        // Lock the map for the entire gesture, even when the spring stretches.
-        if (lens.hidden) {
-            if (!env.isLowPowerHardware && opts.svgScale > 0)
-                prepare(w, h + 4);
-            else {
-                lastKey = '';
-                lens.style.backdropFilter = '';
-            }
-            if (!lastWidth) {
-                lastWidth = Math.round(w);
-                lastHeight = Math.round(h);
-                lens.style.width = lastWidth + 'px';
-                lens.style.height = lastHeight + 'px';
-            }
-            lens.hidden = false;
-        }
-        const width = w * scale;
-        const height = h * scale + 4 * lift;
-        const left = x + (w - width) / 2;
-        const top = y + (h - height) / 2;
-        lens.style.transform = 'translate3d(' + left.toFixed(2) + 'px,' + top.toFixed(2) + 'px,0) scale(' +
-            (width / lastWidth).toFixed(4) + ',' + (height / lastHeight).toFixed(4) + ')';
-        lens.style.opacity = lift.toFixed(3);
+function bindNavHover(s, n) {
+  const f = document.getElementById("mainNav");
+  if (!f || !n)
+    return;
+  let l = null;
+  let d;
+  let e = 0, u = 0, M = 0;
+  function o() {
+    if (e)
+      cancelAnimationFrame(e);
+    e = 0;
+    l?.style.removeProperty("--lg-hover-x");
+    l?.style.removeProperty("--lg-hover-y");
+    l = null;
+  }
+  function y() {
+    e = 0;
+    if (!l || !l.isConnected || !d.width || !d.height)
+      return o();
+    const c = (i, p, v) => {
+      const x = Math.max(-1, Math.min(1, p * 2 - 1)) * v;
+      const b = Math.round(x * 8) / 8 + "px";
+      if (l && l.style.getPropertyValue(i) !== b)
+        l.style.setProperty(i, b);
     };
+    c("--lg-hover-x", (u - d.left) / d.width, 1.5);
+    c("--lg-hover-y", (M - d.top) / d.height, 1.25);
+  }
+  f.addEventListener("pointermove", (c) => {
+    if (c.buttons || c.pointerType !== "mouse" || !n.matches || s.isLowPowerHardware || document.documentElement.dataset.lgPowerMode === "low-power" || s.isMagneticDisabled() || !glassLensEnabled(s) || document.documentElement.classList.contains("spring-reduced-motion") || f.classList.contains("is-nav-live"))
+      return o();
+    const i = c.target instanceof Element && c.target.closest(".nav-item:not(:disabled)");
+    if (!i)
+      return o();
+    if (l !== i) {
+      o();
+      l = i;
+      d = i.getBoundingClientRect();
+    }
+    u = c.clientX;
+    M = c.clientY;
+    if (!e)
+      e = requestAnimationFrame(y);
+  }, { passive: true });
+  f.addEventListener("pointerout", (c) => {
+    if (l && (!(c.relatedTarget instanceof Node) || !l.contains(c.relatedTarget)))
+      o();
+  });
+  f.addEventListener("pointerdown", o, { capture: true, passive: true });
+  for (const c of ["pointercancel", "pointerleave", "scroll"]) {
+    f.addEventListener(c, o, { passive: true });
+  }
+  window.addEventListener("blur", o);
+  window.addEventListener("resize", o);
+  document.addEventListener("visibilitychange", o);
+  s.reducedMotionMql?.addEventListener?.("change", o);
+  new MutationObserver(o).observe(document.documentElement, {
+    attributeFilter: ["class", "data-lg-power-mode", "data-no-magnetic", "data-reduced-transparency", "data-theme-variant"]
+  });
+}
+function bindNavLight(s, n) {
+  const f = document.getElementById("mainNav");
+  if (!f || !n)
+    return;
+  const l = document.createElement("span");
+  l.className = "nav-touch-light";
+  let d;
+  let e = 0, u = 0, M = -1;
+  function o(i) {
+    if (d !== i.pointerId)
+      return;
+    const p = Math.round(Math.max(0, Math.min(u, i.clientX - e)) / 2) * 2;
+    if (M === p)
+      return;
+    M = p;
+    l.style.transform = "translateX(" + p + "px)";
+  }
+  function y() {
+    if (d === void 0)
+      return;
+    d = void 0;
+    l.classList.remove("lit");
+    window.removeEventListener("pointermove", o);
+  }
+  f.addEventListener("pointerdown", (i) => {
+    if (i.button || !i.isPrimary || !n.matches || !glassLensEnabled(s) || s.isLowPowerHardware || document.documentElement.dataset.lgPowerMode === "low-power")
+      return;
+    const p = i.target instanceof Element && i.target.closest(".nav-item:not(:disabled)");
+    const v = f.querySelector(".lg-nav-thumb");
+    if (!p || !v)
+      return;
+    const x = p.getBoundingClientRect();
+    e = x.left;
+    u = x.width;
+    d = i.pointerId;
+    if (!l.isConnected)
+      v.appendChild(l);
+    o(i);
+    l.classList.add("lit");
+    window.addEventListener("pointermove", o, { passive: true });
+  }, { passive: true });
+  const c = (i) => {
+    if (i.pointerId === d)
+      y();
+  };
+  window.addEventListener("pointerup", c, true);
+  window.addEventListener("pointercancel", c, true);
+  window.addEventListener("blur", y);
+  document.addEventListener("visibilitychange", y);
+}
+function bindNavigationLens(s, n, f) {
+  const l = window.matchMedia?.("(min-width: 861px)");
+  bindNavHover(s, l);
+  bindNavLight(s, l);
+  const d = typeof CSS !== "undefined" && CSS.supports?.("backdrop-filter", "url(#lg-lens-thumb-filter)");
+  let e;
+  let u;
+  let M = "";
+  let o = 0;
+  let y = 0;
+  function c(i, p) {
+    if (!e || !d || s.isEmbeddedClientPanel() || n.svgScale <= 0)
+      return;
+    const v = f(i, p, p / 2);
+    if (!v)
+      return;
+    const x = [v.key, n.refract, n.disp].join("/");
+    if (x === M)
+      return;
+    if (!u) {
+      const r = document.getElementById("lg-lens-thumb-filter");
+      if (!r?.parentElement)
+        return;
+      u = r.cloneNode(true);
+      u.id = "lg-navigation-refraction";
+      u.querySelectorAll("[id]").forEach((t) => t.removeAttribute("id"));
+      u.setAttribute("primitiveUnits", "userSpaceOnUse");
+      r.parentElement.appendChild(u);
+    }
+    const b = u.querySelector("feImage");
+    if (!b)
+      return;
+    b.setAttribute("width", String(v.qw));
+    b.setAttribute("height", String(v.qh));
+    b.setAttribute("href", v.url);
+    const A = Math.min(16, 6 + 4 * n.refract);
+    const T = Math.min(5, n.disp * 9);
+    u.querySelectorAll("feDisplacementMap").forEach((r, t) => {
+      r.setAttribute("scale", String(A + T * (t - 1)));
+    });
+    M = x;
+    o = v.qw;
+    y = v.qh;
+    e.style.width = o + "px";
+    e.style.height = y + "px";
+    e.style.backdropFilter = "url(#lg-navigation-refraction) saturate(115%)";
+  }
+  window.__paintNavLens = (i, p, v, x, b, A, T) => {
+    if (!l?.matches || !glassLensEnabled(s) || document.hidden || T <= 0 || x < 1 || b < 1) {
+      if (e && !e.hidden) {
+        e.hidden = true;
+        e.style.opacity = "0";
+      }
+      return;
+    }
+    if (!e) {
+      e = document.createElement("span");
+      e.className = "nav-glass-lens";
+      e.setAttribute("aria-hidden", "true");
+      e.hidden = true;
+      i.appendChild(e);
+    }
+    if (e.hidden) {
+      if (!s.isLowPowerHardware && n.svgScale > 0)
+        c(x, b + 4);
+      else {
+        M = "";
+        e.style.backdropFilter = "";
+      }
+      if (!o) {
+        o = Math.round(x);
+        y = Math.round(b);
+        e.style.width = o + "px";
+        e.style.height = y + "px";
+      }
+      e.hidden = false;
+    }
+    const r = x * A;
+    const t = b * A + 4 * T;
+    const h = p + (x - r) / 2;
+    const a = v + (b - t) / 2;
+    e.style.transform = "translate3d(" + h.toFixed(2) + "px," + a.toFixed(2) + "px,0) scale(" + (r / o).toFixed(4) + "," + (t / y).toFixed(4) + ")";
+    e.style.opacity = T.toFixed(3);
+  };
 }
 let setupDropletLens;
 {
-    let env;
-    let opts;
-    // ── 1b. Apple iOS 26 滑动水滴曲边标题透镜折射与 RGB 光谱色散引擎 (Takramer Cloned Inset Lens + Squircle Snell Bezel 3-Pass feDisplacementMap) ──
-    // 仅在滑块按压/拖拽/飞跃跨档期间激活：中心平坦区 0px 位移零色散清晰放大 (最高 1.055x)，四周 ~12px 凸超椭圆弧边对途经标题字形执行真实斯涅尔曲边拉伸与红/青光谱分离，静止态 0% GPU 开销。
-    const SVG_NS = 'http://www.w3.org/2000/svg';
-    let dropletRimMapCache = new Map();
-    let dropletRimFilterCache = new Map();
-    let dropletCutoutSvgCache = new Map();
-    let dropletTrackLensMap = new WeakMap();
-    let dropletTrackFilterSeq = 0;
-    function computeDropletRimTripletScales() {
-        if (opts.svgScale <= 0)
-            return { r: 0, g: 0, b: 0, delta: 0 };
-        var dispGain = Math.max(0, opts.disp / 0.32);
-        var base = (10.6 + opts.refract * 5.0) * (0.74 + opts.curvature * 0.26);
-        var delta = Math.min(14.6, 6.1 * dispGain);
-        return {
-            r: Math.max(0, base - delta),
-            g: Math.max(0, base),
-            b: Math.max(0, base + delta),
-            delta: delta,
-        };
-    }
-    function refreshDropletRimFilterScales() {
-        var sc = computeDropletRimTripletScales();
-        dropletRimFilterCache.forEach(function (entry) {
-            if (entry.elR)
-                entry.elR.setAttribute('scale', sc.r.toFixed(2));
-            if (entry.elG)
-                entry.elG.setAttribute('scale', sc.g.toFixed(2));
-            if (entry.elB)
-                entry.elB.setAttribute('scale', sc.b.toFixed(2));
-        });
-    }
-    let generateDropletSquircleRimMapUrl = window.__lgOpticsMath && window.__lgOpticsMath.generateDropletSquircleRimMapUrl;
-    let ensureDropletRimMap;
-    let createDropletPrismFilterNode;
-    function ensureDropletRimFilter(w, h, rPx, trackRec, achromatic = false) {
-        var pw = Math.max(16, Math.round(Number(w) || 96));
-        var ph = Math.max(14, Math.round(Number(h) || 32));
-        var mapInfo = ensureDropletRimMap(pw, ph, rPx);
-        if (!mapInfo || !mapInfo.url)
-            return '';
-        // v3.5.0-beta.40: 按 24px × 8px 分桶锁定 SVG <filter>/<feImage> 像素尺寸，彻底根除变宽二级滑块每帧销毁重建 8 节点 CPU 滤镜图
-        var bw = mapInfo.qw;
-        var bh = mapInfo.qh;
-        if (trackRec && typeof trackRec === 'object') {
-            var tf = trackRec.trackFilter;
-            if (!tf) {
-                var trackFid = 'lg-droplet-prism-track-' + ++dropletTrackFilterSeq;
-                tf = createDropletPrismFilterNode(trackFid, bw, bh, mapInfo.url, achromatic);
-                if (!tf)
-                    return '';
-                tf.mapKey = mapInfo.key;
-                trackRec.trackFilter = tf;
-                dropletRimFilterCache.set(trackFid, tf);
-            }
-            else {
-                if (tf.pw !== bw || tf.ph !== bh) {
-                    tf.filterEl.setAttribute('width', String(bw));
-                    tf.filterEl.setAttribute('height', String(bh));
-                    tf.feImg.setAttribute('width', String(bw));
-                    tf.feImg.setAttribute('height', String(bh));
-                    tf.pw = bw;
-                    tf.ph = bh;
-                }
-                if (tf.mapKey !== mapInfo.key) {
-                    tf.feImg.setAttribute('href', mapInfo.url);
-                    if (typeof tf.feImg.setAttributeNS === 'function')
-                        tf.feImg.setAttributeNS('http://www.w3.org/1999/xlink', 'href', mapInfo.url);
-                    tf.mapKey = mapInfo.key;
-                }
-            }
-            return tf.id;
-        }
-        var cached = dropletRimFilterCache.get(mapInfo.key);
-        if (cached)
-            return cached.id;
-        var fid = 'lg-droplet-prism-' + mapInfo.key;
-        var created = createDropletPrismFilterNode(fid, bw, bh, mapInfo.url);
-        if (!created)
-            return '';
-        created.mapKey = mapInfo.key;
-        dropletRimFilterCache.set(mapInfo.key, created);
-        return fid;
-    }
-    function getDropletCutoutSvgVar(w, h, rPx) {
-        // 16px × 8px 分桶缓存，彻底避免弹簧形变每帧解码新的 SVG mask 纹理
-        var qw = Math.max(32, Math.round((Number(w) || 96) / 16) * 16);
-        var qh = Math.max(24, Math.round((Number(h) || 32) / 8) * 8);
-        var qr = Math.max(6, Math.min(Math.floor(Math.min(qw, qh) * 0.5), Math.round((Number(rPx) || 14) / 2) * 2));
-        var key = qw + 'x' + qh + 'r' + qr;
-        var hit = dropletCutoutSvgCache.get(key);
-        if (hit)
-            return hit;
-        if (dropletCutoutSvgCache.size >= 40) {
-            dropletCutoutSvgCache.delete(dropletCutoutSvgCache.keys().next().value);
-        }
-        var svgStr = '<svg xmlns="http://www.w3.org/2000/svg" width="' +
-            qw +
-            '" height="' +
-            qh +
-            '" viewBox="0 0 ' +
-            qw +
-            ' ' +
-            qh +
-            '"><rect width="' +
-            qw +
-            '" height="' +
-            qh +
-            '" rx="' +
-            qr +
-            '" ry="' +
-            qr +
-            '" fill="#000"/></svg>';
-        var val = 'url("data:image/svg+xml,' + encodeURIComponent(svgStr) + '")';
-        dropletCutoutSvgCache.set(key, val);
-        return val;
-    }
-    function clearTrackCutouts(rec) {
-        if (!rec)
-            return;
-        if (rec.itemBoxes && rec.itemBoxes.length) {
-            for (var bi = 0; bi < rec.itemBoxes.length; bi++) {
-                var bx = rec.itemBoxes[bi];
-                bx.cx = '';
-                bx.cy = '';
-                bx.cw = '';
-                bx.ch = '';
-            }
-        }
-        if (!rec.maskedItems || !rec.maskedItems.size)
-            return;
-        rec.maskedItems.forEach(function (it) {
-            if (!it)
-                return;
-            if (it.classList && it.classList.remove)
-                it.classList.remove('is-lg-under-droplet');
-            if (it.style && it.style.removeProperty) {
-                it.style.removeProperty('--cut-x');
-                it.style.removeProperty('--cut-y');
-                it.style.removeProperty('--cut-w');
-                it.style.removeProperty('--cut-h');
-            }
-        });
-        rec.maskedItems.clear();
-    }
-    function syncDropletTextLens(track, cfg) {
-        if (!track || typeof document.createElement !== 'function')
-            return;
-        var active = Boolean(cfg?.active && glassLensEnabled(env));
-        var rec = dropletTrackLensMap.get(track);
-        if (!active) {
-            if (rec) {
-                rec.wasActive = false;
-                if (rec.isLiveClass) {
-                    rec.isLiveClass = false;
-                    if (rec.lens && rec.lens.classList)
-                        rec.lens.classList.remove('is-live');
-                    if (track.classList && track.classList.remove)
-                        track.classList.remove('is-rim-lens-active');
-                }
-                clearTrackCutouts(rec);
-                // 保留已缓存的 itemBoxes 与镜像 scene，避免下次点击首帧重复销毁并克隆整条侧边栏 20+ 个 SVG 按钮
-            }
-            return;
-        }
-        var w = Number(cfg.w) || 0;
-        var h = Number(cfg.h) || 0;
-        if (w < 16 || h < 14)
-            return;
-        var x = Number(cfg.x) || 0;
-        var y = Number(cfg.y) || 0;
-        var sx = Math.max(0.6, Number(cfg.sx) || 1);
-        var sy = Math.max(0.6, Number(cfg.sy) || 1);
-        var skewDeg = Number(cfg.skewDeg) || 0;
-        var radiusPx = Math.max(6, Math.min(Math.min(w, h) * 0.5, Number(cfg.radiusPx) || 16));
-        var filterW = Number(cfg.filterW) || w;
-        var filterH = Number(cfg.filterH) || h;
-        if (!rec) {
-            var lens = document.createElement('span');
-            lens.className = 'lg-droplet-lens';
-            if (lens.setAttribute)
-                lens.setAttribute('aria-hidden', 'true');
-            var viewport = document.createElement('span');
-            viewport.className = 'lg-droplet-viewport';
-            var scene = document.createElement('span');
-            scene.className = 'lg-droplet-scene';
-            viewport.appendChild(scene);
-            lens.appendChild(viewport);
-            rec = {
-                lens: lens,
-                viewport: viewport,
-                scene: scene,
-                filterId: '',
-                cutoutVar: '',
-                wasActive: false,
-                layoutSig: '',
-                trackW: 0,
-                trackH: 0,
-                lastW: -1,
-                lastH: -1,
-                lastR: '',
-                lastLensTf: '',
-                lastSceneTf: '',
-                isLiveClass: false,
-                itemCount: 0,
-                itemBoxes: [],
-                maskedItems: new Set(),
-            };
-            dropletTrackLensMap.set(track, rec);
-        }
-        if (rec.lens.parentElement !== track && typeof track.appendChild === 'function') {
-            track.appendChild(rec.lens);
-        }
-        // 仅在单次手势/弹簧滑行首帧测量一次轨道几何，动画帧内 0 次 offsetLeft/offsetWidth 读取（彻底消灭 Forced Synchronous Reflow）
-        if (!rec.wasActive) {
-            const items = cfg.items ?? [];
-            var tw = Number(track.offsetWidth) || w;
-            var th = Number(track.offsetHeight) || h;
-            var firstTxt = items[0] ? String(items[0].textContent || '').slice(0, 12) : '';
-            var lastTxt = items.length > 1 ? String(items[items.length - 1].textContent || '').slice(0, 12) : '';
-            var sig = items.length + ':' + tw + 'x' + th + ':' + firstTxt + ':' + lastTxt;
-            if (rec.layoutSig !== sig || !rec.itemBoxes.length) {
-                rec.scene.style.width = tw + 'px';
-                rec.scene.style.height = th + 'px';
-                var built = measureAndRebuildDropletScene(rec.scene, items, track);
-                rec.itemCount = built.count;
-                rec.itemBoxes = built.boxes;
-                rec.trackW = tw;
-                rec.trackH = th;
-                rec.layoutSig = sig;
-            }
-            rec.wasActive = true;
-        }
-        if (rec.itemCount <= 0) {
-            rec.isLiveClass = false;
-            rec.lens.classList.remove('is-live');
-            clearTrackCutouts(rec);
-            return;
-        }
-        positionLens(track, rec, w, h, x, y, sx, sy, filterW, filterH, radiusPx, skewDeg, cfg.lift ?? 1);
-    }
-    function positionLens(track, rec, w, h, x, y, sx, sy, filterW, filterH, radiusPx, skewDeg, lift) {
-        // v3.5.0-beta.40: 将 .lg-droplet-lens 布局宽高与 <feImage> 严格同步锁定在 24px × 8px 分桶尺寸，
-        // 桶内亚像素插值全量折叠进 GPU compositor scale(effSx, effSy)，既保持左右双侧斯涅尔弧边 1:1 像素对齐，又实现桶内 0 次 layout/filter 变更
-        var mapInfo = ensureDropletRimMap(filterW, filterH, radiusPx);
-        var bw = mapInfo ? mapInfo.qw : Math.max(16, Math.round(w));
-        var bh = mapInfo ? mapInfo.qh : Math.max(14, Math.round(h));
-        if (rec.lastW !== bw) {
-            rec.lens.style.width = bw + 'px';
-            rec.lastW = bw;
-        }
-        if (rec.lastH !== bh) {
-            rec.lens.style.height = bh + 'px';
-            rec.lastH = bh;
-        }
-        var brx = (radiusPx * bw) / Math.max(1, w);
-        var bry = (radiusPx * bh) / Math.max(1, h);
-        var rKey = Math.round(brx * 5) + ':' + Math.round(bry * 5);
-        if (rec.lastR !== rKey) {
-            rec.lens.style.borderRadius = brx.toFixed(1) + 'px / ' + bry.toFixed(1) + 'px';
-            rec.lastR = rKey;
-        }
-        var fid = ensureDropletRimFilter(bw, bh, radiusPx, rec, track.id === 'mainNav');
-        if (fid) {
-            if (rec.filterId !== fid) {
-                rec.viewport.style.filter = 'url(#' + fid + ')';
-                rec.viewport.classList.remove('is-css-prism-fallback');
-                rec.filterId = fid;
-            }
-        }
-        else {
-            if (rec.filterId !== 'css-fallback') {
-                rec.viewport.style.filter = '';
-                rec.viewport.classList.add('is-css-prism-fallback');
-                rec.filterId = 'css-fallback';
-            }
-        }
-        var cx = x + w * 0.5;
-        var cy = y + h * 0.5;
-        var effSx = (w * sx) / bw;
-        var effSy = (h * sy) / bh;
-        var lx = cx - bw * 0.5;
-        var ly = cy - bh * 0.5;
-        var nextLensTf = 'translate3d(' +
-            lx.toFixed(2) +
-            'px,' +
-            ly.toFixed(2) +
-            'px,0) scale(' +
-            effSx.toFixed(4) +
-            ',' +
-            effSy.toFixed(4) +
-            ')' +
-            (Math.abs(skewDeg) >= 0.02 ? ' skewX(' + skewDeg.toFixed(2) + 'deg)' : '');
-        if (rec.lastLensTf !== nextLensTf) {
-            rec.lastLensTf = nextLensTf;
-            rec.lens.style.transform = nextLensTf;
-        }
-        // 中心锚定等比凸透镜微放大 (最高 1.055x) 并精确抵消桶缩放与果冻弹性形变/倾角
-        var mag = 1 + 0.055 * Math.max(0, Math.min(1, lift));
-        var invSx = mag / effSx;
-        var invSy = mag / effSy;
-        var txScene = bw * 0.5 - invSx * cx;
-        var tyScene = bh * 0.5 - invSy * cy;
-        var nextSceneTf = (Math.abs(skewDeg) >= 0.02 ? 'skewX(' + (-skewDeg).toFixed(2) + 'deg) ' : '') +
-            'translate3d(' +
-            txScene.toFixed(2) +
-            'px,' +
-            tyScene.toFixed(2) +
-            'px,0) scale(' +
-            invSx.toFixed(4) +
-            ',' +
-            invSy.toFixed(4) +
-            ')';
-        if (rec.lastSceneTf !== nextSceneTf) {
-            rec.lastSceneTf = nextSceneTf;
-            rec.scene.style.transform = nextSceneTf;
-        }
-        if (!rec.isLiveClass) {
-            rec.isLiveClass = true;
-            rec.lens.classList.add('is-live');
-            if (track.classList && track.classList.add)
-                track.classList.add('is-rim-lens-active');
-        }
-        // 纯内存 AABB 碰撞检测（0 DOM layout 读取）更新胶囊圆角 XOR 镂空坐标
-        var visW = w * sx;
-        var visH = h * sy;
-        var visX = cx - visW * 0.5;
-        var visY = cy - visH * 0.5;
-        var visR = radiusPx * Math.min(sx, sy);
-        var cutVar = getDropletCutoutSvgVar(visW, visH, visR);
-        if (rec.cutoutVar !== cutVar && track.style && track.style.setProperty) {
-            track.style.setProperty('--lg-cutout-svg', cutVar);
-            rec.cutoutVar = cutVar;
-        }
-        maskGlassItems(rec, visX, visY, visW, visH);
-    }
-    setupDropletLens = function (settings, options) {
-        env = settings;
-        opts = options;
-        ({ ensureDropletRimMap, createDropletPrismFilterNode } = createDropletFilters({
-            SVG_NS,
-            opts,
-            dropletRimMapCache,
-            generateDropletSquircleRimMapUrl,
-            computeDropletRimTripletScales,
-        }));
-        bindNavigationLens(env, opts, ensureDropletRimMap);
-        // 空闲时间片分批预热二级菜单全宽分段桶（96px ~ 480px）与侧边栏尺寸桶，确保任意二级标签首次滑动 0ms 零贴图编码卡顿
-        if (typeof setTimeout === 'function' && glassLensEnabled(env) && !env.isLowPowerHardware) {
-            var PREWARM_BUCKETS = [
-                [96, 32, 16],
-                [120, 32, 16],
-                [144, 32, 16],
-                [216, 32, 12],
-                [216, 40, 20],
-                [168, 32, 16],
-                [192, 32, 16],
-                [216, 32, 16],
-                [240, 32, 16],
-                [288, 32, 16],
-                [336, 32, 16],
-                [384, 32, 16],
-                [480, 32, 16],
-            ];
-            var prewarmIdx = 0;
-            var pumpPrewarmSlice = function () {
-                try {
-                    if (document.hidden || !glassLensEnabled(env))
-                        return;
-                    var end = Math.min(PREWARM_BUCKETS.length, prewarmIdx + 3);
-                    for (; prewarmIdx < end; prewarmIdx++) {
-                        var bk = PREWARM_BUCKETS[prewarmIdx];
-                        ensureDropletRimMap(bk[0], bk[1], bk[2]);
-                    }
-                    if (prewarmIdx < PREWARM_BUCKETS.length) {
-                        setTimeout(pumpPrewarmSlice, 22);
-                    }
-                }
-                catch (e) {
-                    globalThis.noteFallback?.('liquid-glass:fallback:pumpPrewarmSlice.isGoogleDarkTheme');
-                }
-            };
-            setTimeout(pumpPrewarmSlice, 120);
-        }
-        window.__lgSyncDropletLens = syncDropletTextLens;
-        window.__lgDropletTextOptics = {
-            sync: syncDropletTextLens,
-            ensureFilter: ensureDropletRimFilter,
-            computeScales: computeDropletRimTripletScales,
-            generateRimMapUrl: generateDropletSquircleRimMapUrl,
-            getTrackRecord: function (track) {
-                return dropletTrackLensMap.get(track) || null;
-            },
-        };
-        return refreshDropletRimFilterScales;
+  let o = function() {
+    if (n.svgScale <= 0)
+      return { r: 0, g: 0, b: 0, delta: 0 };
+    var r = Math.max(0, n.disp / 0.32);
+    var t = (10.6 + n.refract * 5) * (0.74 + n.curvature * 0.26);
+    var h = Math.min(14.6, 6.1 * r);
+    return {
+      r: Math.max(0, t - h),
+      g: Math.max(0, t),
+      b: Math.max(0, t + h),
+      delta: h
     };
-}
-function cloneDropletVisualSubtree(node) {
-    if (!node)
-        return null;
-    if (node.nodeType === 3) {
-        return typeof document.createTextNode === 'function'
-            ? document.createTextNode(node.textContent || '')
-            : null;
+  }, y = function() {
+    var r = o();
+    d.forEach(function(t) {
+      if (t.elR)
+        t.elR.setAttribute("scale", r.r.toFixed(2));
+      if (t.elG)
+        t.elG.setAttribute("scale", r.g.toFixed(2));
+      if (t.elB)
+        t.elB.setAttribute("scale", r.b.toFixed(2));
+    });
+  }, v = function(r, t, h, a, w = false) {
+    var S = Math.max(16, Math.round(Number(r) || 96));
+    var N = Math.max(14, Math.round(Number(t) || 32));
+    var g = i(S, N, h);
+    if (!g || !g.url)
+      return "";
+    var F = g.qw;
+    var C = g.qh;
+    if (a && typeof a === "object") {
+      var m = a.trackFilter;
+      if (!m) {
+        var q = "lg-droplet-prism-track-" + ++M;
+        m = p(q, F, C, g.url, w);
+        if (!m)
+          return "";
+        m.mapKey = g.key;
+        a.trackFilter = m;
+        d.set(q, m);
+      } else {
+        if (m.pw !== F || m.ph !== C) {
+          m.filterEl.setAttribute("width", String(F));
+          m.filterEl.setAttribute("height", String(C));
+          m.feImg.setAttribute("width", String(F));
+          m.feImg.setAttribute("height", String(C));
+          m.pw = F;
+          m.ph = C;
+        }
+        if (m.mapKey !== g.key) {
+          m.feImg.setAttribute("href", g.url);
+          if (typeof m.feImg.setAttributeNS === "function")
+            m.feImg.setAttributeNS("http://www.w3.org/1999/xlink", "href", g.url);
+          m.mapKey = g.key;
+        }
+      }
+      return m.id;
     }
-    if (node.nodeType && node.nodeType !== 1)
-        return null;
-    const element = node;
-    let rawTag = String(element.tagName || '').toLowerCase();
-    if (!rawTag)
-        return null;
-    if (rawTag === 'svg' || element.namespaceURI === SVG_NS) {
-        if (typeof node.cloneNode !== 'function')
-            return null;
+    var _ = d.get(g.key);
+    if (_)
+      return _.id;
+    var H = "lg-droplet-prism-" + g.key;
+    var L = p(H, F, C, g.url);
+    if (!L)
+      return "";
+    L.mapKey = g.key;
+    d.set(g.key, L);
+    return H;
+  }, x = function(r, t, h) {
+    var a = Math.max(32, Math.round((Number(r) || 96) / 16) * 16);
+    var w = Math.max(24, Math.round((Number(t) || 32) / 8) * 8);
+    var S = Math.max(6, Math.min(Math.floor(Math.min(a, w) * 0.5), Math.round((Number(h) || 14) / 2) * 2));
+    var N = a + "x" + w + "r" + S;
+    var g = e.get(N);
+    if (g)
+      return g;
+    if (e.size >= 40) {
+      e.delete(e.keys().next().value);
+    }
+    var F = '<svg xmlns="http://www.w3.org/2000/svg" width="' + a + '" height="' + w + '" viewBox="0 0 ' + a + " " + w + '"><rect width="' + a + '" height="' + w + '" rx="' + S + '" ry="' + S + '" fill="#000"/></svg>';
+    var C = 'url("data:image/svg+xml,' + encodeURIComponent(F) + '")';
+    e.set(N, C);
+    return C;
+  }, b = function(r) {
+    if (!r)
+      return;
+    if (r.itemBoxes && r.itemBoxes.length) {
+      for (var t = 0; t < r.itemBoxes.length; t++) {
+        var h = r.itemBoxes[t];
+        h.cx = "";
+        h.cy = "";
+        h.cw = "";
+        h.ch = "";
+      }
+    }
+    if (!r.maskedItems || !r.maskedItems.size)
+      return;
+    r.maskedItems.forEach(function(a) {
+      if (!a)
+        return;
+      if (a.classList && a.classList.remove)
+        a.classList.remove("is-lg-under-droplet");
+      if (a.style && a.style.removeProperty) {
+        a.style.removeProperty("--cut-x");
+        a.style.removeProperty("--cut-y");
+        a.style.removeProperty("--cut-w");
+        a.style.removeProperty("--cut-h");
+      }
+    });
+    r.maskedItems.clear();
+  }, A = function(r, t) {
+    if (!r || typeof document.createElement !== "function")
+      return;
+    var h = Boolean(t?.active && glassLensEnabled(s));
+    var a = u.get(r);
+    if (!h) {
+      if (a) {
+        a.wasActive = false;
+        if (a.isLiveClass) {
+          a.isLiveClass = false;
+          if (a.lens && a.lens.classList)
+            a.lens.classList.remove("is-live");
+          if (r.classList && r.classList.remove)
+            r.classList.remove("is-rim-lens-active");
+        }
+        b(a);
+      }
+      return;
+    }
+    var w = Number(t.w) || 0;
+    var S = Number(t.h) || 0;
+    if (w < 16 || S < 14)
+      return;
+    var N = Number(t.x) || 0;
+    var g = Number(t.y) || 0;
+    var F = Math.max(0.6, Number(t.sx) || 1);
+    var C = Math.max(0.6, Number(t.sy) || 1);
+    var m = Number(t.skewDeg) || 0;
+    var q = Math.max(6, Math.min(Math.min(w, S) * 0.5, Number(t.radiusPx) || 16));
+    var _ = Number(t.filterW) || w;
+    var H = Number(t.filterH) || S;
+    if (!a) {
+      var L = document.createElement("span");
+      L.className = "lg-droplet-lens";
+      if (L.setAttribute)
+        L.setAttribute("aria-hidden", "true");
+      var E = document.createElement("span");
+      E.className = "lg-droplet-viewport";
+      var D = document.createElement("span");
+      D.className = "lg-droplet-scene";
+      E.appendChild(D);
+      L.appendChild(E);
+      a = {
+        lens: L,
+        viewport: E,
+        scene: D,
+        filterId: "",
+        cutoutVar: "",
+        wasActive: false,
+        layoutSig: "",
+        trackW: 0,
+        trackH: 0,
+        lastW: -1,
+        lastH: -1,
+        lastR: "",
+        lastLensTf: "",
+        lastSceneTf: "",
+        isLiveClass: false,
+        itemCount: 0,
+        itemBoxes: [],
+        maskedItems: /* @__PURE__ */ new Set()
+      };
+      u.set(r, a);
+    }
+    if (a.lens.parentElement !== r && typeof r.appendChild === "function") {
+      r.appendChild(a.lens);
+    }
+    if (!a.wasActive) {
+      const I = t.items ?? [];
+      var B = Number(r.offsetWidth) || w;
+      var R = Number(r.offsetHeight) || S;
+      var P = I[0] ? String(I[0].textContent || "").slice(0, 12) : "";
+      var W = I.length > 1 ? String(I[I.length - 1].textContent || "").slice(0, 12) : "";
+      var k = I.length + ":" + B + "x" + R + ":" + P + ":" + W;
+      if (a.layoutSig !== k || !a.itemBoxes.length) {
+        a.scene.style.width = B + "px";
+        a.scene.style.height = R + "px";
+        var V = measureAndRebuildDropletScene(a.scene, I, r);
+        a.itemCount = V.count;
+        a.itemBoxes = V.boxes;
+        a.trackW = B;
+        a.trackH = R;
+        a.layoutSig = k;
+      }
+      a.wasActive = true;
+    }
+    if (a.itemCount <= 0) {
+      a.isLiveClass = false;
+      a.lens.classList.remove("is-live");
+      b(a);
+      return;
+    }
+    T(r, a, w, S, N, g, F, C, _, H, q, m, t.lift ?? 1);
+  }, T = function(r, t, h, a, w, S, N, g, F, C, m, q, _) {
+    var H = i(F, C, m);
+    var L = H ? H.qw : Math.max(16, Math.round(h));
+    var E = H ? H.qh : Math.max(14, Math.round(a));
+    if (t.lastW !== L) {
+      t.lens.style.width = L + "px";
+      t.lastW = L;
+    }
+    if (t.lastH !== E) {
+      t.lens.style.height = E + "px";
+      t.lastH = E;
+    }
+    var D = m * L / Math.max(1, h);
+    var B = m * E / Math.max(1, a);
+    var R = Math.round(D * 5) + ":" + Math.round(B * 5);
+    if (t.lastR !== R) {
+      t.lens.style.borderRadius = D.toFixed(1) + "px / " + B.toFixed(1) + "px";
+      t.lastR = R;
+    }
+    var P = v(L, E, m, t, r.id === "mainNav");
+    if (P) {
+      if (t.filterId !== P) {
+        t.viewport.style.filter = "url(#" + P + ")";
+        t.viewport.classList.remove("is-css-prism-fallback");
+        t.filterId = P;
+      }
+    } else {
+      if (t.filterId !== "css-fallback") {
+        t.viewport.style.filter = "";
+        t.viewport.classList.add("is-css-prism-fallback");
+        t.filterId = "css-fallback";
+      }
+    }
+    var W = w + h * 0.5;
+    var k = S + a * 0.5;
+    var V = h * N / L;
+    var I = a * g / E;
+    var J = W - L * 0.5;
+    var Q = k - E * 0.5;
+    var G = "translate3d(" + J.toFixed(2) + "px," + Q.toFixed(2) + "px,0) scale(" + V.toFixed(4) + "," + I.toFixed(4) + ")" + (Math.abs(q) >= 0.02 ? " skewX(" + q.toFixed(2) + "deg)" : "");
+    if (t.lastLensTf !== G) {
+      t.lastLensTf = G;
+      t.lens.style.transform = G;
+    }
+    var z = 1 + 0.055 * Math.max(0, Math.min(1, _));
+    var Y = z / V;
+    var j = z / I;
+    var Z = L * 0.5 - Y * W;
+    var $ = E * 0.5 - j * k;
+    var U = (Math.abs(q) >= 0.02 ? "skewX(" + (-q).toFixed(2) + "deg) " : "") + "translate3d(" + Z.toFixed(2) + "px," + $.toFixed(2) + "px,0) scale(" + Y.toFixed(4) + "," + j.toFixed(4) + ")";
+    if (t.lastSceneTf !== U) {
+      t.lastSceneTf = U;
+      t.scene.style.transform = U;
+    }
+    if (!t.isLiveClass) {
+      t.isLiveClass = true;
+      t.lens.classList.add("is-live");
+      if (r.classList && r.classList.add)
+        r.classList.add("is-rim-lens-active");
+    }
+    var O = h * N;
+    var X = a * g;
+    var ee = W - O * 0.5;
+    var te = k - X * 0.5;
+    var ae = m * Math.min(N, g);
+    var K = x(O, X, ae);
+    if (t.cutoutVar !== K && r.style && r.style.setProperty) {
+      r.style.setProperty("--lg-cutout-svg", K);
+      t.cutoutVar = K;
+    }
+    maskGlassItems(t, ee, te, O, X);
+  };
+  var computeDropletRimTripletScales = o, refreshDropletRimFilterScales = y, ensureDropletRimFilter = v, getDropletCutoutSvgVar = x, clearTrackCutouts = b, syncDropletTextLens = A, positionLens = T;
+  let s;
+  let n;
+  const f = "http://www.w3.org/2000/svg";
+  let l = /* @__PURE__ */ new Map();
+  let d = /* @__PURE__ */ new Map();
+  let e = /* @__PURE__ */ new Map();
+  let u = /* @__PURE__ */ new WeakMap();
+  let M = 0;
+  let c = window.__lgOpticsMath && window.__lgOpticsMath.generateDropletSquircleRimMapUrl;
+  let i;
+  let p;
+  setupDropletLens = function(r, t) {
+    s = r;
+    n = t;
+    ({ ensureDropletRimMap: i, createDropletPrismFilterNode: p } = createDropletFilters({
+      SVG_NS: f,
+      opts: n,
+      dropletRimMapCache: l,
+      generateDropletSquircleRimMapUrl: c,
+      computeDropletRimTripletScales: o
+    }));
+    bindNavigationLens(s, n, i);
+    if (typeof setTimeout === "function" && glassLensEnabled(s) && !s.isLowPowerHardware) {
+      var h = [
+        [96, 32, 16],
+        [120, 32, 16],
+        [144, 32, 16],
+        [216, 32, 12],
+        [216, 40, 20],
+        [168, 32, 16],
+        [192, 32, 16],
+        [216, 32, 16],
+        [240, 32, 16],
+        [288, 32, 16],
+        [336, 32, 16],
+        [384, 32, 16],
+        [480, 32, 16]
+      ];
+      var a = 0;
+      var w = function() {
         try {
-            var svgClone = node.cloneNode(true);
-            if (svgClone && typeof svgClone.removeAttribute === 'function')
-                svgClone.removeAttribute('id');
-            if (svgClone && typeof svgClone.querySelectorAll === 'function') {
-                svgClone.querySelectorAll('[id]').forEach(function (n) {
-                    n.removeAttribute('id');
-                });
-            }
-            return svgClone;
+          if (document.hidden || !glassLensEnabled(s))
+            return;
+          var S = Math.min(h.length, a + 3);
+          for (; a < S; a++) {
+            var N = h[a];
+            i(N[0], N[1], N[2]);
+          }
+          if (a < h.length) {
+            setTimeout(w, 22);
+          }
+        } catch (g) {
+          globalThis.noteFallback?.("liquid-glass:fallback:pumpPrewarmSlice.isGoogleDarkTheme");
         }
-        catch (e) {
-            return null;
-        }
+      };
+      setTimeout(w, 120);
     }
-    if (element.classList &&
-        element.classList.contains &&
-        (element.classList.contains('ms-check-dot') || element.classList.contains('sidebar-drawer-dot')))
-        return null;
-    let outTag = rawTag === 'strong' || rawTag === 'small' || rawTag === 'em' || rawTag === 'b' || rawTag === 'div'
-        ? rawTag
-        : 'span';
-    let el = document.createElement(outTag);
-    if (element.classList && element.classList.contains) {
-        for (var ci = 0; ci < SAFE_VISUAL_CHILD_CLASSES.length; ci++) {
-            var sc = SAFE_VISUAL_CHILD_CLASSES[ci];
-            if (element.classList.contains(sc))
-                el.classList.add(sc);
-        }
-    }
-    let cNodes = node.childNodes;
-    if (cNodes && cNodes.length > 0) {
-        for (var i = 0; i < cNodes.length; i++) {
-            var sub = cloneDropletVisualSubtree(cNodes[i]);
-            if (sub && el.appendChild)
-                el.appendChild(sub);
-        }
-    }
-    else if (element.children && element.children.length > 0) {
-        for (var j = 0; j < element.children.length; j++) {
-            var subEl = cloneDropletVisualSubtree(element.children[j]);
-            if (subEl && el.appendChild)
-                el.appendChild(subEl);
-        }
-    }
-    else if (node.textContent) {
-        el.textContent = node.textContent;
-    }
-    return el;
+    window.__lgSyncDropletLens = A;
+    window.__lgDropletTextOptics = {
+      sync: A,
+      ensureFilter: v,
+      computeScales: o,
+      generateRimMapUrl: c,
+      getTrackRecord: function(S) {
+        return u.get(S) || null;
+      }
+    };
+    return y;
+  };
 }
-function resolveOffsetWithinTrack(el, track) {
-    let x = 0;
-    let y = 0;
-    let cur = el;
-    let guard = 0;
-    while (cur && cur !== track && guard < 8) {
-        x += Number(cur.offsetLeft) || 0;
-        y += Number(cur.offsetTop) || 0;
-        var nextParent = cur.offsetParent;
-        if (!nextParent ||
-            !track ||
-            (typeof track.contains === 'function' && nextParent !== track && !track.contains(nextParent))) {
-            break;
-        }
-        cur = nextParent;
-        guard += 1;
+function cloneDropletVisualSubtree(s) {
+  if (!s)
+    return null;
+  if (s.nodeType === 3) {
+    return typeof document.createTextNode === "function" ? document.createTextNode(s.textContent || "") : null;
+  }
+  if (s.nodeType && s.nodeType !== 1)
+    return null;
+  const n = s;
+  let f = String(n.tagName || "").toLowerCase();
+  if (!f)
+    return null;
+  if (f === "svg" || n.namespaceURI === SVG_NS) {
+    if (typeof s.cloneNode !== "function")
+      return null;
+    try {
+      var l = s.cloneNode(true);
+      if (l && typeof l.removeAttribute === "function")
+        l.removeAttribute("id");
+      if (l && typeof l.querySelectorAll === "function") {
+        l.querySelectorAll("[id]").forEach(function(v) {
+          v.removeAttribute("id");
+        });
+      }
+      return l;
+    } catch (v) {
+      return null;
     }
-    return { x: x, y: y };
-}
-function measureAndRebuildDropletScene(scene, items, track) {
-    if (!scene)
-        return { count: 0, boxes: [] };
-    if (typeof scene.replaceChildren === 'function')
-        scene.replaceChildren();
-    else
-        scene.innerHTML = '';
-    let boxes = [];
-    for (var i = 0; i < items.length; i++) {
-        var it = items[i];
-        if (!it ||
-            it.hidden ||
-            (it.style && it.style.display === 'none') ||
-            (it.classList &&
-                it.classList.contains('nav-item') &&
-                it.closest &&
-                it.closest('.nav-module-group.is-collapsed')))
-            continue;
-        var relPos = resolveOffsetWithinTrack(it, track);
-        var ix = relPos.x;
-        var iy = relPos.y;
-        var iw = Number(it.offsetWidth) || 0;
-        var ih = Number(it.offsetHeight) || 0;
-        if (iw <= 0 || ih <= 0)
-            continue;
-        boxes.push({ el: it, x: ix, y: iy, w: iw, h: ih, cx: '', cy: '', cw: '', ch: '' });
-        var clone = document.createElement('span');
-        clone.className = 'lg-droplet-item';
-        if (it.classList && it.classList.contains) {
-            if (it.classList.contains('nav-item'))
-                clone.classList.add('lg-di-nav');
-            else if (it.classList.contains('nav-label'))
-                clone.classList.add('lg-di-nav-label');
-            else if (it.classList.contains('ms-effort-pill'))
-                clone.classList.add('lg-di-effort');
-            else if (it.classList.contains('sidebar-drawer-tab'))
-                clone.classList.add('lg-di-drawer');
-            else if (it.classList.contains('sess-filter-tab') || it.classList.contains('v2-op-tab')) {
-                clone.classList.add('lg-di-seg');
-                clone.classList.add('lg-di-sess');
-            }
-            else if ((it.dataset && it.dataset.obMode) ||
-                (typeof it.hasAttribute === 'function' && it.hasAttribute('data-ob-mode'))) {
-                clone.classList.add('lg-di-seg');
-                clone.classList.add('lg-di-ob');
-            }
-            else
-                clone.classList.add('lg-di-seg');
-        }
-        clone.style.left = ix + 'px';
-        clone.style.top = iy + 'px';
-        clone.style.width = iw + 'px';
-        clone.style.height = ih + 'px';
-        var cNodes = it.childNodes;
-        var appended = false;
-        if (cNodes && cNodes.length > 0) {
-            for (var k = 0; k < cNodes.length; k++) {
-                var ch = cloneDropletVisualSubtree(cNodes[k]);
-                if (ch && clone.appendChild) {
-                    clone.appendChild(ch);
-                    appended = true;
-                }
-            }
-        }
-        else if (it.children && it.children.length > 0) {
-            for (var m = 0; m < it.children.length; m++) {
-                var ch2 = cloneDropletVisualSubtree(it.children[m]);
-                if (ch2 && clone.appendChild) {
-                    clone.appendChild(ch2);
-                    appended = true;
-                }
-            }
-        }
-        if (!appended && it.textContent) {
-            clone.textContent = it.textContent;
-        }
-        scene.appendChild(clone);
+  }
+  if (n.classList && n.classList.contains && (n.classList.contains("ms-check-dot") || n.classList.contains("sidebar-drawer-dot")))
+    return null;
+  let d = f === "strong" || f === "small" || f === "em" || f === "b" || f === "div" ? f : "span";
+  let e = document.createElement(d);
+  if (n.classList && n.classList.contains) {
+    for (var u = 0; u < SAFE_VISUAL_CHILD_CLASSES.length; u++) {
+      var M = SAFE_VISUAL_CHILD_CLASSES[u];
+      if (n.classList.contains(M))
+        e.classList.add(M);
     }
-    return { count: boxes.length, boxes: boxes };
+  }
+  let o = s.childNodes;
+  if (o && o.length > 0) {
+    for (var y = 0; y < o.length; y++) {
+      var c = cloneDropletVisualSubtree(o[y]);
+      if (c && e.appendChild)
+        e.appendChild(c);
+    }
+  } else if (n.children && n.children.length > 0) {
+    for (var i = 0; i < n.children.length; i++) {
+      var p = cloneDropletVisualSubtree(n.children[i]);
+      if (p && e.appendChild)
+        e.appendChild(p);
+    }
+  } else if (s.textContent) {
+    e.textContent = s.textContent;
+  }
+  return e;
 }
-// ── 控制中心竖向粗胶囊滑块（.cc-vslider）1:1 跟手拖拽与数值柱高同步 ──
+function resolveOffsetWithinTrack(s, n) {
+  let f = 0;
+  let l = 0;
+  let d = s;
+  let e = 0;
+  while (d && d !== n && e < 8) {
+    f += Number(d.offsetLeft) || 0;
+    l += Number(d.offsetTop) || 0;
+    var u = d.offsetParent;
+    if (!u || !n || typeof n.contains === "function" && u !== n && !n.contains(u)) {
+      break;
+    }
+    d = u;
+    e += 1;
+  }
+  return { x: f, y: l };
+}
+function measureAndRebuildDropletScene(s, n, f) {
+  if (!s)
+    return { count: 0, boxes: [] };
+  if (typeof s.replaceChildren === "function")
+    s.replaceChildren();
+  else
+    s.innerHTML = "";
+  let l = [];
+  for (var d = 0; d < n.length; d++) {
+    var e = n[d];
+    if (!e || e.hidden || e.style && e.style.display === "none" || e.classList && e.classList.contains("nav-item") && e.closest && e.closest(".nav-module-group.is-collapsed"))
+      continue;
+    var u = resolveOffsetWithinTrack(e, f);
+    var M = u.x;
+    var o = u.y;
+    var y = Number(e.offsetWidth) || 0;
+    var c = Number(e.offsetHeight) || 0;
+    if (y <= 0 || c <= 0)
+      continue;
+    l.push({ el: e, x: M, y: o, w: y, h: c, cx: "", cy: "", cw: "", ch: "" });
+    var i = document.createElement("span");
+    i.className = "lg-droplet-item";
+    if (e.classList && e.classList.contains) {
+      if (e.classList.contains("nav-item"))
+        i.classList.add("lg-di-nav");
+      else if (e.classList.contains("nav-label"))
+        i.classList.add("lg-di-nav-label");
+      else if (e.classList.contains("ms-effort-pill"))
+        i.classList.add("lg-di-effort");
+      else if (e.classList.contains("sidebar-drawer-tab"))
+        i.classList.add("lg-di-drawer");
+      else if (e.classList.contains("sess-filter-tab") || e.classList.contains("v2-op-tab")) {
+        i.classList.add("lg-di-seg");
+        i.classList.add("lg-di-sess");
+      } else if (e.dataset && e.dataset.obMode || typeof e.hasAttribute === "function" && e.hasAttribute("data-ob-mode")) {
+        i.classList.add("lg-di-seg");
+        i.classList.add("lg-di-ob");
+      } else
+        i.classList.add("lg-di-seg");
+    }
+    i.style.left = M + "px";
+    i.style.top = o + "px";
+    i.style.width = y + "px";
+    i.style.height = c + "px";
+    var p = e.childNodes;
+    var v = false;
+    if (p && p.length > 0) {
+      for (var x = 0; x < p.length; x++) {
+        var b = cloneDropletVisualSubtree(p[x]);
+        if (b && i.appendChild) {
+          i.appendChild(b);
+          v = true;
+        }
+      }
+    } else if (e.children && e.children.length > 0) {
+      for (var A = 0; A < e.children.length; A++) {
+        var T = cloneDropletVisualSubtree(e.children[A]);
+        if (T && i.appendChild) {
+          i.appendChild(T);
+          v = true;
+        }
+      }
+    }
+    if (!v && e.textContent) {
+      i.textContent = e.textContent;
+    }
+    s.appendChild(i);
+  }
+  return { count: l.length, boxes: l };
+}

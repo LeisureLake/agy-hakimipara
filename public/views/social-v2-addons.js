@@ -44,7 +44,7 @@ function renderQzoneBadges(data) {
         authBadge.className = cred.ready ? 'pill g' : 'pill';
     }
 }
-function renderQzoneEngineLimits(cliOnly = false) {
+function renderQzoneEngineLimits(cliOnly = false, cliMedia = false) {
     const notice = document.getElementById('qzCliOnlyNotice');
     if (notice)
         notice.hidden = !cliOnly;
@@ -53,7 +53,7 @@ function renderQzoneEngineLimits(cliOnly = false) {
         if (!field)
             continue;
         // Existing opt-ins must stay visible and revocable on a CLI-only server.
-        field.disabled = cliOnly && !field.checked;
+        field.disabled = cliOnly && !cliMedia && !field.checked;
         if (cliOnly)
             field.setAttribute('aria-describedby', 'qzCliOnlyNotice');
         else
@@ -130,7 +130,7 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
                 window.__qzHydratingForm = false;
         }
     }
-    renderQzoneEngineLimits(data.cliOnly);
+    renderQzoneEngineLimits(data.cliOnly, data.cliMedia);
 }
 async function refreshQzoneBrowseHistory(selectedId, requestId) {
     return window.qzoneBrowseHistoryPanel?.refresh(selectedId, requestId);

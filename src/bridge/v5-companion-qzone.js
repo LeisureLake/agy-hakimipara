@@ -8,7 +8,7 @@ import { getBeijingDateParts } from '../douyin-watch.js';
 import { DEFAULT_QZONE_CONFIG, createQzoneClient, filterPublicSafeMemoriesForQzone, normalizeQzoneConfig, } from '../qzone-client.js';
 import { generateImageViaComfyUi, generateImageViaOpenAiCompat } from '../ref-image-lib.js';
 import { managedStudio, renderStudio } from '../v5/studio-fallback.js';
-import { qzoneAgent, qzoneCliOnly, recentPosts } from '../v5/qzone-media.js';
+import { qzoneMain, qzoneCliOnly, recentPosts } from '../v5/qzone-media.js';
 import { describeBrowseError, } from './v5-companion-contracts.js';
 export function setupQzoneClient(ports, cfgInit) {
     const { ROOT, CODE_ROOT, STATE_DIR, getCfg, getSemanticAux, getBot, getSelfUserId, proxyAwareFetch, hasKnownTokenFragment, rememberProtectedCredential, atomicWriteJson, log, } = ports;
@@ -139,9 +139,9 @@ function createQzoneImages(ports) {
         return refBuffers;
     }
     function canGenerate(native) {
-        if (!native || !qzoneCliOnly(getCfg().agy))
+        if (!native || !qzoneCliOnly(getCfg().agy) || ROOT)
             return true;
-        log('[qzone] agy-cli 模式不支持 AGY 原生配图，按已配置的生图失败策略处理');
+        log('[qzone] agy-cli 缺少隔离任务目录，按已配置的生图失败策略处理');
         return false;
     }
     async function resolveDynamicQzoneImages({ qCfg, content = '', imagePrompt = '', forceDynamic = false, current = () => true, slot = {}, studioText = '', roleName = '', } = {}, allowGalleryFallback = false) {
@@ -208,7 +208,7 @@ function createQzoneImages(ports) {
                                 shape: '1:1 square',
                                 outputDir: outDir,
                                 timeoutMs: 120_000,
-                            }, current, currentStudio);
+                            }, current, currentStudio, qzoneCliOnly(getCfg().agy) ? { agy: getCfg().agy ?? {}, root: ROOT } : undefined);
                     const outputPath = genRes?.outputPath;
                     if (outputPath && await imageExists(outputPath)) {
                         log(`[qzone] 已按说说文案动态生成配图 (${path.basename(outputPath)})`);
@@ -278,22 +278,23 @@ export function createQzonePosting(ports, qzoneClient, companionState, agyDailyS
         if (!force && (!qCfg.allowAutoSchedulePost || getSocialV2().paused)) {
             return { ok: false, skipped: true, error: '未开启日程联动自主发说说或全局暂停中' };
         }
-        if (qCfg.postAgent && qzoneCliOnly(getCfg().agy))
-            return { ok: false, skipped: true, error: 'agy-cli 模式不支持桌面主模型撰写，请取消主模型撰写或切换桌面引擎' };
+        const cli = qzoneCliOnly(getCfg().agy);
+        if (qCfg.postAgent && cli && !ROOT)
+            return { ok: false, skipped: true, error: 'agy-cli 缺少隔离任务目录' };
         const ledger = qzoneClient.getLedgerSummary();
         const { hour } = getBeijingDateParts();
         if (!force && (ledger.autoPostedToday || ledger.pausedReason || hour !== qCfg.autoPostHour)) {
             return { ok: false, skipped: true, error: '未到定时窗口或今日已发布' };
         }
         const current = () => isCurrent() && getCfg().liteRuntime !== true &&
-            !(qCfg.postAgent && qzoneCliOnly(getCfg().agy)) &&
+            (!(qCfg.postAgent || qCfg.postNativeImage) || cli === qzoneCliOnly(getCfg().agy)) &&
             JSON.stringify(normalizeQzoneConfig(getCfg().qzone)) === JSON.stringify(qCfg) &&
             (force || !getSocialV2().paused);
         if (!current())
             return { ok: false, skipped: true, error: '定时任务已取消' };
         const { slot, studioText, safeFacts } = materials(qCfg, force);
         const roleName = String(readRoleState()?.role || getSelfDisplayName() || '当前角色').trim() || '当前角色';
-        const semanticAux = qCfg.postAgent ? qzoneAgent(getCfg().agy?.model || '') : getSemanticAux();
+        const semanticAux = qCfg.postAgent ? qzoneMain(getCfg().agy, ROOT) : getSemanticAux();
         const sc = getCfg().semanticAux || {};
         let content = '';
         let imagePrompt = '';
@@ -318,6 +319,8 @@ export function createQzonePosting(ports, qzoneClient, companionState, agyDailyS
             content = String(res?.content || '').trim();
             imagePrompt = String(res?.imagePrompt || '').trim();
         }
+        if (!content && qCfg.postAgent && cli)
+            return { ok: false, skipped: true, error: 'agy-cli 未生成说说正文' };
         if (!content && force) {
             content = `${slot.activity ? `刚忙完「${slot.activity}」，` : ''}出来晒晒太阳伸个懒腰～`;
         }

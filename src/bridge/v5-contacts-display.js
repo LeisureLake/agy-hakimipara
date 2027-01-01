@@ -1,16 +1,21 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { sanitizeDisplayName } from '../memory-sqlite.js';
 import { parsePlatformKey, makePlatformKey, contactCompositeKey } from '../platform-key.js';
+// A bare group fallback may belong to WeChat even on an explicit QQ request.
+function needsWechatDirectory(key, contacts) {
+    return !key.explicit || key.platform === 'wechat' || (key.kind === 'group' && contacts.groupMap?.has(key.id));
+}
 function createDisplayResolver(input, cache) {
     const { memContactsCache, wechatEntityIds, qqEntityIds, getSocialV2, sqliteMemory } = input;
     const { seedWechatEntityIdsFromIdMap, wechatIdMapNames } = cache;
     function resolveSessionDisplayMetaImpl(key, contacts = memContactsCache, overviewCacheRef = null) {
-        if (!key || typeof key !== 'string')
+        if (typeof key !== 'string')
             return {};
         const parsed = parsePlatformKey(key);
         if (!parsed)
             return {};
-        seedWechatEntityIdsFromIdMap();
+        if (needsWechatDirectory(parsed, contacts))
+            seedWechatEntityIdsFromIdMap();
         const isWechatContact = (kind) => parsed.platform === 'wechat' ||
             (!parsed.explicit && wechatEntityIds[kind].has(parsed.id) && !qqEntityIds[kind].has(parsed.id));
         const resolveGroupDisplay = () => {

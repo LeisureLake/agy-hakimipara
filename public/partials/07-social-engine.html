@@ -1603,7 +1603,7 @@
 
       <fieldset>
         <legend>空间素材与模型</legend>
-        <p id="qzCliOnlyNotice" role="status" class="meta" hidden>当前仅使用 agy-cli。主模型撰写、主模型巡检和 AGY 原生生图需要桌面宿主。已勾选的主模型任务会暂停，原生配图不可用时沿用生图失败策略。取消相应勾选可改用已配置的辅助模型和生图工作室。</p>
+        <p id="qzCliOnlyNotice" role="status" class="meta" hidden>当前使用 agy-cli。主模型撰写和巡检通过本机 CLI 运行，原生配图需要内置 image-generator，失败时沿用已选的生图失败策略。</p>
         <label><input type="checkbox" id="qzPostAgent"> 反重力主模型撰写说说</label>
         <label><input type="checkbox" id="qzPostNativeImage"> 动态配图只用 AGY 原生生图</label>
         <label><input type="checkbox" id="qzPostGalleryFallback"> 定时说说生图失败时允许从图库选图</label>
@@ -1611,7 +1611,7 @@
         <label><input type="checkbox" id="qzPostPublic"> 允许参考已公开的全局记忆</label>
         <label><input type="checkbox" id="qzBrowseVision"> 巡检附带图片（每条最多 2 张，每张 1 MiB）</label>
         <label><input type="checkbox" id="qzBrowseMain"> 巡检使用反重力主模型</label>
-        <p class="meta">仅使用已授权的素材。定时说说动态生图失败时默认只发文字。勾选后可从生图工作室图库选一张公开发布，图库无可用图片时仍只发文字。主模型需要桌面宿主，识图会向所选模型发送配图，可能额外计费。</p>
+        <p class="meta">仅使用已授权的素材。定时说说动态生图失败时默认只发文字。勾选后可从生图工作室图库选一张公开发布，图库无可用图片时仍只发文字。主模型由当前 AGY 后端执行，识图会向所选模型发送配图，可能额外计费。</p>
       </fieldset>
       <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap">
         <div style="flex:0 0 175px">

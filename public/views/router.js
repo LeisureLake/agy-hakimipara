@@ -174,13 +174,13 @@ function syncLiquidBottomDock(page) {
       if (bar.parentNode !== host) {
         host.appendChild(bar);
       }
-      bar.classList?.add('lg-bottom-dock');
+      if (!bar.classList?.contains('lg-bottom-dock')) bar.classList?.add('lg-bottom-dock');
       const show = spec.page === activePage && (typeof spec.isVisible === 'function' ? spec.isVisible() : true);
-      bar.hidden = !show;
+      if (bar.hidden !== !show) bar.hidden = !show;
       bar.classList?.toggle('is-dock-active', show);
       if (show) activeDockBar = bar;
     }
-    host.hidden = !activeDockBar;
+    if (host.hidden !== !activeDockBar) host.hidden = !activeDockBar;
     if (document.documentElement?.dataset) {
       document.documentElement.dataset.lgHasBottomDock = activeDockBar ? '1' : '0';
     }
@@ -442,6 +442,8 @@ function initialNavState() {
     vy2: 0,
     vw: 0,
     liftP: 0,
+    lifting: false,
+    strain: 0,
     vLift: 0,
     ready: false,
     raf: 0,
@@ -538,12 +540,10 @@ function createThumbRenderer(nav, thumb, st, paint) {
     const baseH = Math.max(24, st.th || st.h || 36);
     const rawTop = Math.min(st.y, st.y2 - baseH * 0.85);
     const rawBottom = Math.max(st.y2, rawTop + baseH * 0.92);
-    const rawSpan = rawBottom - rawTop;
-    const maxSpan = baseH * 1.45;
-    const curH = Math.min(rawSpan, maxSpan);
-    const curTop = st.travelDir >= 0 ? rawBottom - curH : rawTop;
-    const stretchRatio = Math.max(1, curH / baseH);
-    const squeezePx = Math.min(3.5, Math.max(0, st.w - st.w / Math.sqrt(stretchRatio)));
+    const span = Math.min(rawBottom - rawTop, baseH * 1.45);
+    const curH = Math.min(span * (1 + st.strain), baseH * 1.45);
+    const curTop = (st.travelDir >= 0 ? rawBottom - span : rawTop) + (span - curH) / 2;
+    const squeezePx = Math.min(3.5, Math.max(-2.5, st.w * (1 - Math.sqrt(baseH / curH))));
     const curW = Math.max(0, st.w - squeezePx);
     const curX = st.x + squeezePx * 0.5;
     // Use one continuous envelope for the GPU lens, CSS rim, and icon zoom.
@@ -588,11 +588,28 @@ function createThumbRenderer(nav, thumb, st, paint) {
   }
   return renderThumb;
 }
+function updateNavStrain(st, speed, next, dt) {
+  const brake = Math.max(0, speed - next) / dt;
+  const strain = Math.min(0.045, next / 24000) - Math.min(0.065, brake / 180000);
+  st.strain += (strain - st.strain) * (1 - Math.exp(-36 * dt));
+}
 function navMotionReduced() {
   return Boolean(__reducedMotionQuery?.matches || document.documentElement?.classList?.contains('spring-reduced-motion'));
 }
+function navSpringCoefficients(st, noMag) {
+  const kLead = st.dragging ? 920 : st.fromDrag ? 520 : 560;
+  const cLead = st.dragging ? 60.66 : st.fromDrag ? 36.49 : 47.33;
+  const lead = [kLead, cLead];
+  const trail = noMag || st.dragging ? lead : st.fromDrag ? [330, 29.5] : [320, 35.78];
+  const movingDown = st.travelDir >= 0;
+  return { movingDown, top: movingDown ? trail : lead, bottom: movingDown ? lead : trail };
+}
 function createNavSpring(st, renderThumb) {
   function stepSpring(ts) {
+    if (ts > st.lastTs && ts - st.lastTs < 3.8) {
+      st.raf = requestAnimationFrame(stepSpring);
+      return;
+    }
     st.raf = 0;
     const dt = st.lastTs ? Math.min(0.032, Math.max(0.001, (ts - st.lastTs) / 1000)) : 0.016;
     st.lastTs = ts;
@@ -610,24 +627,21 @@ function createNavSpring(st, renderThumb) {
       st.vy = -stretchSpeed;
       st.vy2 = stretchSpeed;
     }
-    const kLead = st.dragging ? 920 : st.fromDrag ? 520 : 560;
-    const cLead = st.dragging ? 60.66 : st.fromDrag ? 36.49 : 47.33;
-    const kTrail = noMag || st.dragging ? kLead : st.fromDrag ? 330 : 320;
-    const cTrail = noMag || st.dragging ? cLead : st.fromDrag ? 29.5 : 35.78;
-    const movingDown = st.travelDir >= 0;
-    const kTop = movingDown ? kTrail : kLead;
-    const cTop = movingDown ? cTrail : cLead;
-    const kBot = movingDown ? kLead : kTrail;
-    const cBot = movingDown ? cLead : cTrail;
+    const {
+      movingDown,
+      top: [kTop, cTop],
+      bottom: [kBot, cBot],
+    } = navSpringCoefficients(st, noMag);
     const kBox = 520;
     const cBox = 45.6;
     const baseH = Math.max(24, st.th || st.h || 36);
     const maxPhysSpan = baseH * 1.45;
     const dist = Math.max(Math.abs(st.ty - st.y), Math.abs(st.ty2 - st.y2));
     const held = st.pressing || st.dragging;
-    // Hold the lift through the approach. Let the vertical spring land
-    // independently as the lens enters the destination row.
-    const tLift = held ? 1 : Math.min(1, dist / (baseH * 0.28));
+    // Latch the rise until both edges arrive. A rebound cannot relaunch the lens.
+    st.lifting = held || (st.lifting && (st.liftP < 0.97 || dist > baseH * 0.045));
+    const tLift = st.lifting ? 1 : 0;
+    const speed = Math.abs(st.vy + st.vy2) / 2;
     for (let s = 0; s < 4; s += 1) {
       st.vy += ((st.ty - st.y) * kTop - st.vy * cTop) * sub;
       st.y += st.vy * sub;
@@ -647,17 +661,17 @@ function createNavSpring(st, renderThumb) {
       st.x += st.vx * sub;
       st.vw += ((st.tw - st.w) * kBox - st.vw * cBox) * sub;
       st.w += st.vw * sub;
-      // A slower, critically damped descent keeps the rim after the
-      // position has settled, without a second bounce or an opacity cliff.
-      const kL = tLift > st.liftP ? 1200 : 169;
-      const cL = tLift > st.liftP ? 69.3 : 26;
+      const kL = tLift > st.liftP ? 1200 : 210;
+      const cL = tLift > st.liftP ? 69.3 : 29;
       st.vLift += ((tLift - st.liftP) * kL - st.vLift * cL) * sub;
       st.liftP += st.vLift * sub;
     }
     st.h = Math.max(20, st.y2 - st.y);
+    if (!held) updateNavStrain(st, speed, Math.abs(st.vy + st.vy2) / 2, dt);
+    if (noMag || reduced) st.strain = 0;
     const err = Math.abs(st.tx - st.x) + Math.abs(st.ty - st.y) + Math.abs(st.ty2 - st.y2) + Math.abs(st.tw - st.w);
     const vel = Math.abs(st.vx) + Math.abs(st.vy) + Math.abs(st.vy2) + Math.abs(st.vw);
-    const liftSettled = Math.abs(st.liftP - tLift) < 0.015 && Math.abs(st.vLift) < 0.16;
+    const liftSettled = held === st.lifting && Math.abs(st.liftP - tLift) < 0.015 && Math.abs(st.vLift) < 0.16;
     // A still pointer has no work to do once raised. Move and release
     // events restart the spring; no perpetual RAF while holding the dock.
     if (reduced || (err < 0.22 && vel < 0.8 && liftSettled)) {
@@ -666,10 +680,8 @@ function createNavSpring(st, renderThumb) {
       st.y2 = st.ty2;
       st.w = st.tw;
       st.h = st.th;
-      st.vx = 0;
-      st.vy = 0;
-      st.vy2 = 0;
-      st.vw = 0;
+      st.vx = st.vy = st.vy2 = st.vw = 0;
+      if (!held) st.strain = 0;
       st.liftP = held && !reduced ? 1 : 0;
       st.vLift = 0;
       st.fromDrag = false;
@@ -711,6 +723,7 @@ function createNavSync(nav, thumb, st, getActiveBtn, getNavOffset, paint, stepSp
     st.hiddenWhileInactive = false;
     if (thumb.style.opacity === '0') thumb.style.opacity = '';
     const pos = getNavOffset(btn);
+    if (typeof revealActiveNavItem === 'function') revealActiveNavItem(nav, btn, pos, immediate);
     if (collapsedLabel) {
       // 吸附到折叠后的分组标题栏时，保持与标准 .nav-item 一致的舒展尺寸并垂直居中包裹，避免滑块变扁切字
       const refItem = nav.querySelector?.('.nav-item:not([hidden])');
@@ -736,15 +749,9 @@ function createNavSync(nav, thumb, st, getActiveBtn, getNavOffset, paint, stepSp
       st.y2 = st.ty2;
       st.w = st.tw;
       st.h = st.th;
-      st.vx = 0;
-      st.vy = 0;
-      st.vy2 = 0;
-      st.vw = 0;
-      st.liftP = 0;
-      st.vLift = 0;
-      st.pressing = false;
-      st.dragging = false;
-      st.fromDrag = false;
+      st.vx = st.vy = st.vy2 = st.vw = 0;
+      st.liftP = st.vLift = st.strain = 0;
+      st.lifting = st.pressing = st.dragging = st.fromDrag = false;
       st.ready = true;
       if (st.raf && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(st.raf);
@@ -756,7 +763,10 @@ function createNavSync(nav, thumb, st, getActiveBtn, getNavOffset, paint, stepSp
       return;
     }
     const deltaY = st.ty - st.y;
-    if (Math.abs(deltaY) > 1) st.travelDir = deltaY >= 0 ? 1 : -1;
+    if (Math.abs(deltaY) > 1) {
+      st.travelDir = deltaY >= 0 ? 1 : -1;
+      st.lifting = true;
+    }
     st.fromDrag = fromDrag || (st.fromDrag && Boolean(st.raf));
     refreshCachedNavBtns();
     if (!st.dragging && Math.abs(deltaY) > 8) {
@@ -777,9 +787,7 @@ function createNavSync(nav, thumb, st, getActiveBtn, getNavOffset, paint, stepSp
   bindNavDrag(nav, st, sync, getNavOffset, stepSpring);
   // A page switch can change the scrollbar and sidebar width in the first frame.
   // Re-measure the target without cancelling an in-flight spring.
-  const syncNavLayout = () => {
-    if (!st.pressing && !st.dragging) sync({ immediate: !st.raf });
-  };
+  const syncNavLayout = () => sync({ immediate: !st.raf });
   window.addEventListener?.('resize', syncNavLayout);
   if (typeof ResizeObserver === 'function') {
     try {

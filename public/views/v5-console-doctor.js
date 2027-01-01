@@ -1,23 +1,23 @@
 async function triggerDoctorFix(t, e = null) {
-  const o = e ? e.textContent : "";
+  const s = e ? e.textContent : "";
   if (e) {
     e.disabled = true;
     e.textContent = "修复中…";
   }
   try {
-    const a = await api("/api/doctor/fix", "POST", { action: t });
-    if (a?.ok) {
-      showConsoleToast(`✅ ${a.message || "自愈操作已完成"}`);
+    const n = await api("/api/doctor/fix", "POST", { action: t });
+    if (n?.ok) {
+      showConsoleToast(`✅ ${n.message || "自愈操作已完成"}`);
       await runConsoleDoctor({ manual: false });
     } else {
-      showConsoleToast("❌ 修复失败：" + (a?.error || "未知错误"));
+      showConsoleToast("❌ 修复失败：" + (n?.error || "未知错误"));
     }
-  } catch (a) {
-    showConsoleToast("❌ 修复请求失败：" + (a?.message ?? a));
+  } catch (n) {
+    showConsoleToast("❌ 修复请求失败：" + (n?.message ?? n));
   } finally {
     if (e) {
       e.disabled = false;
-      e.textContent = o;
+      e.textContent = s;
     }
   }
 }
@@ -51,29 +51,41 @@ function doctorState(t) {
 function doctorSafePreview(t, e) {
   return [
     "AGY 哈基米 · 只读体检",
-    ...t.checks.map((o, a) => {
-      const c = o.id || "";
-      const i = Object.hasOwn(doctorNames, c) ? doctorNames[c] : "检查项 " + (a + 1);
-      return i + " · " + doctorState(o.status);
+    ...t.checks.map((s, n) => {
+      const i = s.id || "";
+      const l = Object.hasOwn(doctorNames, i) ? doctorNames[i] : "检查项 " + (n + 1);
+      return l + " · " + doctorState(s.status);
     }),
-    ...e.map((o) => o.label + " · " + o.result)
+    ...e.map((s) => s.label + " · " + s.result)
   ].join("\n");
 }
 async function doctorSupplement(t, e) {
-  const [o, a] = e ? await Promise.all([
+  const [s, n] = e ? await Promise.all([
     api("/api/system/version").catch(() => null),
     api("/api/extensions").catch(() => null)
   ]) : [null, null];
-  const c = a?.ok ? a.extensions : null;
-  const i = !Array.isArray(c) ? "未检测" : c.some((f) => f.loadFailed) ? "故障" : c.some((f) => f.enabled) ? "正常" : "未启用";
-  const r = String(o?.local?.version || "");
-  const l = /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/.test(r);
-  const n = t.storageStatus === "low" ? "故障" : t.storageStatus === "ok" ? "正常" : "未检测";
+  const i = n?.ok ? n.extensions : null;
+  const l = !Array.isArray(i) ? "未检测" : i.some((c) => c.loadFailed) ? "故障" : i.some((c) => c.enabled) ? "正常" : "未启用";
+  const r = String(s?.local?.version || "");
+  const d = /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/.test(r);
+  function a(c) {
+    const p = Date.parse(c?.local?.installedAt || "");
+    const v = (o) => Number(o) > 0 && Number(o) < p;
+    if (v(c?.bootAt))
+      return "桥接启动早于安装。空闲时重启桥接并重开相关宿主窗口。";
+    const h = c?.ownerState?.attachedMcpClients;
+    if (Array.isArray(h) && h.some((o) => v(o?.attachedAt))) {
+      return "MCP 控制台接入早于安装。请保存工作并重开相关宿主窗口。";
+    }
+    return "";
+  }
+  const y = a(s);
+  const m = t.storageStatus === "low" ? "故障" : t.storageStatus === "ok" ? "正常" : "未检测";
   return [
     { label: "桥接响应", result: "正常", hint: "本地体检接口可用，不代表 QQ 已登录。", page: "operations", target: "section-maintenance" },
-    { label: "存档磁盘", result: n, hint: "检查数据盘可用空间，至少预留 150 MB。升级备份可能需要更多。", page: "operations", target: "section-maintenance" },
-    { label: "插件加载", result: i, hint: "检查已启用扩展和加载错误。", page: "operations", target: "section-extensions" },
-    { label: "本地版本", result: l ? "正常" : "未检测", hint: l ? r + " · 未查询远端。" : "点击全面体检重读本地版本。", page: "operations", target: "section-maintenance" }
+    { label: "存档磁盘", result: m, hint: "检查数据盘可用空间，至少预留 150 MB。升级备份可能需要更多。", page: "operations", target: "section-maintenance" },
+    { label: "插件加载", result: l, hint: "检查已启用扩展和加载错误。", page: "operations", target: "section-extensions" },
+    { label: "本地版本", result: y ? "待重启" : d ? "正常" : "未检测", hint: y || (d ? r + " · 未查询远端。" : "点击全面体检重读本地版本。"), page: "operations", target: "section-maintenance" }
   ];
 }
 function resetDoctorPreview() {
@@ -85,25 +97,25 @@ function resetDoctorPreview() {
   document.getElementById("doctorCheckedAt")?.replaceChildren();
 }
 function renderDoctorSupplement(t, e) {
-  const o = document.getElementById("doctorExtraChecks");
-  const a = document.getElementById("doctorPreviewText");
-  if (a)
-    a.textContent = doctorSafePreview(t, e);
-  if (!o)
+  const s = document.getElementById("doctorExtraChecks");
+  const n = document.getElementById("doctorPreviewText");
+  if (n)
+    n.textContent = doctorSafePreview(t, e);
+  if (!s)
     return;
-  const c = e.map((r) => {
-    const l = document.createElement("button");
-    l.type = "button";
-    l.className = "small";
-    l.textContent = r.label + " · " + r.result;
-    l.title = r.hint;
-    l.onclick = () => setConsolePage(r.page, { focus: true, target: r.target });
-    return l;
+  const i = e.map((r) => {
+    const d = document.createElement("button");
+    d.type = "button";
+    d.className = "small";
+    d.textContent = r.label + " · " + r.result;
+    d.title = r.hint;
+    d.onclick = () => setConsolePage(r.page, { focus: true, target: r.target });
+    return d;
   });
-  const i = document.createElement("div");
-  i.className = "meta";
-  i.textContent = e.filter((r) => r.result === "故障" || r.label === "本地版本").map((r) => r.hint).join(" ");
-  o.replaceChildren(...c, i);
+  const l = document.createElement("div");
+  l.className = "meta";
+  l.textContent = e.filter((r) => r.result === "故障" || r.label === "本地版本").map((r) => r.hint).join(" ");
+  s.replaceChildren(...i, l);
 }
 function showDoctorOffline(t) {
   t.innerHTML = '<div class="meta err">桥接未检测到有效响应。请检查本地桥接是否运行、控制台端口和网络，恢复后重新检测。</div><button type="button" class="small">重新检测</button>';
@@ -114,90 +126,90 @@ function showDoctorOffline(t) {
 let doctorRunId = 0;
 async function runConsoleDoctor({ manual: t = false } = {}) {
   const e = presetNode("doctorReportBox");
-  const o = presetNode("doctorScoreBanner");
-  const a = presetNode("runDoctorBtn");
-  const c = presetNode("doctorCheckedAt");
+  const s = presetNode("doctorScoreBanner");
+  const n = presetNode("runDoctorBtn");
+  const i = presetNode("doctorCheckedAt");
   if (!e)
     return;
-  const i = ++doctorRunId;
+  const l = ++doctorRunId;
   resetDoctorPreview();
   const r = "立即全面体检";
-  if (a) {
-    a.disabled = true;
-    a.textContent = "正在体检…";
+  if (n) {
+    n.disabled = true;
+    n.textContent = "正在体检…";
   }
   if (t) {
     e.innerHTML = '<div class="meta">正在逐项检测本机链路、端口冲突、沙箱隔离与客户端 MCP 状态…</div>';
   }
   try {
-    const l = t ? new Promise((s) => setTimeout(s, 220)) : Promise.resolve();
-    const [n] = await Promise.all([api("/api/doctor"), l]);
-    if (i !== doctorRunId)
+    const d = t ? new Promise((o) => setTimeout(o, 220)) : Promise.resolve();
+    const [a] = await Promise.all([api("/api/doctor"), d]);
+    if (l !== doctorRunId)
       return;
-    if (!n?.ok || !Array.isArray(n.checks)) {
+    if (!a?.ok || !Array.isArray(a.checks)) {
       showDoctorOffline(e);
       return;
     }
-    const f = await doctorSupplement(n, t);
-    if (i !== doctorRunId)
+    const y = await doctorSupplement(a, t);
+    if (l !== doctorRunId)
       return;
-    renderDoctorSupplement(n, f);
-    lastDoctorReportCache = n;
-    let g = 0;
-    let u = 0;
-    let p = f.filter((s) => s.result === "故障").length;
-    for (const s of n.checks) {
-      if (s.status === "ok")
-        g += 1;
-      else if (s.status === "warn")
-        u += 1;
+    renderDoctorSupplement(a, y);
+    lastDoctorReportCache = a;
+    let m = 0;
+    let c = 0;
+    let p = y.filter((o) => o.result === "故障").length;
+    for (const o of a.checks) {
+      if (o.status === "ok")
+        m += 1;
+      else if (o.status === "warn")
+        c += 1;
       else
         p += 1;
     }
-    const C = Number(n.score);
-    const y = Number.isFinite(C) ? Number(n.score) : Math.max(0, Math.round((g + u * 0.6) / Math.max(1, n.checks.length) * 100));
-    if (o) {
-      const s = p > 0 ? "r" : u > 0 ? "b" : "g";
-      const h = p > 0 ? "需处理异常" : u > 0 ? "运行良好（有优化建议）" : "基础检查正常";
-      const m = Number.isFinite(Number(n.durationMs)) ? ` · 耗时 ${n.durationMs}ms` : "";
-      o.hidden = false;
-      o.innerHTML = `<div class="wake-monitor-top"><div><strong>基础检查评分：<span style="font-size:16px;color:var(--accent)">${y} / 100</span></strong><span class="meta" style="margin-left:8px">Node ${esc(n.nodeVersion || "")}${esc(m)}</span></div><div style="display:flex;gap:6px;flex-wrap:wrap"><span class="pill ${s}">${h}</span><span class="pill g">${g} 正常</span>` + (u ? `<span class="pill b">${u} 注意</span>` : "") + (p ? `<span class="pill r">${p} 异常</span>` : "") + `</div></div><div class="meta" style="margin-top:4px">${esc(n.summary || `已完成 ${n.checks.length} 项环境与架构体检`)}</div>`;
+    const v = Number(a.score);
+    const h = Number.isFinite(v) ? Number(a.score) : Math.max(0, Math.round((m + c * 0.6) / Math.max(1, a.checks.length) * 100));
+    if (s) {
+      const o = p > 0 ? "r" : c > 0 ? "b" : "g";
+      const g = p > 0 ? "需处理异常" : c > 0 ? "运行良好（有优化建议）" : "基础检查正常";
+      const f = Number.isFinite(Number(a.durationMs)) ? ` · 耗时 ${a.durationMs}ms` : "";
+      s.hidden = false;
+      s.innerHTML = `<div class="wake-monitor-top"><div><strong>基础检查评分：<span style="font-size:16px;color:var(--accent)">${h} / 100</span></strong><span class="meta" style="margin-left:8px">Node ${esc(a.nodeVersion || "")}${esc(f)}</span></div><div style="display:flex;gap:6px;flex-wrap:wrap"><span class="pill ${o}">${g}</span><span class="pill g">${m} 正常</span>` + (c ? `<span class="pill b">${c} 注意</span>` : "") + (p ? `<span class="pill r">${p} 异常</span>` : "") + `</div></div><div class="meta" style="margin-top:4px">${esc(a.summary || `已完成 ${a.checks.length} 项环境与架构体检`)}</div>`;
     }
-    e.innerHTML = n.checks.map((s, h) => {
-      const m = s.status === "ok" ? "g" : s.status === "warn" ? "b" : "r";
-      const b = doctorState(s.status);
-      const w = s.title || s.name || `检查项 #${h + 1}`;
-      const x = s.detail || s.summary || "";
-      const k = Number.isFinite(Number(s.latencyMs)) && Number(s.latencyMs) > 0 ? `<span class="pill">${Number(s.latencyMs)}ms</span>` : "";
-      const d = s.quickAction && typeof s.quickAction === "object" ? s.quickAction : null;
-      let v = "";
-      if (d && d.type === "fix" && d.fixAction) {
-        v = `<button type="button" class="small primary" data-doc-fix="${esc(d.fixAction)}">${esc(d.label || "一键修复")}</button>`;
-      } else if (d && d.type === "jump" && d.page) {
-        v = `<button type="button" class="small" data-doc-jump-page="${esc(d.page)}" data-doc-jump-target="${esc(d.target || "")}">${esc(d.label || "前往设置")}</button>`;
+    e.innerHTML = a.checks.map((o, g) => {
+      const f = o.status === "ok" ? "g" : o.status === "warn" ? "b" : "r";
+      const C = doctorState(o.status);
+      const w = o.title || o.name || `检查项 #${g + 1}`;
+      const x = o.detail || o.summary || "";
+      const k = Number.isFinite(Number(o.latencyMs)) && Number(o.latencyMs) > 0 ? `<span class="pill">${Number(o.latencyMs)}ms</span>` : "";
+      const u = o.quickAction && typeof o.quickAction === "object" ? o.quickAction : null;
+      let b = "";
+      if (u && u.type === "fix" && u.fixAction) {
+        b = `<button type="button" class="small primary" data-doc-fix="${esc(u.fixAction)}">${esc(u.label || "一键修复")}</button>`;
+      } else if (u && u.type === "jump" && u.page) {
+        b = `<button type="button" class="small" data-doc-jump-page="${esc(u.page)}" data-doc-jump-target="${esc(u.target || "")}">${esc(u.label || "前往设置")}</button>`;
       }
-      return `<div class="wake-monitor-item"><div class="wake-monitor-top"><strong>${esc(w)}</strong><div style="display:flex;gap:6px;align-items:center">${k}${v}<span class="pill ${m}">${b}</span></div></div><div class="meta">${esc(x)}</div>` + (s.advice ? `<div class="meta" style="color:var(--accent);margin-top:3px">建议：${esc(s.advice)}</div>` : "") + `</div>`;
+      return `<div class="wake-monitor-item"><div class="wake-monitor-top"><strong>${esc(w)}</strong><div style="display:flex;gap:6px;align-items:center">${k}${b}<span class="pill ${f}">${C}</span></div></div><div class="meta">${esc(x)}</div>` + (o.advice ? `<div class="meta" style="color:var(--accent);margin-top:3px">建议：${esc(o.advice)}</div>` : "") + `</div>`;
     }).join("");
-    e.querySelectorAll("[data-doc-fix]").forEach((s) => {
-      s.addEventListener("click", () => void triggerDoctorFix(s.dataset.docFix, s));
+    e.querySelectorAll("[data-doc-fix]").forEach((o) => {
+      o.addEventListener("click", () => void triggerDoctorFix(o.dataset.docFix, o));
     });
-    e.querySelectorAll("[data-doc-jump-page]").forEach((s) => {
-      s.addEventListener("click", () => {
-        const h = s.dataset.docJumpPage;
-        const m = s.dataset.docJumpTarget;
-        if (typeof setConsolePage === "function" && h) {
-          setConsolePage(h, { focus: true, target: m });
+    e.querySelectorAll("[data-doc-jump-page]").forEach((o) => {
+      o.addEventListener("click", () => {
+        const g = o.dataset.docJumpPage;
+        const f = o.dataset.docJumpTarget;
+        if (typeof setConsolePage === "function" && g) {
+          setConsolePage(g, { focus: true, target: f });
         }
-        if (m) {
+        if (f) {
           setTimeout(() => {
-            presetNode(m)?.scrollIntoView({ behavior: "smooth", block: "start" });
+            presetNode(f)?.scrollIntoView({ behavior: "smooth", block: "start" });
           }, 80);
         }
       });
     });
-    if (c) {
-      const s = (/* @__PURE__ */ new Date()).toLocaleTimeString("zh-CN", { hour12: false });
-      c.textContent = `更新于 ${s}（${y}分 · ${g}/${n.checks.length} 正常）`;
+    if (i) {
+      const o = (/* @__PURE__ */ new Date()).toLocaleTimeString("zh-CN", { hour12: false });
+      i.textContent = `更新于 ${o}（${h}分 · ${m}/${a.checks.length} 正常）`;
     }
     if (typeof window.staggerRevealCards === "function") {
       window.staggerRevealCards(e.querySelectorAll(".wake-monitor-item"), {
@@ -207,15 +219,15 @@ async function runConsoleDoctor({ manual: t = false } = {}) {
       });
     }
     if (t) {
-      showConsoleToast(`${p ? "⚠️" : "✅"} 体检完成（${y}/100）：${g} 正常，${u} 注意，${p} 异常`);
+      showConsoleToast(`${p ? "⚠️" : "✅"} 体检完成（${h}/100）：${m} 正常，${c} 注意，${p} 异常`);
     }
-  } catch (l) {
-    if (i === doctorRunId)
+  } catch (d) {
+    if (l === doctorRunId)
       showDoctorOffline(e);
   } finally {
-    if (a && i === doctorRunId) {
-      a.disabled = false;
-      a.textContent = r || "立即全面体检";
+    if (n && l === doctorRunId) {
+      n.disabled = false;
+      n.textContent = r || "立即全面体检";
     }
   }
 }
@@ -254,20 +266,20 @@ void runConsoleDoctor({ manual: false });
 document.querySelectorAll("#obMcpAllowRulesList [data-copy-mcp-rule]").forEach((t) => {
   t.addEventListener("click", async () => {
     const e = t.getAttribute("data-copy-mcp-rule") || "";
-    const o = presetNode("obCopyMcpRulesMsg");
-    const a = t.closest(".ob-copy-box")?.querySelector(".ob-mcp-rule-code");
+    const s = presetNode("obCopyMcpRulesMsg");
+    const n = t.closest(".ob-copy-box")?.querySelector(".ob-mcp-rule-code");
     if (await copyTextWithFallback(e)) {
       t.textContent = "✅ 已复制";
-      if (o) {
-        o.textContent = `✅ 已复制 ${e}，粘贴到 Antigravity 设置 → Permissions → MCP 添加为 Allow 即可。`;
-        o.className = "meta ok";
+      if (s) {
+        s.textContent = `✅ 已复制 ${e}，粘贴到 Antigravity 设置 → Permissions → MCP 添加为 Allow 即可。`;
+        s.className = "meta ok";
       }
       showConsoleToast(`✅ 已复制 ${e}`);
     } else {
-      selectElementText(a);
-      if (o) {
-        o.textContent = `⚠️ 面板剪贴板受限，已为你自动选中 ${e}，直接按 Ctrl+C 复制即可。`;
-        o.className = "meta err";
+      selectElementText(n);
+      if (s) {
+        s.textContent = `⚠️ 面板剪贴板受限，已为你自动选中 ${e}，直接按 Ctrl+C 复制即可。`;
+        s.className = "meta err";
       }
       showConsoleToast(`已选中 ${e}，请按 Ctrl+C 复制`);
     }
@@ -304,9 +316,9 @@ async function saveOneBotLauncherConfig() {
     args: presetNode("obLauncherArgs")?.value?.trim() || "",
     cwd: presetNode("obLauncherCwd")?.value?.trim() || ""
   };
-  const o = await api("/api/onebot/launcher/config", "POST", e);
-  if (o?.ok) {
-    renderOneBotLauncher(o, { fillForm: true });
+  const s = await api("/api/onebot/launcher/config", "POST", e);
+  if (s?.ok) {
+    renderOneBotLauncher(s, { fillForm: true });
     if (t) {
       t.textContent = "✅ 托管配置已保存";
       t.className = "meta ok";
@@ -315,40 +327,40 @@ async function saveOneBotLauncherConfig() {
     return true;
   }
   if (t) {
-    t.textContent = "❌ " + (o?.error || "保存失败");
+    t.textContent = "❌ " + (s?.error || "保存失败");
     t.className = "meta err";
   }
-  showConsoleToast("❌ " + (o?.error || "保存失败"));
+  showConsoleToast("❌ " + (s?.error || "保存失败"));
   return false;
 }
 async function runOneBotLauncherAction(t, e) {
-  const o = presetNode("obLauncherMsg");
+  const s = presetNode("obLauncherMsg");
   if (e)
     e.disabled = true;
   try {
     if (t === "start" || t === "restart") {
       await saveOneBotLauncherConfig();
     }
-    const a = await api("/api/onebot/launcher/action", "POST", { action: t });
-    if (a?.ok) {
-      renderOneBotLauncher(a, { fillForm: false });
-      const c = {
+    const n = await api("/api/onebot/launcher/action", "POST", { action: t });
+    if (n?.ok) {
+      renderOneBotLauncher(n, { fillForm: false });
+      const i = {
         start: "已在后台无黑窗拉起协议端",
         stop: "已停止后台协议端",
         restart: "已重启协议端",
         clear_logs: "已清空接管日志"
       };
-      if (o) {
-        o.textContent = "✅ " + (c[t] || "操作成功");
-        o.className = "meta ok";
+      if (s) {
+        s.textContent = "✅ " + (i[t] || "操作成功");
+        s.className = "meta ok";
       }
-      showConsoleToast("✅ " + (c[t] || "操作成功"));
+      showConsoleToast("✅ " + (i[t] || "操作成功"));
     } else {
-      if (o) {
-        o.textContent = "❌ " + (a?.error || "操作失败");
-        o.className = "meta err";
+      if (s) {
+        s.textContent = "❌ " + (n?.error || "操作失败");
+        s.className = "meta err";
       }
-      showConsoleToast("❌ " + (a?.error || "操作失败"));
+      showConsoleToast("❌ " + (n?.error || "操作失败"));
     }
   } finally {
     if (e)

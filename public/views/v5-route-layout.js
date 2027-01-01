@@ -1,68 +1,68 @@
-(function t() {
+(function e() {
   if (!window.addEventListener || window.__catTouchClicks)
     return;
   const n = window.__catTouchClicks = /* @__PURE__ */ new WeakSet();
-  let e;
+  let t;
   const s = { capture: true, passive: true };
-  const i = () => {
-    if (e && !e.ended)
-      e.canceled = true;
+  const o = () => {
+    if (t && !t.ended)
+      t.canceled = true;
   };
-  window.__catTouchCanceled = (o) => !!e?.canceled && o.pointerId === e.id;
-  window.addEventListener("pointerdown", (o) => {
-    if (o.pointerType !== "touch") {
-      e = void 0;
+  window.__catTouchCanceled = (i) => !!t?.canceled && i.pointerId === t.id;
+  window.addEventListener("pointerdown", (i) => {
+    if (i.pointerType !== "touch") {
+      t = void 0;
       return;
     }
-    if (o.isPrimary === false) {
-      i();
+    if (i.isPrimary === false) {
+      o();
       return;
     }
-    e = { id: o.pointerId, x: o.clientX, y: o.clientY, moved: false, canceled: false, ended: 0 };
+    t = { id: i.pointerId, x: i.clientX, y: i.clientY, moved: false, canceled: false, ended: 0 };
   }, s);
-  function a(o) {
-    if (!e || o.pointerId !== e.id || e.ended)
+  function a(i) {
+    if (!t || i.pointerId !== t.id || t.ended)
       return;
-    const c = Math.abs(o.clientX - e.x);
-    const d = Math.abs(o.clientY - e.y);
+    const c = Math.abs(i.clientX - t.x);
+    const d = Math.abs(i.clientY - t.y);
     if (Math.hypot(c, d) >= 10)
-      e.moved = true;
+      t.moved = true;
     if (d >= 8 && d >= c)
-      e.canceled = true;
-    if (o.type === "pointercancel")
-      e.canceled = true;
-    if (o.type !== "pointermove")
-      e.ended = performance.now();
+      t.canceled = true;
+    if (i.type === "pointercancel")
+      t.canceled = true;
+    if (i.type !== "pointermove")
+      t.ended = performance.now();
   }
   window.addEventListener("pointermove", a, s);
   window.addEventListener("pointerup", a, s);
   window.addEventListener("pointercancel", a, s);
-  window.addEventListener("scroll", i, s);
-  window.addEventListener("blur", i);
-  window.addEventListener("click", (o) => {
-    const c = o.pointerType;
-    if (!o.detail || c && c !== "touch")
+  window.addEventListener("scroll", o, s);
+  window.addEventListener("blur", o);
+  window.addEventListener("click", (i) => {
+    const c = i.pointerType;
+    if (!i.detail || c && c !== "touch")
       return;
-    const d = e?.ended && performance.now() - e.ended < 650;
+    const d = t?.ended && performance.now() - t.ended < 650;
     if (c !== "touch" && !d)
       return;
-    n.add(o);
-    if (!d || !e || !e.moved && !e.canceled)
+    n.add(i);
+    if (!d || !t || !t.moved && !t.canceled)
       return;
-    o.preventDefault();
-    o.stopImmediatePropagation();
+    i.preventDefault();
+    i.stopImmediatePropagation();
   }, true);
 })();
-function bindBottomDockEvents(t) {
-  if (!t.__lgWheelBound && typeof t.addEventListener === "function") {
-    t.__lgWheelBound = true;
-    t.addEventListener("wheel", (n) => {
-      const e = n.target?.closest?.(".lg-bottom-dock");
-      if (!e || (Number(e.scrollWidth) || 0) <= (Number(e.clientWidth) || 0) + 4)
+function bindBottomDockEvents(e) {
+  if (!e.__lgWheelBound && typeof e.addEventListener === "function") {
+    e.__lgWheelBound = true;
+    e.addEventListener("wheel", (n) => {
+      const t = n.target?.closest?.(".lg-bottom-dock");
+      if (!t || (Number(t.scrollWidth) || 0) <= (Number(t.clientWidth) || 0) + 4)
         return;
       if (Math.abs(n.deltaY) > Math.abs(n.deltaX) && n.deltaY !== 0) {
-        e.scrollLeft += n.deltaY;
-        window.__lgHorizontalScrollMask?.syncElement?.(e);
+        t.scrollLeft += n.deltaY;
+        window.__lgHorizontalScrollMask?.syncElement?.(t);
         n.preventDefault?.();
       }
     }, { passive: false });
@@ -71,218 +71,219 @@ function bindBottomDockEvents(t) {
     window.__lgBottomDockThemeObsBound = true;
     new MutationObserver(() => {
       const n = typeof currentConsolePage === "string" ? currentConsolePage : "overview";
-      const e = syncLiquidBottomDock(n);
+      const t = syncLiquidBottomDock(n);
       if (typeof requestAnimationFrame === "function") {
         requestAnimationFrame(() => {
-          if (e)
-            e.__lgSeg?.sync?.({ immediate: true });
+          if (t)
+            t.__lgSeg?.sync?.({ immediate: true });
           document.querySelectorAll(".v2-main-tabs.has-lg-thumb").forEach((s) => s?.__lgSeg?.sync?.({ immediate: true }));
         });
       }
     }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme-variant"] });
   }
 }
-function revealConsoleSections(t, n, e, s) {
-  document.querySelectorAll("[data-page]").forEach((i) => {
-    if (i.id === "onboardingQuickBanner") {
-      i.hidden = t !== "overview" || i.dataset?.shouldShow !== "1";
+function revealConsoleSections(e, n, t, s) {
+  document.querySelectorAll("[data-page]").forEach((o) => {
+    if (o.id === "onboardingQuickBanner") {
+      o.hidden = e !== "overview" || o.dataset?.shouldShow !== "1";
       return;
     }
-    if (!i.hidden && i.dataset.page === n && n !== t) {
-      pageCascadeCleanup.get(i)?.();
-      i.querySelectorAll?.(".is-stagger-pop").forEach((a) => pageCascadeCleanup.get(a)?.());
+    if (!o.hidden && o.dataset.page === n && n !== e) {
+      pageCascadeCleanup.get(o)?.();
+      o.querySelectorAll?.(".is-stagger-pop").forEach((i) => pageCascadeCleanup.get(i)?.());
     }
-    i.hidden = s ? i.id !== "extCapsulePage" : i.dataset.page !== t;
+    const a = s ? o.id !== "extCapsulePage" : o.dataset.page !== e;
+    if (o.hidden !== a)
+      o.hidden = a;
   });
   delete document.documentElement.dataset.routePending;
-  if (typeof window.syncOnboardingSectionVisibility === "function") {
+  if ((t || !window.syncActivePageSubTabs) && typeof window.syncOnboardingSectionVisibility === "function") {
     window.syncOnboardingSectionVisibility();
   }
-  if (t === "social-v2" && typeof setV2MainTab === "function") {
-    if (e === "section-v2-factcheck" || e === "section-v2-trpg" || e === "section-v2-tabletop" || e === "section-v2-qzone" || e === "section-v2-idiom") {
+  if (e === "social-v2" && typeof setV2MainTab === "function") {
+    if (["section-v2-factcheck", "section-v2-trpg", "section-v2-tabletop", "section-v2-qzone", "section-v2-idiom"].includes(t)) {
       if (typeof setV2AddonTab === "function")
-        setV2AddonTab(e, { animate: false });
+        setV2AddonTab(t, { animate: false });
       setV2MainTab("addons", { animate: false });
-    } else if (["v2OwnerProactivePage", "v2FriendProactivePage", "v2GroupProactivePage", "v2FeatureHub"].includes(e)) {
+    } else if (["v2OwnerProactivePage", "v2FriendProactivePage", "v2GroupProactivePage", "v2FeatureHub"].includes(t)) {
       setV2MainTab("features", { animate: false });
-      if (e === "v2OwnerProactivePage" && typeof openOwnerProactivePage === "function")
+      if (t === "v2OwnerProactivePage" && typeof openOwnerProactivePage === "function")
         void openOwnerProactivePage();
-      if (e === "v2FriendProactivePage" && typeof openFriendProactivePage === "function")
+      if (t === "v2FriendProactivePage" && typeof openFriendProactivePage === "function")
         void openFriendProactivePage();
-      if (e === "v2GroupProactivePage" && typeof openProactiveGroups === "function")
+      if (t === "v2GroupProactivePage" && typeof openProactiveGroups === "function")
         void openProactiveGroups();
     } else {
       setV2MainTab(typeof currentV2MainTab === "string" ? currentV2MainTab : "wake", { animate: false });
     }
   } else {
-    const i = document.getElementById("v2AddonsSubTabs");
+    const o = document.getElementById("v2AddonsSubTabs");
     const a = document.getElementById("section-v2-factcheck");
-    const o = document.getElementById("section-v2-trpg");
+    const i = document.getElementById("section-v2-trpg");
     const c = document.getElementById("section-v2-tabletop");
     const d = document.getElementById("section-v2-qzone");
-    const u = document.getElementById("section-v2-idiom");
-    if (i)
-      i.hidden = true;
-    if (a)
-      a.hidden = true;
+    const f = document.getElementById("section-v2-idiom");
     if (o)
       o.hidden = true;
+    if (a)
+      a.hidden = true;
+    if (i)
+      i.hidden = true;
     if (c)
       c.hidden = true;
     if (d)
       d.hidden = true;
-    if (u)
-      u.hidden = true;
+    if (f)
+      f.hidden = true;
   }
-  if (t === "persona" && typeof setPersonaMainTab === "function") {
-    const i = e ? document.getElementById(e)?.dataset?.personaPanel : "";
-    setPersonaMainTab(i || (typeof currentPersonaTab === "string" ? currentPersonaTab : "role"), {
+  if (e === "persona" && typeof setPersonaMainTab === "function") {
+    const o = t ? document.getElementById(t)?.dataset?.personaPanel : "";
+    setPersonaMainTab(o || (typeof currentPersonaTab === "string" ? currentPersonaTab : "role"), {
       animate: false
     });
   }
-  if (e && typeof window.revealSectionInSubTabs === "function") {
-    window.revealSectionInSubTabs(t, e);
+  if (t && typeof window.revealSectionInSubTabs === "function") {
+    window.revealSectionInSubTabs(e, t);
   } else if (typeof window.syncActivePageSubTabs === "function") {
-    window.syncActivePageSubTabs(t);
+    window.syncActivePageSubTabs(e);
   }
-  if (e && (t === "sessions" || t === "access" || t === "operations" || t === "onboarding")) {
-    const i = t === "sessions" ? "sessionsJumpNav" : t === "access" ? "accessJumpNav" : t === "operations" ? "opsJumpNav" : "obJumpNav";
-    const a = document.getElementById(i);
+  if (t && (e === "sessions" || e === "access" || e === "operations" || e === "onboarding")) {
+    const o = e === "sessions" ? "sessionsJumpNav" : e === "access" ? "accessJumpNav" : e === "operations" ? "opsJumpNav" : "obJumpNav";
+    const a = document.getElementById(o);
     if (a) {
-      a.querySelectorAll("[data-jump-target]").forEach((o) => {
-        const c = o.dataset.jumpTarget === e;
-        o.classList.toggle("is-active", c);
-        o.setAttribute("aria-selected", String(c));
+      a.querySelectorAll("[data-jump-target]").forEach((i) => {
+        const c = i.dataset.jumpTarget === t;
+        i.classList.toggle("is-active", c);
+        i.setAttribute("aria-selected", String(c));
       });
     }
   }
 }
-function markActiveNavigation(t) {
-  syncLiquidBottomDock(t);
-  const n = { button: null };
-  const e = document.getElementById("mainNav");
-  (e && typeof e.querySelectorAll === "function" ? e.querySelectorAll("[data-view]") : []).forEach((i) => {
-    const a = i.dataset.view === t;
-    i.classList.toggle("active", a);
-    if (a) {
-      i.setAttribute("aria-current", "page");
-      n.button = i;
+function markActiveNavigation(e) {
+  syncLiquidBottomDock(e);
+  const n = document.getElementById("mainNav");
+  (n && typeof n.querySelectorAll === "function" ? n.querySelectorAll("[data-view]") : []).forEach((t) => {
+    const s = t.dataset.view === e;
+    t.classList.toggle("active", s);
+    if (s) {
+      t.setAttribute("aria-current", "page");
     } else {
-      i.removeAttribute("aria-current");
+      t.removeAttribute("aria-current");
     }
   });
-  const s = n.button;
-  if (s && typeof window !== "undefined" && Number(window.innerWidth) > 0 && window.innerWidth <= 860) {
-    const i = document.getElementById("mainNav");
-    if (i && (Number(i.scrollWidth) || 0) > (Number(i.clientWidth) || 0) + 4) {
-      const a = Math.max(0, Math.round((Number(s.offsetLeft) || 0) + (Number(s.offsetWidth) || 0) * 0.5 - (Number(i.clientWidth) || 0) * 0.5));
-      const o = Boolean(__reducedMotionQuery && __reducedMotionQuery.matches || document.documentElement?.classList?.contains("spring-reduced-motion"));
-      if (typeof i.scrollTo === "function" && window.__allViewsBootstrapped && !o) {
-        i.scrollTo({ left: a, behavior: "smooth" });
-      } else {
-        i.scrollLeft = a;
-      }
-      if (window.__lgHorizontalScrollMask?.syncElement) {
-        window.__lgHorizontalScrollMask.syncElement(i);
-      }
-    }
-  }
   if (typeof window.onConsolePageChangedForSidebar === "function") {
-    window.onConsolePageChangedForSidebar(t);
+    window.onConsolePageChangedForSidebar(e);
   }
 }
-function scheduleIndicatorFrame(t) {
+function revealActiveNavItem(e, n, t, s) {
+  const o = window.innerWidth <= 860;
+  if (o && e.scrollWidth > e.clientWidth + 4) {
+    const a = Math.max(0, Math.round(t.x + (n.offsetWidth - e.clientWidth) / 2));
+    if (!s && typeof e.scrollTo === "function" && window.__allViewsBootstrapped && !navMotionReduced()) {
+      e.scrollTo({ left: a, behavior: "smooth" });
+    } else
+      e.scrollLeft = a;
+    window.__lgHorizontalScrollMask?.syncElement?.(e);
+  } else if (!o && e.clientHeight) {
+    const a = t.y + n.offsetHeight;
+    if (t.y < e.scrollTop)
+      e.scrollTop = Math.max(0, t.y - 4);
+    else if (a > e.scrollTop + e.clientHeight)
+      e.scrollTop = a + 4 - e.clientHeight;
+  }
+}
+function scheduleIndicatorFrame(e) {
   if (pageLifecycle.sliderFrame && typeof cancelAnimationFrame === "function") {
     cancelAnimationFrame(pageLifecycle.sliderFrame);
     pageLifecycle.sliderFrame = 0;
   }
   pageLifecycle.sliderFrame = requestAnimationFrame(() => {
     pageLifecycle.sliderFrame = 0;
-    if (currentConsolePage !== t)
+    if (currentConsolePage !== e)
       return;
-    document.querySelector(`.page-jump-nav[data-page="${t}"]`)?.__lgSeg?.sync?.({ immediate: true });
-    document.querySelectorAll(`[data-page="${t}"].has-lg-thumb, [data-page="${t}"] .has-lg-thumb, [data-page="${t}"] .v2-main-tabs, [data-page="${t}"] .sess-filter-tabs, #lgBottomDockHost .lg-bottom-dock:not([hidden])`).forEach((n) => {
+    document.querySelector(`.page-jump-nav[data-page="${e}"]`)?.__lgSeg?.sync?.({ immediate: true });
+    document.querySelectorAll(`[data-page="${e}"].has-lg-thumb, [data-page="${e}"] .has-lg-thumb, [data-page="${e}"] .v2-main-tabs, [data-page="${e}"] .sess-filter-tabs, #lgBottomDockHost .lg-bottom-dock:not([hidden])`).forEach((n) => {
       n?.__lgSeg?.sync?.({ immediate: true });
     });
-    if (t === "overview" && typeof syncLiquidEffortThumb === "function")
+    if (e === "overview" && typeof syncLiquidEffortThumb === "function")
       syncLiquidEffortThumb({ immediate: true });
-    if (t === "slang" && typeof syncSlangTabIndicator === "function")
+    if (e === "slang" && typeof syncSlangTabIndicator === "function")
       syncSlangTabIndicator();
-    if (t === "sessions" && typeof syncSessTabIndicators === "function")
+    if (e === "sessions" && typeof syncSessTabIndicators === "function")
       syncSessTabIndicators({ immediate: true });
   });
 }
-function projectNavRelease(t, n, e, s, i) {
-  const a = s * Math.max(0, 1 - i / 80) ** 2;
-  const o = (t.ty + t.ty2) * 0.5 + Math.max(-t.th, Math.min(t.th, a * 0.025));
+function projectNavRelease(e, n, t, s, o) {
+  const a = s * Math.max(0, 1 - o / 80) ** 2;
+  const i = (e.ty + e.ty2) * 0.5 + Math.max(-e.th, Math.min(e.th, a * 0.025));
   let c = n[0];
   let d = Infinity;
-  let u = t.ty;
-  for (const _ of n) {
-    const r = e(_);
-    const h = r.y + _.offsetHeight * 0.5;
-    const f = Math.abs(h - o);
-    if (f < d) {
-      d = f;
-      c = _;
-      u = r.y;
+  let f = e.ty;
+  for (const T of n) {
+    const r = t(T);
+    const b = r.y + T.offsetHeight * 0.5;
+    const m = Math.abs(b - i);
+    if (m < d) {
+      d = m;
+      c = T;
+      f = r.y;
     }
   }
-  const b = Math.abs(u - t.y);
-  const g = Math.min(960, b * 14);
-  const w = Math.max(-g, Math.min(g, a * 0.55));
+  const g = Math.abs(f - e.y);
+  const p = Math.min(960, g * 14);
+  const w = Math.max(-p, Math.min(p, a * 0.55));
   return { best: c, handoffVy: w };
 }
-function bindNavDrag(t, n, e, s, i) {
+function bindNavDrag(e, n, t, s, o) {
   let a = null;
-  let o = 0;
+  let i = 0;
   let c = 0;
   let d = 0;
-  let u = 0;
-  let b = 0;
-  let g = null;
+  let f = 0;
+  let g = 0;
+  let p = null;
   const w = () => {
     if (a == null)
       return;
-    g = null;
+    p = null;
     a = null;
     window.__lgNavDragging = false;
     n.pressing = false;
     n.dragging = false;
-    t.classList?.remove?.("is-nav-pressing", "is-nav-dragging");
-    e({ immediate: true });
+    e.classList?.remove?.("is-nav-pressing", "is-nav-dragging");
+    t({ immediate: true });
   };
-  t.addEventListener?.("pointerdown", (r) => {
+  e.addEventListener?.("pointerdown", (r) => {
     if (r.button !== 0)
       return;
     if (r.target?.closest?.(".nav-drag-handle") || document.documentElement?.dataset?.sidebarDragging === "1")
       return;
-    const h = r.target?.closest?.(".nav-item.active");
-    if (!h || window.innerWidth <= 860)
+    const b = r.target?.closest?.(".nav-item.active");
+    if (!b || window.innerWidth <= 860)
       return;
     a = r.pointerId;
-    o = r.clientY;
+    i = r.clientY;
     c = n.y;
     d = r.clientY;
-    u = Date.now();
-    b = 0;
-    const f = Array.from(t.querySelectorAll(".nav-item")).filter((l) => !l.hidden && l.offsetHeight > 0 && l.style.display !== "none");
-    const m = f.map((l) => {
-      const p = s(l);
-      return { el: l, top: p.y, cy: p.y + l.offsetHeight * 0.5 };
+    f = Date.now();
+    g = 0;
+    const m = Array.from(e.querySelectorAll(".nav-item")).filter((l) => !l.hidden && l.offsetHeight > 0 && l.style.display !== "none");
+    const u = m.map((l) => {
+      const y = s(l);
+      return { el: l, top: y.y, cy: y.y + l.offsetHeight * 0.5 };
     });
-    g = m.length ? {
-      minY: m[0].top,
-      maxY: m[m.length - 1].top,
-      boxes: m
+    p = u.length ? {
+      minY: u[0].top,
+      maxY: u[u.length - 1].top,
+      boxes: u
     } : null;
     window.__lgNavDragging = true;
-    n.pressing = true;
+    n.lifting = n.pressing = true;
     n.dragging = false;
-    t.classList?.add?.("is-nav-pressing");
+    e.classList?.add?.("is-nav-pressing");
     if (!n.raf && typeof requestAnimationFrame === "function") {
       n.lastTs = 0;
-      n.raf = requestAnimationFrame(i);
+      n.raf = requestAnimationFrame(o);
     }
   });
   window.addEventListener?.("pointermove", (r) => {
@@ -292,73 +293,75 @@ function bindNavDrag(t, n, e, s, i) {
       w();
       return;
     }
-    const h = r.clientY - o;
-    if (!n.dragging && Math.abs(h) < 5)
+    const b = r.clientY - i;
+    if (!n.dragging && Math.abs(b) < 5)
       return;
     n.dragging = true;
-    const f = Date.now();
-    const m = Math.max(4, f - u) / 1e3;
-    const l = (r.clientY - d) / m;
-    const p = b * l < 0 ? 0 : 0.35;
-    b = b * p + l * (1 - p);
+    const m = Date.now();
+    const u = Math.max(4, m - f) / 1e3;
+    const l = (r.clientY - d) / u;
+    const y = g * l < 0 ? 0 : 0.35;
+    const E = Math.abs(g);
+    g = g * y + l * (1 - y);
+    updateNavStrain(n, E, Math.abs(g), u);
     d = r.clientY;
-    u = f;
-    if (!g)
+    f = m;
+    if (!p)
       return;
-    const { minY: E, maxY: y } = g;
-    let v = c + h;
-    if (v < E)
-      v = E - (1 - Math.exp(-(E - v) / 28)) * 7;
-    else if (v > y)
-      v = y + (1 - Math.exp(-(v - y) / 28)) * 7;
+    const { minY: h, maxY: P } = p;
+    let v = c + b;
+    if (v < h)
+      v = h - (1 - Math.exp(-(h - v) / 28)) * 7;
+    else if (v > P)
+      v = P + (1 - Math.exp(-(v - P) / 28)) * 7;
     n.ty = v;
     n.ty2 = v + n.th;
     if (!n.raf && typeof requestAnimationFrame === "function")
-      n.raf = requestAnimationFrame(i);
+      n.raf = requestAnimationFrame(o);
   });
-  const _ = (r) => {
+  const T = (r) => {
     if (a == null || r?.pointerId != null && r.pointerId !== a)
       return;
     if (document.documentElement?.dataset?.sidebarDragging === "1") {
       w();
       return;
     }
-    const h = n.dragging;
-    const f = g;
-    g = null;
+    const b = n.dragging;
+    const m = p;
+    p = null;
     a = null;
     window.__lgNavDragging = false;
     n.pressing = false;
     n.dragging = false;
-    t.classList?.remove?.("is-nav-pressing", "is-nav-dragging");
-    if (!h) {
+    e.classList?.remove?.("is-nav-pressing", "is-nav-dragging");
+    if (!b) {
       if (!n.raf && typeof requestAnimationFrame === "function") {
         n.lastTs = 0;
-        n.raf = requestAnimationFrame(i);
+        n.raf = requestAnimationFrame(o);
       }
       return;
     }
-    const m = f ? f.boxes.map((y) => y.el) : Array.from(t.querySelectorAll(".nav-item")).filter((y) => !y.hidden && y.offsetHeight > 0 && y.style.display !== "none");
-    if (!m.length) {
-      e({ fromDrag: true });
+    const u = m ? m.boxes.map((h) => h.el) : Array.from(e.querySelectorAll(".nav-item")).filter((h) => !h.hidden && h.offsetHeight > 0 && h.style.display !== "none");
+    if (!u.length) {
+      t({ fromDrag: true });
       return;
     }
-    const { best: l, handoffVy: p } = projectNavRelease(n, m, s, b, Math.max(0, Date.now() - u));
-    const E = Math.min(72, Math.abs(p) * 0.16);
-    n.vy += p - E;
-    n.vy2 += p + E;
+    const { best: l, handoffVy: y } = projectNavRelease(n, u, s, g, Math.max(0, Date.now() - f));
+    const E = Math.min(72, Math.abs(y) * 0.16);
+    n.vy += y - E;
+    n.vy2 += y + E;
     if (l?.dataset?.view) {
-      t.__suppressNextClick = true;
+      e.__suppressNextClick = true;
       setTimeout(() => {
-        t.__suppressNextClick = false;
+        e.__suppressNextClick = false;
       }, 60);
       setConsolePage(l.dataset.view, { focus: false });
-      e({ fromDrag: true });
+      t({ fromDrag: true });
     } else {
-      e({ fromDrag: true });
+      t({ fromDrag: true });
     }
   };
-  window.addEventListener?.("pointerup", _);
+  window.addEventListener?.("pointerup", T);
   window.addEventListener?.("pointercancel", (r) => {
     if (r.pointerId === a)
       w();

@@ -134,4 +134,8 @@ server.registerTool('onebot_status', {
     }
     return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
 });
+import { pathToFileURL } from 'node:url';
+import { closeOnStdioEnd } from './v5/mcp-stdio.js';
 await server.connect(new StdioServerTransport());
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url)
+    closeOnStdioEnd(server);
