@@ -192,10 +192,14 @@ export function createStickerCollectAndNotesRuntime({
       ffmpegPath: process.env.FFMPEG_PATH || liveFfmpegFromCfg || cfg.socialV2?.voice?.ffmpegPath || null,
       extraRoots: extraRoot ? [extraRoot] : [],
     }) || null;
+    const collectCfg = cfg.socialV2?.sticker?.collect || {};
+    const defaultMaxBytes = Number(collectCfg.maxBytes) > 0 ? Math.round(Number(collectCfg.maxBytes)) : 2 * 1024 * 1024;
+    const defaultMaxEdge = Number(collectCfg.maxEdge) > 0 ? Math.round(Number(collectCfg.maxEdge)) : 1280;
+    const defaultGifMaxEdge = Number(collectCfg.gifMaxEdge) > 0 ? Math.round(Number(collectCfg.gifMaxEdge)) : 480;
     const comp = await compressImageForSticker(rawBuf, {
-      maxBytes: 900 * 1024,
-      maxEdge: customEdge || 512,
-      gifMaxEdge: customEdge ? Math.min(customEdge, 480) : 360,
+      maxBytes: defaultMaxBytes,
+      maxEdge: customEdge || defaultMaxEdge,
+      gifMaxEdge: customEdge ? Math.min(customEdge, 640) : defaultGifMaxEdge,
       force: compress,
       ffmpegPath,
     });
