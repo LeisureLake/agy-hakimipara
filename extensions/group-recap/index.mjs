@@ -295,104 +295,59 @@ export function formatRecapPrompt(label, stats) {
 }
 
 export function createExtension() {
+  async function loadRecap({ sessionKey, config, stateDir, getGroupRecapStats, win }) {
+    const gid = parseGroupId(sessionKey);
+    if (!gid) return null;
+    const q = { startMs: win.startMs, endMs: win.endMs, topMembers: config?.topMembers, maxFacts: config?.maxFacts };
+    if (typeof getGroupRecapStats === 'function') {
+      const viaHost = await getGroupRecapStats(q);
+      if (viaHost) return viaHost;
+    }
+    return queryGroupRecapStats({ stateDir: resolveStateDir(config, { stateDir }), groupId: gid, ...q });
+  }
+
   return {
     id: 'group-recap',
     name: '群聊年度/月度战绩总结',
-    version: '1.0.3',
+    version: '1.0.4',
     settings: [
-      {
-        key: 'enabled',
-        label: '启用群聊战绩总结',
-        type: 'boolean',
-        default: true,
-        description: '开启后支持在 QQ 群通过自然语言或 /年度总结 等指令盘点本群战绩。',
-      },
-      {
-        key: 'allowNaturalTrigger',
-        label: '允许自然语言自动触发（提示词注入）',
-        type: 'boolean',
-        default: true,
-        description: '群友说“总结一下2026年群友战绩”“本月谁最话痨”时自动统计并交给猫猫用人设锐评。',
-      },
-      {
-        key: 'topMembers',
-        label: '排行榜显示人数',
-        type: 'number',
-        default: 5,
-        description: '话痨榜最多展示的群友人数（1~10）。',
-      },
-      {
-        key: 'maxFacts',
-        label: '高光记忆条数上限',
-        type: 'number',
-        default: 5,
-        description: '本群高光记忆最多引用的条数（1~8）。',
-      },
+      { key: 'enabled', label: '启用群聊战绩总结', type: 'boolean', default: true, description: '开启后支持在 QQ 群通过自然语言或 /年度总结 等指令盘点本群战绩。' },
+      { key: 'allowNaturalTrigger', label: '允许自然语言自动触发（提示词注入）', type: 'boolean', default: true, description: '群友说“总结一下2026年群友战绩”“本月谁最话痨”时自动统计并交给猫猫用人设锐评。' },
+      { key: 'topMembers', label: '排行榜显示人数', type: 'number', default: 5, description: '话痨榜最多展示的群友人数（1~10）。' },
+      { key: 'maxFacts', label: '高光记忆条数上限', type: 'number', default: 5, description: '本群高光记忆最多引用的条数（1~8）。' },
     ],
     commands: {
-      '/年度总结': ({ args, sessionKey, config, stateDir }) => {
+      '/年度总结': async ({ args, sessionKey, config, stateDir, getGroupRecapStats }) => {
         if (config?.enabled === false) return {};
-        const gid = parseGroupId(sessionKey);
-        if (!gid) return { handled: true, reply: '该指令仅支持在 QQ 群聊中使用，以保障单群隐私隔离。' };
+        if (!parseGroupId(sessionKey)) return { handled: true, reply: '该指令仅支持在 QQ 群聊中使用，以保障单群隐私隔离。' };
         const win = parseRecapWindow(args ? `${args} 年度总结` : '年度总结');
-        const stats = queryGroupRecapStats({
-          stateDir: resolveStateDir(config, { stateDir }),
-          groupId: gid,
-          startMs: win.startMs,
-          endMs: win.endMs,
-          topMembers: config?.topMembers,
-          maxFacts: config?.maxFacts,
-        });
+        const stats = await loadRecap({ sessionKey, config, stateDir, getGroupRecapStats, win });
         return { handled: true, reply: formatRecapCard(win.label, stats) };
       },
-      '/月度总结': ({ args, sessionKey, config, stateDir }) => {
+      '/月度总结': async ({ args, sessionKey, config, stateDir, getGroupRecapStats }) => {
         if (config?.enabled === false) return {};
-        const gid = parseGroupId(sessionKey);
-        if (!gid) return { handled: true, reply: '该指令仅支持在 QQ 群聊中使用，以保障单群隐私隔离。' };
+        if (!parseGroupId(sessionKey)) return { handled: true, reply: '该指令仅支持在 QQ 群聊中使用，以保障单群隐私隔离。' };
         const win = parseRecapWindow(args ? `${args} 月度总结` : '本月总结');
-        const stats = queryGroupRecapStats({
-          stateDir: resolveStateDir(config, { stateDir }),
-          groupId: gid,
-          startMs: win.startMs,
-          endMs: win.endMs,
-          topMembers: config?.topMembers,
-          maxFacts: config?.maxFacts,
-        });
+        const stats = await loadRecap({ sessionKey, config, stateDir, getGroupRecapStats, win });
         return { handled: true, reply: formatRecapCard(win.label, stats) };
       },
-      '/战绩榜': ({ args, sessionKey, config, stateDir }) => {
+      '/战绩榜': async ({ args, sessionKey, config, stateDir, getGroupRecapStats }) => {
         if (config?.enabled === false) return {};
-        const gid = parseGroupId(sessionKey);
-        if (!gid) return { handled: true, reply: '该指令仅支持在 QQ 群聊中使用，以保障单群隐私隔离。' };
+        if (!parseGroupId(sessionKey)) return { handled: true, reply: '该指令仅支持在 QQ 群聊中使用，以保障单群隐私隔离。' };
         const win = parseRecapWindow(args ? `${args}天` : '30天');
-        const stats = queryGroupRecapStats({
-          stateDir: resolveStateDir(config, { stateDir }),
-          groupId: gid,
-          startMs: win.startMs,
-          endMs: win.endMs,
-          topMembers: config?.topMembers,
-          maxFacts: config?.maxFacts,
-        });
+        const stats = await loadRecap({ sessionKey, config, stateDir, getGroupRecapStats, win });
         return { handled: true, reply: formatRecapCard(win.label, stats) };
       },
     },
     hooks: {
-      onBeforeWake({ sessionKey, recentUserText, text, rawText, config, stateDir }) {
+      async onBeforeWake({ sessionKey, recentUserText, text, rawText, config, stateDir, getGroupRecapStats }) {
         if (config?.enabled === false || config?.allowNaturalTrigger === false) return {};
-        const gid = parseGroupId(sessionKey);
-        if (!gid) return {};
+        if (!parseGroupId(sessionKey)) return {};
         const queryText = String(recentUserText || text || rawText || '').trim();
         if (!queryText || !NATURAL_TRIGGER_RE.test(queryText)) return {};
         try {
           const win = parseRecapWindow(queryText);
-          const stats = queryGroupRecapStats({
-            stateDir: resolveStateDir(config, { stateDir }),
-            groupId: gid,
-            startMs: win.startMs,
-            endMs: win.endMs,
-            topMembers: config?.topMembers,
-            maxFacts: config?.maxFacts,
-          });
+          const stats = await loadRecap({ sessionKey, config, stateDir, getGroupRecapStats, win });
           if (!stats) return {};
           return { extraPrompt: formatRecapPrompt(win.label, stats) };
         } catch {
