@@ -1,9 +1,9 @@
-function glassLensEnabled(s) {
-  return !s.reducedMotion && !s.isGoogleDarkTheme() && !s.isReducedTransparencyActive();
+function glassLensEnabled(n) {
+  return !n.reducedMotion && !n.isGoogleDarkTheme() && !n.isReducedTransparencyActive();
 }
-function bindNavHover(s, n) {
+function bindNavHover(n, s) {
   const f = document.getElementById("mainNav");
-  if (!f || !n)
+  if (!f || !s)
     return;
   let l = null;
   let d;
@@ -20,25 +20,27 @@ function bindNavHover(s, n) {
     e = 0;
     if (!l || !l.isConnected || !d.width || !d.height)
       return o();
-    const c = (i, p, v) => {
+    const c = (a, p, v) => {
       const x = Math.max(-1, Math.min(1, p * 2 - 1)) * v;
       const b = Math.round(x * 8) / 8 + "px";
-      if (l && l.style.getPropertyValue(i) !== b)
-        l.style.setProperty(i, b);
+      if (l && l.style.getPropertyValue(a) !== b)
+        l.style.setProperty(a, b);
     };
     c("--lg-hover-x", (u - d.left) / d.width, 1.5);
     c("--lg-hover-y", (M - d.top) / d.height, 1.25);
   }
   f.addEventListener("pointermove", (c) => {
-    if (c.buttons || c.pointerType !== "mouse" || !n.matches || s.isLowPowerHardware || document.documentElement.dataset.lgPowerMode === "low-power" || s.isMagneticDisabled() || !glassLensEnabled(s) || document.documentElement.classList.contains("spring-reduced-motion") || f.classList.contains("is-nav-live"))
+    if (c.buttons || c.pointerType !== "mouse" || !s.matches || n.isMagneticDisabled() || !glassLensEnabled(n) || document.documentElement.classList.contains("spring-reduced-motion") || f.classList.contains("is-nav-live"))
       return o();
-    const i = c.target instanceof Element && c.target.closest(".nav-item:not(:disabled)");
-    if (!i)
+    const a = c.target instanceof Element && c.target.closest(".nav-item:not(:disabled)");
+    if (!a)
       return o();
-    if (l !== i) {
+    if (l === a && document.documentElement.dataset.lgPowerMode === "low-power")
+      return;
+    if (l !== a) {
       o();
-      l = i;
-      d = i.getBoundingClientRect();
+      l = a;
+      d = a.getBoundingClientRect();
     }
     u = c.clientX;
     M = c.clientY;
@@ -56,23 +58,23 @@ function bindNavHover(s, n) {
   window.addEventListener("blur", o);
   window.addEventListener("resize", o);
   document.addEventListener("visibilitychange", o);
-  s.reducedMotionMql?.addEventListener?.("change", o);
+  n.reducedMotionMql?.addEventListener?.("change", o);
   new MutationObserver(o).observe(document.documentElement, {
     attributeFilter: ["class", "data-lg-power-mode", "data-no-magnetic", "data-reduced-transparency", "data-theme-variant"]
   });
 }
-function bindNavLight(s, n) {
+function bindNavLight(n, s) {
   const f = document.getElementById("mainNav");
-  if (!f || !n)
+  if (!f || !s)
     return;
   const l = document.createElement("span");
   l.className = "nav-touch-light";
   let d;
   let e = 0, u = 0, M = -1;
-  function o(i) {
-    if (d !== i.pointerId)
+  function o(a) {
+    if (d !== a.pointerId)
       return;
-    const p = Math.round(Math.max(0, Math.min(u, i.clientX - e)) / 2) * 2;
+    const p = Math.round(Math.max(0, Math.min(u, a.clientX - e)) / 2) * 2;
     if (M === p)
       return;
     M = p;
@@ -85,25 +87,27 @@ function bindNavLight(s, n) {
     l.classList.remove("lit");
     window.removeEventListener("pointermove", o);
   }
-  f.addEventListener("pointerdown", (i) => {
-    if (i.button || !i.isPrimary || !n.matches || !glassLensEnabled(s) || s.isLowPowerHardware || document.documentElement.dataset.lgPowerMode === "low-power")
+  f.addEventListener("pointerdown", (a) => {
+    if (a.button || !a.isPrimary || !s.matches || !glassLensEnabled(n))
       return;
-    const p = i.target instanceof Element && i.target.closest(".nav-item:not(:disabled)");
+    const p = a.target instanceof Element && a.target.closest(".nav-item:not(:disabled)");
     const v = f.querySelector(".lg-nav-thumb");
     if (!p || !v)
       return;
     const x = p.getBoundingClientRect();
     e = x.left;
     u = x.width;
-    d = i.pointerId;
+    d = a.pointerId;
     if (!l.isConnected)
       v.appendChild(l);
-    o(i);
+    o(a);
     l.classList.add("lit");
-    window.addEventListener("pointermove", o, { passive: true });
+    if (document.documentElement.dataset.lgPowerMode !== "low-power") {
+      window.addEventListener("pointermove", o, { passive: true });
+    }
   }, { passive: true });
-  const c = (i) => {
-    if (i.pointerId === d)
+  const c = (a) => {
+    if (a.pointerId === d)
       y();
   };
   window.addEventListener("pointerup", c, true);
@@ -111,23 +115,23 @@ function bindNavLight(s, n) {
   window.addEventListener("blur", y);
   document.addEventListener("visibilitychange", y);
 }
-function bindNavigationLens(s, n, f) {
+function bindNavigationLens(n, s, f) {
   const l = window.matchMedia?.("(min-width: 861px)");
-  bindNavHover(s, l);
-  bindNavLight(s, l);
+  bindNavHover(n, l);
+  bindNavLight(n, l);
   const d = typeof CSS !== "undefined" && CSS.supports?.("backdrop-filter", "url(#lg-lens-thumb-filter)");
   let e;
   let u;
   let M = "";
   let o = 0;
   let y = 0;
-  function c(i, p) {
-    if (!e || !d || s.isEmbeddedClientPanel() || n.svgScale <= 0)
+  function c(a, p) {
+    if (!e || !d || n.isEmbeddedClientPanel() || s.svgScale <= 0)
       return;
-    const v = f(i, p, p / 2);
+    const v = f(a, p, p / 2);
     if (!v)
       return;
-    const x = [v.key, n.refract, n.disp].join("/");
+    const x = [v.key, s.refract, s.disp].join("/");
     if (x === M)
       return;
     if (!u) {
@@ -146,8 +150,8 @@ function bindNavigationLens(s, n, f) {
     b.setAttribute("width", String(v.qw));
     b.setAttribute("height", String(v.qh));
     b.setAttribute("href", v.url);
-    const A = Math.min(16, 6 + 4 * n.refract);
-    const T = Math.min(5, n.disp * 9);
+    const A = Math.min(16, 6 + 4 * s.refract);
+    const T = Math.min(5, s.disp * 9);
     u.querySelectorAll("feDisplacementMap").forEach((r, t) => {
       r.setAttribute("scale", String(A + T * (t - 1)));
     });
@@ -158,8 +162,8 @@ function bindNavigationLens(s, n, f) {
     e.style.height = y + "px";
     e.style.backdropFilter = "url(#lg-navigation-refraction) saturate(115%)";
   }
-  window.__paintNavLens = (i, p, v, x, b, A, T) => {
-    if (!l?.matches || !glassLensEnabled(s) || document.hidden || T <= 0 || x < 1 || b < 1) {
+  window.__paintNavLens = (a, p, v, x, b, A, T) => {
+    if (!l?.matches || !glassLensEnabled(n) || document.hidden || T <= 0 || x < 1 || b < 1) {
       if (e && !e.hidden) {
         e.hidden = true;
         e.style.opacity = "0";
@@ -171,10 +175,10 @@ function bindNavigationLens(s, n, f) {
       e.className = "nav-glass-lens";
       e.setAttribute("aria-hidden", "true");
       e.hidden = true;
-      i.appendChild(e);
+      a.appendChild(e);
     }
     if (e.hidden) {
-      if (!s.isLowPowerHardware && n.svgScale > 0)
+      if (!n.isLowPowerHardware && s.svgScale > 0)
         c(x, b + 4);
       else {
         M = "";
@@ -191,18 +195,18 @@ function bindNavigationLens(s, n, f) {
     const r = x * A;
     const t = b * A + 4 * T;
     const h = p + (x - r) / 2;
-    const a = v + (b - t) / 2;
-    e.style.transform = "translate3d(" + h.toFixed(2) + "px," + a.toFixed(2) + "px,0) scale(" + (r / o).toFixed(4) + "," + (t / y).toFixed(4) + ")";
+    const i = v + (b - t) / 2;
+    e.style.transform = "translate3d(" + h.toFixed(2) + "px," + i.toFixed(2) + "px,0) scale(" + (r / o).toFixed(4) + "," + (t / y).toFixed(4) + ")";
     e.style.opacity = T.toFixed(3);
   };
 }
 let setupDropletLens;
 {
   let o = function() {
-    if (n.svgScale <= 0)
+    if (s.svgScale <= 0)
       return { r: 0, g: 0, b: 0, delta: 0 };
-    var r = Math.max(0, n.disp / 0.32);
-    var t = (10.6 + n.refract * 5) * (0.74 + n.curvature * 0.26);
+    var r = Math.max(0, s.disp / 0.32);
+    var t = (10.6 + s.refract * 5) * (0.74 + s.curvature * 0.26);
     var h = Math.min(14.6, 6.1 * r);
     return {
       r: Math.max(0, t - h),
@@ -220,23 +224,23 @@ let setupDropletLens;
       if (t.elB)
         t.elB.setAttribute("scale", r.b.toFixed(2));
     });
-  }, v = function(r, t, h, a, w = false) {
+  }, v = function(r, t, h, i, w = false) {
     var S = Math.max(16, Math.round(Number(r) || 96));
     var N = Math.max(14, Math.round(Number(t) || 32));
-    var g = i(S, N, h);
+    var g = a(S, N, h);
     if (!g || !g.url)
       return "";
     var F = g.qw;
     var C = g.qh;
-    if (a && typeof a === "object") {
-      var m = a.trackFilter;
+    if (i && typeof i === "object") {
+      var m = i.trackFilter;
       if (!m) {
         var q = "lg-droplet-prism-track-" + ++M;
         m = p(q, F, C, g.url, w);
         if (!m)
           return "";
         m.mapKey = g.key;
-        a.trackFilter = m;
+        i.trackFilter = m;
         d.set(q, m);
       } else {
         if (m.pw !== F || m.ph !== C) {
@@ -267,17 +271,17 @@ let setupDropletLens;
     d.set(g.key, L);
     return H;
   }, x = function(r, t, h) {
-    var a = Math.max(32, Math.round((Number(r) || 96) / 16) * 16);
+    var i = Math.max(32, Math.round((Number(r) || 96) / 16) * 16);
     var w = Math.max(24, Math.round((Number(t) || 32) / 8) * 8);
-    var S = Math.max(6, Math.min(Math.floor(Math.min(a, w) * 0.5), Math.round((Number(h) || 14) / 2) * 2));
-    var N = a + "x" + w + "r" + S;
+    var S = Math.max(6, Math.min(Math.floor(Math.min(i, w) * 0.5), Math.round((Number(h) || 14) / 2) * 2));
+    var N = i + "x" + w + "r" + S;
     var g = e.get(N);
     if (g)
       return g;
     if (e.size >= 40) {
       e.delete(e.keys().next().value);
     }
-    var F = '<svg xmlns="http://www.w3.org/2000/svg" width="' + a + '" height="' + w + '" viewBox="0 0 ' + a + " " + w + '"><rect width="' + a + '" height="' + w + '" rx="' + S + '" ry="' + S + '" fill="#000"/></svg>';
+    var F = '<svg xmlns="http://www.w3.org/2000/svg" width="' + i + '" height="' + w + '" viewBox="0 0 ' + i + " " + w + '"><rect width="' + i + '" height="' + w + '" rx="' + S + '" ry="' + S + '" fill="#000"/></svg>';
     var C = 'url("data:image/svg+xml,' + encodeURIComponent(F) + '")';
     e.set(N, C);
     return C;
@@ -295,35 +299,35 @@ let setupDropletLens;
     }
     if (!r.maskedItems || !r.maskedItems.size)
       return;
-    r.maskedItems.forEach(function(a) {
-      if (!a)
+    r.maskedItems.forEach(function(i) {
+      if (!i)
         return;
-      if (a.classList && a.classList.remove)
-        a.classList.remove("is-lg-under-droplet");
-      if (a.style && a.style.removeProperty) {
-        a.style.removeProperty("--cut-x");
-        a.style.removeProperty("--cut-y");
-        a.style.removeProperty("--cut-w");
-        a.style.removeProperty("--cut-h");
+      if (i.classList && i.classList.remove)
+        i.classList.remove("is-lg-under-droplet");
+      if (i.style && i.style.removeProperty) {
+        i.style.removeProperty("--cut-x");
+        i.style.removeProperty("--cut-y");
+        i.style.removeProperty("--cut-w");
+        i.style.removeProperty("--cut-h");
       }
     });
     r.maskedItems.clear();
   }, A = function(r, t) {
     if (!r || typeof document.createElement !== "function")
       return;
-    var h = Boolean(t?.active && glassLensEnabled(s));
-    var a = u.get(r);
+    var h = Boolean(t?.active && glassLensEnabled(n));
+    var i = u.get(r);
     if (!h) {
-      if (a) {
-        a.wasActive = false;
-        if (a.isLiveClass) {
-          a.isLiveClass = false;
-          if (a.lens && a.lens.classList)
-            a.lens.classList.remove("is-live");
+      if (i) {
+        i.wasActive = false;
+        if (i.isLiveClass) {
+          i.isLiveClass = false;
+          if (i.lens && i.lens.classList)
+            i.lens.classList.remove("is-live");
           if (r.classList && r.classList.remove)
             r.classList.remove("is-rim-lens-active");
         }
-        b(a);
+        b(i);
       }
       return;
     }
@@ -339,7 +343,7 @@ let setupDropletLens;
     var q = Math.max(6, Math.min(Math.min(w, S) * 0.5, Number(t.radiusPx) || 16));
     var _ = Number(t.filterW) || w;
     var H = Number(t.filterH) || S;
-    if (!a) {
+    if (!i) {
       var L = document.createElement("span");
       L.className = "lg-droplet-lens";
       if (L.setAttribute)
@@ -350,7 +354,7 @@ let setupDropletLens;
       D.className = "lg-droplet-scene";
       E.appendChild(D);
       L.appendChild(E);
-      a = {
+      i = {
         lens: L,
         viewport: E,
         scene: D,
@@ -370,41 +374,41 @@ let setupDropletLens;
         itemBoxes: [],
         maskedItems: /* @__PURE__ */ new Set()
       };
-      u.set(r, a);
+      u.set(r, i);
     }
-    if (a.lens.parentElement !== r && typeof r.appendChild === "function") {
-      r.appendChild(a.lens);
+    if (i.lens.parentElement !== r && typeof r.appendChild === "function") {
+      r.appendChild(i.lens);
     }
-    if (!a.wasActive) {
+    if (!i.wasActive) {
       const I = t.items ?? [];
       var B = Number(r.offsetWidth) || w;
       var R = Number(r.offsetHeight) || S;
-      var P = I[0] ? String(I[0].textContent || "").slice(0, 12) : "";
+      var k = I[0] ? String(I[0].textContent || "").slice(0, 12) : "";
       var W = I.length > 1 ? String(I[I.length - 1].textContent || "").slice(0, 12) : "";
-      var k = I.length + ":" + B + "x" + R + ":" + P + ":" + W;
-      if (a.layoutSig !== k || !a.itemBoxes.length) {
-        a.scene.style.width = B + "px";
-        a.scene.style.height = R + "px";
-        var V = measureAndRebuildDropletScene(a.scene, I, r);
-        a.itemCount = V.count;
-        a.itemBoxes = V.boxes;
-        a.trackW = B;
-        a.trackH = R;
-        a.layoutSig = k;
+      var P = I.length + ":" + B + "x" + R + ":" + k + ":" + W;
+      if (i.layoutSig !== P || !i.itemBoxes.length) {
+        i.scene.style.width = B + "px";
+        i.scene.style.height = R + "px";
+        var V = measureAndRebuildDropletScene(i.scene, I, r);
+        i.itemCount = V.count;
+        i.itemBoxes = V.boxes;
+        i.trackW = B;
+        i.trackH = R;
+        i.layoutSig = P;
       }
-      a.wasActive = true;
+      i.wasActive = true;
     }
-    if (a.itemCount <= 0) {
-      a.isLiveClass = false;
-      a.lens.classList.remove("is-live");
-      b(a);
+    if (i.itemCount <= 0) {
+      i.isLiveClass = false;
+      i.lens.classList.remove("is-live");
+      b(i);
       return;
     }
-    T(r, a, w, S, N, g, F, C, _, H, q, m, t.lift ?? 1);
-  }, T = function(r, t, h, a, w, S, N, g, F, C, m, q, _) {
-    var H = i(F, C, m);
+    T(r, i, w, S, N, g, F, C, _, H, q, m, t.lift ?? 1);
+  }, T = function(r, t, h, i, w, S, N, g, F, C, m, q, _) {
+    var H = a(F, C, m);
     var L = H ? H.qw : Math.max(16, Math.round(h));
-    var E = H ? H.qh : Math.max(14, Math.round(a));
+    var E = H ? H.qh : Math.max(14, Math.round(i));
     if (t.lastW !== L) {
       t.lens.style.width = L + "px";
       t.lastW = L;
@@ -414,18 +418,18 @@ let setupDropletLens;
       t.lastH = E;
     }
     var D = m * L / Math.max(1, h);
-    var B = m * E / Math.max(1, a);
+    var B = m * E / Math.max(1, i);
     var R = Math.round(D * 5) + ":" + Math.round(B * 5);
     if (t.lastR !== R) {
       t.lens.style.borderRadius = D.toFixed(1) + "px / " + B.toFixed(1) + "px";
       t.lastR = R;
     }
-    var P = v(L, E, m, t, r.id === "mainNav");
-    if (P) {
-      if (t.filterId !== P) {
-        t.viewport.style.filter = "url(#" + P + ")";
+    var k = v(L, E, m, t, r.id === "mainNav");
+    if (k) {
+      if (t.filterId !== k) {
+        t.viewport.style.filter = "url(#" + k + ")";
         t.viewport.classList.remove("is-css-prism-fallback");
-        t.filterId = P;
+        t.filterId = k;
       }
     } else {
       if (t.filterId !== "css-fallback") {
@@ -435,11 +439,11 @@ let setupDropletLens;
       }
     }
     var W = w + h * 0.5;
-    var k = S + a * 0.5;
+    var P = S + i * 0.5;
     var V = h * N / L;
-    var I = a * g / E;
+    var I = i * g / E;
     var J = W - L * 0.5;
-    var Q = k - E * 0.5;
+    var Q = P - E * 0.5;
     var G = "translate3d(" + J.toFixed(2) + "px," + Q.toFixed(2) + "px,0) scale(" + V.toFixed(4) + "," + I.toFixed(4) + ")" + (Math.abs(q) >= 0.02 ? " skewX(" + q.toFixed(2) + "deg)" : "");
     if (t.lastLensTf !== G) {
       t.lastLensTf = G;
@@ -449,7 +453,7 @@ let setupDropletLens;
     var Y = z / V;
     var j = z / I;
     var Z = L * 0.5 - Y * W;
-    var $ = E * 0.5 - j * k;
+    var $ = E * 0.5 - j * P;
     var U = (Math.abs(q) >= 0.02 ? "skewX(" + (-q).toFixed(2) + "deg) " : "") + "translate3d(" + Z.toFixed(2) + "px," + $.toFixed(2) + "px,0) scale(" + Y.toFixed(4) + "," + j.toFixed(4) + ")";
     if (t.lastSceneTf !== U) {
       t.lastSceneTf = U;
@@ -462,11 +466,11 @@ let setupDropletLens;
         r.classList.add("is-rim-lens-active");
     }
     var O = h * N;
-    var X = a * g;
+    var X = i * g;
     var ee = W - O * 0.5;
-    var te = k - X * 0.5;
-    var ae = m * Math.min(N, g);
-    var K = x(O, X, ae);
+    var te = P - X * 0.5;
+    var ie = m * Math.min(N, g);
+    var K = x(O, X, ie);
     if (t.cutoutVar !== K && r.style && r.style.setProperty) {
       r.style.setProperty("--lg-cutout-svg", K);
       t.cutoutVar = K;
@@ -474,8 +478,8 @@ let setupDropletLens;
     maskGlassItems(t, ee, te, O, X);
   };
   var computeDropletRimTripletScales = o, refreshDropletRimFilterScales = y, ensureDropletRimFilter = v, getDropletCutoutSvgVar = x, clearTrackCutouts = b, syncDropletTextLens = A, positionLens = T;
-  let s;
   let n;
+  let s;
   const f = "http://www.w3.org/2000/svg";
   let l = /* @__PURE__ */ new Map();
   let d = /* @__PURE__ */ new Map();
@@ -483,20 +487,20 @@ let setupDropletLens;
   let u = /* @__PURE__ */ new WeakMap();
   let M = 0;
   let c = window.__lgOpticsMath && window.__lgOpticsMath.generateDropletSquircleRimMapUrl;
-  let i;
+  let a;
   let p;
   setupDropletLens = function(r, t) {
-    s = r;
-    n = t;
-    ({ ensureDropletRimMap: i, createDropletPrismFilterNode: p } = createDropletFilters({
+    n = r;
+    s = t;
+    ({ ensureDropletRimMap: a, createDropletPrismFilterNode: p } = createDropletFilters({
       SVG_NS: f,
-      opts: n,
+      opts: s,
       dropletRimMapCache: l,
       generateDropletSquircleRimMapUrl: c,
       computeDropletRimTripletScales: o
     }));
-    bindNavigationLens(s, n, i);
-    if (typeof setTimeout === "function" && glassLensEnabled(s) && !s.isLowPowerHardware) {
+    bindNavigationLens(n, s, a);
+    if (typeof setTimeout === "function" && glassLensEnabled(n) && !n.isLowPowerHardware) {
       var h = [
         [96, 32, 16],
         [120, 32, 16],
@@ -512,17 +516,17 @@ let setupDropletLens;
         [384, 32, 16],
         [480, 32, 16]
       ];
-      var a = 0;
+      var i = 0;
       var w = function() {
         try {
-          if (document.hidden || !glassLensEnabled(s))
+          if (document.hidden || !glassLensEnabled(n))
             return;
-          var S = Math.min(h.length, a + 3);
-          for (; a < S; a++) {
-            var N = h[a];
-            i(N[0], N[1], N[2]);
+          var S = Math.min(h.length, i + 3);
+          for (; i < S; i++) {
+            var N = h[i];
+            a(N[0], N[1], N[2]);
           }
-          if (a < h.length) {
+          if (i < h.length) {
             setTimeout(w, 22);
           }
         } catch (g) {
@@ -544,23 +548,23 @@ let setupDropletLens;
     return y;
   };
 }
-function cloneDropletVisualSubtree(s) {
-  if (!s)
+function cloneDropletVisualSubtree(n) {
+  if (!n)
     return null;
-  if (s.nodeType === 3) {
-    return typeof document.createTextNode === "function" ? document.createTextNode(s.textContent || "") : null;
+  if (n.nodeType === 3) {
+    return typeof document.createTextNode === "function" ? document.createTextNode(n.textContent || "") : null;
   }
-  if (s.nodeType && s.nodeType !== 1)
+  if (n.nodeType && n.nodeType !== 1)
     return null;
-  const n = s;
-  let f = String(n.tagName || "").toLowerCase();
+  const s = n;
+  let f = String(s.tagName || "").toLowerCase();
   if (!f)
     return null;
-  if (f === "svg" || n.namespaceURI === SVG_NS) {
-    if (typeof s.cloneNode !== "function")
+  if (f === "svg" || s.namespaceURI === SVG_NS) {
+    if (typeof n.cloneNode !== "function")
       return null;
     try {
-      var l = s.cloneNode(true);
+      var l = n.cloneNode(true);
       if (l && typeof l.removeAttribute === "function")
         l.removeAttribute("id");
       if (l && typeof l.querySelectorAll === "function") {
@@ -573,45 +577,45 @@ function cloneDropletVisualSubtree(s) {
       return null;
     }
   }
-  if (n.classList && n.classList.contains && (n.classList.contains("ms-check-dot") || n.classList.contains("sidebar-drawer-dot")))
+  if (s.classList && s.classList.contains && (s.classList.contains("ms-check-dot") || s.classList.contains("sidebar-drawer-dot")))
     return null;
   let d = f === "strong" || f === "small" || f === "em" || f === "b" || f === "div" ? f : "span";
   let e = document.createElement(d);
-  if (n.classList && n.classList.contains) {
+  if (s.classList && s.classList.contains) {
     for (var u = 0; u < SAFE_VISUAL_CHILD_CLASSES.length; u++) {
       var M = SAFE_VISUAL_CHILD_CLASSES[u];
-      if (n.classList.contains(M))
+      if (s.classList.contains(M))
         e.classList.add(M);
     }
   }
-  let o = s.childNodes;
+  let o = n.childNodes;
   if (o && o.length > 0) {
     for (var y = 0; y < o.length; y++) {
       var c = cloneDropletVisualSubtree(o[y]);
       if (c && e.appendChild)
         e.appendChild(c);
     }
-  } else if (n.children && n.children.length > 0) {
-    for (var i = 0; i < n.children.length; i++) {
-      var p = cloneDropletVisualSubtree(n.children[i]);
+  } else if (s.children && s.children.length > 0) {
+    for (var a = 0; a < s.children.length; a++) {
+      var p = cloneDropletVisualSubtree(s.children[a]);
       if (p && e.appendChild)
         e.appendChild(p);
     }
-  } else if (s.textContent) {
-    e.textContent = s.textContent;
+  } else if (n.textContent) {
+    e.textContent = n.textContent;
   }
   return e;
 }
-function resolveOffsetWithinTrack(s, n) {
+function resolveOffsetWithinTrack(n, s) {
   let f = 0;
   let l = 0;
-  let d = s;
+  let d = n;
   let e = 0;
-  while (d && d !== n && e < 8) {
+  while (d && d !== s && e < 8) {
     f += Number(d.offsetLeft) || 0;
     l += Number(d.offsetTop) || 0;
     var u = d.offsetParent;
-    if (!u || !n || typeof n.contains === "function" && u !== n && !n.contains(u)) {
+    if (!u || !s || typeof s.contains === "function" && u !== s && !s.contains(u)) {
       break;
     }
     d = u;
@@ -619,16 +623,16 @@ function resolveOffsetWithinTrack(s, n) {
   }
   return { x: f, y: l };
 }
-function measureAndRebuildDropletScene(s, n, f) {
-  if (!s)
+function measureAndRebuildDropletScene(n, s, f) {
+  if (!n)
     return { count: 0, boxes: [] };
-  if (typeof s.replaceChildren === "function")
-    s.replaceChildren();
+  if (typeof n.replaceChildren === "function")
+    n.replaceChildren();
   else
-    s.innerHTML = "";
+    n.innerHTML = "";
   let l = [];
-  for (var d = 0; d < n.length; d++) {
-    var e = n[d];
+  for (var d = 0; d < s.length; d++) {
+    var e = s[d];
     if (!e || e.hidden || e.style && e.style.display === "none" || e.classList && e.classList.contains("nav-item") && e.closest && e.closest(".nav-module-group.is-collapsed"))
       continue;
     var u = resolveOffsetWithinTrack(e, f);
@@ -639,53 +643,53 @@ function measureAndRebuildDropletScene(s, n, f) {
     if (y <= 0 || c <= 0)
       continue;
     l.push({ el: e, x: M, y: o, w: y, h: c, cx: "", cy: "", cw: "", ch: "" });
-    var i = document.createElement("span");
-    i.className = "lg-droplet-item";
+    var a = document.createElement("span");
+    a.className = "lg-droplet-item";
     if (e.classList && e.classList.contains) {
       if (e.classList.contains("nav-item"))
-        i.classList.add("lg-di-nav");
+        a.classList.add("lg-di-nav");
       else if (e.classList.contains("nav-label"))
-        i.classList.add("lg-di-nav-label");
+        a.classList.add("lg-di-nav-label");
       else if (e.classList.contains("ms-effort-pill"))
-        i.classList.add("lg-di-effort");
+        a.classList.add("lg-di-effort");
       else if (e.classList.contains("sidebar-drawer-tab"))
-        i.classList.add("lg-di-drawer");
+        a.classList.add("lg-di-drawer");
       else if (e.classList.contains("sess-filter-tab") || e.classList.contains("v2-op-tab")) {
-        i.classList.add("lg-di-seg");
-        i.classList.add("lg-di-sess");
+        a.classList.add("lg-di-seg");
+        a.classList.add("lg-di-sess");
       } else if (e.dataset && e.dataset.obMode || typeof e.hasAttribute === "function" && e.hasAttribute("data-ob-mode")) {
-        i.classList.add("lg-di-seg");
-        i.classList.add("lg-di-ob");
+        a.classList.add("lg-di-seg");
+        a.classList.add("lg-di-ob");
       } else
-        i.classList.add("lg-di-seg");
+        a.classList.add("lg-di-seg");
     }
-    i.style.left = M + "px";
-    i.style.top = o + "px";
-    i.style.width = y + "px";
-    i.style.height = c + "px";
+    a.style.left = M + "px";
+    a.style.top = o + "px";
+    a.style.width = y + "px";
+    a.style.height = c + "px";
     var p = e.childNodes;
     var v = false;
     if (p && p.length > 0) {
       for (var x = 0; x < p.length; x++) {
         var b = cloneDropletVisualSubtree(p[x]);
-        if (b && i.appendChild) {
-          i.appendChild(b);
+        if (b && a.appendChild) {
+          a.appendChild(b);
           v = true;
         }
       }
     } else if (e.children && e.children.length > 0) {
       for (var A = 0; A < e.children.length; A++) {
         var T = cloneDropletVisualSubtree(e.children[A]);
-        if (T && i.appendChild) {
-          i.appendChild(T);
+        if (T && a.appendChild) {
+          a.appendChild(T);
           v = true;
         }
       }
     }
     if (!v && e.textContent) {
-      i.textContent = e.textContent;
+      a.textContent = e.textContent;
     }
-    s.appendChild(i);
+    n.appendChild(a);
   }
   return { count: l.length, boxes: l };
 }

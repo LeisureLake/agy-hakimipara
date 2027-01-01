@@ -3131,3 +3131,22 @@ html:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):n
     }
   }
 }
+
+/* Entry and press feedback only. No backdrop filter or animated text on low-power devices. */
+@media (min-width: 861px) and (prefers-reduced-motion: no-preference) {
+  html[data-lg-power-mode="low-power"]:not(.spring-reduced-motion, .lg-reduced-transparency, [data-theme-variant^="google-"], [data-reduced-transparency="1"], [data-sidebar-dragging="1"]) #mainNav.has-lg-nav-thumb {
+    &:not(.is-nav-live, .is-nav-pressing) .nav-item:hover .nav-icon {
+      translate: var(--lg-hover-x, 0px) var(--lg-hover-y, 0px);
+    }
+    & .nav-touch-light.lit {
+      display: block;
+      position: absolute;
+      inset: 1px auto auto -12px;
+      width: 24px;
+      height: 2px;
+      border-radius: 2px;
+      background: var(--dock-glint);
+      pointer-events: none;
+    }
+  }
+}
