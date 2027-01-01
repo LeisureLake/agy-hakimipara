@@ -46,7 +46,12 @@ import { sniffOptionalChatToolIntents } from '../src/optional-chat-tool-intents.
 
 import { describe, it } from 'node:test';
 import './fixtures/specialist-tests.mjs';
-import { classifyDrawing } from '../src/reverse-image-routing.js';
+import http from 'node:http';
+import { proxyAwareFetch } from '../src/system-proxy.js';
+import { registerCacheStorageTests } from './fixtures/cache-storage-tests.mjs';
+import { registerSerpApiTests } from './fixtures/serpapi-tests.mjs';
+import { registerQuotaTests } from './fixtures/serpapi-quota-tests.mjs';
+import { classifyDrawing, imageSearchTransport } from '../src/reverse-image-routing.js';
 import { lensRequestPolicy, searchGoogleLens } from '../src/google-lens.js';
 import { GoogleWebDetectionError, searchGoogleWeb } from '../src/google-web-detection.js';
 import { createReverseImageRoutes, readReverseImageSettings } from '../src/reverse-image-settings.js';
@@ -478,6 +483,10 @@ describe('P2-18 · Google Web Detection', () => {
   });
 });
 
+registerCacheStorageTests();
+registerSerpApiTests();
+registerQuotaTests();
+
 describe('P2-18 · QQ 指令与控制台授权', () => {
   const apiKey = 'fake-key';
   const enabled = { enabled: true, allowPublicUpload: true, apiKey, engine: 'google_vision' };
@@ -489,11 +498,15 @@ describe('P2-18 · QQ 指令与控制台授权', () => {
 
   function fixture(t, overrides = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'image-lookup-'));
+    const savedSerp = process.env.HAKIMI_SERPAPI_KEY;
+    delete process.env.HAKIMI_SERPAPI_KEY;
     const savedSauce = process.env.HAKIMI_SAUCENAO_API_KEY;
     delete process.env.HAKIMI_SAUCENAO_API_KEY;
     const saved = process.env[env];
     delete process.env[env];
     t.after(() => {
+      if (savedSerp === undefined) delete process.env.HAKIMI_SERPAPI_KEY;
+      else process.env.HAKIMI_SERPAPI_KEY = savedSerp;
       if (savedSauce === undefined) delete process.env.HAKIMI_SAUCENAO_API_KEY;
       else process.env.HAKIMI_SAUCENAO_API_KEY = savedSauce;
       if (saved === undefined) delete process.env[env];
@@ -539,6 +552,195 @@ describe('P2-18 · QQ 指令与控制台授权', () => {
 
   const hit = 'Google Lens\n匹配网页\nhttps://example.org/match';
   const specialists = { ...lensOnly, traceMoeEnabled: true, sauceNaoEnabled: true, sauceApiKey: 'test-sauce' };
+  it('代理握手失败后不重放搜图；序列化期间失去授权则不写请求体', async t => {
+    let tunnels = 0, received = 0, active = true;
+    const proxy = http.createServer((req, res) => {
+      req.on('data', buf => { received += buf.length; });
+      req.on('end', () => res.end('ok'));
+    });
+    proxy.on('connect', (_req, socket) => {
+      tunnels++;
+      socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+    });
+    await new Promise((resolve, reject) => proxy.once('error', reject).listen(0, '127.0.0.1', resolve));
+    t.after(() => proxy.close());
+    const proxyUrl = 'http://127.0.0.1:' + proxy.address().port;
+    const send = imageSearchTransport(() => active, new AbortController().signal, (url, init, options) =>
+      proxyAwareFetch(url, init, { ...options, proxyUrl, directFetch: () => assert.fail('unexpected direct request') }));
+    await assert.rejects(send('https://lookup.example.org/search', { method: 'POST', body: png }), /502/);
+    assert.equal(tunnels, 1);
+    const body = { arrayBuffer: async () => { active = false; return png; } };
+    await assert.rejects(send('http://lookup.example.org/search', { method: 'POST', body }), { name: 'AbortError' });
+    assert.equal(received, 0);
+  });
+
+  it('撤回、设置变更、退出都会中断在途请求并阻止后续备用搜图', async t => {
+    for (const action of ['recall', 'refresh', 'close']) {
+      let aborted = false;
+      const f = fixture(t, { fetchOneBotImage: getImage, lens: async () => assert.fail('unexpected fallback'),
+        trace: async ({ fetchImpl }) => {
+          // The request is cancelled before it can reach a transport.
+          if (action === 'recall') f.recall(f.args.prep.key, 44);
+          else await f[action]();
+          try { await fetchImpl('https://lookup.example.org/', { method: 'POST', body: png }); }
+          catch (e) { aborted = e.name === 'AbortError'; }
+        } });
+      await f.config(specialists);
+      f.args.event.message = [at, text('/搜图 动漫'), pic];
+      await f.start(f.args);
+      assert.equal(aborted, true);
+      assert.equal(f.sent.length, 0);
+    }
+    const cancel = new AbortController();
+    const deadline = new AbortController();
+    let combined;
+    const send = imageSearchTransport(() => true, cancel.signal, (_url, init) => { combined = init.signal; });
+    send('https://lookup.example.org/', { signal: deadline.signal });
+    cancel.abort();
+    assert.equal(combined.aborted, true);
+    assert.equal(deadline.signal.aborted, false);
+  });
+
+  it('SerpApi 独立授权，与 Vision 互斥，限制与凭据只能由控制台维护', async t => {
+    const f = fixture(t);
+    const start = (await f.config(lensOnly)).config;
+    assert.deepEqual([start.serpApiFallback, start.naturalLanguageEnabled, start.persistentCacheEnabled], [false, false, false]);
+    assert.deepEqual([start.serpDailyLimit, start.serpMonthlyLimit, start.serpDailyUsed, start.serpMonthlyUsed], [8, 240, 0, 0]);
+    for (const bad of [{ serpApiFallback: true }, { serpApiFallback: 1 }, { serpDailyLimit: 0 },
+      { serpMonthlyLimit: 100001 }, { serpDailyLimit: 1.5 }, { persistentCacheEnabled: 1 },
+      { naturalLanguageEnabled: 'true' }, { serpApiKey: 'a b' }, { clearSerpApiKey: '1' }]) {
+      assert.equal((await f.config(bad)).status, 400);
+    }
+    const saved = await f.config({ serpApiKey: 'test-serp', serpDailyLimit: 4, serpMonthlyLimit: 51 });
+    assert.equal(saved.config.serpApiFallback, false);
+    assert.equal(saved.config.serpKeySource, 'file');
+    assert.ok(!JSON.stringify(saved).includes('test-serp'));
+    assert.equal((await f.config({ serpApiFallback: true })).config.serpDailyLimit, 4);
+    assert.equal((await f.config({ visionFallback: true, apiKey })).status, 400);
+    const removed = await f.config({ clearSerpApiKey: true });
+    assert.deepEqual([removed.config.hasSerpApiKey, removed.config.serpApiFallback], [false, false]);
+    process.env.HAKIMI_SERPAPI_KEY = 'env-serp';
+    const env = await f.config({ serpApiFallback: true });
+    assert.equal(env.config.serpKeySource, 'env');
+    assert.ok(!JSON.stringify(env).includes('env-serp'));
+    assert.ok(!fs.readFileSync(path.join(f.dir, 'reverse-image-search.json'), 'utf8').includes('env-serp'));
+    assert.equal((await f.config({ serpApiKey: 'new' })).status, 400);
+  });
+
+  it('仅明确自然语言和指定图片可触发。普通聊天、否定句、群聊无 @ 和多图都不上传', async t => {
+    const seen = [];
+    let time = 42;
+    const f = fixture(t, { now: () => time, fetchOneBotImage: getImage, classify: async () => '通用',
+      trace: async () => { seen.push('trace'); return 'ok'; },
+      sauce: async () => { seen.push('sauce'); return 'ok'; },
+      lens: async () => { seen.push('lens'); return 'ok'; } });
+    const send = (...message) => {
+      f.args.event.message = message;
+      f.args.event.message_id++;
+      time += 11000;
+      return f.start(f.args);
+    };
+    const explicit = text('帮我搜一下这张图');
+    await f.config(specialists);
+    assert.equal(send(at, explicit, pic), null);
+    await f.config({ naturalLanguageEnabled: true });
+    for (const msg of [[at, explicit], [explicit, pic], [at, pic, text('不要帮我搜一下这张图')],
+      [at, pic, text('这是啥')], [at, pic, text('转发：这是哪部动漫？')], [at, explicit, pic, { type: 'json' }]]) {
+      assert.equal(send(...msg), null);
+    }
+    await send(at, explicit, pic, pic);
+    assert.match(f.sent.at(-1)[1], /指定/);
+    assert.deepEqual(seen, []);
+    await send(at, explicit, pic);
+    await send(at, text('请问，这是哪部动漫？'), pic);
+    f.bot.getMessage = async () => ({ message_id: 32, group_id: '7', message: [pic] });
+    await send(at, text('这张图的画师是谁'), quote);
+    await send(at, text('谷歌搜下这个'), pic);
+    await f.config({ smartRouting: false });
+    await send(at, text('这是什么番？'), pic);
+    assert.deepEqual(seen, ['lens', 'trace', 'sauce', 'lens', 'lens']);
+  });
+
+  it('Lens 未命中或验证受阻才调用 SerpApi，通用指令跳过，重复图不扣额度', async t => {
+    let time = new Date(2026, 5, 12, 12).getTime(), attempts = 0, uploads = 0, mode = 'hit';
+    const f = fixture(t, { fetchOneBotImage: getImage, now: () => time,
+      lens: async () => {
+        if (mode === 'error') throw new GoogleWebDetectionError('验证');
+        return mode === 'hit' ? hit : null;
+      },
+      serp: async opts => {
+        assert.equal(opts.apiKey, 'only-serp');
+        assert.ok(opts.current());
+        attempts++;
+        if (!opts.reserve()) throw new GoogleWebDetectionError('没有额度');
+        uploads++;
+        return 'SerpApi\nhttps://example.org/search';
+      } });
+    const send = async (cmd = '/搜图') => {
+      f.args.event.message = [at, text(cmd), pic];
+      f.args.event.message_id++;
+      time += 11000;
+      await f.start(f.args);
+      return f.sent.at(-1)[1];
+    };
+    await f.config({ ...lensOnly, apiKey, serpApiKey: 'only-serp', serpApiFallback: true, serpDailyLimit: 2 });
+    await send();
+    assert.equal(attempts, 0);
+    mode = 'empty';
+    await send('/搜图 通用');
+    assert.equal(attempts, 0);
+    f.recall(f.args.prep.key, 45);
+    assert.match(await send(), /SerpApi/);
+    assert.match(await send(), /SerpApi/);
+    assert.equal(attempts, 1);
+    mode = 'error';
+    await f.config({ cacheEnabled: false });
+    assert.match(await send(), /SerpApi/);
+    assert.match(await send(), /没有额度/);
+    assert.deepEqual([attempts, uploads, f.requests.length], [3, 2, 0]);
+  });
+
+  it('跨重启命中三天本地缓存，原消息撤回和配置保存均清除', async t => {
+    let calls = 0;
+    const f = fixture(t, { fetchOneBotImage: getImage, lens: async () => hit + ++calls });
+    await f.config({ ...lensOnly, persistentCacheEnabled: true });
+    await f.start(f.args);
+    await f.close();
+    const file = path.join(f.dir, 'reverse-image-search-cache.json');
+    assert.equal(fs.existsSync(file), true);
+    const again = createReverseImageSearch(f.deps);
+    again.initialize();
+    f.args.event.message_id++;
+    await again.start(f.args);
+    assert.equal(f.sent.length, 2);
+    assert.equal(calls, 1);
+    again.recall(f.args.prep.key, 44);
+    assert.equal(fs.existsSync(file), false);
+    await again.close();
+    const last = createReverseImageSearch(f.deps);
+    f.args.event.message_id++;
+    await last.start(f.args);
+    assert.equal(calls, 2);
+    assert.equal(fs.existsSync(file), true);
+    last.refresh();
+    assert.equal(fs.existsSync(file), false);
+    await last.close();
+  });
+
+  it('下载慢时，十秒冷却从外部检索开始计算', async t => {
+    let time = 500, count = 0;
+    const f = fixture(t, { now: () => time, fetchOneBotImage: async () => {
+      if (!count) time += 11000;
+      return { buffer: png };
+    }, lens: async () => { count++; return null; } });
+    await f.config(lensOnly);
+    await f.start(f.args);
+    f.args.event.message_id++;
+    await f.start(f.args);
+    assert.equal(count, 1);
+    assert.match(f.sent.at(-1)[1], /频繁/);
+  });
+
 
   it('默认仅 Google，关闭智能调度撤销第三方授权，保护两个独立密钥', async t => {
     const f = fixture(t);
@@ -572,7 +774,9 @@ describe('P2-18 · QQ 指令与控制台授权', () => {
     const send = async (ms = 11000) => {
       time += ms;
       f.args.event.message_id++;
+      const before = f.sent.length;
       await f.start(f.args);
+      assert.equal(f.sent.length, before + 1);
       return f.sent.at(-1)[1];
     };
     assert.equal(await send(), hit + '1');

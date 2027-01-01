@@ -1655,7 +1655,7 @@ async function main() {
   attachWechatBotDispatch(wechatBot);
 
   globalThis.__qqCatStopImageSearch = imageSearch.close;
-  imageSearch.refresh();
+  imageSearch.initialize();
   stability.start({ reminderStore, remoteTaskRunner });
   startConsoleServer();
   void whaleWechatAdapter.syncDedicatedServer().catch(() => {});

@@ -1,7 +1,7 @@
 import { formatDetection, GoogleWebDetectionError, validateSearchImage } from './google-web-detection.js';
 import { proxyAwareFetch } from './system-proxy.js';
 
-const TRACE = 'https://api.trace.moe/search?anilistInfo';
+const TRACE = 'https://api.trace.moe/search?anilistInfo&cutBorders=1';
 const SAUCE = 'https://saucenao.com/search.php';
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const post = (url, init) => proxyAwareFetch(url, init, { fallbackDirect: false });

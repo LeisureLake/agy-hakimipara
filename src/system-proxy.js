@@ -715,13 +715,17 @@ function incomingHeadersToFetchHeaders(rawHeaders) {
   return headers;
 }
 
-async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
+function checkSendAllowed(signal, beforeSend) {
+  if (signal?.aborted || (beforeSend && !beforeSend())) {
+    throw new DOMException('The operation was aborted.', 'AbortError');
+  }
+}
+
+async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl, beforeSend, retryTransient) {
   const proxyParsed = new URL(proxyUrl);
   const method = String(init?.method || 'GET').toUpperCase();
   const signal = init?.signal || null;
-  if (signal?.aborted) {
-    throw new DOMException('The operation was aborted.', 'AbortError');
-  }
+  checkSendAllowed(signal, beforeSend);
 
   const reqHeaders = normalizeInitHeaders(init?.headers);
   if (!Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'connection')) {
@@ -730,6 +734,7 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
   const { buffer: bodyBuf, contentType: autoContentType } = (method === 'GET' || method === 'HEAD')
     ? { buffer: null, contentType: '' }
     : await normalizeBodyWithContentType(init?.body);
+  checkSendAllowed(signal, beforeSend);
   if (autoContentType && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'content-type')) {
     reqHeaders['content-type'] = autoContentType;
   }
@@ -824,8 +829,11 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
       }
 
       req.on('error', (err) => fail(err, true));
-      if (bodyBuf) req.write(bodyBuf);
-      req.end();
+      try {
+        if (beforeSend) checkSendAllowed(signal, beforeSend);
+        if (bodyBuf) req.write(bodyBuf);
+        req.end();
+      } catch (err) { fail(err); }
     });
   }
 
@@ -836,6 +844,7 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
   const callerClose = String(reqHeaders?.connection || '').toLowerCase() === 'close';
 
   const attemptHttpsOverProxy = async (allowPooled) => {
+    checkSendAllowed(signal, beforeSend);
     const pooled = (!callerClose && allowPooled) ? acquirePooledProxyTlsSocket(poolKey) : null;
     const tunnelSocket = pooled ? pooled.tunnelSocket : await openProxyTunnel({
       proxyUrl,
@@ -964,6 +973,7 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
           resolve(response);
         });
         req.on('error', (err) => fail(err));
+        checkSendAllowed(signal, beforeSend);
         if (bodyBuf) req.write(bodyBuf);
         req.end();
       } catch (err) {
@@ -975,7 +985,7 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
   try {
     return await attemptHttpsOverProxy(true);
   } catch (err) {
-    if (err?.__pooledSocketStale && !signal?.aborted) {
+    if (retryTransient && err?.__pooledSocketStale && !signal?.aborted) {
       return attemptHttpsOverProxy(false);
     }
     throw err;
@@ -1026,13 +1036,19 @@ export async function proxyAwareFetch(
     noProxy: explicitNoProxy = null,
     fallbackDirect = true,
     directFetch = fetch,
+    retryTransient = true,
+    beforeSend,
   } = {},
 ) {
+  const direct = (target, options) => {
+    if (beforeSend) checkSendAllowed(options?.signal, beforeSend);
+    return directFetch(target, options);
+  };
   let currentUrl;
   try {
     currentUrl = inputUrl instanceof URL ? new URL(inputUrl.toString()) : new URL(String(inputUrl || '').trim());
   } catch {
-    return directFetch(inputUrl, init);
+    return direct(inputUrl, init);
   }
 
   let activeProxyUrl = '';
@@ -1049,7 +1065,7 @@ export async function proxyAwareFetch(
   }
 
   if (!activeProxyUrl || shouldBypassProxy(currentUrl, activeNoProxy)) {
-    return directFetch(currentUrl.toString(), init);
+    return direct(currentUrl.toString(), init);
   }
 
   const redirectMode = String(init?.redirect || 'follow').toLowerCase();
@@ -1059,17 +1075,17 @@ export async function proxyAwareFetch(
   while (true) {
     let res;
     try {
-      res = await sendSingleProxiedHttpRequest(currentUrl, curInit, activeProxyUrl);
+      res = await sendSingleProxiedHttpRequest(currentUrl, curInit, activeProxyUrl, beforeSend, retryTransient);
     } catch (err) {
-      if (!curInit?.signal?.aborted && isTransientProxyTunnelError(err)) {
+      if (retryTransient && !curInit?.signal?.aborted && isTransientProxyTunnelError(err)) {
         clearProxyTunnelPool();
         await new Promise((r) => setTimeout(r, 250));
         if (!curInit?.signal?.aborted) {
           try {
-            res = await sendSingleProxiedHttpRequest(currentUrl, curInit, activeProxyUrl);
+            res = await sendSingleProxiedHttpRequest(currentUrl, curInit, activeProxyUrl, beforeSend, retryTransient);
           } catch (retryErr) {
             if (fallbackDirect && isLocalProxyUnreachableError(retryErr) && !curInit?.signal?.aborted) {
-              return directFetch(currentUrl.toString(), curInit);
+              return direct(currentUrl.toString(), curInit);
             }
             throw retryErr;
           }
@@ -1077,7 +1093,7 @@ export async function proxyAwareFetch(
           throw err;
         }
       } else if (fallbackDirect && isLocalProxyUnreachableError(err) && !curInit?.signal?.aborted) {
-        return directFetch(currentUrl.toString(), curInit);
+        return direct(currentUrl.toString(), curInit);
       } else {
         throw err;
       }
@@ -1118,7 +1134,7 @@ export async function proxyAwareFetch(
     }
     currentUrl = nextUrl;
     if (shouldBypassProxy(currentUrl, activeNoProxy)) {
-      return directFetch(currentUrl.toString(), curInit);
+      return direct(currentUrl.toString(), curInit);
     }
   }
 }

@@ -28,7 +28,7 @@ describe('P2-18 · 动画截图和插画检索', () => {
         return Response.json({ error: '', result: [{ ...scene, video: 'secret-media', filename: 'private-path' }] });
       },
     });
-    assert.equal(sent.url, 'https://api.trace.moe/search?anilistInfo');
+    assert.equal(sent.url, 'https://api.trace.moe/search?anilistInfo&cutBorders=1');
     assert.equal(sent.method, 'POST');
     assert.equal(sent.redirect, 'error');
     assert.deepEqual(sent.headers, { 'Content-Type': 'image/png' });

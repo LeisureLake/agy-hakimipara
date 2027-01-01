@@ -124,7 +124,11 @@ test('the single file stays below 3500 KB and synchronously restores all packed 
 
   // 这些面板的控件须在视图脚本绑定事件前完整还原。
   const controlIds = body => [...body.matchAll(/\sid="([^"]+)"/g)].map(m => m[1]);
-  for (const [id, file] of [['section-v2-qzone', '07-social-engine'], ['section-engine', '08-access-ops-market']]) {
+  for (const [id, file] of [
+    ['section-v2-qzone', '07-social-engine'],
+    ['v2ImageSearchOptions', '07-social-engine'],
+    ['section-engine', '08-access-ops-market'],
+  ]) {
     const partial = fs.readFileSync(new URL(`../public/partials/${file}.html`, import.meta.url), 'utf8');
     const sourceSection = partial.split(`id="${id}"`)[1].split('</section>')[0];
     const tag = bundle.split(`id="${id}"`)[1].split('>')[0];
