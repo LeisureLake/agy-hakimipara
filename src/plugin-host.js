@@ -443,7 +443,7 @@ function createWatch(targetDir, log, { host, killChild }, reload) {
     }
     return { startWatch, stopWatch, init, close };
 }
-export function createSandboxedPluginHost({ extensionsDir = '', sandboxHomeDir = '', callTimeoutMs = 5000, enforceFsPermission = false, allowChildProcess = false, extraReadDirs = [], extraWriteDirs = [], maxOldSpaceMiB = 512, nodeExecPath = process.execPath, baseEnv = process.env, fetchImpl = globalThis.fetch, downloadConnectTimeoutMs = 20_000, downloadChunkIdleTimeoutMs = 30_000, getGroupMemberName = null, getGroupMembers = null, log = () => { }, } = {}) {
+export function createSandboxedPluginHost({ extensionsDir = '', sandboxHomeDir = '', callTimeoutMs = 5000, enforceFsPermission = false, allowChildProcess = false, extraReadDirs = [], extraWriteDirs = [], maxOldSpaceMiB = 512, nodeExecPath = process.execPath, baseEnv = process.env, fetchImpl = globalThis.fetch, downloadConnectTimeoutMs = 20_000, downloadChunkIdleTimeoutMs = 30_000, getGroupMemberName = null, getGroupMembers = null, sendGroupImage = null, log = () => { }, } = {}) {
     const targetDir = extensionsDir ? path.resolve(String(extensionsDir)) : '';
     function spawnWorker() {
         const cleanEnv = stripSensitiveEnv(baseEnv, { sandboxHomeDir });
@@ -479,6 +479,7 @@ export function createSandboxedPluginHost({ extensionsDir = '', sandboxHomeDir =
         downloadChunkIdleTimeoutMs,
         getGroupMemberName,
         getGroupMembers,
+        sendGroupImage,
         callTimeoutMs,
         log,
     });

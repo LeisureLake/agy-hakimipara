@@ -113,7 +113,7 @@ export function createExtensionManager(options = {}) {
     });
     return manager;
 }
-function createExtensionBase({ extensionsDir = '', stateDir = '', sandboxHomeDir = '', sandbox = true, baseEnv = process.env, watchImpl = fs.watch, watchRetryBaseMs = 200, quotaSyncFn = defaultSyncQuotaSenseSnapshots, getCfg = null, getGroupMemberName = null, getGroupMembers = null, getIdentityLinks = null, getPublicContacts = null, log = () => { }, } = {}) {
+function createExtensionBase({ extensionsDir = '', stateDir = '', sandboxHomeDir = '', sandbox = true, baseEnv = process.env, watchImpl = fs.watch, watchRetryBaseMs = 200, quotaSyncFn = defaultSyncQuotaSenseSnapshots, getCfg = null, getGroupMemberName = null, getGroupMembers = null, sendGroupImage = null, getIdentityLinks = null, getPublicContacts = null, log = () => { }, } = {}) {
     const extDir = path.resolve(extensionsDir || path.join(stateDir || process.cwd(), 'extensions'));
     const stateFile = stateDir ? path.join(path.resolve(stateDir), 'extensions-state.json') : '';
     const configFile = stateDir ? path.join(path.resolve(stateDir), 'extensions-config.json') : '';
@@ -132,6 +132,7 @@ function createExtensionBase({ extensionsDir = '', stateDir = '', sandboxHomeDir
             baseEnv,
             getGroupMemberName,
             getGroupMembers,
+            sendGroupImage,
             log,
         })
         : null;

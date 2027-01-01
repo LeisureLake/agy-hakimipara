@@ -63,6 +63,20 @@ function groupHelpers(callHostReadOnly) {
                     sessionKey: groupSessionKey, recapLease, startMs, endMs, topMembers, maxFacts,
                 }, null);
             },
+            sendGroupImage: async (img) => {
+                if (!groupSessionKey || !recapLease)
+                    return false;
+                const base64 = Buffer.isBuffer(img)
+                    ? img.toString('base64')
+                    : typeof img === 'string'
+                        ? img.replace(/^base64:\/\//i, '').trim()
+                        : '';
+                if (!base64)
+                    return false;
+                return Boolean(await callHostReadOnly('sendGroupImage', {
+                    sessionKey: groupSessionKey, recapLease, base64,
+                }, false, 12000));
+            },
         };
     }
     return attachWorkerGroupHelpers;

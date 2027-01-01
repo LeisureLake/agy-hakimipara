@@ -361,7 +361,7 @@ function createWorker(host, options, services, lifecycle) {
                     handleDownload(proc, msg, options, services, lifecycle);
                     continue;
                 }
-                if (handleHostRecapCall(msg, options.sandboxHomeDir, pending, () => !host.closed && host.child === proc, result => writeChildStdin(proc, { hostReplyId: msg.hostCallId, ok: true, result })))
+                if (handleHostRecapCall(msg, options.sandboxHomeDir, pending, () => !host.closed && host.child === proc, result => writeChildStdin(proc, { hostReplyId: msg.hostCallId, ok: true, result }), options.sendGroupImage))
                     continue;
                 if (msg && msg.hostCallId != null && (msg.hostMethod === 'getGroupMemberName' || msg.hostMethod === 'getGroupMembers')) {
                     const callId = msg.hostCallId;
