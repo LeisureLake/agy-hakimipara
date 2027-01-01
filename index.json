@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2027-01-01T03:44:52.038Z",
+  "generatedAt": "2027-01-01T05:15:44.984Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -706,16 +706,17 @@
     {
       "id": "group-recap",
       "name": "群聊年度/月度战绩总结",
-      "version": "1.0.4",
-      "description": "面向 5.0 的轻量单群战绩盘点插件：群友自然语言提问（如“总结一下2026年群友战绩”“本月谁最话痨”）自动触发只读 SQLite 聚合统计并注入人设提示词，同时支持 /年度总结、/月度总结、/战绩榜 0-Token 秒出榜单。严格单群隔离，零跨群零私聊泄露。",
+      "version": "2.0.0",
+      "description": "面向 5.0 的高颜值单群战绩海报插件：融合报刊/赛博/杂志 3 套长图模板，内置 24 小时活跃频谱、月度折线趋势、龙王与话痨双榜、群友自动趣味称号、夜猫子/早起鸟/复读机奖项墙、高频词云与高光金句。支持 /年度总结、/月度总结、/战绩榜 0-Token 秒出高清长图，以及自然语言提问自动发图+猫猫人设锐评。严格单群租约只读聚合，零跨群零私聊泄露。",
       "module": "daily",
       "capsuleId": "group-recap",
       "capsuleLabel": "群聊战绩总结",
       "tags": [
         "年度总结",
         "月度总结",
-        "战绩榜",
-        "群聊统计",
+        "战绩海报",
+        "群聊分析",
+        "词云",
         "5.0专属",
         "零Token"
       ],
@@ -726,32 +727,35 @@
       "minPluginVersion": "5.0.0-beta.1",
       "requires": [],
       "capabilities": [
-        "filesystem"
+        "filesystem",
+        "process",
+        "network",
+        "onebot"
       ],
-      "path": "packages/group-recap-v1.0.4.zip",
-      "sha256": "d233318ff4fb284a239fc23db19317925f73e67aebb61cc9f916b098c72a0ccf",
-      "sizeBytes": 8184,
+      "path": "packages/group-recap-v2.0.0.zip",
+      "sha256": "2f81f5214340b5c726cac16c52bdfddbef0e5b5fc883ffaacf901a5a77cfdaaf",
+      "sizeBytes": 18137,
       "publishedAt": "2027-01-01",
       "updatedAt": "2027-01-01",
       "menuCommands": [
         {
           "cmd": "/年度总结",
-          "usage": "/年度总结 [年份]",
-          "desc": "0-Token 统计本群指定年份（默认去年/今年）活跃群友战绩与高光记忆",
+          "usage": "/年度总结 [年份] [报刊|赛博|杂志]",
+          "desc": "0-Token 渲染本群指定年份高清战绩长图海报（含 24h 频谱、龙王榜、趣味奖项与热词）",
           "scope": "group",
           "ownerOnly": false
         },
         {
           "cmd": "/月度总结",
-          "usage": "/月度总结 [上月|本月]",
-          "desc": "0-Token 统计本群本月或上月活跃群友与热门黑话",
+          "usage": "/月度总结 [上月|本月] [报刊|赛博|杂志]",
+          "desc": "0-Token 渲染本群本月或上月战绩长图海报与热门黑话",
           "scope": "group",
           "ownerOnly": false
         },
         {
           "cmd": "/战绩榜",
-          "usage": "/战绩榜 [天数]",
-          "desc": "0-Token 查看本群最近 N 天（默认 30 天）水群活跃排行榜",
+          "usage": "/战绩榜 [天数] [报刊|赛博|杂志]",
+          "desc": "0-Token 查看本群最近 N 天（默认 30 天）水群活跃与字数排行海报",
           "scope": "group",
           "ownerOnly": false
         }
