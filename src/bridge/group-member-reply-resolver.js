@@ -346,14 +346,26 @@ export function createGroupMemberAndReplyResolver({
     pruneReplyInfoCache();
     const sKey = platform ? makePlatformKey(platform, kind, convId) : `${kind}:${String(convId)}`;
     const cacheKey = `${sKey}:${String(messageId)}`;
+    const normSelfId = selfId != null ? String(selfId) : null;
+    const authCacheKey = kind === 'group' ? cacheKey : `${cacheKey}:s=${normSelfId ?? ''}`;
     if (scope && !/^-?[1-9]\d*$/.test(String(messageId))) return null;
-    const hit = replyInfoCache.get(cacheKey);
+    const hit = replyInfoCache.get(authCacheKey);
     const peer = scope ? incomingPeer(getBotForKey(sKey)).tag : null;
-    if (hit && (!scope || (hit.peer === peer && hit.selfId === selfId))
+    const authOk = kind === 'group'
+      ? (!scope || (hit?.peer === peer && hit?.selfId === normSelfId))
+      : (hit?.selfId === normSelfId
+        && (!scope || hit?.peer === peer)
+        && (!hit?.info || (hit.info.userId != null
+          && (String(hit.info.userId) === String(convId)
+            || (normSelfId != null && String(hit.info.userId) === normSelfId)))));
+    if (hit && authOk
       && Date.now() - hit.ts < (hit.info ? REPLY_INFO_TTL_MS : REPLY_NEGATIVE_TTL_MS)) return hit.info;
     const remember = (info) => {
       const ts = Date.now();
-      const save = () => replyInfoCache.set(cacheKey, scope ? { info, ts, peer, selfId } : { info, ts });
+      const save = () => replyInfoCache.set(
+        authCacheKey,
+        scope ? { info, ts, peer, selfId: normSelfId } : { info, ts, selfId: normSelfId }
+      );
       if (scope) scope.effects.push(save);
       else save();
       return info;
@@ -430,7 +442,7 @@ export function createGroupMemberAndReplyResolver({
     if (!/^-?[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) return null;
     const key = platform ? makePlatformKey(platform, kind, convId) : `${kind}:${String(convId)}`;
     const cacheKey = `${key}:${id}`;
-    const cached = replyInfoCache.get(cacheKey);
+    const cached = replyInfoCache.get(kind === 'group' ? cacheKey : `${cacheKey}:s=`);
     if (cached?.info && Date.now() - cached.ts < REPLY_INFO_TTL_MS
       && (kind === 'group' || String(cached.info.userId) === String(convId))) return { messageId: id };
     if (cached && !cached.info && Date.now() - cached.ts < REPLY_NEGATIVE_TTL_MS) return null;

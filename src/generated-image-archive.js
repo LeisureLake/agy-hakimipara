@@ -96,17 +96,22 @@ export function createGeneratedImageArchive({
   stateDir,
   getCfg = () => ({}),
   log = () => {},
+  lockTimeoutMs = LOCK_TIMEOUT_MS,
 } = {}) {
   const baseStateDir = path.resolve(String(stateDir || ''));
   const archiveDir = path.join(baseStateDir, 'generated-images');
   const indexPath = path.join(archiveDir, 'index.json');
   const lockPath = path.join(archiveDir, '.index.lock');
+  const effectiveLockTimeoutMs = Number.isFinite(Number(lockTimeoutMs)) && Number(lockTimeoutMs) > 0
+    ? Number(lockTimeoutMs)
+    : LOCK_TIMEOUT_MS;
 
   function withIndexLock(fn) {
     fs.mkdirSync(archiveDir, { recursive: true, mode: 0o700 });
     try { fs.chmodSync(archiveDir, 0o700); } catch {}
-    const deadline = Date.now() + LOCK_TIMEOUT_MS;
+    const deadline = Date.now() + effectiveLockTimeoutMs;
     let acquired = false;
+    let immediateRetries = 0;
     while (!acquired) {
       try {
         const fd = fs.openSync(lockPath, 'wx', 0o600);
@@ -118,19 +123,30 @@ export function createGeneratedImageArchive({
         acquired = true;
       } catch (err) {
         if (err?.code !== 'EEXIST') throw err;
+        let clearedLock = false;
         try {
           const st = fs.statSync(lockPath);
           if (Date.now() - st.mtimeMs >= LOCK_STALE_MS) {
-            try { fs.unlinkSync(lockPath); } catch {}
-            continue;
+            try {
+              fs.unlinkSync(lockPath);
+              clearedLock = true;
+            } catch (unlinkErr) {
+              if (unlinkErr?.code !== 'ENOENT') throw unlinkErr;
+              clearedLock = true;
+            }
           }
-        } catch {
-          continue;
+        } catch (statErr) {
+          if (statErr?.code !== 'ENOENT') throw statErr;
+          clearedLock = true;
         }
         if (Date.now() >= deadline) {
-          throw new Error(`获取归档索引锁超时 (${LOCK_TIMEOUT_MS}ms)`);
+          throw new Error(`获取归档索引锁超时 (${effectiveLockTimeoutMs}ms)`);
         }
-        try { Atomics.wait(SLEEP_SAB, 0, 0, LOCK_RETRY_MS); } catch {}
+        if (clearedLock && immediateRetries < 2) {
+          immediateRetries += 1;
+        } else {
+          try { Atomics.wait(SLEEP_SAB, 0, 0, LOCK_RETRY_MS); } catch {}
+        }
       }
     }
     try {
@@ -622,23 +638,51 @@ function runCli(argv) {
     process.exitCode = 2;
     return;
   }
-  const readOpt = (flag) => {
-    const idx = args.indexOf(flag);
-    return idx >= 0 && idx + 1 < args.length ? String(args[idx + 1]) : '';
+  const parseOpt = (flag) => {
+    const prefix = `${flag}=`;
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = String(args[i] ?? '');
+      if (arg === flag) {
+        const next = i + 1 < args.length ? String(args[i + 1] ?? '') : '';
+        if (!next || next.startsWith('--')) {
+          return { present: true, missing: true, value: '' };
+        }
+        return { present: true, missing: false, value: next };
+      }
+      if (arg.startsWith(prefix)) {
+        const val = arg.slice(prefix.length);
+        if (!val) return { present: true, missing: true, value: '' };
+        return { present: true, missing: false, value: val };
+      }
+    }
+    return { present: false, missing: false, value: '' };
   };
-  const stateDir = readOpt('--state-dir')
+  const stateDirOpt = parseOpt('--state-dir');
+  const configOpt = parseOpt('--config');
+  const daysOpt = parseOpt('--retention-days');
+  for (const [flag, parsed] of [
+    ['--state-dir', stateDirOpt],
+    ['--config', configOpt],
+    ['--retention-days', daysOpt],
+  ]) {
+    if (parsed.missing) {
+      console.error(`[gen-image-archive] 参数 ${flag} 缺少值，为防误删已中止清理`);
+      process.exitCode = 2;
+      return;
+    }
+  }
+  const stateDir = stateDirOpt.value
     || (process.env.QQ_CAT_DATA_DIR ? path.join(process.env.QQ_CAT_DATA_DIR, 'state') : path.resolve(process.cwd(), 'state'));
-  const explicitConfigArg = readOpt('--config');
+  const explicitConfigArg = configOpt.value;
   const rawConfigPath = explicitConfigArg
     || (process.env.QQ_CAT_DATA_DIR ? path.join(process.env.QQ_CAT_DATA_DIR, 'config.json') : '');
   const configPath = rawConfigPath ? path.resolve(rawConfigPath) : '';
-  const daysOpt = readOpt('--retention-days');
-  const hasRetentionOverride = daysOpt !== '';
+  const hasRetentionOverride = daysOpt.present;
   let overrideDays = null;
   if (hasRetentionOverride) {
-    const parsedDays = Number(daysOpt);
+    const parsedDays = Number(daysOpt.value);
     if (!Number.isFinite(parsedDays) || parsedDays <= 0) {
-      console.error(`[gen-image-archive] 无效的 --retention-days 参数: ${daysOpt}`);
+      console.error(`[gen-image-archive] 无效的 --retention-days 参数: ${daysOpt.value}`);
       process.exitCode = 2;
       return;
     }

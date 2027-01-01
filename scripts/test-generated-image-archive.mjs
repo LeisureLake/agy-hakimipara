@@ -11,6 +11,7 @@ import { createWaitAndInspectRoutes } from '../src/routes/social-v2-wait-and-ins
 import { createSocialV2WakeAndWaitRoutes } from '../src/routes/social-v2-wake-and-wait.js';
 import { compressImageForSticker } from '../src/media-normalize.js';
 import { resolveFfmpeg } from '../src/voice-core.js';
+import { createGroupMemberAndReplyResolver } from '../src/bridge/group-member-reply-resolver.js';
 
 // Minimal valid 1x1 transparent PNG built from raw bytes (avoids base64 high-entropy false positives in privacy-scan).
 const PNG_1X1 = Buffer.from([
@@ -461,6 +462,7 @@ test('compressImageForSticker uses configured gifMaxEdge (>360) as first compres
   // Always assert tier-construction contract even on CI runners without ffmpeg.
   const normalizeSrc = fs.readFileSync(new URL('../src/media-normalize.js', import.meta.url), 'utf8');
   assert.match(normalizeSrc, /gifMaxEdge > 360 \? \[\{ edge: gifMaxEdge, fps: 14, colors: 128 \}\] : \[\]/);
+  assert.match(normalizeSrc, /scale='min\(\$\{tier\.edge\},iw\)':'min\(\$\{tier\.edge\},ih\)':force_original_aspect_ratio=decrease/);
 
   const ffmpegPath = resolveFfmpeg({ ffmpegPath: process.env.FFMPEG_PATH || null });
   const probe = ffmpegPath ? spawnSync(ffmpegPath, ['-version'], { stdio: 'ignore' }) : null;
@@ -506,7 +508,238 @@ test('compressImageForSticker uses configured gifMaxEdge (>360) as first compres
     assert.equal(comp360.ok, true);
     const dims360 = getImageDimensions(comp360.buffer);
     assert.equal(dims360?.width, 360);
+
+    // Portrait GIF (600x1200): must scale by long edge (height), not width-only
+    const portraitGifPath = path.join(tmpDir, 'portrait600x1200.gif');
+    execFileSync(ffmpegPath, [
+      '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', 'testsrc=duration=0.2:size=600x1200:rate=10',
+      portraitGifPath,
+    ], { stdio: 'ignore' });
+    const rawPortrait = fs.readFileSync(portraitGifPath);
+
+    const p480 = await compressImageForSticker(rawPortrait, {
+      force: true,
+      maxBytes: 2 * 1024 * 1024,
+      gifMaxEdge: 480,
+      ffmpegPath,
+    });
+    assert.equal(p480.ok, true);
+    assert.equal(p480.compressed, true);
+    const pDims480 = getImageDimensions(p480.buffer);
+    assert.equal(pDims480?.width, 240);
+    assert.equal(pDims480?.height, 480);
+
+    const p360 = await compressImageForSticker(rawPortrait, {
+      force: true,
+      maxBytes: 2 * 1024 * 1024,
+      gifMaxEdge: 360,
+      ffmpegPath,
+    });
+    assert.equal(p360.ok, true);
+    const pDims360 = getImageDimensions(p360.buffer);
+    assert.equal(pDims360?.width, 180);
+    assert.equal(pDims360?.height, 360);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('generated image archive lock fails fast on stat/unlink errors and bounds ENOENT retries', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-lock-fault-'));
+  const stateDir = path.join(tmpDir, 'state');
+  const archiveDir = path.join(stateDir, 'generated-images');
+  const lockPath = path.join(archiveDir, '.index.lock');
+  const origStatSync = fs.statSync;
+  const origUnlinkSync = fs.unlinkSync;
+  const origOpenSync = fs.openSync;
+  try {
+    fs.mkdirSync(archiveDir, { recursive: true });
+    fs.writeFileSync(lockPath, '99999:0\n', 'utf8');
+    const archive = createGeneratedImageArchive({ stateDir, lockTimeoutMs: 120 });
+
+    // 1. statSync non-ENOENT (EACCES) must fail fast instead of spinning past deadline
+    fs.statSync = (target, ...rest) => {
+      if (path.resolve(String(target)) === path.resolve(lockPath)) {
+        const err = new Error('EACCES: permission denied');
+        err.code = 'EACCES';
+        throw err;
+      }
+      return origStatSync.call(fs, target, ...rest);
+    };
+    const t0 = Date.now();
+    assert.throws(() => {
+      archive.record({ key: 'qq:group:1001', messageId: '9001', buffer: PNG_1X1, mimeType: 'image/png' });
+    }, /EACCES/);
+    assert.ok(Date.now() - t0 < 500);
+    fs.statSync = origStatSync;
+
+    // 2. Stale lock unlinkSync EPERM must fail fast instead of spinning forever
+    const staleDate = new Date(Date.now() - 120_000);
+    fs.utimesSync(lockPath, staleDate, staleDate);
+    fs.unlinkSync = (target, ...rest) => {
+      if (path.resolve(String(target)) === path.resolve(lockPath)) {
+        const err = new Error('EPERM: operation not permitted');
+        err.code = 'EPERM';
+        throw err;
+      }
+      return origUnlinkSync.call(fs, target, ...rest);
+    };
+    const t1 = Date.now();
+    assert.throws(() => {
+      archive.record({ key: 'qq:group:1001', messageId: '9002', buffer: PNG_1X1, mimeType: 'image/png' });
+    }, /EPERM/);
+    assert.ok(Date.now() - t1 < 500);
+    fs.unlinkSync = origUnlinkSync;
+
+    // 3. Repeated EEXIST + ENOENT race must still obey lockTimeoutMs deadline
+    fs.openSync = (target, flags, ...rest) => {
+      if (path.resolve(String(target)) === path.resolve(lockPath) && flags === 'wx') {
+        const err = new Error('EEXIST: lock exists');
+        err.code = 'EEXIST';
+        throw err;
+      }
+      return origOpenSync.call(fs, target, flags, ...rest);
+    };
+    fs.statSync = (target, ...rest) => {
+      if (path.resolve(String(target)) === path.resolve(lockPath)) {
+        const err = new Error('ENOENT: disappeared');
+        err.code = 'ENOENT';
+        throw err;
+      }
+      return origStatSync.call(fs, target, ...rest);
+    };
+    const t2 = Date.now();
+    assert.throws(() => {
+      archive.record({ key: 'qq:group:1001', messageId: '9003', buffer: PNG_1X1, mimeType: 'image/png' });
+    }, /获取归档索引锁超时/);
+    const elapsed = Date.now() - t2;
+    assert.ok(elapsed >= 100 && elapsed < 2000, `expected bounded timeout, got ${elapsed}ms`);
+  } finally {
+    fs.statSync = origStatSync;
+    fs.unlinkSync = origUnlinkSync;
+    fs.openSync = origOpenSync;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('generated image archive CLI rejects missing values for --config and --retention-days without deleting files', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-cli-missing-opt-'));
+  const stateDir = path.join(tmpDir, 'state');
+  const cfgPath = path.join(tmpDir, 'config.json');
+  const scriptPath = path.resolve(process.cwd(), 'src/generated-image-archive.js');
+  const DAY = 24 * 60 * 60 * 1000;
+  try {
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      socialV2: { media: { generatedImageArchive: { retentionDays: 90 } } },
+    }), 'utf8');
+    const archive = createGeneratedImageArchive({ stateDir });
+    const rec = archive.record({
+      key: 'qq:private:100001',
+      messageId: '55001',
+      buffer: PNG_1X1,
+      mimeType: 'image/png',
+      nowMs: Date.now() - 40 * DAY,
+    });
+    assert.ok(rec?.archiveFile);
+    const archivedFile = path.join(stateDir, 'generated-images', rec.archiveFile);
+    assert.equal(fs.existsSync(archivedFile), true);
+
+    const badArgCases = [
+      ['--prune', '--state-dir', stateDir, '--config'],
+      ['--prune', '--state-dir', stateDir, '--config', '--json'],
+      ['--prune', '--state-dir', stateDir, '--config='],
+      ['--prune', '--state-dir', stateDir, '--retention-days'],
+      ['--prune', '--state-dir', stateDir, '--retention-days='],
+      ['--prune', '--state-dir'],
+    ];
+    for (const cliArgs of badArgCases) {
+      const r = spawnSync(process.execPath, [scriptPath, ...cliArgs], { encoding: 'utf8' });
+      assert.notEqual(r.status, 0, `CLI should fail for args: ${cliArgs.join(' ')}`);
+      assert.equal(fs.existsSync(archivedFile), true, `file must remain untouched for args: ${cliArgs.join(' ')}`);
+    }
+
+    // Valid 90-day config preserves the 40-day-old image cleanly (both space and = syntax)
+    const okSpace = spawnSync(process.execPath, [scriptPath, '--prune', '--state-dir', stateDir, '--config', cfgPath, '--json'], { encoding: 'utf8' });
+    assert.equal(okSpace.status, 0);
+    assert.equal(JSON.parse(okSpace.stdout.trim()).removed, 0);
+    assert.equal(fs.existsSync(archivedFile), true);
+
+    const okEq = spawnSync(process.execPath, [scriptPath, `--state-dir=${stateDir}`, `--config=${cfgPath}`, '--prune', '--json'], { encoding: 'utf8' });
+    assert.equal(okEq.status, 0);
+    assert.equal(JSON.parse(okEq.stdout.trim()).removed, 0);
+    assert.equal(fs.existsSync(archivedFile), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('resolveReplyInfo isolates private cache by selfId so unscoped warm lookups match cold authorization', async () => {
+  const BOT_SELF_ID = '999999';
+  const USER_A = '100001';
+  const fakeMessages = new Map([
+    [777001, {
+      message_id: 777001,
+      user_id: BOT_SELF_ID,
+      sender: { user_id: BOT_SELF_ID, nickname: 'Bot' },
+      message: [{ type: 'image', data: { url: 'https://example.invalid/other-dm-secret.png' } }],
+    }],
+    [777002, {
+      message_id: 777002,
+      user_id: USER_A,
+      sender: { user_id: USER_A, nickname: 'UserA' },
+      message: [{ type: 'image', data: { url: 'https://example.invalid/user-a-own.png' } }],
+    }],
+  ]);
+  const fakeBot = {
+    getMessage: async (id) => fakeMessages.get(Number(id)) || null,
+  };
+  const resolver = createGroupMemberAndReplyResolver({
+    getBotForKey: () => fakeBot,
+    makePlatformKey: (platform, kind, id) => `${platform}:${kind}:${id}`,
+    sanitizeDisplayName: (s) => String(s || ''),
+    segmentsToText: async () => '[图片]',
+    extractForwardIds: () => [],
+    sanitizeForwardId: (x) => String(x || ''),
+    extractMediaFromSegments: (segs) => (Array.isArray(segs) ? segs.filter(s => s.type === 'image').map(s => ({ type: 'image', url: s.data.url })) : []),
+    rememberSeenForwardIds: () => {},
+    incomingPeer: () => ({ tag: 'peer-1' }),
+    incomingRead: async (_scope, _sKey, _op, fn) => fn(fakeBot, {}),
+    log: () => {},
+  });
+
+  // 1. Cold unscoped lookup (selfId=null) rejects bot-authored private message 777001
+  const coldUnscoped = await resolver.resolveReplyInfo('private', USER_A, '777001', null, 'qq');
+  assert.equal(coldUnscoped, null);
+
+  // 2. Scoped incoming lookup (selfId=BOT_SELF_ID) resolves 777001 and commits to replyInfoCache
+  resolver.replyInfoCache.clear();
+  const effects = [];
+  const scopedIncoming = await resolver.resolveReplyInfo('private', USER_A, '777001', BOT_SELF_ID, 'qq', {
+    active: () => true,
+    effects,
+  });
+  assert.ok(scopedIncoming);
+  assert.equal(scopedIncoming.media.length, 1);
+  for (const fn of effects) fn();
+
+  // 3. Warm unscoped lookup (selfId=null) MUST NOT reuse the selfId-scoped cache entry
+  const warmUnscoped = await resolver.resolveReplyInfo('private', USER_A, '777001', null, 'qq');
+  assert.equal(warmUnscoped, null);
+
+  // 4. resolveCodexReferenceBuffers also gets 0 buffers when referencing 777001 in private:USER_A
+  const refBufs = await resolveCodexReferenceBuffers({
+    findMessageMedia: () => [],
+    resolveReplyInfo: resolver.resolveReplyInfo,
+    fetchMediaData: async (items) => items.map(() => ({ data: PNG_1X1.toString('base64'), mimeType: 'image/png' })),
+  }, { key: `qq:private:${USER_A}`, kind: 'private', id: USER_A, platform: 'qq', refIds: ['777001'] });
+  assert.equal(refBufs.length, 0);
+
+  // 5. Peer-authored message 777002 succeeds on both cold and warm unscoped lookups
+  const peerCold = await resolver.resolveReplyInfo('private', USER_A, '777002', null, 'qq');
+  assert.ok(peerCold);
+  assert.equal(peerCold.media.length, 1);
+  const peerWarm = await resolver.resolveReplyInfo('private', USER_A, '777002', null, 'qq');
+  assert.ok(peerWarm);
+  assert.equal(peerWarm.media.length, 1);
 });

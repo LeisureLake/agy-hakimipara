@@ -1213,7 +1213,7 @@ export async function compressImageForSticker(buf, opts = {}) {
       for (let i = 0; i < tiers.length; i += 1) {
         const tier = tiers[i];
         const outFile = path.join(dir, `out-${i}.gif`);
-        const vf = `fps=${tier.fps},scale='min(${tier.edge},iw)':-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=${tier.colors}:reserve_transparent=1[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5`;
+        const vf = `fps=${tier.fps},scale='min(${tier.edge},iw)':'min(${tier.edge},ih)':force_original_aspect_ratio=decrease:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=${tier.colors}:reserve_transparent=1[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5`;
         const run = await runFfmpeg(ffmpeg, ['-v', 'error', '-y', '-i', inFile, '-vf', vf, outFile], { timeoutMs: opts.timeoutMs });
         if (!run.ok) {
           lastError = run.error;
