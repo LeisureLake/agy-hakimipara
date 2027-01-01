@@ -743,3 +743,68 @@ test('resolveReplyInfo isolates private cache by selfId so unscoped warm lookups
   assert.ok(peerWarm);
   assert.equal(peerWarm.media.length, 1);
 });
+
+test('generated image archive aborts record and pruneExpired when forced disk index refresh fails', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-index-eio-'));
+  const stateDir = path.join(tmpDir, 'state');
+  const indexPath = path.join(stateDir, 'generated-images', 'index.json');
+  const origReadFileSync = fs.readFileSync;
+  const origStatSync = fs.statSync;
+  try {
+    const archiveB = createGeneratedImageArchive({ stateDir });
+    const archiveA = createGeneratedImageArchive({ stateDir });
+
+    const r1 = archiveB.record({ key: 'qq:group:1001', messageId: '101', buffer: PNG_1X1, mimeType: 'image/png' });
+    assert.ok(r1?.archiveFile);
+    const r2 = archiveA.record({ key: 'qq:group:1001', messageId: '102', buffer: PNG_1X1, mimeType: 'image/png' });
+    assert.ok(r2?.archiveFile);
+
+    const diskBefore = origReadFileSync.call(fs, indexPath, 'utf8');
+    const filesBefore = fs.readdirSync(path.dirname(indexPath)).sort();
+
+    // 1. Inject EIO on readFileSync(index.json): both record() and pruneExpired() must fail without overwriting disk
+    fs.readFileSync = (target, ...rest) => {
+      if (path.resolve(String(target)) === path.resolve(indexPath)) {
+        const err = new Error('EIO: i/o error, read');
+        err.code = 'EIO';
+        throw err;
+      }
+      return origReadFileSync.call(fs, target, ...rest);
+    };
+    assert.throws(() => {
+      archiveB.record({ key: 'qq:group:1001', messageId: '103', buffer: PNG_1X1, mimeType: 'image/png' });
+    }, /EIO/);
+    assert.throws(() => {
+      archiveB.pruneExpired({ force: true });
+    }, /EIO/);
+    assert.equal(origReadFileSync.call(fs, indexPath, 'utf8'), diskBefore);
+    assert.deepEqual(fs.readdirSync(path.dirname(indexPath)).sort(), filesBefore);
+    fs.readFileSync = origReadFileSync;
+
+    // 2. Inject EACCES on statSync(index.json): record() & pruneExpired() must fail; non-strict findMedia must not wipe cache
+    fs.statSync = (target, ...rest) => {
+      if (path.resolve(String(target)) === path.resolve(indexPath)) {
+        const err = new Error('EACCES: permission denied, stat');
+        err.code = 'EACCES';
+        throw err;
+      }
+      return origStatSync.call(fs, target, ...rest);
+    };
+    assert.equal(archiveB.findMedia('qq:group:1001', '101').length, 1);
+    assert.throws(() => {
+      archiveB.record({ key: 'qq:group:1001', messageId: '104', buffer: PNG_1X1, mimeType: 'image/png' });
+    }, /EACCES/);
+    assert.throws(() => {
+      archiveB.pruneExpired({ force: true });
+    }, /EACCES/);
+    assert.equal(origReadFileSync.call(fs, indexPath, 'utf8'), diskBefore);
+    fs.statSync = origStatSync;
+
+    // 3. After disk recovers, message 102 written by archiveA is intact and queryable from archiveB
+    assert.equal(archiveB.findMedia('qq:group:1001', '102').length, 1);
+  } finally {
+    fs.readFileSync = origReadFileSync;
+    fs.statSync = origStatSync;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

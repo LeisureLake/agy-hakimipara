@@ -184,28 +184,34 @@ export function createGeneratedImageArchive({
     }
   }
 
-  function diskSignature() {
+  function diskSignature({ strict = false } = {}) {
     try {
       const st = fs.statSync(indexPath);
       return `${st.ino}:${st.size}:${st.mtimeMs}`;
-    } catch {
-      return '';
+    } catch (error) {
+      if (error?.code === 'ENOENT') return '';
+      if (strict) throw error;
+      return null;
     }
   }
 
-  function syncFromDiskIfChanged({ force = false } = {}) {
-    const sig = diskSignature();
-    if (!force && sig === lastDiskSig) return;
+  function syncFromDiskIfChanged({ force = false, strict = false } = {}) {
+    const sig = diskSignature({ strict });
+    if (sig === null) return false;
+    if (!force && sig === lastDiskSig) return true;
     if (!sig) {
       entries = [];
       lastCleanupAt = 0;
       lastDiskSig = '';
       rebuildMaps();
-      return;
+      return true;
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
-      const rawEntries = Array.isArray(parsed?.entries) ? parsed.entries : [];
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('归档索引格式无效');
+      }
+      const rawEntries = Array.isArray(parsed.entries) ? parsed.entries : [];
       entries = rawEntries
         .filter((it) => it && typeof it === 'object'
           && canonicalArchiveKey(it.key)
@@ -220,11 +226,21 @@ export function createGeneratedImageArchive({
           bytes: Math.max(0, Math.round(Number(it.bytes) || 0)),
           createdAt: Math.round(Number(it.createdAt)),
         }));
-      lastCleanupAt = Number.isFinite(Number(parsed?.lastCleanupAt)) ? Math.round(Number(parsed.lastCleanupAt)) : 0;
+      lastCleanupAt = Number.isFinite(Number(parsed.lastCleanupAt)) ? Math.round(Number(parsed.lastCleanupAt)) : 0;
       lastDiskSig = sig;
       rebuildMaps();
+      return true;
     } catch (error) {
+      if (error?.code === 'ENOENT') {
+        entries = [];
+        lastCleanupAt = 0;
+        lastDiskSig = '';
+        rebuildMaps();
+        return true;
+      }
       log(`[gen-image-archive] 读取索引失败，保留当前内存状态: ${error?.message ?? error}`);
+      if (strict) throw error;
+      return false;
     }
   }
 
@@ -236,7 +252,7 @@ export function createGeneratedImageArchive({
       entries,
     };
     atomicWriteFileSync(indexPath, JSON.stringify(payload, null, 2) + '\n', 0o600);
-    lastDiskSig = diskSignature();
+    lastDiskSig = diskSignature() ?? '';
   }
 
   function resolveSafeFilePath(fileName) {
@@ -289,7 +305,7 @@ export function createGeneratedImageArchive({
     if (!ext) return null;
 
     return withIndexLock(() => {
-      syncFromDiskIfChanged({ force: true });
+      syncFromDiskIfChanged({ force: true, strict: true });
       const ts = Math.round(Number(nowMs) || Date.now());
       const safeMid = mid.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48) || 'msg';
       const sha8 = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 8);
@@ -397,7 +413,7 @@ export function createGeneratedImageArchive({
     const cutoffMs = now - retentionMs;
 
     const result = withIndexLock(() => {
-      syncFromDiskIfChanged({ force: true });
+      syncFromDiskIfChanged({ force: true, strict: true });
       if (!force && lastCleanupAt > 0 && now - lastCleanupAt < cfg.cleanupIntervalMs) {
         return {
           skipped: true,
@@ -594,9 +610,13 @@ export function handleGeneratedImageArchiveAdminRoute(req, url, ctx, sendJson) {
       sendJson({ ok: false, error: '生成图归档模块未初始化' }, 503);
       return true;
     }
-    const resPrune = ctx.generatedImageArchive.pruneExpired({ force: true });
-    const stats = ctx.generatedImageArchive.getStats();
-    sendJson({ ok: true, ...resPrune, stats });
+    try {
+      const resPrune = ctx.generatedImageArchive.pruneExpired({ force: true });
+      const stats = ctx.generatedImageArchive.getStats();
+      sendJson({ ok: true, ...resPrune, stats });
+    } catch (error) {
+      sendJson({ ok: false, error: `归档清理失败：${error?.message ?? error}` }, 500);
+    }
     return true;
   }
   return false;
@@ -716,10 +736,17 @@ function runCli(argv) {
     getCfg: () => cfg,
     log: (msg) => { if (!jsonMode) console.log(msg); },
   });
-  const res = archive.pruneExpired({
-    force: true,
-    ...(overrideDays !== null ? { retentionDays: overrideDays } : {}),
-  });
+  let res;
+  try {
+    res = archive.pruneExpired({
+      force: true,
+      ...(overrideDays !== null ? { retentionDays: overrideDays } : {}),
+    });
+  } catch (error) {
+    console.error(`[gen-image-archive] 清理中止：${error?.message ?? error}`);
+    process.exitCode = 1;
+    return;
+  }
   if (args.includes('--json')) {
     console.log(JSON.stringify(res));
   } else {
