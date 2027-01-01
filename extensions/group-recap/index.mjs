@@ -173,7 +173,7 @@ export function queryGroupRecapStats({
       )
       .get(s1, s2, startMs, endMs);
 
-    const factRows = db
+    let factRows = db
       .prepare(
         `SELECT content, importance, hits
          FROM memory_facts
@@ -187,14 +187,73 @@ export function queryGroupRecapStats({
       )
       .all(s1, s2, startMs, endMs, Math.max(1, Math.min(8, Number(maxFacts) || 5)));
 
+    // 若所选窗口内无新写入事实，回退取本群公开高光长期记忆（仍严格限本群且排除 dm）
+    if (!factRows.length) {
+      factRows = db
+        .prepare(
+          `SELECT content, importance, hits
+           FROM memory_facts
+           WHERE scope IN (?, ?)
+             AND COALESCE(archived, 0) = 0
+             AND COALESCE(no_inject, 0) = 0
+             AND COALESCE(visibility, 'public') <> 'dm'
+           ORDER BY importance DESC, hits DESC, updated_at DESC
+           LIMIT ?`,
+        )
+        .all(s1, s2, Math.max(1, Math.min(8, Number(maxFacts) || 5)));
+    }
+
+    let totalMessages = Number(totalRow?.total) || 0;
+    let activeMembers = Number(totalRow?.activeMembers) || 0;
+    let membersList = topRows.map((r) => ({ name: sanitizeLabel(r.name, 20), count: Number(r.cnt) || 0 }));
+    let fallbackProfileMode = false;
+
+    // 若该时段 raw_events 已被清理或为空，回退只读本群 member_profiles 累计群友战绩（绝不读 dm_* 字段与 user_id）
+    if (totalMessages === 0) {
+      try {
+        const profSummary = db
+          .prepare(
+            `SELECT SUM(COALESCE(msg_count, 0)) AS totalMsgs, COUNT(*) AS activeCnt
+             FROM member_profiles
+             WHERE group_id = ? AND (COALESCE(msg_count, 0) > 0 OR COALESCE(interaction_count, 0) > 0)`,
+          )
+          .get(String(groupId));
+        const profRows = db
+          .prepare(
+            `SELECT COALESCE(NULLIF(TRIM(nickname), ''), '匿名群友') AS name,
+                    COALESCE(msg_count, 0) AS msgs,
+                    COALESCE(interaction_count, 0) AS inters,
+                    COALESCE(summary, '') AS summary
+             FROM member_profiles
+             WHERE group_id = ? AND (COALESCE(msg_count, 0) > 0 OR COALESCE(interaction_count, 0) > 0)
+             ORDER BY msgs DESC, inters DESC, name ASC
+             LIMIT ?`,
+          )
+          .all(String(groupId), Math.max(1, Math.min(10, Number(topMembers) || 5)));
+        if (profRows.length > 0) {
+          fallbackProfileMode = true;
+          totalMessages = Number(profSummary?.totalMsgs) || profRows.reduce((s, r) => s + (Number(r.msgs) || Number(r.inters) || 0), 0);
+          activeMembers = Number(profSummary?.activeCnt) || profRows.length;
+          membersList = profRows.map((r) => ({
+            name: sanitizeLabel(r.name, 20),
+            count: Number(r.msgs) || Number(r.inters) || 0,
+            summary: sanitizeLabel(r.summary, 28),
+          }));
+        }
+      } catch {
+        // 旧库无 member_profiles 表时静默忽略
+      }
+    }
+
     const slangs = loadGroupSlangTerms(stateDir, groupId, 5);
     return {
-      totalMessages: Number(totalRow?.total) || 0,
-      activeMembers: Number(totalRow?.activeMembers) || 0,
-      topMembers: topRows.map((r) => ({ name: sanitizeLabel(r.name, 20), count: Number(r.cnt) || 0 })),
+      totalMessages,
+      activeMembers,
+      topMembers: membersList,
       peakHour: peakRow && peakRow.hr != null ? Number(peakRow.hr) : null,
       highlights: factRows.map((r) => sanitizeLabel(r.content, 48)).filter(Boolean),
       slangs,
+      fallbackProfileMode,
     };
   } finally {
     db.close();
@@ -202,17 +261,18 @@ export function queryGroupRecapStats({
 }
 
 export function formatRecapCard(label, stats) {
-  if (!stats || (stats.totalMessages === 0 && stats.highlights.length === 0)) {
+  if (!stats || (stats.totalMessages === 0 && stats.highlights.length === 0 && !stats.topMembers?.length)) {
     return `📊 本群【${label}】暂无足够本地聊天记录或记忆存档。`;
   }
-  const lines = [`📊 本群【${label}】战绩统计`];
+  const scopeNote = stats.fallbackProfileMode ? ' · 累计档案战绩' : '';
+  const lines = [`📊 本群【${label}${scopeNote}】战绩统计`];
   if (stats.totalMessages > 0) {
     const peak = stats.peakHour != null ? `｜最活跃时段 ${String(stats.peakHour).padStart(2, '0')}:00` : '';
-    lines.push(`总发言 ${stats.totalMessages} 条｜活跃群友 ${stats.activeMembers} 人${peak}`);
+    lines.push(`累计发言 ${stats.totalMessages} 条｜活跃群友 ${stats.activeMembers} 人${peak}`);
   }
   if (stats.topMembers.length) {
     const rank = stats.topMembers
-      .map((m, i) => `${i + 1}.${m.name}(${m.count}条)`)
+      .map((m, i) => `${i + 1}.${m.name}(${m.count}条${m.summary ? `·${m.summary}` : ''})`)
       .join('、');
     lines.push(`🏆 话痨榜：${rank}`);
   }
@@ -238,7 +298,7 @@ export function createExtension() {
   return {
     id: 'group-recap',
     name: '群聊年度/月度战绩总结',
-    version: '1.0.1',
+    version: '1.0.2',
     settings: [
       {
         key: 'enabled',
