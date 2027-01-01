@@ -206,72 +206,74 @@ async function canReachOneBotHttp(onebotUrl) {
   }
 }
 
-export default function createExtension() {
-  async function handleCommand(ctx, kind) {
-    const groupId = parseGroupId(ctx?.sessionKey);
-    if (!groupId) {
-      return { handled: true, block: true, recordToHistory: false, recordUserMessage: false, reply: '📊 战绩总结仅支持在 QQ 群聊中使用，不会读取任何私聊内容。' };
-    }
-    const config = ctx?.config || {};
-    const win = parseTimeWindow(kind, ctx?.args || '');
-    const theme = parseThemeArg(ctx?.args || '', config?.theme || 'editorial');
-    const onebotUrl = String(config?.onebotHttpUrl || 'http://127.0.0.1:3002').trim();
-    const onebotToken = String(config?.onebotAccessToken || '').trim();
-    const hasHostSend = typeof ctx?.sendGroupImage === 'function';
-    const hasBrowser = config?.renderImage !== false && Boolean(findBrowserExecutable(config?.browserPath || ''));
+async function handleCommand(ctx, kind) {
+  const groupId = parseGroupId(ctx?.sessionKey);
+  if (!groupId) {
+    return { handled: true, block: true, recordToHistory: false, recordUserMessage: false, reply: '📊 战绩总结仅支持在 QQ 群聊中使用，不会读取任何私聊内容。' };
+  }
+  const config = ctx?.config || {};
+  const win = parseTimeWindow(kind, ctx?.args || '');
+  const theme = parseThemeArg(ctx?.args || '', config?.theme || 'editorial');
+  const onebotUrl = String(config?.onebotHttpUrl || 'http://127.0.0.1:3002').trim();
+  const onebotToken = String(config?.onebotAccessToken || '').trim();
+  const hasHostSend = typeof ctx?.sendGroupImage === 'function';
+  const hasBrowser = config?.renderImage !== false && Boolean(findBrowserExecutable(config?.browserPath || ''));
 
-    const stats = await fetchStats({ sessionKey: ctx.sessionKey, config, getGroupRecapStats: ctx.getGroupRecapStats, win });
-    if (!stats || (!stats.totalMessages && !stats.topMembers?.length)) {
-      return { handled: true, block: true, recordToHistory: false, recordUserMessage: false, reply: formatTextFallback(stats, win) };
-    }
+  const stats = await fetchStats({ sessionKey: ctx.sessionKey, config, getGroupRecapStats: ctx.getGroupRecapStats, win });
+  if (!stats || (!stats.totalMessages && !stats.topMembers?.length)) {
+    return { handled: true, block: true, recordToHistory: false, recordUserMessage: false, reply: formatTextFallback(stats, win) };
+  }
 
-    if (hasBrowser && hasHostSend) {
-      const sent = await renderAndSendPoster({
-        stats, win, theme, config, dataDir: ctx.dataDir, groupId, sendGroupImage: ctx.sendGroupImage,
-      }).catch(() => false);
-      return {
-        handled: true,
-        block: true,
-        recordToHistory: false,
-        recordUserMessage: false,
-        reply: sent ? '' : formatTextFallback(stats, win),
-      };
-    }
-
-    const canHttpRender = hasBrowser && (await canReachOneBotHttp(onebotUrl));
-    if (!canHttpRender) {
-      return { handled: true, block: true, recordToHistory: false, recordUserMessage: false, reply: formatTextFallback(stats, win) };
-    }
-
-    const job = (async () => {
-      try {
-        const sent = await renderAndSendPoster({ stats, win, theme, config, dataDir: ctx.dataDir, groupId });
-        if (!sent) {
-          await sendOneBotGroupText({ onebotHttpUrl: onebotUrl, accessToken: onebotToken, groupId, text: formatTextFallback(stats, win) });
-        }
-        return sent;
-      } catch {
-        await sendOneBotGroupText({ onebotHttpUrl: onebotUrl, accessToken: onebotToken, groupId, text: formatTextFallback(stats, win) }).catch(() => false);
-        return false;
-      }
-    })();
-
-    const race = await Promise.race([
-      job.then((ok) => ({ done: true, ok })),
-      new Promise((resolve) => setTimeout(() => resolve({ done: false }), FAST_BUDGET_MS)),
-    ]);
-
+  if (hasBrowser && hasHostSend) {
+    const sent = await renderAndSendPoster({
+      stats, win, theme, config, dataDir: ctx.dataDir, groupId, sendGroupImage: ctx.sendGroupImage,
+    }).catch(() => false);
     return {
       handled: true,
       block: true,
       recordToHistory: false,
       recordUserMessage: false,
-      reply: race.done ? '' : `🎨 正在为本群绘制【${win.label}】战绩海报长图，请稍候…`,
+      reply: sent ? '' : formatTextFallback(stats, win),
     };
   }
 
+  const canHttpRender = hasBrowser && (await canReachOneBotHttp(onebotUrl));
+  if (!canHttpRender) {
+    return { handled: true, block: true, recordToHistory: false, recordUserMessage: false, reply: formatTextFallback(stats, win) };
+  }
+
+  const job = (async () => {
+    try {
+      const sent = await renderAndSendPoster({ stats, win, theme, config, dataDir: ctx.dataDir, groupId });
+      if (!sent) {
+        await sendOneBotGroupText({ onebotHttpUrl: onebotUrl, accessToken: onebotToken, groupId, text: formatTextFallback(stats, win) });
+      }
+      return sent;
+    } catch {
+      await sendOneBotGroupText({ onebotHttpUrl: onebotUrl, accessToken: onebotToken, groupId, text: formatTextFallback(stats, win) }).catch(() => false);
+      return false;
+    }
+  })();
+
+  const race = await Promise.race([
+    job.then((ok) => ({ done: true, ok })),
+    new Promise((resolve) => setTimeout(() => resolve({ done: false }), FAST_BUDGET_MS)),
+  ]);
+
   return {
-    settingsSchema: [
+    handled: true,
+    block: true,
+    recordToHistory: false,
+    recordUserMessage: false,
+    reply: race.done ? '' : `🎨 正在为本群绘制【${win.label}】战绩海报长图，请稍候…`,
+  };
+}
+
+export default {
+  id: 'group-recap',
+  name: '群聊年度/月度战绩总结',
+  version: '2.1.1',
+  settings: [
       {
         key: 'theme',
         label: '海报默认视觉主题',
@@ -323,12 +325,13 @@ export default function createExtension() {
       { key: 'maxFacts', label: '高光记忆摘录条数', type: 'number', default: 6, min: 2, max: 8 },
     ],
 
-    commands: {
-      '/年度总结': (ctx) => handleCommand(ctx, 'year'),
-      '/月度总结': (ctx) => handleCommand(ctx, 'month'),
-      '/战绩榜': (ctx) => handleCommand(ctx, 'days'),
-    },
+  commands: {
+    '/年度总结': (ctx) => handleCommand(ctx, 'year'),
+    '/月度总结': (ctx) => handleCommand(ctx, 'month'),
+    '/战绩榜': (ctx) => handleCommand(ctx, 'days'),
+  },
 
+  hooks: {
     async onBeforeWake(ctx) {
       const config = ctx?.config || {};
       if (config.naturalTrigger === false) return null;
@@ -358,5 +361,5 @@ export default function createExtension() {
       const card = buildPromptCard(stats, win, posterSent);
       return { extraPrompt: card };
     },
-  };
-}
+  },
+};
