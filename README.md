@@ -4,7 +4,7 @@
 > 所有 `test-*` 仅测试用占位包均已剔除；每个扩展包均通过 `scripts/market-check.mjs` 静态安全与能力审计。
 
 - 索引地址：`https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/index.json`
-- 收录插件数：**43**
+- 收录插件数：**44**
 
 | 插件 ID | 名称 | 版本 | 归属模块 / 胶囊 | 权限声明 | 包体积 |
 |---|---|---|---|---|---|
@@ -31,6 +31,7 @@
 | `heybox-community` | 小黑盒社区 · 混合 MCP、逛贴与记忆联动 | `2.0.0` | `channels` (小黑盒社区) | `network, filesystem, process, external-mcp` | `53311 B` |
 | `kurobbs-query` | 库街区查询与签到 | `1.6.0` | `daily` (库街区查询与签到) | `network, filesystem, process, onebot` | `78727 B` |
 | `life-scheduler` | 拟人化生活日程 · 今日穿搭与作息 | `1.0.0` | `daily` (生活日程) | `filesystem` | `18383 B` |
+| `liuyao-divination` | 六爻起卦排盘 | `1.0.0` | `daily` (六爻起卦) | `none` | `12029 B` |
 | `live-keyword-watch` | 日常围观 · 关键词哨兵 | `1.0.0` | `daily` (关键词哨兵) | `none` | `2744 B` |
 | `local-ncm-sense` | 本地一起听 | `1.2.0` | `channels` (本地一起听) | `process, network, filesystem` | `28787 B` |
 | `media-parser` | 流媒体聚合解析 | `1.0.5` | `channels` (流媒体解析) | `network, filesystem, process, onebot` | `405341 B` |
@@ -49,7 +50,7 @@
 | `steam-status-monitor` | Steam 状态监控 · 开黑雷达 | `1.0.0` | `channels` (Steam 监控) | `network, filesystem` | `20156 B` |
 | `trpg-replay-studio` | TRPG 剧场 · AVG Replay 视频渲染工坊 | `1.0.0` | `daily` (跑团剧场) | `filesystem, process` | `17813 B` |
 | `what-to-eat` | 是啊，吃什么 · 干饭决策器 | `1.0.0` | `behavior` (是啊吃什么) | `filesystem` | `14050 B` |
-| `wisdom-graph` | 知识智慧图谱 | `2.0.0` | `daily` (智慧图谱) | `filesystem` | `21348 B` |
+| `wisdom-graph` | 知识智慧图谱 | `2.8.2` | `daily` (智慧图谱) | `filesystem` | `51399 B` |
 | `yihuan-panel` | 异环练度与签到 | `1.8.2` | `daily` (异环练度与签到) | `network, filesystem, process, onebot` | `97539 B` |
 
 ## 安装与试装
