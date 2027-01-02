@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>我会一直盯着你</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.6 system-ui, 'Microsoft YaHei', sans-serif;
+      color: #2f2a3a;
+      background: linear-gradient(135deg, #f3f6ff 0%, #f6f3ff 55%, #fff5f8 100%);
+      min-height: 100vh;
+    }
+    main {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 16px 18px 24px;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .title-wrap h2 { margin: 0; font-size: 18px; font-weight: 700; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(114, 102, 168, 0.12);
+      color: #55477e;
+    }
+    .badge.ok { background: rgba(34, 160, 107, 0.14); color: #16794f; }
+    .badge.off { background: rgba(217, 119, 6, 0.14); color: #a15206; }
+    .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    button {
+      font: inherit;
+      font-size: 13px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1px solid #d9d3e8;
+      background: #fff;
+      color: #463a64;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    button:hover { background: #5a4b81; color: #fff; border-color: #5a4b81; }
+    button.primary { background: #4f6ef7; color: #fff; border-color: #4f6ef7; }
+    button.primary:hover { background: #3b58db; }
+    button.danger { background: #fff1f5; color: #c22b5b; border-color: #f6c2d3; }
+    button.danger:hover { background: #e13b6d; color: #fff; border-color: #e13b6d; }
+    button.peek-on {
+      background: linear-gradient(90deg, #ff6b9d, #7c5cff);
+      color: #fff;
+      border-color: transparent;
+      font-weight: 600;
+    }
+    button.peek-on:hover { filter: brightness(1.06); }
+    button:disabled { opacity: 0.55; cursor: wait; }
+
+    .card {
+      background: rgba(255, 255, 255, 0.86);
+      border: 1px solid rgba(130, 120, 180, 0.18);
+      border-radius: 16px;
+      padding: 14px 16px;
+      margin-bottom: 12px;
+      box-shadow: 0 4px 18px rgba(79, 110, 247, 0.06);
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    select {
+      font: inherit;
+      font-size: 13px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      border: 1px solid #d9d3e8;
+      background: #fff;
+      color: #2f2a3a;
+      min-width: 240px;
+      max-width: 100%;
+    }
+    .preview-box {
+      width: 100%;
+      min-height: 280px;
+      border-radius: 12px;
+      background: #0f172a;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      position: relative;
+      color: #94a3b8;
+    }
+    .preview-box img {
+      width: 100%;
+      height: auto;
+      display: block;
+      max-height: 440px;
+      object-fit: contain;
+    }
+    .meta {
+      margin-top: 8px;
+      font-size: 12px;
+      color: #6b647d;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .notice {
+      margin-top: 6px;
+      font-size: 12px;
+      color: #4f6ef7;
+      min-height: 18px;
+    }
+    .tips {
+      font-size: 12px;
+      color: #5f5870;
+      line-height: 1.7;
+    }
+    code {
+      background: rgba(79, 110, 247, 0.1);
+      color: #3b58db;
+      padding: 1px 6px;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+    .group-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      border: 1px solid #d9d3e8;
+      background: #fff;
+      color: #463a64;
+      cursor: pointer;
+      user-select: none;
+      transition: all 0.15s ease;
+    }
+    .chip:hover { border-color: #4f6ef7; color: #3b58db; }
+    .chip.active {
+      background: #4f6ef7;
+      color: #fff;
+      border-color: #4f6ef7;
+      font-weight: 600;
+    }
+    input[type="text"] {
+      font: inherit;
+      font-size: 13px;
+      padding: 5px 10px;
+      border-radius: 10px;
+      border: 1px solid #d9d3e8;
+      width: 170px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="topbar">
+      <div class="title-wrap">
+        <h2>👀 我会一直盯着你</h2>
+        <span id="statusBadge" class="badge">加载中…</span>
+        <span id="targetBadge" class="badge">目标：主显示器</span>
+      </div>
+      <div class="controls">
+        <button id="installBtn" class="primary" hidden>一键安装 MCP</button>
+        <button id="toggleBtn" class="primary">开启看屏</button>
+        <button id="peekBtn">开启主动陪看</button>
+        <button id="previewBtn">截取预览</button>
+        <button id="scanBtn">刷新窗口</button>
+      </div>
+    </div>
+
+    <section class="card">
+      <div class="row">
+        <label for="targetSelect"><strong>猫猫可见目标：</strong></label>
+        <select id="targetSelect">
+          <option value="monitor:1">🖥️ 主显示器 (#1)</option>
+          <option value="monitor:0">🖥️ 全部显示器拼接</option>
+        </select>
+        <span id="mcpHint" class="badge">检查 MCP 状态…</span>
+      </div>
+      <div id="notice" class="notice"></div>
+    </section>
+
+    <section class="card">
+      <div id="previewBox" class="preview-box">
+        <span>点击右上角「截取预览」查看猫猫将看到的画面</span>
+      </div>
+      <div class="meta">
+        <span id="previewMeta">尚未截取预览</span>
+        <span>隐私保护：默认仅主人 QQ 私聊生效，关闭总开关后物理拒绝截屏</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="row" style="justify-content: space-between;">
+        <div class="row">
+          <strong>👥 群聊看屏白名单：</strong>
+          <span id="groupCountBadge" class="badge">已放行 0 个群</span>
+        </div>
+        <div class="row">
+          <input id="addGroupInput" type="text" placeholder="输入群号添加…" />
+          <button id="addGroupBtn">添加群号</button>
+        </div>
+      </div>
+      <div id="groupChips" class="group-chips"></div>
+      <div class="meta">
+        <span>点击群号一键勾选/取消；需在下方配置中打开「启用群聊看屏白名单」才会在白名单群生效</span>
+      </div>
+    </section>
+
+    <section class="card tips">
+      <strong>QQ 主人私聊快捷指令：</strong>
+      <code>/看屏 开启</code> · <code>/看屏 关闭</code> · <code>/看屏 主屏</code> · <code>/看屏 窗口 关键词</code> · <code>/看屏 加群 群号</code> · <code>/看屏 删群 群号</code><br />
+      开启后直接在私聊（或白名单群聊）对猫猫说“帮我看看我屏幕上是什么”或“看看这个报错”即可触发看屏。
+    </section>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let seq = 0;
+    let lastSnap = null;
+    const waits = new Map();
+
+    window.addEventListener('message', (e) => {
+      const m = e.data;
+      if (e.source !== parent || m?.type !== 'hakimi-ext-result' || !waits.has(m.reqId)) return;
+      waits.get(m.reqId)(m);
+      waits.delete(m.reqId);
+    });
+
+    function call(action, payload = {}) {
+      return new Promise((resolve, reject) => {
+        const reqId = 'sv_' + ++seq;
+        const timer = setTimeout(() => {
+          waits.delete(reqId);
+          reject(new Error('请求超时，请重试'));
+        }, 12000);
+        waits.set(reqId, (m) => {
+          clearTimeout(timer);
+          m.ok ? resolve(m.result) : reject(new Error(m.error || '操作失败'));
+        });
+        parent.postMessage({ type: 'hakimi-ext-action', reqId, action, payload }, '*');
+      });
+    }
+
+    function render(snap) {
+      if (!snap) return;
+      lastSnap = snap;
+
+      const sb = $('statusBadge');
+      sb.textContent = snap.enabled ? '● 已开启看屏' : '○ 已暂停（物理锁定）';
+      sb.className = 'badge ' + (snap.enabled ? 'ok' : 'off');
+
+      $('targetBadge').textContent = '目标：' + (snap.targetLabel || '主显示器 (#1)');
+
+      const tb = $('toggleBtn');
+      tb.textContent = snap.enabled ? '暂停看屏' : '开启看屏';
+      tb.className = snap.enabled ? 'danger' : 'primary';
+
+      const pb = $('peekBtn');
+      pb.textContent = snap.autoPeek ? '✨ 主动陪看中' : '开启主动陪看';
+      pb.className = snap.autoPeek ? 'peek-on' : '';
+
+      const mh = $('mcpHint');
+      const ready = snap.env?.whitelisted && snap.env?.serverExists && snap.env?.pyExists;
+      mh.textContent = ready ? 'MCP 白名单已就绪' : 'MCP 待初始化';
+      mh.className = 'badge ' + (ready ? 'ok' : 'off');
+      $('installBtn').hidden = Boolean(ready);
+
+      const sel = $('targetSelect');
+      const currentVal = snap.targetMode === 'window' && snap.windowTitle
+        ? 'window:' + snap.windowTitle
+        : 'monitor:' + (snap.monitor ?? 1);
+
+      const opts = [];
+      const mons = Array.isArray(snap.monitors) && snap.monitors.length
+        ? snap.monitors
+        : [{ index: 1, width: 0, height: 0, is_primary: true }, { index: 0, width: 0, height: 0, is_all_monitors: true }];
+
+      for (const m of mons) {
+        const sizeStr = m.width && m.height ? ` (${m.width}x${m.height})` : '';
+        const label = m.index === 0
+          ? `🖥️ 全部显示器拼接${sizeStr}`
+          : (m.is_primary ? `🖥️ 主显示器 (#${m.index})${sizeStr}` : `🖥️ 副显示器 (#${m.index})${sizeStr}`);
+        opts.push({ value: 'monitor:' + m.index, label });
+      }
+
+      if (Array.isArray(snap.windows)) {
+        for (const w of snap.windows) {
+          if (w.minimized) continue;
+          const shortTitle = w.title.length > 42 ? w.title.slice(0, 42) + '…' : w.title;
+          opts.push({ value: 'window:' + w.title, label: `🪟 ${shortTitle}` });
+        }
+      }
+
+      if (snap.targetMode === 'window' && snap.windowTitle && !opts.some((o) => o.value === currentVal)) {
+        opts.push({ value: currentVal, label: `🪟 ${snap.windowTitle}` });
+      }
+
+      sel.innerHTML = '';
+      for (const o of opts) {
+        const el = document.createElement('option');
+        el.value = o.value;
+        el.textContent = o.label;
+        sel.appendChild(el);
+      }
+      sel.value = currentVal;
+
+      const allowedSet = new Set(Array.isArray(snap.allowedGroups) ? snap.allowedGroups : []);
+      const candidates = Array.isArray(snap.knownGroups) ? snap.knownGroups : [];
+      const gcb = $('groupCountBadge');
+      const switchText = snap.allowGroupsSwitch === false ? '（下方总开关未开）' : '';
+      gcb.textContent = `已放行 ${allowedSet.size} 个群${switchText}`;
+      gcb.className = 'badge ' + (allowedSet.size > 0 && snap.allowGroupsSwitch !== false ? 'ok' : 'off');
+
+      const chipsEl = $('groupChips');
+      chipsEl.innerHTML = '';
+      if (!candidates.length) {
+        chipsEl.innerHTML = '<span style="font-size:12px;color:#7a728c;">暂无已知群聊，可在右侧输入框手动添加群号</span>';
+      } else {
+        for (const gid of candidates) {
+          const active = allowedSet.has(gid);
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'chip' + (active ? ' active' : '');
+          chip.textContent = (active ? '✓ ' : '+ ') + gid;
+          chip.onclick = async () => {
+            chip.disabled = true;
+            try {
+              const nextSnap = await call('toggleGroupWhitelist', { groupId: gid, allow: !active });
+              render(nextSnap);
+              $('notice').textContent = nextSnap.message || '';
+            } catch (err) {
+              $('notice').textContent = err.message;
+            }
+          };
+          chipsEl.appendChild(chip);
+        }
+      }
+    }
+
+    $('addGroupBtn').onclick = async () => {
+      const gid = String($('addGroupInput').value || '').trim();
+      if (!/^\d{5,15}$/.test(gid)) {
+        $('notice').textContent = '请输入 5-15 位纯数字群号';
+        return;
+      }
+      $('addGroupBtn').disabled = true;
+      try {
+        const nextSnap = await call('toggleGroupWhitelist', { groupId: gid, allow: true });
+        $('addGroupInput').value = '';
+        render(nextSnap);
+        $('notice').textContent = nextSnap.message || '';
+      } catch (err) {
+        $('notice').textContent = err.message;
+      } finally {
+        $('addGroupBtn').disabled = false;
+      }
+    };
+
+    $('installBtn').onclick = async () => {
+      const btn = $('installBtn');
+      btn.disabled = true;
+      btn.textContent = '安装中（首次约需 30 秒）…';
+      $('notice').textContent = '正在部署截屏 MCP 服务并安装 Python 依赖，请稍候…';
+      try {
+        const snap = await call('installMcp');
+        render(snap);
+        $('notice').textContent = snap.message || '安装完成';
+      } catch (err) {
+        $('notice').textContent = '安装失败：' + err.message;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '一键安装 MCP';
+      }
+    };
+
+    $('peekBtn').onclick = async () => {
+      $('peekBtn').disabled = true;
+      try {
+        const snap = await call('toggleAutoPeek', { autoPeek: !lastSnap?.autoPeek });
+        render(snap);
+        $('notice').textContent = snap.message || '';
+      } catch (err) {
+        $('notice').textContent = err.message;
+      } finally {
+        $('peekBtn').disabled = false;
+      }
+    };
+
+    $('toggleBtn').onclick = async () => {
+      $('toggleBtn').disabled = true;
+      try {
+        const snap = await call('toggleEnabled', { enabled: !lastSnap?.enabled });
+        render(snap);
+        $('notice').textContent = snap.message || '';
+      } catch (err) {
+        $('notice').textContent = err.message;
+      } finally {
+        $('toggleBtn').disabled = false;
+      }
+    };
+
+    $('targetSelect').onchange = async (e) => {
+      const val = String(e.target.value || 'monitor:1');
+      try {
+        let snap;
+        if (val.startsWith('window:')) {
+          snap = await call('setTarget', { targetMode: 'window', windowTitle: val.slice(7) });
+        } else {
+          snap = await call('setTarget', { targetMode: 'monitor', monitor: Number(val.slice(8)) || 1 });
+        }
+        render(snap);
+        $('notice').textContent = snap.message || '';
+      } catch (err) {
+        $('notice').textContent = err.message;
+      }
+    };
+
+    $('scanBtn').onclick = async () => {
+      $('scanBtn').disabled = true;
+      try {
+        const snap = await call('refreshTargets');
+        render(snap);
+        $('notice').textContent = snap.message || '已刷新';
+      } catch (err) {
+        $('notice').textContent = err.message;
+      } finally {
+        $('scanBtn').disabled = false;
+      }
+    };
+
+    $('previewBtn').onclick = async () => {
+      $('previewBtn').disabled = true;
+      $('previewBtn').textContent = '截屏中…';
+      try {
+        const snap = await call('capturePreview');
+        render(snap);
+        const pv = snap.preview;
+        if (pv?.ok && pv.dataUrl) {
+          $('previewBox').innerHTML = '';
+          const img = document.createElement('img');
+          img.src = pv.dataUrl;
+          img.alt = '屏幕预览';
+          $('previewBox').appendChild(img);
+          $('previewMeta').textContent = pv.summary || '预览已更新';
+        } else {
+          $('previewBox').textContent = pv?.error || '截屏失败';
+          $('previewMeta').textContent = pv?.error || '截屏失败';
+        }
+        $('notice').textContent = snap.message || '';
+      } catch (err) {
+        $('notice').textContent = err.message;
+      } finally {
+        $('previewBtn').disabled = false;
+        $('previewBtn').textContent = '截取预览';
+      }
+    };
+
+    call('refreshTargets').then(render).catch(() => call('status').then(render));
+  </script>
+</body>
+</html>
