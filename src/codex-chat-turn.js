@@ -13,6 +13,10 @@ function completedDelivery(tool, output) {
   try { receipt = JSON.parse(output); } catch { /* older message tools return plain text */ }
   if (receipt?.ok === false || receipt?.skippedByProbability) return false;
   if (receipt?.turnCompleted === true || receipt?.markedRead === true) return true;
+  if (tool === 'qq_set_wake_config') {
+    // Locked presets report markedRead instead of markedCount. Zero can mean config-only.
+    return [receipt?.markedCount, receipt?.markedRead].some(n => Number.isInteger(n) && n > 0);
+  }
   if (receipt?.sent != null) return receipt.sent === true || Number(receipt.sent) > 0;
   return messageTools.has(tool) || tool === 'qq_mark_read';
 }

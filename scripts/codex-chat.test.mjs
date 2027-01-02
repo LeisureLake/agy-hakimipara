@@ -18,6 +18,8 @@ import { CodexChatEngine, codexInput } from '../src/codex-chat.js';
 import { connectChatTools, codexToolResult } from '../src/codex-chat-tools.js';
 import { codexUsageDelta } from '../src/codex-chat-turn.js';
 import { postAgyConfig, saveCodexSettings } from '../src/v5/agy-settings.js';
+import { createSessionLifecycle } from '../src/bridge/v5-contacts-lifecycle.js';
+import { createSlangRuntime } from '../src/bridge/slang-runtime.js';
 import { encodeRgbaToPng } from '../src/wallpaper-engine.js';
 
 const key = 'qq:group:12345678';
@@ -583,6 +585,27 @@ test('tool receipts distinguish video preview from a completed send with the sam
   }
 });
 
+test('wake configuration ends a turn only on a confirmed read, including locked presets', async t => {
+  for (const count of ['markedCount', 'markedRead']) {
+    const f = fake(t, { makeTools: async () => ({
+      specs: [{ name: 'qq_set_wake_config' }], close() {},
+      call: async (_, args) => codexToolResult({ content: [{ type: 'text', text: JSON.stringify({
+        ok: true, [count]: args.throughSeq - 1,
+      }) }] }),
+    }) });
+    for (const i of [0, 1]) {
+      const result = f.engine.run(opts());
+      await waitUntil(() => f.server?.started.length === i + 1);
+      const a = f.server.started[i];
+      await a.tool('qq_set_wake_config', 'wake', { throughSeq: i + 1 });
+      const reply = '<cat-reply seq="1">还有话要说</cat-reply>';
+      a.text(i ? '。' : reply);
+      a.end();
+      assert.equal((await result).response, i ? '' : reply);
+    }
+  }
+});
+
 function settingsFixture(t, codex = {}) {
   const f = fake(t);
   const cfg = { backend: 'agy-cli', agy: { backendMode: 'agy-cli', model: 'gemini-test-medium', codex } };
@@ -675,6 +698,63 @@ test('runtime model selections apply to the target session only, with AGY settin
   api.setBackendMode('agy-cli');
   assert.equal((await choose(model, 'high')).result.ok, false);
   assert.equal((await api.sessions.list()).result.value.items[0].model, 'gemini-test-medium');
+});
+
+function sessionFixture(ctx, wait = async () => {}) {
+  const input = { getApi: () => ctx.api, getCfg: () => ctx.cfg, sleep: wait, log() {},
+    getModelSelectionEpoch: () => ctx.modelSelectionEpoch, reverse: new Map(), modelAppliedSessions: new Map(),
+  };
+  return { ...input, ...createSessionLifecycle(input) };
+}
+
+test('a reused slang learner keeps its own model after saving an unrelated chat', async t => {
+  const { ctx, api, pick } = settingsFixture(t);
+  await pick();
+  ctx.cfg.slang = { learnerModel: otherModel };
+  const saved = { sessionId: 'learner', preset: 'test', scope: 'global', learnerModel: otherModel };
+  let id;
+  const sessions = sessionFixture(ctx);
+  const runtime = createSlangRuntime({
+    ...sessions, STATE_DIR: ctx.ROOT, SLANG_SESSION_FILE: path.join(ctx.ROOT, 'learner.json'),
+    getIsAgyBackend: () => true,
+    resolvePresetName: () => saved.preset, readJsonSafe: () => saved,
+    getSlangLearnerSessionId: () => id, setSlangLearnerSessionId: v => { id = v; },
+    learnerSessions: new Set(), learnerCollectors: new Map(), learnerWaiters: new Map(),
+  });
+  assert.equal(await runtime.ensureSlangLearnerSession(), saved.sessionId);
+  assert.equal(api.codexBinding(id).model, otherModel);
+  await saveCodexSettings(ctx, { headers: {} }, body => assert(body.ok), { model, effort: 'low' }, { key });
+  assert.equal(await runtime.ensureSlangLearnerSession(), saved.sessionId);
+  assert.equal(api.codexBinding(id).model, otherModel);
+  assert.equal(api.codexSelection(key).effort, 'low');
+});
+
+test('a concurrent save supersedes selection while probing or waiting for retry', async t => {
+  for (const phase of ['probe', 'backoff']) {
+    const { ctx, api, pick } = settingsFixture(t);
+    await pick();
+    const pause = Promise.withResolvers();
+    const original = api.probeCodex.bind(api);
+    let calls = 0;
+    api.probeCodex = async (settings, options) => {
+      if (options?.force === false && ++calls === 1) {
+        if (phase === 'backoff') throw new Error('temporary probe error');
+        await pause.promise;
+      }
+      return original(settings, options);
+    };
+    let waiting = false;
+    const { ensureChatModel } = sessionFixture(ctx, () => { waiting = true; return pause.promise; });
+    const pending = ensureChatModel('chat', key);
+    await waitUntil(() => phase === 'backoff' ? waiting : calls === 1);
+    await saveCodexSettings(ctx, { headers: {} }, body => assert(body.ok), { model: otherModel });
+    pause.resolve();
+    await pending;
+    assert.equal(api.codexBinding('chat').model, otherModel);
+    assert.equal(calls, 1);
+    assert.equal(await ensureChatModel('chat', key), 'applied');
+    assert.equal(api.codexBinding('chat').model, otherModel);
+  }
 });
 
 test('an AGY job queued before a switch retains the structured images needed at Codex dispatch', async t => {

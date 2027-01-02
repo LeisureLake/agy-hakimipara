@@ -220,7 +220,8 @@ function createLearner(
       learnerSessions.add(id);
       api.events.follow(id);
       if (isAgyBackend) resetLearner(api, id);
-      if (!currentId) await applyLearnerModel(id, learnerModel);
+      // ensureChatModel 按选模版本缓存。切换引擎后，复用的学习会话也需要恢复独立选模。
+      if (!currentId || learnerModel) await applyLearnerModel(id, learnerModel);
       if (revision() !== generation) throw new Error('黑话学习会话已撤销');
       if (!currentId) setSlangLearnerSessionId(id);
       return id;

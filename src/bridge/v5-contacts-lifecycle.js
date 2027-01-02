@@ -76,6 +76,9 @@ function createChatModelResolver({ getCfg, getApi, getModelSelectionEpoch, rever
             if (plan.effort)
                 payload.reasoningEffort = plan.effort;
             for (let attempt = 1; attempt <= 2; attempt += 1) {
+                // Never replay a selection captured before a save or an engine switch.
+                if (selectionEpoch !== getModelSelectionEpoch() || api !== getApi())
+                    return 'failed';
                 try {
                     const result = unwrap(await api.sessions.selectModel({ ...payload }), 'session.selectModel');
                     modelAppliedSessions.set(sessionId, selectionEpoch);
@@ -85,6 +88,8 @@ function createChatModelResolver({ getCfg, getApi, getModelSelectionEpoch, rever
                 catch (error) {
                     const reason = String(error instanceof Error ? error.message : error);
                     log(`设置会话模型失败 ${sessionId}（${plan.label}，第 ${attempt}/2 次）: ${reason}`);
+                    if (reason.includes('session/engine-changed') || selectionEpoch !== getModelSelectionEpoch())
+                        return 'failed';
                     if (/not[- ]?found/i.test(reason)) {
                         if (!learnerModel)
                             modelAppliedSessions.set(sessionId, selectionEpoch);
