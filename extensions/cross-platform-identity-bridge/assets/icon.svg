@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="50%" stop-color="#1e293b" />
+      <stop offset="100%" stop-color="#172554" />
+    </linearGradient>
+    <linearGradient id="hub" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#818cf8" />
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bg)" />
+  <rect x="14" y="14" width="228" height="228" rx="46" fill="none" stroke="#334155" stroke-width="2" />
+  <!-- Connection spokes -->
+  <g stroke="#64748b" stroke-width="5" stroke-linecap="round">
+    <line x1="128" y1="128" x2="128" y2="54" />
+    <line x1="128" y1="128" x2="198" y2="105" />
+    <line x1="128" y1="128" x2="172" y2="188" />
+    <line x1="128" y1="128" x2="84" y2="188" />
+    <line x1="128" y1="128" x2="58" y2="105" />
+  </g>
+  <!-- Orbit ring -->
+  <circle cx="128" cy="128" r="74" fill="none" stroke="#334155" stroke-width="2.5" stroke-dasharray="6 8" />
+  <!-- Center memory hub -->
+  <circle cx="128" cy="128" r="30" fill="url(#hub)" />
+  <path d="M116 128h24M128 116v24" stroke="#0f172a" stroke-width="5" stroke-linecap="round" />
+  <!-- 5 Platform nodes: QQ, WeChat, Douyin, Discord, Telegram -->
+  <circle cx="128" cy="54" r="19" fill="#38bdf8" />
+  <circle cx="198" cy="105" r="19" fill="#22c55e" />
+  <circle cx="172" cy="188" r="19" fill="#fe2c55" />
+  <circle cx="84" cy="188" r="19" fill="#5865f2" />
+  <circle cx="58" cy="105" r="19" fill="#0ea5e9" />
+  <!-- Minimal geometric glyphs -->
+  <circle cx="128" cy="54" r="6" fill="#f8fafc" />
+  <path d="M190 105h16M198 97v16" stroke="#f8fafc" stroke-width="3.5" stroke-linecap="round" />
+  <circle cx="172" cy="188" r="6" fill="none" stroke="#f8fafc" stroke-width="3.5" />
+  <rect x="76" y="182" width="16" height="12" rx="4" fill="#f8fafc" />
+  <path d="M50 106l15-7-4 15-4-6z" fill="#f8fafc" />
+</svg>
