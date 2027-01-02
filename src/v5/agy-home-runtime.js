@@ -48,6 +48,9 @@ export function buildAgyCliEnv(options = {}) {
     if (options.dataDir)
         env.QQ_CAT_DATA_DIR ||= resolve(options.dataDir);
     env.QQ_CAT_CODE_DIR ||= CODE_ROOT;
+    // 标记当前进程是由 bridge.js 拉起的内部 agy CLI 子进程，避免其中加载的 mcp-console-app.js
+    // 误向父桥接进程认领归属权或在连续两次 agy --print（如空间文案 + 原生生图）时误判前任死亡而重启父桥接。
+    env.QQ_CAT_CHILD_CLI = '1';
     const target = childProfile(options.botAgyHome, env);
     if (target) {
         const root = resolve(target);
