@@ -307,7 +307,13 @@
           "scope": "all",
           "ownerOnly": false
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "daily-luck",
@@ -1078,7 +1084,13 @@
       "sha256": "d818e1b3bf5e629d16874944d30f51090daf4d1541dfdba8c14d1464b828f04e",
       "sizeBytes": 16775,
       "publishedAt": "2027-01-02",
-      "updatedAt": "2027-01-02"
+      "updatedAt": "2027-01-02",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "hakimi-miyoushe",
@@ -1384,7 +1396,13 @@
           "scope": "all",
           "ownerOnly": false
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "live-keyword-watch",
@@ -1466,7 +1484,13 @@
           "scope": "private",
           "ownerOnly": true
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "media-parser",
@@ -1666,7 +1690,13 @@
       "sha256": "a214d87084a0821b35282d7d57b59e1c335c76726fdf83cac6d5729b0543c249",
       "sizeBytes": 36733,
       "publishedAt": "2026-12-25",
-      "updatedAt": "2027-01-01"
+      "updatedAt": "2027-01-01",
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "persona-fortune",
@@ -2183,7 +2213,13 @@
           "scope": "all",
           "ownerOnly": true
         }
-      ]
+      ],
+      "downloads": 0,
+      "stats": {
+        "likes": 0,
+        "comments": 0,
+        "downloads": 0
+      }
     },
     {
       "id": "yihuan-panel",
@@ -2226,5 +2262,6 @@
       }
     }
   ],
-  "revoked": []
+  "revoked": [],
+  "statsUpdatedAt": "2027-01-02T11:06:05.331Z"
 }
