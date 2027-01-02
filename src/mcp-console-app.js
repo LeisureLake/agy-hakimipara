@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import {} from '@modelcontextprotocol/sdk/types.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ensureRuntimeInitialized, resolveDataDir, CODE_ROOT, resolveNodeRuntimeExecutable } from './runtime-paths.js';
-import { readConsoleDiskFingerprint, isPortOpen, readConsoleToken, getBridgePort, getPluginVersion } from './v5/console-config.js';
+import { readConsoleDiskFingerprint, isPortOpen, isChildCliConsoleMcp, readConsoleToken, getBridgePort, getPluginVersion } from './v5/console-config.js';
 import {
   isCodeDirMutating,
   readLiveSidecarGuardian,
@@ -27,7 +27,7 @@ import { registerConsoleResources, registerConsoleEntry, registerBrowserActions 
 import { z } from 'zod';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 export { CONSOLE_APP_URI, STABLE_HAKIMI_APP_URI } from './v5/console-tools.js';
-export { readConsoleDiskFingerprint } from './v5/console-config.js';
+export { readConsoleDiskFingerprint, isChildCliConsoleMcp } from './v5/console-config.js';
 export { validateExternalHttpUrl, resolveWindowsDefaultBrowserExe, launchSystemBrowserUrl } from './v5/console-browser.js';
 const require = createRequire(import.meta.url);
 export const MAX_MCP_PROXY_FRAME_BYTES = 3 * 1024 * 1024;
@@ -264,8 +264,9 @@ async function reconcileExistingBridge(port, curDir, stateDir, shouldReconcileOw
 /**
  * 确保本地桥接主进程 (src/bridge.js) 已在后台运行，并在插件/MCP 服务重载时协同完成单次桥接热重启。
  */
-export async function ensureBridgeRunning({ reloadOnOwnerChange = false } = {}) {
+export async function ensureBridgeRunning({ reloadOnOwnerChange = false, env = process.env } = {}) {
   const port = getBridgePort();
+  if (isChildCliConsoleMcp(env)) return port;
   const shouldReconcileOwner = Boolean(reloadOnOwnerChange || (IS_MAIN_CONSOLE_MCP && !initialMcpBootReconciled));
   if (!shouldReconcileOwner && initialMcpBootReconciled && (await isPortOpen(port))) {
     if (IS_MAIN_CONSOLE_MCP && !hasClaimedCurrentBridge && !isConsoleDiskDrifted()) {
@@ -770,29 +771,31 @@ if (IS_MAIN_CONSOLE_MCP) {
   const exitOnStdioClose = () => process.exit(0);
   process.stdin?.on?.('end', exitOnStdioClose);
   process.stdin?.on?.('close', exitOnStdioClose);
-  // 客户端启动/重载插件时协同自检桥接：若由 Sidecar 刚完成重启则直接挂载，若为无 Sidecar / 仅 MCP 重载则自动热重启旧 bridge.js
-  setTimeout(() => {
-    void ensureBridgeRunning({ reloadOnOwnerChange: true }).catch((cause) =>
-      fallbackChannel.publish('mcp-console-app:fallback:background.ensureBridgeRunning', cause),
-    );
-  }, 800).unref?.();
-  // 版本漂移空闲自愈：在线热更新后，活跃面板先通过 buildLatestMcpConsoleHtml 热加载磁盘最新桥接代码，
-  // 待面板关闭/切走或宿主旧管道静默 >= 12s 后主动触发宿主刷新并干净退出，杜绝老 PID 跨版本长期滞留。
-  const driftWatchdog = createConsoleDriftWatchdog({
-    onRecycle: async () => {
-      try {
-        const { discoverClientLanguageServer, callClientLsRpc } = await import('./client-ls-runner.js');
-        const ep = await discoverClientLanguageServer({ force: true, fetchImpl: fetch });
-        if (ep) {
-          await callClientLsRpc(ep, 'exa.language_server_pb.LanguageServerService/RefreshMcpServers', { serverName: 'agy-hakimipara_console' }, 1500, fetch);
+  if (!isChildCliConsoleMcp()) {
+    // 客户端启动/重载插件时协同自检桥接：若由 Sidecar 刚完成重启则直接挂载，若为无 Sidecar / 仅 MCP 重载则自动热重启旧 bridge.js
+    setTimeout(() => {
+      void ensureBridgeRunning({ reloadOnOwnerChange: true }).catch((cause) =>
+        fallbackChannel.publish('mcp-console-app:fallback:background.ensureBridgeRunning', cause),
+      );
+    }, 800).unref?.();
+    // 版本漂移空闲自愈：在线热更新后，活跃面板先通过 buildLatestMcpConsoleHtml 热加载磁盘最新桥接代码，
+    // 待面板关闭/切走或宿主旧管道静默 >= 12s 后主动触发宿主刷新并干净退出，杜绝老 PID 跨版本长期滞留。
+    const driftWatchdog = createConsoleDriftWatchdog({
+      onRecycle: async () => {
+        try {
+          const { discoverClientLanguageServer, callClientLsRpc } = await import('./client-ls-runner.js');
+          const ep = await discoverClientLanguageServer({ force: true, fetchImpl: fetch });
+          if (ep) {
+            await callClientLsRpc(ep, 'exa.language_server_pb.LanguageServerService/RefreshMcpServers', { serverName: 'agy-hakimipara_console' }, 1500, fetch);
+          }
+        } catch (cause) {
+          fallbackChannel.publish('mcp-console-app:fallback:onRecycle.discoverClientLanguageServer', cause);
         }
-      } catch (cause) {
-        fallbackChannel.publish('mcp-console-app:fallback:onRecycle.discoverClientLanguageServer', cause);
-      }
-      setTimeout(() => process.exit(0), 200).unref?.();
-    },
-  });
-  setInterval(() => {
-    void driftWatchdog.check().catch((cause) => fallbackChannel.publish('mcp-console-app:fallback:background.check', cause));
-  }, 4000).unref?.();
+        setTimeout(() => process.exit(0), 200).unref?.();
+      },
+    });
+    setInterval(() => {
+      void driftWatchdog.check().catch((cause) => fallbackChannel.publish('mcp-console-app:fallback:background.check', cause));
+    }, 4000).unref?.();
+  }
 }

@@ -88,6 +88,12 @@ export function readConsoleToken(cfg = loadRuntimeConfig()) {
         return '';
     }
 }
+export function isChildCliConsoleMcp(env = process.env) {
+    const flag = String(env?.QQ_CAT_CHILD_CLI || '').trim().toLowerCase();
+    if (flag === '1' || flag === 'true' || flag === 'yes')
+        return true;
+    return Boolean(String(env?.QQ_BRIDGE_SELF_KEY || '').trim() || String(env?.QQ_BRIDGE_AGENT_TOKEN || '').trim());
+}
 export function isPortOpen(port, host = '127.0.0.1', timeoutMs = 350) {
     return new Promise((resolve) => {
         const sock = net.createConnection({ host, port });
