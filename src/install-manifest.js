@@ -222,6 +222,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
     ['src', 'mcp-onebot-safe.js'],
     ['src', 'onebot-mcp', 'extended-agent-tools.js'],
     ['src', 'bridge', 'aux-runtime-wiring.js'],
+    ['src', 'bridge', 'background-drawing.js'],
     ['src', 'v5', 'assembly-state.js'],
     ['src', 'v5', 'social-sticker-admin.js'],
     ['src', 'v5', 'social-composition.js'],

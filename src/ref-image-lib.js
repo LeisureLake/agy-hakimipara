@@ -54,7 +54,7 @@ export function buildOutfitExtractionPrompt({ style = 'flatlay', includeAccessor
  * 构建用于注入主模型上下文的本地画图参考图提示块。
  * 无命中时返回空字符串，零额外 Token 开销。
  */
-export function buildRefImagePromptHint(matchedItems, { provider = 'agy-native' } = {}) {
+export function buildRefImagePromptHint(matchedItems, { provider = 'agy-native', background = false } = {}) {
     if (!Array.isArray(matchedItems) || matchedItems.length === 0)
         return '';
     const validItems = matchedItems.filter(Boolean);
@@ -63,7 +63,7 @@ export function buildRefImagePromptHint(matchedItems, { provider = 'agy-native' 
     const isAgyNative = provider === 'agy-native';
     const refPaths = validItems.map((item) => String(item.filePath || '').trim()).filter(Boolean);
     const hasSelfRef = validItems.some((item) => item.isSelf === true);
-    const lines = [
+    const lines = background ? ['【工作室参考图】由后台自动匹配并附带，画图只用 qq_codex_generate_image。'] : [
         isAgyNative
             ? '【AGY 生图工作室·本地参考图（标签已自动命中）】当前对话关键词命中了以下参考图；调用 `generate_image` 时**必须**在参数 `ImagePaths` 数组中原样传入下方本地路径（若调用 AGY 原生 `image-generator` 子代理，也必须把对应本地路径与参考说明明确传给它并要求其传 `ImagePaths`，必要时可先用 `view_file`/`read_file` 查看参考图确认细节），成图后必须立即调用 `qq_send_generated_image` 把图片发出去（绝对不能只口头回复画好了）：'
             : '【AGY 生图工作室·本地参考图（标签已自动命中）】当前对话关键词命中了以下参考图；请**优先直接调用 `qq_codex_generate_image`**（宿主会自动附带下方生图工作室参考图并按所选生图引擎一步生成发出；若改用 `generate_image` 或 AGY 原生 `image-generator` 子代理，必须显式传入 `ImagePaths` 本地路径并在成图后立即调用 `qq_send_generated_image` 发出）：',
@@ -81,7 +81,7 @@ export function buildRefImagePromptHint(matchedItems, { provider = 'agy-native' 
         const pathPart = item.filePath ? `（本地路径: ${item.filePath}）` : '';
         lines.push(`${i + 1}. [${catLabel}${selfTag}] ${item.name}${tagPart}${pathPart}${notePart}`);
     }
-    if (isAgyNative && refPaths.length > 0) {
+    if (!background && isAgyNative && refPaths.length > 0) {
         lines.push(`→ 必填参考图参数：ImagePaths: ${JSON.stringify(refPaths)}`);
     }
     if (hasSelfRef) {

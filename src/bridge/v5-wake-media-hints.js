@@ -1,3 +1,5 @@
+import { pendingDrawingHint } from './background-drawing.js';
+import { usesBackgroundDrawing } from '../v5/ref-image-settings.js';
 import fs from 'node:fs';
 import { resolveCodexBinary } from '../codex-imagegen.js';
 import { buildTurnTtsPromptAndAutoVoicePlan } from '../group-enhancements.js';
@@ -150,15 +152,22 @@ function preflightImage(sources, media, hints) {
     }
     return { allowed, softImageGen: allowed && soft, blocked: requested && !allowed };
 }
-function buildImagePlan({ studioSupport, v2ToolEnabled }, { onDemandActive, reason }, { intentSniff, studioCfg }, { allowed: imagegenAllowedForSession, softImageGen, blocked }) {
+function buildImagePlan({ studioSupport, v2ToolEnabled }, { onDemandActive, reason, key }, { intentSniff, studioCfg }, { allowed: imagegenAllowedForSession, softImageGen, blocked }) {
     const active = imagegenAllowedForSession && (!onDemandActive || reason !== 'bootstrap');
     const effectiveNeedsImageGen = Boolean(active && !softImageGen && intentSniff.needsImageGen);
     const effectiveDeliveryOnly = Boolean(active && !intentSniff.needsImageGen && intentSniff.needsImageDelivery);
     const { isAgyNativeStudio, available } = managedProviders(studioCfg, studioSupport);
+    const background = usesBackgroundDrawing(studioCfg, key) && v2ToolEnabled('codexGenerateImage') && v2ToolEnabled('sendGeneratedImage');
     const hasCodexOrApi = effectiveNeedsImageGen &&
         v2ToolEnabled('codexGenerateImage') &&
-        (available || (!(isAgyNativeStudio && v2ToolEnabled('sendGeneratedImage')) && Boolean(resolveCodexBinary())));
+        (background || available || (!(isAgyNativeStudio && v2ToolEnabled('sendGeneratedImage')) && Boolean(resolveCodexBinary())));
     const proactiveImageHint = studioCfg.proactiveStrategy === 'contextual' ? '；当聊到穿搭、自拍或适合配图的场景时，可主动调画图或自拍工具分享一张图（保持克制，不刷屏）' : '';
+    if (background && (hasCodexOrApi || softImageGen)) {
+        const opening = key.startsWith('qq:group:') ? '群聊用 startMessage 自然说一句开画了，桥接代发。' : '';
+        const intent = softImageGen ? '仅在确有制图需求时' : '';
+        const imageGenLine = `【后台画图】${intent}只调用工作室工具 qq_codex_generate_image，勿在本轮自行画图。传 prompt、原请求 replyToMessageId，改图传 referenceMessageIds，随图配文用 caption。${opening}queued=true 表示已接单，立即 <cat-silent/> 收尾，不再另发等待提示、不重画、不报喜。完成后自动发回原会话，失败会再通知你${proactiveImageHint}。\n\n`;
+        return { effectiveNeedsImageGen, imagegenAllowedForSession, hasCodexOrApi: true, imageGenLine, background };
+    }
     const imageGenLine = blocked
         ? '【生图限制】本轮未通过授权或额度检查，禁止调用 generate_image、image-generator 或其他生图与投递工具。\n\n'
         : softImageGen
@@ -178,7 +187,7 @@ function buildImagePlan({ studioSupport, v2ToolEnabled }, { onDemandActive, reas
                                 : '';
     return { effectiveNeedsImageGen, imagegenAllowedForSession, hasCodexOrApi, imageGenLine };
 }
-function buildImageReferences({ v2ToolEnabled, agyDailySchedule, refImageStore, resolveSelfAvatarPath }, { providerActive, contextQuery }, { selfNameCandidates, studioCfg }, { effectiveNeedsImageGen }) {
+function buildImageReferences({ v2ToolEnabled, agyDailySchedule, refImageStore, resolveSelfAvatarPath }, { providerActive, contextQuery }, { selfNameCandidates, studioCfg }, { effectiveNeedsImageGen, background }) {
     const refsAllowed = !providerActive && effectiveNeedsImageGen && (v2ToolEnabled('sendGeneratedImage') || v2ToolEnabled('codexGenerateImage'));
     if (!refsAllowed)
         return { turnRefs: [], refImageLine: '' };
@@ -218,8 +227,9 @@ function buildImageReferences({ v2ToolEnabled, agyDailySchedule, refImageStore, 
             }
         }
     }
-    const turnRefs = matchedRefs;
-    const hint = buildRefImagePromptHint(matchedRefs, { provider: studioCfg.provider });
+    // The host attaches references. Avoid instructing the chat engine to start a second, foreground render.
+    const turnRefs = background ? matchedRefs.map(item => ({ ...item, filePath: '' })) : matchedRefs;
+    const hint = buildRefImagePromptHint(turnRefs, { provider: studioCfg.provider, background });
     const refImageLine = hint ? `${hint}\n\n` : '';
     return { turnRefs, refImageLine };
 }
@@ -318,7 +328,7 @@ export function createWakeMediaHints(deps, checkOwnerChat, studioSupport) {
             qqFaceLine,
             imagegenAllowedForSession,
             hasCodexOrApi,
-            imageGenLine,
+            imageGenLine: (providerActive ? '' : pendingDrawingHint(st)) + imageGenLine,
             turnRefs,
             refImageLine,
             unreadImgIds,

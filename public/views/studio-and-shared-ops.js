@@ -622,6 +622,9 @@ function applyStudioProvider(c) {
     const provEl = studioNode('studioProvider');
     if (provEl)
         provEl.value = c.provider || 'agy-native';
+    const background = studioNode('studioBackgroundDrawing');
+    if (background)
+        background.checked = c.backgroundDrawing === true;
     for (const key of ['fallbackCli', 'fallbackApi']) {
         const field = studioNode(key === 'fallbackCli' ? 'studioFallbackCli' : 'studioFallbackApi');
         if (field)

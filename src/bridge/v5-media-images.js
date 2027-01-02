@@ -26,12 +26,14 @@ export function createImageBudget(ports, { genImageSendTimes }) {
         }
         return sendCfg;
     }
-    function checkImageBudget(key) {
+    function checkImageBudget(key, pending = 0) {
         const session = canonicalV2Key(key) || key;
         const owner = isPrivateSessionKey(session) && isOwnerChatSessionKey?.(session);
         const sendCfg = sendSettings();
         try {
-            checkImageRateLimit(genImageSendTimes.get(session) ?? [], sendCfg, owner);
+            const times = genImageSendTimes.get(session) ?? [];
+            const now = Date.now();
+            checkImageRateLimit(pending ? times.concat(Array(pending).fill(now)) : times, sendCfg, owner, now);
         }
         catch (imgLimitErr) {
             globalThis.__hakimiDecisionTrace?.record?.({
@@ -114,9 +116,10 @@ export function createImageBudget(ports, { genImageSendTimes }) {
         getRateLimitStatus,
         resetRateLimits,
     };
-    async function sendImageOnChain(key, action, params) {
+    async function sendImageOnChain(key, action, params, beforeDelivery) {
         // Recheck after waiting in the queue, before calling OneBot.
         const session = checkImageBudget(key);
+        beforeDelivery?.();
         const data = await getBotForKey(key).call(action, params, { timeoutMs: 45000 });
         const now = Date.now();
         const recent = (genImageSendTimes.get(session) ?? []).filter((t) => now - t < 3_600_000);
@@ -277,7 +280,7 @@ export function createGeneratedSender(ports, { rememberSelfSentMessageId, resolv
             assertSendAllowed();
             const archive = imageArchive(ports.cfg);
             const account = archive?.account();
-            const data = await sendImageOnChain(key, action, params);
+            const data = await sendImageOnChain(key, action, params, options.beforeDelivery);
             rememberSelfSentMessageId(key, data?.message_id);
             await archive?.record(key, String(data?.message_id), buf, account);
             return { messageId: data?.message_id ?? null };

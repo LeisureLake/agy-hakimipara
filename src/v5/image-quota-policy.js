@@ -46,18 +46,19 @@ export function reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson) 
             payload.retryAfterSeconds = res.retryAfterSeconds;
         sendJson(payload, res.status || 429);
     }
-    return res;
+    // Delayed delivery must recheck the original caller, not whoever spoke most recently.
+    return { ...res, callerUserId: caller.userId };
 }
 /**
  * 生图前置限流检查辅助函数（供 social-v2-media.js 复用，保持主路由行数精简）。
  * 命中发图滑动窗口上限时同步回滚工作室与群配额并写入决策追踪，返回 true 表示已拦截响应。
  */
-export function precheckImageBudgetOrReject({ ctx, canonicalKey, id, promptText, igGuardRes, codexReserve, sendJson, }) {
+export function precheckImageBudgetOrReject({ ctx, canonicalKey, id, promptText, igGuardRes, codexReserve, sendJson, pending = 0 }) {
     const preCheckBudget = ctx?.checkImageBudget || host.__hakimiMediaBudget?.checkImageBudget;
     if (typeof preCheckBudget !== 'function')
         return false;
     try {
-        preCheckBudget(canonicalKey);
+        preCheckBudget(canonicalKey, pending);
         return false;
     }
     catch (error) {

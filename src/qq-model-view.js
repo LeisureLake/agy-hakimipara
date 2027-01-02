@@ -856,6 +856,7 @@ export function generatedImageFields(z) {
             .min(2)
             .max(3000)
             .describe('详细的画面视觉描述（推荐用清晰的英文或中文描述构图、画风、人物特征与光影；若带了 referenceMessageIds，可用 image 1 / image 2 指代参考图）'),
+        startMessage: z.string().max(500).optional().describe('仅当启用后台画图时，群聊开画前由桥接代发的一句话。和随图配文 caption 分开。'),
         caption: z
             .string()
             .max(500)

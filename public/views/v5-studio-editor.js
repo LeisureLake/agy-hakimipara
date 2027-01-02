@@ -225,6 +225,7 @@ studioNode("studioSaveCfgBtn")?.addEventListener("click", async function() {
   try {
     const t = {
       autoSelfRefInImages: studioNode("studioAutoSelfRef")?.checked !== false,
+      backgroundDrawing: studioNode("studioBackgroundDrawing")?.checked === true,
       fallbackCli: studioNode("studioFallbackCli")?.checked === true,
       fallbackApi: studioNode("studioFallbackApi")?.checked === true,
       provider: studioNode("studioProvider")?.value || "agy-native",

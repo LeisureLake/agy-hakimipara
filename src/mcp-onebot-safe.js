@@ -358,7 +358,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
     qq_send_generated_image: '发送本会话刚生成的图片。previewOnly=true 仅预览，不发送。',
     qq_send_web_image: '将公网 http(s) 图片链接发到当前会话（支持 fallbackUrl 与 caption）。',
     qq_extract_and_send_video: '解析微博/小红书/抖音/B站/X等外链视频并直发 MP4 到群聊（或 sendToChat=false 落盘≤14MB供 read_file 观看）。',
-    qq_codex_generate_image: '调用本机 Codex image_gen 生图或参考群消息改图并一步发到当前会话。',
+    qq_codex_generate_image: '按工作室设置画图或改图并发送。后台模式群聊可填 startMessage，queued=true 时立即收尾，成图自动发。',
     qq_send_poke: '发送 QQ 拍一拍（群聊传 targetUserId 填群友 QQ 号或群昵称，刚被拍也可省略回拍；传 throughSeq 可一步标已读收尾）。',
     qq_react_emoji: '对指定消息贴表情回应（如 76 赞、66 爱心、128077 👍）。',
     qq_recall_message: '撤回机器人自己刚发出的消息。',
