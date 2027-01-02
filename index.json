@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2027-01-02T07:44:46.512Z",
+  "generatedAt": "2027-01-02T09:35:04.869Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -255,6 +255,59 @@
         "comments": 0,
         "downloads": 0
       }
+    },
+    {
+      "id": "cross-platform-identity-bridge",
+      "name": "跨端身份与记忆桥",
+      "version": "1.0.0",
+      "description": "维护 QQ、微信、抖音、Discord、Telegram 之间的跨端身份映射，将跨平台发言按会话严格隔离同步并智能注入记忆上下文。",
+      "module": "channels",
+      "capsuleId": "cross-platform-identity-bridge",
+      "capsuleLabel": "跨端记忆桥",
+      "tags": [
+        "QQ",
+        "微信",
+        "抖音",
+        "Discord",
+        "Telegram",
+        "跨端记忆",
+        "身份映射"
+      ],
+      "author": "Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "5.0.0",
+      "requires": [],
+      "capabilities": [],
+      "path": "packages/cross-platform-identity-bridge-v1.0.0.zip",
+      "sha256": "1383707850dd805dfce3bebc4e6dde95ad1a00dcce08975210ab2af82f68e513",
+      "sizeBytes": 18149,
+      "publishedAt": "2027-01-02",
+      "updatedAt": "2027-01-02",
+      "menuCommands": [
+        {
+          "cmd": "/xid",
+          "usage": "/xid [list|add|del|who ...]",
+          "desc": "管理 QQ、微信、抖音、Discord、Telegram 之间的跨端身份映射",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/xsync",
+          "usage": "/xsync [平台] [来源群] 昵称：发言内容",
+          "desc": "将一条跨平台发言同步到当前会话记忆中",
+          "scope": "all",
+          "ownerOnly": false
+        },
+        {
+          "cmd": "/xmem",
+          "usage": "/xmem [list [平台|数量]|clear]",
+          "desc": "查看或清空当前会话已同步的跨端发言记忆",
+          "scope": "all",
+          "ownerOnly": false
+        }
+      ]
     },
     {
       "id": "daily-luck",

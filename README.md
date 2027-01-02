@@ -4,7 +4,7 @@
 > 所有 `test-*` 仅测试用占位包均已剔除；每个扩展包均通过 `scripts/market-check.mjs` 静态安全与能力审计。
 
 - 索引地址：`https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/index.json`
-- 收录插件数：**45**
+- 收录插件数：**46**
 
 | 插件 ID | 名称 | 版本 | 归属模块 / 胶囊 | 权限声明 | 包体积 |
 |---|---|---|---|---|---|
@@ -13,6 +13,7 @@
 | `book-companion-bridge` | 猫猫共读书房 | `1.0.0` | `daily` (猫猫共读书房) | `filesystem` | `22960 B` |
 | `buckshot-dealer` | 自定义恶魔轮盘（PVE 角色对决） | `2.0.1` | `daily` (自定义轮盘) | `network, filesystem, process, onebot, plugin-config` | `2615018 B` |
 | `cat-farm` | 猫猫农场（测试中） | `1.3.1` | `daily` (猫猫农场（测试中）) | `filesystem, network, onebot` | `1796779 B` |
+| `cross-platform-identity-bridge` | 跨端身份与记忆桥 | `1.0.0` | `channels` (跨端记忆桥) | `none` | `18149 B` |
 | `daily-luck` | 今日人品 | `1.4.1` | `daily` (今日人品) | `filesystem` | `216544 B` |
 | `fluidsynth-composer` | FluidSynth · AI 编曲工坊 | `1.3.0` | `daily` (AI 编曲工坊) | `process, filesystem, network, onebot` | `41346 B` |
 | `followup-judge` | 对话保持意图判官 | `1.0.0` | `behavior` (对话保持意图判官) | `network` | `13655 B` |
