@@ -1,3 +1,4 @@
+import { codexConfig } from '../codex-app-server.js';
 import { initialSocialConfig, applySocialConfig } from './v5-social-config.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { performanceOptions } from '../turn-performance.js';
@@ -5,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { normalizeOneBotConfig } from '../onebot-client.js';
 import { DEFAULT_ONEBOT_LAUNCHER_CONFIG, normalizeOneBotLauncherConfig } from '../onebot-launcher.js';
-import { AGY_BACKEND_MODES, normalizeMaxConcurrentTurns, resolveEffectiveBotAgyHome, validateSafeBotAgyHomePath } from '../agy-client.js';
+import { BRIDGE_BACKEND_MODES, normalizeMaxConcurrentTurns, resolveEffectiveBotAgyHome, validateSafeBotAgyHomePath } from '../agy-client.js';
 import { isExternalChatBackendMode, normalizeExternalApiConfig } from '../external-chat-backend.js';
 import { normalizeBiliConfig } from '../bili/helpers-and-wbi.js';
 import { normalizeCompanionConfig } from '../companion-state.js';
@@ -328,7 +329,8 @@ function resolveAgyConfig(file, ROOT, safeResolveAgyBinary, rememberProtectedCre
   if (externalApi.geminiApiKey) rememberProtectedCredential(externalApi.geminiApiKey);
   return {
     performance: performanceOptions(file.agy?.performance),
-    backendMode: AGY_BACKEND_MODES.includes(String(file.agy?.backendMode || '').trim()) ? String(file.agy?.backendMode).trim() : 'auto',
+    codex: codexConfig(file.agy?.codex),
+    backendMode: BRIDGE_BACKEND_MODES.includes(String(file.agy?.backendMode || '').trim()) ? String(file.agy?.backendMode).trim() : 'auto',
     externalApi,
     botAgyHomeEnabled: Boolean(effBotHome) && iso.enabled,
     botAgyHomePath: safeHomeCheck.ok ? iso.customPath : '',
@@ -488,6 +490,11 @@ function applyBackend(cfg, log) {
           ? cfg.agy.externalApi?.geminiModel || cfg.agy.model
           : cfg.agy.model;
     cfg.dsh.reasoningEffort = extMode ? 'none' : cfg.agy.effort;
+    if (cfg.agy.backendMode === 'codex-cli') {
+      cfg.dsh.provider = 'codex-cli';
+      cfg.dsh.model = cfg.agy.codex.model;
+      cfg.dsh.reasoningEffort = cfg.agy.codex.effort;
+    }
     cfg.dsh.authTokenExplicit = false;
   } else {
     cfg.dsh.authTokenExplicit = Boolean(cfg.dsh.authToken);

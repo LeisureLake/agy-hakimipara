@@ -10,7 +10,7 @@ function renderBotAgyHomePanel(o) {
   if (i)
     i.checked = c;
   if (n)
-    n.hidden = !c;
+    n.hidden = !c || o.backendMode === "codex-cli";
   if (s) {
     if (o.botAgyHomePath !== void 0) {
       s.value = o.botAgyHomePath || "";

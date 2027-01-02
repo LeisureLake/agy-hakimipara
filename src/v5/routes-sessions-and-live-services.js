@@ -39,7 +39,7 @@ export function consoleReplyMode(ctx, target, group) {
     if (ctx.currentMode !== 'reserved2')
         return 'legacy';
     const opts = ctx.cfg.socialV2?.fastPath;
-    const external = ['gemini-api', 'openai-compat'].includes(ctx.cfg.agy?.backendMode ?? '');
+    const external = ['gemini-api', 'openai-compat', 'codex-cli'].includes(ctx.cfg.agy?.backendMode ?? '');
     if (group && (opts?.enabled !== false || external))
         return 'tags';
     const key = ctx.canonicalV2Key?.(target) || target;

@@ -210,13 +210,14 @@ async function finishTurn(input) {
 function shouldUseFastPath(input) {
   const { sendToolSucceededSessions } = input.services;
   const { currentMode, key, ended, cfg, frame, startedTurnBackend, progress } = input;
+  const backend = String(frame.event?.data?.backend || startedTurnBackend || '');
   return (
     currentMode === 'reserved2' &&
     key &&
     !progress.isSilentTurn &&
     !input.streamSt?.deliveryUnknown &&
     ended.reason?.kind === 'completed' &&
-    (cfg.socialV2?.fastPath?.enabled !== false || ['openai-compat', 'gemini-api'].includes(String(frame.event?.data?.backend || startedTurnBackend || ''))) &&
+    (cfg.socialV2?.fastPath?.enabled !== false || backend === 'codex-cli' || ['openai-compat', 'gemini-api'].includes(backend)) &&
     !sendToolSucceededSessions.has(frame.sessionId) &&
     typeof ended.text === 'string' &&
     ended.text.includes('<')

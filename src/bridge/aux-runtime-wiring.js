@@ -233,6 +233,7 @@ function createSemanticService(ports, SEMANTIC_AUX_WS_DIR) {
       const cfg = getCfg();
       const api = getApi();
       const mode = String(cfg.agy?.backendMode || 'auto').toLowerCase();
+      if (mode === 'codex-cli') return Boolean(api?.codexChat?.status.ready);
       if (isExternalChatBackendMode(mode)) {
         return isExternalProviderConfigured(api?.getExternalApiConfig?.({ maskSecret: false }), mode);
       }
@@ -251,6 +252,12 @@ function createSemanticService(ports, SEMANTIC_AUX_WS_DIR) {
       try {
         const targetModel = model || defaultSemanticModel(cfg.agy?.model);
         const backendMode = String(cfg.agy?.backendMode || 'auto').toLowerCase();
+        if (!memoryOnly && backendMode === 'codex-cli') {
+          return await api.codexChat.run({
+            model: api.codex.model, effort: api.codex.effort, auxiliary: true,
+            sessionKey: 'semantic-aux', promptText: String(prompt || ''), timeoutMs: timeoutMs || 45000,
+          });
+        }
         const cliBin = resolveAgyBinary(cfg.agy?.binaryPath || '', { dataDir: ROOT });
         const runCliFallback = async (binaryPath) => {
           try {

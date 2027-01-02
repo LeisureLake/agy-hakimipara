@@ -56,7 +56,7 @@ function applyBackendBranding(e) {
   const n = modelNode("brandSubtitle");
   const a = modelNode("engineSectionTitle");
   if (n) {
-    n.textContent = s ? "By Bilibili 陆嘉静 · OpenAI API" : _ ? "By Bilibili 陆嘉静 · Gemini API" : r ? d.reason === "threshold" ? "By Bilibili 陆嘉静 · 阈值接管中" : "By Bilibili 陆嘉静 · API 兜底中" : o ? "By Bilibili 陆嘉静 · 内置引擎" : "By Bilibili 陆嘉静 · AGY 引擎";
+    n.textContent = "By Bilibili 陆嘉静 · " + (t === "codex-cli" ? "Codex CLI" : s ? "OpenAI API" : _ ? "Gemini API" : r ? d.reason === "threshold" ? "阈值接管中" : "API 兜底中" : o ? "内置引擎" : "AGY 引擎");
   }
   if (a)
     a.textContent = s || _ ? "主聊天模型选择" : "模型与思考强度";

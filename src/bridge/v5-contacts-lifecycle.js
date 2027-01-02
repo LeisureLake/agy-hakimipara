@@ -7,7 +7,7 @@ import { REASONING_EFFORT_DEFAULT, REASONING_EFFORT_NONE } from './bootstrap-fs-
 import { isExternalChatBackendMode, normalizeExternalApiConfig } from '../external-chat-backend.js';
 function createChatModelResolver({ getCfg, getApi, getModelSelectionEpoch, reverse, modelAppliedSessions, sleep, log, }) {
     function resolveSessionModelOverride(cfg, rawKey) {
-        const overrides = cfg?.agy?.sessionModelOverrides;
+        const overrides = cfg?.agy?.backendMode === 'codex-cli' ? cfg.agy.codex?.sessionModelOverrides : cfg?.agy?.sessionModelOverrides;
         if (!overrides || typeof overrides !== 'object')
             return null;
         const key = String(rawKey ?? '').trim();
@@ -51,17 +51,18 @@ function createChatModelResolver({ getCfg, getApi, getModelSelectionEpoch, rever
         const isAgy = cfg.backend === 'agy-cli';
         const activeBackendMode = isAgy ? String(api?.backendMode || cfg.agy?.backendMode || 'auto') : '';
         const isExtMode = isAgy && isExternalChatBackendMode(activeBackendMode);
+        const codex = activeBackendMode === 'codex-cli' ? cfg.agy.codex : null;
         const extCfgNow = isExtMode ? api?.getExternalApiConfig?.({ maskSecret: false }) || normalizeExternalApiConfig(cfg.agy?.externalApi) : null;
-        const provider = isExtMode ? activeBackendMode : isAgy ? 'antigravity' : String(cfg.dsh?.provider || 'deepseek-official');
+        const provider = (isExtMode || codex) ? activeBackendMode : isAgy ? 'antigravity' : String(cfg.dsh?.provider || 'deepseek-official');
         const defaultGlobalModel = isExtMode
             ? activeBackendMode === 'gemini-api'
                 ? extCfgNow.geminiModel
                 : extCfgNow.openaiModel
             : String((isAgy ? cfg.agy?.model : cfg.dsh?.model) || cfg.dsh?.model || 'deepseek-flash');
-        const model = learnerModel || override?.model || defaultGlobalModel;
+        const model = learnerModel || override?.model || codex?.model || defaultGlobalModel;
         const configuredEffort = isExtMode
             ? REASONING_EFFORT_NONE
-            : override?.effort || String((isAgy ? cfg.agy?.effort : cfg.dsh?.reasoningEffort) || REASONING_EFFORT_DEFAULT);
+            : override?.effort || codex?.effort || String((isAgy ? cfg.agy?.effort : cfg.dsh?.reasoningEffort) || REASONING_EFFORT_DEFAULT);
         const effort = configuredEffort === REASONING_EFFORT_NONE ? '' : configuredEffort;
         const attemptPlans = effort
             ? [

@@ -1,3 +1,5 @@
+import { CodexChatEngine } from './codex-chat.js';
+import { CODEX_MODE, codexConfig, selectCodexModel } from './codex-app-server.js';
 import * as sessionsOps from './v5/agy-client-sessions.js';
 import * as modelsOps from './v5/agy-client-models.js';
 import * as slotsOps from './v5/agy-client-slots.js';
@@ -17,12 +19,12 @@ import { proxyAwareFetch } from './system-proxy.js';
 import { archiveClientConversationQuietly } from './client-ls-runner.js';
 import { ExternalConversationStore, normalizeExternalApiConfig } from './external-chat-backend.js';
 import { createAsyncAtomicJsonWriter } from './v5/atomic-json-writer.js';
-import { AGY_ACCEPTED_EFFORT_OPTIONS, AGY_BACKEND_MODES, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, DEFAULT_CONTEXT_GUARD, FALLBACK_AGY_MODELS, MAX_CLIENT_LS_PROMPT_CHARS, atomicWriteJson, classifyAgyModelGroup, classifyUpstreamError, finishInputSample, fitPromptWithinBudget, mapWakeReasonToPreviewTag, normalizeAgyToolName, normalizeAgyUsage, normalizeContextGuardConfig, normalizeEffortValue, noteFirstInput, parseAgyModelsOutput, pickBestAvailableAgyModel, resolveAgyBinary, resolveEffectiveContextGuard, resolvePinnedAgyBinary, summarizePromptForLivePreview, validateSafeAgyBinaryPath, } from './agy/prompt-budget-and-preview.js';
+import { AGY_ACCEPTED_EFFORT_OPTIONS, AGY_BACKEND_MODES, BRIDGE_BACKEND_MODES, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, DEFAULT_CONTEXT_GUARD, FALLBACK_AGY_MODELS, MAX_CLIENT_LS_PROMPT_CHARS, atomicWriteJson, classifyAgyModelGroup, classifyUpstreamError, finishInputSample, fitPromptWithinBudget, mapWakeReasonToPreviewTag, normalizeAgyToolName, normalizeAgyUsage, normalizeContextGuardConfig, normalizeEffortValue, noteFirstInput, parseAgyModelsOutput, pickBestAvailableAgyModel, resolveAgyBinary, resolveEffectiveContextGuard, resolvePinnedAgyBinary, summarizePromptForLivePreview, validateSafeAgyBinaryPath, } from './agy/prompt-budget-and-preview.js';
 import { buildAgyCliEnv, buildIsolatedAgyLoginCommand, buildWindowsDetachedLoginSpawnSpec } from './v5/agy-home-runtime.js';
 import { inspectBotAgyHomeCredentials, syncBotAgyHomeCredentials } from './agy/bot-home-isolation.js';
 export { normalizeMaxConcurrentTurns } from './v5/agy-client-slots.js';
 export { executeAgyCliPrintTurn };
-export { AGY_ACCEPTED_EFFORT_OPTIONS, AGY_BACKEND_MODES, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, DEFAULT_CONTEXT_GUARD, FALLBACK_AGY_MODELS, MAX_CLIENT_LS_PROMPT_CHARS, buildAgyCliEnv, buildIsolatedAgyLoginCommand, buildWindowsDetachedLoginSpawnSpec, classifyAgyModelGroup, classifyUpstreamError, finishInputSample, fitPromptWithinBudget, inspectBotAgyHomeCredentials, mapWakeReasonToPreviewTag, normalizeAgyToolName, normalizeAgyUsage, normalizeContextGuardConfig, noteFirstInput, parseAgyModelsOutput, pickBestAvailableAgyModel, resolveAgyBinary, resolveDefaultBotAgyHome, resolveEffectiveBotAgyHome, resolveEffectiveContextGuard, resolvePinnedAgyBinary, summarizePromptForLivePreview, syncBotAgyHomeCredentials, validateSafeAgyBinaryPath, validateSafeBotAgyHomePath, };
+export { AGY_ACCEPTED_EFFORT_OPTIONS, AGY_BACKEND_MODES, BRIDGE_BACKEND_MODES, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, DEFAULT_CONTEXT_GUARD, FALLBACK_AGY_MODELS, MAX_CLIENT_LS_PROMPT_CHARS, buildAgyCliEnv, buildIsolatedAgyLoginCommand, buildWindowsDetachedLoginSpawnSpec, classifyAgyModelGroup, classifyUpstreamError, finishInputSample, fitPromptWithinBudget, inspectBotAgyHomeCredentials, mapWakeReasonToPreviewTag, normalizeAgyToolName, normalizeAgyUsage, normalizeContextGuardConfig, noteFirstInput, parseAgyModelsOutput, pickBestAvailableAgyModel, resolveAgyBinary, resolveDefaultBotAgyHome, resolveEffectiveBotAgyHome, resolveEffectiveContextGuard, resolvePinnedAgyBinary, summarizePromptForLivePreview, syncBotAgyHomeCredentials, validateSafeAgyBinaryPath, validateSafeBotAgyHomePath, };
 export class AgyApiClient {
     _quotaFallbackUntil = 0;
     _modelsProbed = false;
@@ -81,10 +83,10 @@ export class AgyApiClient {
     warmPoolEnabled;
     warmPoolFollowConcurrency;
     _stateFileSeeded;
-    constructor({ backendMode = 'auto', performance, recordPerformance, binaryPath = '', dataDir = '', botAgyHome = '', workspaceDir = process.cwd(), stateFile = '', defaultModel = DEFAULT_AGY_MODEL, defaultEffort = 'low', turnTimeoutMs = 600000, maxThinkingMs = 75_000, maxThinkingChars = 5500, firstOutputStallTimeoutMs = undefined, toolStallTimeoutMs = 150_000, toolStallSlowTimeoutMs = 300_000, contextGuard = undefined, externalApi = undefined, maxConcurrentTurns = 2, warmPoolEnabled = undefined, maxWarmProcesses = 4, warmPool = null, warmIdleTtlMs = 2 * 60 * 60 * 1000, rateLimitCooldownMs = 45 * 1000, fatalAuthCooldownMs = 180 * 1000, log = () => { }, resolveKey = () => '', resolveSessionToken = () => '', resolveMcpProfile = () => '', onInlineHostLookup = null, sqliteMemory = null, spawnImpl = nodeSpawn, execFileImpl = nodeExecFile, fetchImpl = proxyAwareFetch, homeDir = os.homedir(), maxLiveHistory = 500, modelsCacheTtlMs = 5 * 60 * 1000, } = {}) {
+    constructor({ backendMode = 'auto', codex, codexChat, performance, recordPerformance, binaryPath = '', dataDir = '', botAgyHome = '', workspaceDir = process.cwd(), stateFile = '', defaultModel = DEFAULT_AGY_MODEL, defaultEffort = 'low', turnTimeoutMs = 600000, maxThinkingMs = 75_000, maxThinkingChars = 5500, firstOutputStallTimeoutMs = undefined, toolStallTimeoutMs = 150_000, toolStallSlowTimeoutMs = 300_000, contextGuard = undefined, externalApi = undefined, maxConcurrentTurns = 2, warmPoolEnabled = undefined, maxWarmProcesses = 4, warmPool = null, warmIdleTtlMs = 2 * 60 * 60 * 1000, rateLimitCooldownMs = 45 * 1000, fatalAuthCooldownMs = 180 * 1000, log = () => { }, resolveKey = () => '', resolveSessionToken = () => '', resolveMcpProfile = () => '', onInlineHostLookup = null, sqliteMemory = null, spawnImpl = nodeSpawn, execFileImpl = nodeExecFile, fetchImpl = proxyAwareFetch, homeDir = os.homedir(), maxLiveHistory = 500, modelsCacheTtlMs = 5 * 60 * 1000, } = {}) {
         this.perf = performanceOptions(performance);
         this.recordPerformance = recordPerformance;
-        this.backendMode = AGY_BACKEND_MODES.includes(String(backendMode || '').trim()) ? String(backendMode).trim() : 'auto';
+        this.backendMode = BRIDGE_BACKEND_MODES.includes(String(backendMode || '').trim()) ? String(backendMode).trim() : 'auto';
         this.stateFile = stateFile ? path.resolve(String(stateFile)) : '';
         this.dataDir = String(dataDir || '').trim()
             ? path.resolve(String(dataDir).trim())
@@ -136,6 +138,10 @@ export class AgyApiClient {
         this.warmPoolFollowConcurrency = warmPool?.followConcurrency !== false;
         this.disableStandbyAtOrBelow = Number.isFinite(Number(warmPool?.disableStandbyAtOrBelow)) ? Number(warmPool.disableStandbyAtOrBelow) : 1;
         this.warmIdleTtlMs = Math.max(10_000, Number(warmIdleTtlMs) || 2 * 60 * 60_000);
+        this.codex = codexConfig(codex);
+        this.codexChat = codexChat || new CodexChatEngine({
+            dataDir: this.dataDir, maxThreads: this.maxWarmProcesses, idleMs: this.warmIdleTtlMs,
+        });
         this.maxConcurrentTurns = slotsOps.normalizeMaxConcurrentTurns(maxConcurrentTurns, 2);
         this.rateLimitCooldownMs = Math.max(1000, Number(rateLimitCooldownMs) || 45_000);
         this.fatalAuthCooldownMs = Math.max(5000, Number(fatalAuthCooldownMs) || 180_000);
@@ -345,6 +351,51 @@ export class AgyApiClient {
     }
     getLiveHistory(options = undefined) {
         return modelsOps.getLiveHistory.call(this, options);
+    }
+    codexSelection(key) {
+        const overrides = this.codex.sessionModelOverrides;
+        const canonical = /^(?:group|private):/.test(key) ? 'qq:' + key : key;
+        const { model, effort } = overrides[canonical] || overrides[key] || this.codex;
+        return { model, effort };
+    }
+    codexBinding(sessionId) {
+        const sessionKey = this._resolveSessionKey(sessionId);
+        return {
+            sessionId, sessionKey, ...this.codexSelection(sessionKey),
+            boundToken: this._resolveSessionToken(sessionId), profile: this._resolveMcpProfile(sessionId),
+            workspaceDir: this.workspaceDir, dataDir: this.dataDir,
+        };
+    }
+    setCodexConfig(next) {
+        this.codex = codexConfig(next);
+        if (this.backendMode !== CODEX_MODE) return;
+        for (const s of this._sessions.values()) {
+            if (s.lastBackend === CODEX_MODE && s.conversationModel &&
+                s.conversationModel !== this.codexSelection(this._resolveSessionKey(s.sessionId)).model) {
+                this.rotateSessionConversation(s.sessionId, '切换 Codex 模型');
+            }
+        }
+    }
+    async probeCodex(settings = null, { force = true } = {}) {
+        const config = this.codex;
+        const last = this.codexChat.status;
+        const status = !force && last.ready && last.isolated && Date.now() - last.checkedAt < this._modelsCacheTtlMs
+            ? last : await this.codexChat.probe(settings);
+        if (this.backendMode === CODEX_MODE && this.codex === config && (!config.model || !config.effort)) {
+            Object.assign(config, selectCodexModel(status, config));
+        }
+        return status;
+    }
+    async ensureCodexReady() {
+        const last = this.codexChat.status;
+        if (!last.ready && last.checkedAt && Date.now() - last.checkedAt < 30000) return;
+        await this.probeCodex(this.codex, { force: false });
+    }
+    prewarmCodex() {
+        return this.codexChat.connect(this.codex).then(() => {
+            this.codexChat.reap();
+            return { prewarmed: true };
+        }).catch(() => ({ prewarmed: false }));
     }
     setBackendMode(mode) {
         return modelsOps.setBackendMode.call(this, mode);

@@ -1,8 +1,9 @@
+import { saveCodexSettings } from './agy-settings.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import path from 'node:path';
 import { isExternalChatBackendMode, maskExternalApiConfig, normalizeExternalApiConfig, } from '../external-chat-backend.js';
 import { REASONING_EFFORT_DEFAULT, REASONING_EFFORT_NONE, AGY_DEFAULT_MODEL, AGY_DEFAULT_EFFORT, } from './session-catalog.js';
-export async function postEngineModel({ readBody, sendJson, isAgyBackend, api, cfg, ROOT, readConfigObject, atomicWriteJson, ctx, log, collectOverriddenSessionIds, }) {
+export async function postEngineModel({ req, readBody, sendJson, isAgyBackend, api, cfg, ROOT, readConfigObject, atomicWriteJson, ctx, log, collectOverriddenSessionIds, }) {
     const body = await readBody();
     const hasModel = body.model !== undefined;
     const rawEffort = body.reasoningEffort !== undefined ? body.reasoningEffort : body.effort;
@@ -12,6 +13,7 @@ export async function postEngineModel({ readBody, sendJson, isAgyBackend, api, c
         return true;
     }
     const activeBackendMode = isAgyBackend ? String(api.backendMode || cfg.agy?.backendMode || 'auto') : '';
+    if (activeBackendMode === 'codex-cli') return saveCodexSettings(ctx, req, sendJson, { model: body.model, effort: rawEffort });
     if (isAgyBackend && isExternalChatBackendMode(activeBackendMode)) {
         const prevExt = api.getExternalApiConfig?.({ maskSecret: false }) || normalizeExternalApiConfig(cfg.agy?.externalApi);
         let extModel = activeBackendMode === 'gemini-api' ? prevExt.geminiModel : prevExt.openaiModel;
@@ -121,8 +123,9 @@ export async function postEngineModel({ readBody, sendJson, isAgyBackend, api, c
     };
     return applyModelSelection();
 }
-export async function postEngineEffort({ readBody, ctx, sendJson, isAgyBackend, ROOT, readConfigObject, atomicWriteJson, cfg, collectOverriddenSessionIds, api, log, }) {
+export async function postEngineEffort({ req, readBody, ctx, sendJson, isAgyBackend, ROOT, readConfigObject, atomicWriteJson, cfg, collectOverriddenSessionIds, api, log, }) {
     const body = await readBody();
+    if (api.backendMode === 'codex-cli') return saveCodexSettings(ctx, req, sendJson, { effort: body.reasoningEffort });
     let effort;
     try {
         effort = ctx.normalizeReasoningEffort(body.reasoningEffort);
@@ -200,6 +203,11 @@ export async function saveSessionModel(request) {
     const canonicalKey = norm.key;
     const bareKey = norm.bareKey;
     const inherit = body?.inherit === true || !String(body?.model ?? '').trim();
+    if (isAgyBackend && (api.backendMode || cfg.agy?.backendMode) === 'codex-cli') {
+      return saveCodexSettings(ctx, req, sendJson, {
+        model: body.model, effort: body.reasoningEffort ?? body.effort,
+      }, { key: canonicalKey, bareKey, inherit });
+    }
     const { globalModel, globalEffort, provider } = sessionDefaults(request);
     const configFile = path.join(ROOT, 'config.json');
     const file = readConfigObject(configFile);

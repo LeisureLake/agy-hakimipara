@@ -94,7 +94,9 @@ function buildGuidance(base, turn, opts, snapshot, tasks, recalled) {
         ? '先处理当前消息；回复前若对方明显话没说完，可用 qq_wait_for_messages(purpose="reply") 补足短静默，已安静够久会立即返回，不要先长等。'
         : '请直接处理当前消息并一步收尾，无需额外等待。';
       const isClientLsVisionMode = Boolean(isAgyBackend && !external && activeAgyMode !== 'agy-cli');
-      const imgHint = preCachedImages.length
+      const imgHint = activeAgyMode === 'codex-cli' && preCachedImages.length
+      ? ' 图片已随本轮消息附上；如有缺图，可调用 qq_get_message_images。'
+      : preCachedImages.length
         ? preCachedImages.some((item) => item.mediaType === 'animated_gif_video')
           ? ' 对 preCachedImages 中的 animated_gif_video，调用 read_file(Path=filePath, VideoOptions={"ContentLayers":["frames"],"FPS":recommendedFps,"MediaResolution":"low"})，FPS 用各条目给出的数值。其他图片用 read_file(Path=filePath)。'
           : isClientLsVisionMode
@@ -282,6 +284,7 @@ async function submitPrompt(base, turn, gate, text, livePromptPreview, snapshot,
         sessionId,
         mode: 'queue',
         content,
+        ...(api.backendMode === 'codex-cli' && wakeSnapshot?.preCachedImages?.length && { codexImages: wakeSnapshot.preCachedImages }),
         silent: Boolean(opts.silent),
         ...(isAgyBackend && opts.wakeReason ? { priority: wakeSlotPriority(key, opts.wakeReason, checkOwnerChat(key)) } : {}),
         ...(wakeTiming ? { wakeTiming } : {}),

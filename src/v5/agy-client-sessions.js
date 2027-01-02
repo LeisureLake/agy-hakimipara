@@ -1,3 +1,4 @@
+import { CODEX_MODE } from '../codex-app-server.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { archiveClientConversationQuietly, probeTranscriptLastPromptTokens, pruneRotatedArchiveQuietly } from '../client-ls-runner.js';
@@ -297,6 +298,7 @@ export function setSqliteMemory(mem) {
     this.sqliteMemory = mem || null;
 }
 export function isExternalBackendActive() {
+    if (this.backendMode === CODEX_MODE) return true;
     if (isExternalChatBackendMode(this.backendMode))
         return true;
     const now = Date.now();
@@ -305,6 +307,7 @@ export function isExternalBackendActive() {
     return false;
 }
 export function prewarmExternalConnection() {
+    if (this.backendMode === CODEX_MODE) return this.prewarmCodex();
     const provider = this.backendMode === 'gemini-api'
         ? 'gemini-api'
         : this.backendMode === 'openai-compat'
@@ -419,6 +422,7 @@ export function rotateSessionConversation(sessionId, reason = 'manual_compact') 
     this._saveState();
     if (oldConvId) {
         if (String(oldConvId).startsWith('ext-')) {
+            this.codexChat.release(oldConvId);
             this._externalConvStore.delete(oldConvId);
         }
         else if (!this._hasCustomSpawn) {
@@ -449,6 +453,14 @@ export function rotateSessionConversation(sessionId, reason = 'manual_compact') 
 export function willRotateOnNextTurn(sessionId, nowMs = Date.now()) {
     const id = String(sessionId || '');
     const s = this._sessions.get(id);
+    if (s?.conversationId && !s.running) {
+      const wasCodex = String(s.conversationId).startsWith('ext-codex-');
+      const useCodex = this.backendMode === CODEX_MODE;
+      if (useCodex !== wasCodex) return { willRotate: true, reason: '切换推理引擎' };
+      if (useCodex && !this.codexChat.has(s.conversationId, this.codexBinding(sessionId))) {
+        return { willRotate: true, reason: 'Codex 线程或会话身份已更新' };
+      }
+    }
     const sessionKey = this._resolveSessionKey(sessionId) || s?.sessionKey || id;
     const cg = resolveEffectiveContextGuard(this.contextGuard, sessionKey);
     if (!cg?.enabled)
@@ -506,6 +518,8 @@ export function checkAndRotateIfNeeded(sessionId, nowMs = Date.now()) {
     return this.rotateSessionConversation(sessionId, verdict.reason);
 }
 export async function compactSessionInPlace(sessionId, { compactCfg = {}, spawnImpl } = {}) {
+    // AGY's in-place compression command cannot resume ephemeral Codex threads.
+    if (this.backendMode === CODEX_MODE) return { ok: false, reason: 'Codex CLI 不支持 AGY 原地压缩' };
     const sid = String(sessionId || '');
     const s = this._sessions.get(sid);
     if (!s || !s.conversationId)

@@ -291,7 +291,7 @@ export function buildExternalSystemInstruction({ promptText = '', workspaceDir =
     ];
     return `${core}\n${v2ProtocolLines.join('\n')}`;
 }
-function sniffImageMime(buf) {
+export function sniffImageMime(buf) {
     if (!Buffer.isBuffer(buf) || buf.length < 8)
         return '';
     if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)

@@ -224,7 +224,8 @@ function composeWakeHints(services, turn, render) {
   const participationText = promptHints.participationHintEnabled ? formatParticipationV2(scopedSt, key) : '';
   const participationLine = !thinShellActive && participationText ? `${participationText}\n\n` : '';
   const antiAiLine = wakeTone(thinShellActive, lastIncomingMsg);
-  const hasNativeSearchWeb = !isExternalChatBackendMode(cfg.agy?.backendMode || cfg.agy?.mode);
+  const chatMode = cfg.agy?.backendMode || cfg.agy?.mode;
+  const hasNativeSearchWeb = chatMode !== 'codex-cli' && !isExternalChatBackendMode(chatMode);
   const chineseThinkingLine =
     cfg.socialV2?.wake?.chineseThinkingEnabled !== false
       ? thinShellActive

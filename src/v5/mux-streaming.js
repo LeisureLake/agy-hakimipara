@@ -11,6 +11,9 @@ import { stripHiddenProactiveTags } from '../owner-proactive.js';
 import { DEFAULT_KAOMOJI_CONFIG, normalizeKaomojiConfig, evaluateKaomojiTurnGate, pickKaomojiSample, replaceKaomojiPlaceholders, stripKaomojiPlaceholders, stripKaomojiFromText, } from '../kaomoji-lib.js';
 import { detectEmptyToolPromise } from '../empty-promise-guard.js';
 import { SENSITIVE_RE } from '../sensitive.js';
+function usesXmlStream(backend) {
+    return backend === 'codex-cli' || ['openai-compat', 'gemini-api'].includes(backend);
+}
 function describeError(err) {
     return err && typeof err === 'object' && 'message' in err ? (err.message ?? err) : err;
 }
@@ -53,7 +56,7 @@ function mayStreamText(deps, turn) {
         wakeTimings.has(frame.sessionId) &&
         (frame.event.data?.turn == null || wakeTimings.get(frame.sessionId)?.turn === frame.event.data.turn) &&
         (cfg.socialV2?.fastPath?.enabled !== false ||
-            ['openai-compat', 'gemini-api'].includes(String(frame.event.data?.backend || wakeTimings.get(frame.sessionId)?.backend || ''))) &&
+            usesXmlStream(String(frame.event.data?.backend || wakeTimings.get(frame.sessionId)?.backend || ''))) &&
         cfg.socialV2?.fastPath?.streamFirstBubble !== false &&
         !isTurnAutoVoiceReserved(frame.sessionId, key) &&
         cfg.socialV2?.send?.burstEnabled !== false &&
@@ -117,7 +120,7 @@ function queueTextDelta(deps, turn) {
         !isIdiomWakeStream) {
         const allowSentenceSplit = cfg.socialV2?.fastPath?.streamSentenceSplit !== false;
         const liveTurn = wakeTimings.get(frame.sessionId);
-        const isExternalXmlStream = ['openai-compat', 'gemini-api'].includes(String(frame.event.data?.backend || ''));
+        const isExternalXmlStream = usesXmlStream(String(frame.event.data?.backend || ''));
         const pref = extractStreamableFastReplyPrefix(stStream.stepText, {
             guidedWake: (liveTurn?.guidedWake === true || isExternalXmlStream) && Number.isSafeInteger(liveTurn?.turn),
             allowClosedShort: Boolean(liveTurn &&

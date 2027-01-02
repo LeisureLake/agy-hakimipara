@@ -1,10 +1,76 @@
+import { CODEX_MODE, codexConfig, selectCodexModel, safeCodexError } from '../codex-app-server.js';
 import fs from 'node:fs';
 import { getClientLsHostStatus } from '../client-ls-runner.js';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn as spawnDetached } from 'node:child_process';
-import { AGY_BACKEND_MODES, buildIsolatedAgyLoginCommand, buildWindowsDetachedLoginSpawnSpec, DEFAULT_AGY_MODEL, inspectBotAgyHomeCredentials, normalizeMaxConcurrentTurns, resolveDefaultBotAgyHome, resolveEffectiveBotAgyHome, syncBotAgyHomeCredentials, validateSafeAgyBinaryPath, validateSafeBotAgyHomePath, } from '../agy-client.js';
+import { BRIDGE_BACKEND_MODES, buildIsolatedAgyLoginCommand, buildWindowsDetachedLoginSpawnSpec, DEFAULT_AGY_MODEL, inspectBotAgyHomeCredentials, normalizeMaxConcurrentTurns, resolveDefaultBotAgyHome, resolveEffectiveBotAgyHome, syncBotAgyHomeCredentials, validateSafeAgyBinaryPath, validateSafeBotAgyHomePath, } from '../agy-client.js';
 import { isExternalChatBackendMode, maskExternalApiConfig, normalizeExternalApiConfig, probeExternalChatModels, testExternalChatConnectivity, } from '../external-chat-backend.js';
+// Used by the engine picker, the global model page and per-chat overrides.
+// No active settings change until account, model, effort and isolation are verified.
+export async function saveCodexSettings(ctx, req, sendJson, patch, { key, bareKey, inherit, maxConcurrentTurns } = {}) {
+    if (req?.headers?.['x-agent-token'] || req?.headers?.['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+    }
+    const { api, cfg } = ctx;
+    const previous = api.codex;
+    const previousMode = api.backendMode;
+    const epoch = ctx.modelSelectionEpoch;
+    const next = codexConfig(previous);
+    let selected;
+    try {
+        const status = await api.probeCodex();
+        const resolve = (base, patch) => {
+            const model = patch?.model ?? base.model;
+            return selectCodexModel(status, {
+                model, effort: patch?.effort ?? (model === base.model ? base.effort : undefined),
+            });
+        };
+        Object.assign(next, resolve(next, key ? null : patch));
+        if (key) {
+            const existing = next.sessionModelOverrides[key] || next.sessionModelOverrides[bareKey] || next;
+            if (bareKey) delete next.sessionModelOverrides[bareKey];
+            if (inherit) delete next.sessionModelOverrides[key];
+            else next.sessionModelOverrides[key] = resolve(existing, patch);
+        }
+        if (previousMode !== CODEX_MODE) {
+            for (const override of Object.values(next.sessionModelOverrides)) selectCodexModel(status, override);
+        }
+        selected = (key && next.sessionModelOverrides[key]) || next;
+    } catch (err) {
+        sendJson({ ok: false, error: safeCodexError(err) + '。未更改原设置。' }, 400);
+        return true;
+    }
+    if (previous !== api.codex || previousMode !== api.backendMode || api !== ctx.api || epoch !== ctx.modelSelectionEpoch) {
+        sendJson({ ok: false, error: '检测期间引擎设置已变，请刷新后重试' }, 409);
+        return true;
+    }
+    const configFile = path.join(ctx.ROOT, 'config.json');
+    const file = ctx.readConfigObject(configFile);
+    const agy = { backendMode: CODEX_MODE, codex: next, ...(maxConcurrentTurns != null && { maxConcurrentTurns }) };
+    const dsh = { provider: CODEX_MODE, model: next.model, reasoningEffort: next.effort };
+    file.agy = { ...file.agy, ...agy };
+    file.dsh = { ...file.dsh, ...dsh };
+    ctx.atomicWriteJson(configFile, file);
+    Object.assign(cfg.agy ??= {}, agy);
+    cfg.dsh = { ...cfg.dsh, ...dsh };
+    api.setCodexConfig(next);
+    api.setBackendMode(CODEX_MODE);
+    if (maxConcurrentTurns != null) api.setMaxConcurrentTurns(maxConcurrentTurns);
+    ctx.modelSelectionEpoch = (Number(ctx.modelSelectionEpoch) || 0) + 1;
+    await ctx.checkDsh?.();
+    const live = api.getLiveStatus();
+    ctx.log?.('控制台：Codex CLI 已启用 ' + selected.model + ' (' + selected.effort + ')' + (key ? ' · ' + key : ''));
+    sendJson({
+        ok: true, backend: cfg.backend, backendMode: CODEX_MODE, activeBackend: CODEX_MODE,
+        provider: CODEX_MODE, codex: live.codex, model: selected.model, reasoningEffort: selected.effort,
+        sessionModelOverrides: next.sessionModelOverrides, maxConcurrentTurns: cfg.agy.maxConcurrentTurns,
+        ...(key && { key, inherit }), quotaFallbackActive: false,
+    });
+    return true;
+}
+
 export function describeClientConnection(ls) {
     return {
         hostStatus: getClientLsHostStatus(),
@@ -29,6 +95,16 @@ export async function postAgyConfig(route) {
         return true;
     }
     const body = await readBody();
+    const requested = String(body.backendMode ?? api.backendMode).trim();
+    if (api.backendMode === CODEX_MODE && !BRIDGE_BACKEND_MODES.includes(requested)) {
+        sendJson({ ok: false, error: '无效的推理引擎' }, 400);
+        return true;
+    }
+    if (requested === CODEX_MODE) {
+        const maxConcurrentTurns = body.maxConcurrentTurns !== undefined
+            ? normalizeMaxConcurrentTurns(body.maxConcurrentTurns, 2) : undefined;
+        return saveCodexSettings(ctx, req, sendJson, body.codex, { maxConcurrentTurns });
+    }
     const settings = validateAgyPreferences({ api, cfg, ROOT, readConfigObject, sendJson }, body);
     if (!settings)
         return true;
@@ -60,8 +136,10 @@ export async function postAgyConfig(route) {
         api.setMaxConcurrentTurns?.(nextMax);
     }
     const { activeDshProvider, activeDshModel } = selectDshModel(nextBackendMode, nextExtCfg, cfg);
+    const restoreEffort = prevBackendMode === 'codex-cli'
+        ? { reasoningEffort: isExternalChatBackendMode(nextBackendMode) ? 'none' : cfg.agy?.effort || 'low' } : {};
     file.agy = nextAgy;
-    file.dsh = { ...(file.dsh ?? {}), provider: activeDshProvider, model: activeDshModel };
+    file.dsh = { ...(file.dsh ?? {}), provider: activeDshProvider, model: activeDshModel, ...restoreEffort };
     atomicWriteJson(configFile, file);
     if (!cfg.agy || typeof cfg.agy !== 'object')
         cfg.agy = {};
@@ -71,7 +149,7 @@ export async function postAgyConfig(route) {
     cfg.agy.botAgyHomePath = normalizedCustomPath;
     cfg.agy.botAgyHome = effectiveBotHome;
     cfg.agy.externalApi = nextExtCfg;
-    cfg.dsh = { ...(cfg.dsh ?? {}), provider: activeDshProvider, model: activeDshModel };
+    cfg.dsh = { ...(cfg.dsh ?? {}), provider: activeDshProvider, model: activeDshModel, ...restoreEffort };
     api.setExternalApiConfig?.(nextExtCfg, { replace: true });
     api.setBackendMode(nextBackendMode);
     api.binaryPath = resolvedBin;
@@ -305,7 +383,7 @@ export async function postAgyBotHomeLogin({ req, sendJson, readBody, cfg, ROOT, 
     return true;
 }
 function validateAgyPreferences({ api, cfg, ROOT, readConfigObject, sendJson, }, body) {
-    const validModes = AGY_BACKEND_MODES;
+    const validModes = BRIDGE_BACKEND_MODES;
     const prevBackendMode = api.backendMode || cfg.agy?.backendMode || 'auto';
     const nextBackendMode = validModes.includes(String(body.backendMode || '').trim())
         ? String(body.backendMode).trim()

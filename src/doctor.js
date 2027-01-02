@@ -383,10 +383,11 @@ async function checkEngine({ boundBridgePort, agyLiveStatus, engineReadyOverride
     let discoveredLsEndpoint = null;
     // Snapshot the configured backend before starting probes.
     const configuredBackendMode = String(agyLiveStatus?.backendMode || effectiveCfg?.agy?.backendMode || 'auto').trim();
+    const useCodex = configuredBackendMode === 'codex-cli';
     const extInfo = agyLiveStatus?.externalApi || maskExternalApiConfig(effectiveCfg?.agy?.externalApi);
     const usesExternalChat = isExternalChatBackendMode(configuredBackendMode);
     {
-        if (!skipNetworkProbes && !usesExternalChat) {
+        if (!useCodex && !skipNetworkProbes && !usesExternalChat) {
             try {
                 discoveredLsEndpoint = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
             }
@@ -394,7 +395,17 @@ async function checkEngine({ boundBridgePort, agyLiveStatus, engineReadyOverride
                 fallbackChannel.publish('doctor:fallback:runSystemDoctor.discoverClientLanguageServer', cause);
             }
         }
-        if (usesExternalChat) {
+        if (useCodex) {
+          const c = agyLiveStatus?.codex || effectiveCfg?.agy?.codex || {};
+          const ready = Boolean(c.ready && c.isolated && engineReadyOverride !== false);
+          pushCheck(checks, {
+            id: 'antigravity_engine', title: 'Codex CLI 登录与推理引擎',
+            status: ready ? 'ok' : (c.error || engineReadyOverride === false ? 'fail' : 'warn'),
+            detail: ['Codex CLI', c.version, c.model, c.effort, ready ? '已验证只读工具隔离' : c.error || '尚未检测'].filter(Boolean).join(' · '),
+            advice: ready ? '' : '请在模型与思考强度的高级设置中重新检测本机 Codex 登录、模型与工具隔离。',
+            quickAction: ready ? null : { type: 'jump', page: 'overview', label: '引擎设置' },
+          });
+        } else if (usesExternalChat) {
             const isGem = configuredBackendMode === 'gemini-api';
             const extReady = isGem ? Boolean(extInfo?.geminiReady) : Boolean(extInfo?.openaiReady);
             const engineReady = typeof engineReadyOverride === 'boolean'
@@ -484,7 +495,8 @@ async function checkEngine({ boundBridgePort, agyLiveStatus, engineReadyOverride
     }
     return { discoveredLsEndpoint, configuredBackendMode, extInfo };
 }
-async function checkMcp({ boundBridgePort, fetchImpl, skipNetworkProbes, effectiveCfg, checks }, engine) {
+async function checkMcp({ agyLiveStatus, boundBridgePort, fetchImpl, skipNetworkProbes, effectiveCfg, checks }, engine) {
+    const useCodex = engine.configuredBackendMode === 'codex-cli';
     const { discoveredLsEndpoint, configuredBackendMode } = engine; // 6. 客户端 OneBot MCP 就绪态 + 只读域限 & 出站防泄露守卫
     {
         const fastCfg = effectiveCfg.socialV2?.fastPath || {};
@@ -493,7 +505,14 @@ async function checkMcp({ boundBridgePort, fetchImpl, skipNetworkProbes, effecti
         const rawRoMode = fastCfg.scopedReadOnlyMcp ?? 'auto';
         const roLabel = rawRoMode === true ? '严格只读' : rawRoMode === false ? '会话锁死' : '群聊动态零写工具(auto)';
         const guardSuffix = `reply_guard=${replyGuardOn ? '开启' : '关闭'} · 域限MCP=${roLabel} · 免CLI瘦身=${slimMcpOn ? '开启' : '关闭'}`;
-        if (skipNetworkProbes) {
+        if (useCodex) {
+          pushCheck(checks, {
+            id: 'client_mcp_guard', title: 'Codex 会话工具与出站防泄露守卫',
+            status: replyGuardOn && agyLiveStatus?.codex?.isolated ? 'ok' : 'warn',
+            detail: '按会话绑定 OneBot 工具 · 域限 MCP=' + roLabel + ' · 出站守卫' + (replyGuardOn ? '开启' : '关闭'),
+            advice: replyGuardOn ? '' : '建议开启 socialV2.fastPath.replyGuard。',
+          });
+        } else if (skipNetworkProbes) {
             pushCheck(checks, {
                 id: 'client_mcp_guard',
                 title: 'OneBot MCP 服务与出站防泄露守卫',

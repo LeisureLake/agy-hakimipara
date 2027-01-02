@@ -7,16 +7,18 @@ import { executeExternalChatTurn, resolveExternalReasoning, resolveExternalTurnM
 import { MAX_CLIENT_LS_PROMPT_CHARS, fitPromptWithinBudget, normalizeAgyUsage, noteFirstInput, sanitizeForLive, startInputSample, summarizePromptForLivePreview, } from '../agy/prompt-budget-and-preview.js';
 const quickGuards = new WeakMap();
 function selectExternalTurn(session, job, provider = 'openai-compat', { isQuotaFallback = false, fallbackReason = '', reuseTurn = null } = {}) {
-    const effProvider = provider === 'gemini-api' ? 'gemini-api' : 'openai-compat';
-    const expectedPrefix = effProvider === 'gemini-api' ? 'ext-gemini-' : 'ext-openai-';
+    const codex = provider === 'codex-cli';
+    const effProvider = codex ? provider : provider === 'gemini-api' ? 'gemini-api' : 'openai-compat';
+    const expectedPrefix = codex ? 'ext-codex-' : effProvider === 'gemini-api' ? 'ext-gemini-' : 'ext-openai-';
     const sessionId = session.sessionId;
     const sessionKey = this._resolveSessionKey(sessionId);
     const turnNumber = reuseTurn ? reuseTurn.turnNumber : (session.turnSeq = (session.turnSeq || 0) + 1);
     const turnId = reuseTurn ? reuseTurn.turnId : `t-${sessionId}-${turnNumber}-${Date.now().toString(36)}`;
+    const binding = codex ? this.codexBinding(sessionId) : null;
     const baseModel = session.model || this.defaultModel;
-    const boundModel = resolveExternalTurnModel(effProvider, this.externalApi, baseModel, { isQuotaFallback });
+    const boundModel = binding?.model || resolveExternalTurnModel(effProvider, this.externalApi, baseModel, { isQuotaFallback });
     // A one-turn override must not rotate or rebind the user's conversation.
-    const quick = job.quickProvider === effProvider && !isQuotaFallback && !reuseTurn && job.guidedWake && job.quickModel && isPrivateSessionKey(sessionKey);
+    const quick = !codex && job.quickProvider === effProvider && !isQuotaFallback && !reuseTurn && job.guidedWake && job.quickModel && isPrivateSessionKey(sessionKey);
     const candidate = quick ? resolveExternalTurnModel(effProvider, this.externalApi, job.quickModel) : boundModel;
     let guard;
     let turnModel = boundModel;
@@ -29,15 +31,16 @@ function selectExternalTurn(session, job, provider = 'openai-compat', { isQuotaF
             guards.set(effProvider, guard = createModelFallbackGuard());
         turnModel = guard.pickModel(candidate, [boundModel]).model;
     }
-    const requestedModel = turnModel === boundModel ? baseModel : job.quickModel;
+    const requestedModel = binding?.model || (turnModel === boundModel ? baseModel : job.quickModel);
     const reasoning = effProvider === 'openai-compat' && resolveExternalReasoning(this.externalApi, turnModel);
-    const turnEffort = reasoning ? (reasoning.effort === 'off' ? 'none' : reasoning.effort) : (session.effort ?? this.defaultEffort);
+    const turnEffort = reasoning ? (reasoning.effort === 'off' ? 'none' : reasoning.effort) : (binding?.effort ?? session.effort ?? this.defaultEffort);
     if (session.conversationId &&
         (!String(session.conversationId).startsWith(expectedPrefix) ||
-            !this._externalConvStore.has(session.conversationId) ||
+            !(codex ? this.codexChat.has(session.conversationId, binding) : this._externalConvStore.has(session.conversationId)) ||
             (session.conversationModel && session.conversationModel !== boundModel))) {
         const oldConv = session.conversationId;
         if (String(oldConv).startsWith('ext-')) {
+            this.codexChat.release(oldConv);
             this._externalConvStore.delete(oldConv);
         }
         else if (!this._hasCustomSpawn) {
@@ -100,6 +103,7 @@ function selectExternalTurn(session, job, provider = 'openai-compat', { isQuotaF
         turnModel,
         turnEffort,
         promptPreview,
+        binding,
         boundModel,
         sessionKey,
         requestedModel,
@@ -345,6 +349,7 @@ export function buildExternalOptions(ctx) {
     const steps = stepsEvents.call(this, ctx);
     const requestStart = performance.now();
     const options = {
+        ...(ctx.binding && { ...ctx.binding, images: job.codexImages, media: job.codexMedia }),
         onInlineHostLookup: this._onInlineHostLookup,
         provider: effProvider,
         extCfg: this.externalApi,

@@ -179,14 +179,14 @@ export async function wireBackend(ctx) {
     const isAgyBackend = cfg.backend !== 'dsh';
     for (const [key, sessionId] of Object.entries(ctx.files.state.sessions))
         reverse.set(sessionId, key);
-    if (isAgyBackend) {
+    if (isAgyBackend && cfg.agy.backendMode !== 'codex-cli') {
         cfg.dsh.provider = 'antigravity';
         cfg.dsh.model = cfg.agy.model;
         cfg.dsh.reasoningEffort = cfg.agy.effort;
     }
     cfg.agy.contextGuard = normalizeContextGuardConfig(cfg.agy?.contextGuard);
     const startupBotAgyHome = String(cfg.agy?.botAgyHome || process.env.BOT_AGY_HOME || '').trim();
-    if (startupBotAgyHome) {
+    if (startupBotAgyHome && cfg.agy.backendMode !== 'codex-cli') {
         try {
             if (!inspectBotAgyHomeCredentials(startupBotAgyHome).hasCredentials)
                 log('[botAgyHome] 隔离目录尚未登录，请在该目录完成交互式登录。');
@@ -196,6 +196,7 @@ export async function wireBackend(ctx) {
         }
     }
     const client = new AgyApiClient({
+        codex: cfg.agy?.codex,
         backendMode: cfg.agy?.backendMode || 'auto', performance: cfg.agy?.performance,
         recordPerformance: (...args) => ctx.memory.runtimeMetrics.recordPerformance(...args),
         binaryPath: cfg.agy.binaryPath, dataDir: ROOT, botAgyHome: startupBotAgyHome, workspaceDir: cfg.agy.workspaceDir,

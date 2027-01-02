@@ -94,7 +94,7 @@ const MS_VENDOR_LOGOS = {
 };
 function splitModelAndEffort(rawId, rawName = '') {
   const id = String(rawId || '').trim();
-  const m = id.match(/^(.*?)-(low|medium|high|xhigh|max)$/i);
+  const m = msActiveProvider === 'codex-cli' ? null : id.match(/^(.*?)-(low|medium|high|xhigh|max)$/i);
   const baseId = m ? m[1] : id;
   const suffixEffort = m ? m[2].toLowerCase() : '';
   // Strip trailing " (Low)" / " (Medium)" / " (High)" / " (XHigh)" / " - High" from display name!
@@ -144,7 +144,7 @@ function buildModelFamilies(models, currentFullModel) {
     const rawLow = String(item.id || '')
       .trim()
       .toLowerCase();
-    if (!externalActive && (rawLow === 'gemini-pro-orchestrator-argon' || /^gpt(?:-|_|$)/.test(rawLow) || rawLow.includes('gpt-oss'))) continue;
+    if (msActiveProvider !== 'codex-cli' && !externalActive && (rawLow === 'gemini-pro-orchestrator-argon' || /^gpt(?:-|_|$)/.test(rawLow) || rawLow.includes('gpt-oss'))) continue;
     const sp = splitModelAndEffort(item.id, item.name);
     let fam = map.get(sp.baseId);
     if (!fam) {
@@ -157,6 +157,7 @@ function buildModelFamilies(models, currentFullModel) {
         vendorLabel: sp.vendorLabel,
         familyType: getModelFamilyShortType(sp, item.group),
         desc: MS_FAMILY_DESCRIPTIONS[sp.baseId.toLowerCase()] || String(item.group || '通用对话与推理模型'),
+        ...(msActiveProvider === 'codex-cli' && { efforts: item.efforts, defaultEffort: item.defaultEffort }),
         variants: {},
         standaloneId: '',
       };
@@ -194,12 +195,9 @@ function buildModelFamilies(models, currentFullModel) {
 function getEffectiveEngineMode(status) {
   const s = status || lastKnownStatus;
   const fromStatus = String(s?.agy?.backend || s?.agy?.backendMode || '').trim();
-  if (fromStatus === 'openai-compat' || fromStatus === 'gemini-api' || fromStatus === 'client-ls' || fromStatus === 'agy-cli') {
-    return fromStatus;
-  }
-  if (msActiveProvider === 'openai-compat' || msActiveProvider === 'gemini-api') {
-    return msActiveProvider;
-  }
+  const providers = ['codex-cli', 'openai-compat', 'gemini-api'];
+  if (providers.includes(fromStatus) || ['client-ls', 'agy-cli'].includes(fromStatus)) return fromStatus;
+  if (providers.includes(msActiveProvider)) return msActiveProvider;
   return fromStatus;
 }
 function externalEffortLabel(ext) {
@@ -231,6 +229,7 @@ function isExternalEngineActive(status) {
   return mode === 'openai-compat' || mode === 'gemini-api';
 }
 function getStandaloneSupportedEfforts(fam) {
+  if (fam?.efforts?.length) return fam.efforts;
   const id = String(fam?.baseId || '').toLowerCase();
   if (id.includes('neon') || id.includes('hydrogen')) {
     return ['low', 'medium', 'high', 'xhigh'];
@@ -249,7 +248,7 @@ function resolveModelFamilyRoute(baseId, desiredEffort = 'medium') {
   let finalEffort = String(desiredEffort || 'medium')
     .trim()
     .toLowerCase();
-  if (!finalEffort || finalEffort === 'none') finalEffort = 'medium';
+  if (!finalEffort || (finalEffort === 'none' && !fam?.efforts)) finalEffort = 'medium';
   if (fam) {
     const varKeys = Object.keys(fam.variants || {});
     if (varKeys.length > 0) {
@@ -266,7 +265,7 @@ function resolveModelFamilyRoute(baseId, desiredEffort = 'medium') {
     } else {
       const allowed = getStandaloneSupportedEfforts(fam);
       if (!allowed.includes(finalEffort)) {
-        finalEffort = allowed.includes('high') && finalEffort === 'xhigh' ? 'high' : 'medium';
+        finalEffort = fam.defaultEffort || (allowed.includes('high') && finalEffort === 'xhigh' ? 'high' : 'medium');
       }
       finalModelId = fam.standaloneId || fam.baseId;
     }
@@ -295,7 +294,7 @@ function getModelDisplayParts(fullModelId, rawEffort = '') {
     String(rawEffort || msGlobalModelState.effort || 'medium')
       .trim()
       .toLowerCase();
-  if (!effort || effort === 'none') effort = 'medium';
+  if (!effort || (effort === 'none' && msActiveProvider !== 'codex-cli')) effort = 'medium';
   const effortDef = MS_EFFORT_DEFS.find((d) => d.id === effort);
   const effortTitle = effortDef ? effortDef.title : effort;
   const effortShort = MS_EFFORT_SHORT_LABELS[effort] || effort;
@@ -398,7 +397,11 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
     }
   }
   // Max 档仅在模型自身真实具备 -max 变体时展示；Orchestrator (Neon) 支持 4 档，Orchestrator (Carbon) 支持 3 档
-  const effortsToRender = MS_EFFORT_DEFS.filter((def) => def.id !== 'max' || famVarKeys.includes('max'));
+  const effortsToRender = msActiveProvider === 'codex-cli'
+    ? activeSupportedKeys.map(id => MS_EFFORT_DEFS.find(d => d.id === id) || {
+        id, paths: MS_EFFORT_DEFS[0].paths, title: id, desc: id,
+      })
+    : MS_EFFORT_DEFS.filter((def) => def.id !== 'max' || famVarKeys.includes('max'));
   track.style.setProperty('--ms-eff-cols', String(effortsToRender.length));
   let thumbEl = track.querySelector(':scope > .ms-lg-thumb');
   const existingPills = Array.from(track.querySelectorAll('button.ms-effort-pill'));
@@ -508,7 +511,7 @@ function rankModelChoices() {
     { key: 'anthropic', label: 'Anthropic', match: (f) => f.vendor === 'claude' },
     {
       key: 'other',
-      label: '其他模型',
+      label: msActiveProvider === 'codex-cli' ? 'Codex CLI' : '其他模型',
       match: (f) =>
         f.vendor !== 'gemini' &&
         f.vendor !== 'claude' &&
