@@ -274,11 +274,17 @@ function recordSighting({ engine, qCfg, livePolicy, stats }, feed, item, judged)
                     canWriteOwner: false,
                 });
                 if (saved?.ok === false)
-                    throw new Error('upsert failed');
+                    throw new Error(saved?.reason || 'upsert failed');
                 item.savedSighting = saved?.entry?.content || safeArr[0].content;
             }
-            catch {
-                item.outcome = '空间见闻保存失败';
+            catch (err) {
+                const msg = String(err?.message || '').trim();
+                const hint = /频繁/.test(msg)
+                    ? '写入过于频繁'
+                    : /安全拦截|关闭|为空/.test(msg)
+                        ? msg.slice(0, 28)
+                        : '';
+                item.outcome = hint ? `空间见闻保存失败（${hint}）` : '空间见闻保存失败';
                 stats.errors++;
             }
         }
@@ -460,7 +466,9 @@ async function listTrackedComments(round, item) {
         .catch((err) => ({ ok: false, status: err?.status, code: err?.code, name: err?.name }));
     if (!cmtRes?.ok) {
         if (cmtRes && isPermanentCommentError(cmtRes)) {
-            qzoneClient.untrackFeed?.(item.tid, item.hostUin, nowMs);
+            const removed = qzoneClient.untrackFeed?.(item.tid, item.hostUin, nowMs);
+            if (removed)
+                run.untrackedCount = (run.untrackedCount || 0) + 1;
             log?.(`[qzone] 动态 ${item.tid} 不可访问（${String(cmtRes.reason || 'permanent')}），已自动移出楼中楼追踪队列`);
             return null;
         }
@@ -743,11 +751,21 @@ export function createQzoneBrowseRunner({ ROOT, qzoneClient, getCfg, getSocialV2
         }
         finally {
             try {
+                const prevLatest = history && run.trigger === 'manual' && result?.ok === true && !run.summary.errors
+                    ? history.list({ limit: 1, summaryOnly: true })?.runs?.[0]
+                    : null;
+                const manualRecovery = Boolean(run.trigger === 'manual' &&
+                    result?.ok === true &&
+                    !run.summary.errors &&
+                    (prevLatest?.error || (prevLatest?.summary?.errors || 0) > 0 || (run.untrackedCount || 0) > 0));
+                if (manualRecovery)
+                    run.forceRecord = true;
                 if (history &&
                     (run.summary.inspected ||
                         run.summary.errors ||
                         run.summary.repliedComments ||
-                        run.commentReplies.length)) {
+                        run.commentReplies.length ||
+                        manualRecovery)) {
                     run.model = [...run.models].join(' / ');
                     const id = history.append(run, generation);
                     if (id) {

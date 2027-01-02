@@ -259,7 +259,8 @@ export function createQzoneBrowseHistory({ stateDir, hasKnownTokenFragment, getS
         },
         append(record, startedAt = generation) {
             // 清空时一并作废仍在请求模型的旧轮次。
-            const hasActivity = Boolean(record.summary?.inspected ||
+            const hasActivity = Boolean(record.forceRecord === true ||
+                record.summary?.inspected ||
                 record.summary?.errors ||
                 record.summary?.repliedComments ||
                 (Array.isArray(record.commentReplies) && record.commentReplies.length > 0));

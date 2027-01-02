@@ -237,6 +237,7 @@ function createSharedStorage({ filePath = '', getConfig = () => DEFAULT_SHARED_M
     const groupWriteBuckets = new Map();
     const GROUP_WRITE_WINDOW_MS = 180_000;
     const GROUP_WRITE_MAX_PER_WINDOW = 2;
+    const QZONE_SIGHTING_MAX_PER_WINDOW = 20;
     const indexPath = `${filePath}.qzone-index.json`;
     function readSightingIndex() {
         try {
@@ -357,6 +358,7 @@ function createSharedStorage({ filePath = '', getConfig = () => DEFAULT_SHARED_M
         groupWriteBuckets,
         GROUP_WRITE_WINDOW_MS,
         GROUP_WRITE_MAX_PER_WINDOW,
+        QZONE_SIGHTING_MAX_PER_WINDOW,
         enforceCapacity,
         inherit: codec.inherit,
         saveAll,
@@ -414,7 +416,7 @@ function createMemoryQuery({ loadAll }) {
     }
     return { query };
 }
-function createMemoryWriter({ getConfig, loadAll, groupWriteBuckets, GROUP_WRITE_WINDOW_MS, GROUP_WRITE_MAX_PER_WINDOW, enforceCapacity, inherit, saveAll, }) {
+function createMemoryWriter({ getConfig, loadAll, groupWriteBuckets, GROUP_WRITE_WINDOW_MS, GROUP_WRITE_MAX_PER_WINDOW, QZONE_SIGHTING_MAX_PER_WINDOW, enforceCapacity, inherit, saveAll, }) {
     /**
      * 新增或去重更新共享记忆：
      * - 若 canWriteOwner === false（来自群聊），强制降级锁定为 visibility='public' 且禁止置顶；
@@ -461,9 +463,11 @@ function createMemoryWriter({ getConfig, loadAll, groupWriteBuckets, GROUP_WRITE
             e.content.toLowerCase() === cleaned.toLowerCase());
         let groupBucketForCommit = null;
         if (!canWriteOwner && dupIdx < 0) {
+            const isInternalQzoneSighting = finalSource === 'qzone_plaza' && finalCat === 'qzone';
+            const maxPerWindow = isInternalQzoneSighting ? QZONE_SIGHTING_MAX_PER_WINDOW : GROUP_WRITE_MAX_PER_WINDOW;
             const bucket = (groupWriteBuckets.get(finalSource) || []).filter((ts) => now - ts < GROUP_WRITE_WINDOW_MS);
-            if (bucket.length >= GROUP_WRITE_MAX_PER_WINDOW) {
-                throw new Error('当前群聊短时间内记录共享记忆过于频繁，请稍后再记');
+            if (bucket.length >= maxPerWindow) {
+                throw new Error(isInternalQzoneSighting ? '空间见闻短时间内写入过于频繁，请稍后再试' : '当前群聊短时间内记录共享记忆过于频繁，请稍后再记');
             }
             groupBucketForCommit = bucket;
         }
