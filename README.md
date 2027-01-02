@@ -34,7 +34,7 @@
 | `life-scheduler` | 拟人化生活日程 · 今日穿搭与作息 | `1.0.0` | `daily` (生活日程) | `filesystem` | `18383 B` |
 | `liuyao-divination` | 六爻起卦排盘 | `1.0.0` | `daily` (六爻起卦) | `none` | `12029 B` |
 | `live-keyword-watch` | 日常围观 · 关键词哨兵 | `1.0.0` | `daily` (关键词哨兵) | `none` | `2744 B` |
-| `local-ncm-sense` | 本地一起听 | `1.2.0` | `channels` (本地一起听) | `process, network, filesystem` | `28787 B` |
+| `local-ncm-sense` | 本地一起听 | `1.2.1` | `channels` (本地一起听) | `process, network, filesystem` | `28856 B` |
 | `media-parser` | 流媒体聚合解析 | `1.0.5` | `channels` (流媒体解析) | `network, filesystem, process, onebot` | `405341 B` |
 | `napcat-assistant` | NapCat连接助手 | `0.0.2` | `channels` (NapCat连接助手) | `filesystem, process, plugin-config` | `25878 B` |
 | `office-doc-studio` | Office 文档工坊 · 群文件解析与生成 | `1.0.0` | `daily` (文档工坊) | `filesystem, process` | `7514 B` |

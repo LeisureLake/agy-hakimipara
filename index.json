@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2027-01-02T07:34:44.529Z",
+  "generatedAt": "2027-01-02T07:44:46.512Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -1367,7 +1367,7 @@
     {
       "id": "local-ncm-sense",
       "name": "本地一起听",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "description": "自动识别电脑上主流音乐播放器与选定浏览器窗口正在播放的歌曲（支持 Windows SMTC 与窗口标题双通道识别），内置音源/窗口选择器、「本地一起听」陪听模式、实时滚动歌词、进度校准与切歌遥控。",
       "module": "channels",
       "capsuleId": "local-ncm-sense",
@@ -1393,11 +1393,11 @@
         "network",
         "filesystem"
       ],
-      "path": "packages/local-ncm-sense-v1.2.0.zip",
-      "sha256": "0e396abbea9a3e157cd946cbabf80ecbe62f4b4ce0362f8b989d909f106a42fe",
-      "sizeBytes": 28787,
+      "path": "packages/local-ncm-sense-v1.2.1.zip",
+      "sha256": "f151ebc3eec3eae1e5a20fc4674aa9bbb862c3c16f8db303e93af056f3f8ad18",
+      "sizeBytes": 28856,
       "publishedAt": "2026-12-31",
-      "updatedAt": "2026-12-31",
+      "updatedAt": "2027-01-02",
       "menuCommands": [
         {
           "cmd": "/一起听",
@@ -1413,13 +1413,7 @@
           "scope": "private",
           "ownerOnly": true
         }
-      ],
-      "downloads": 0,
-      "stats": {
-        "likes": 0,
-        "comments": 0,
-        "downloads": 0
-      }
+      ]
     },
     {
       "id": "media-parser",
