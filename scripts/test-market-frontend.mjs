@@ -83,15 +83,37 @@ function detailHarness() {
   Object.assign(ctx.document, { body: {}, addEventListener(type, fn) { listeners.set(type, fn); } });
   Object.assign(ctx, { URL, setInterval() {}, requestAnimationFrame: (fn) => fn(), esc: (s) => String(s).replaceAll('&', '&amp;') });
   evalConsoleViewInVm('ops-hub', ctx);
-  const render = (item, isLocal = false, sourceInfo = {}) => {
+  const render = (item, isLocal = false, sourceInfo = {}, localExtensions = []) => {
     const entry = { id: 'demo', name: '演示', ...item };
-    ctx.marketState = { list: isLocal ? [] : [entry], localExtensions: isLocal ? [entry] : [], sourceInfo };
+    ctx.marketState = { list: isLocal ? [] : [entry], localExtensions: isLocal ? [entry] : localExtensions, sourceInfo };
     elements.mktDetailBody.innerHTML = '';
     ctx.__catOpenMarketDetailDrawer(entry.id, { isLocal });
     return elements.mktDetailBody.innerHTML;
   };
   return Object.assign(render, { ctx, listeners });
 }
+
+test('商店同名插件在列表、精选、排行和详情区分本地与商店版本', () => {
+  const render = detailHarness();
+  const { ctx } = render;
+  evalConsoleViewInVm('v5-market-browser', ctx);
+  const item = { id: 'demo', name: '演示', foreign: true, version: '1.5.6' };
+  const detail = render(item, false, {}, [{ id: 'demo', version: '1.2.0', enabled: true }]);
+  for (const html of [detail, ctx.renderMarketCard(item), ctx.renderMarketEditorialCard(item, '精选'), ctx.renderMarketChartRow(item, 1)]) {
+    assert.match(html, /本地 v1\.2\.0/);
+    assert.match(html, /商店 v1\.5\.6/);
+    assert.match(html, /打开本地版/);
+    assert.doesNotMatch(html, /data-mkt-install=/);
+  }
+  assert.match(detail, /不会自动覆盖/);
+  ctx.__catOpenMarketDetailDrawer(item.id, { isLocal: true });
+  const local = ctx.document.getElementById('mktDetailBody').innerHTML;
+  assert.match(local, /本地 v1\.2\.0 · 商店 v1\.5\.6/);
+  assert.match(local, /data-mkt-toggle="demo" data-next="0"/);
+  assert.doesNotMatch(local, /data-mkt-install=/);
+  assert.match(render(item), /本地版本未知/);
+  assert.match(render({ installed: '1.2.0', update: true, version: '1.5.6' }), /更新至 v1\.5\.6/);
+});
 
 test('商店详情：优先普通触发指令，保留短参数，管理员和斜杠命令不加称呼', () => {
   const render = detailHarness();

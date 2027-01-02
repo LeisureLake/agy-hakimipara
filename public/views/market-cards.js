@@ -68,6 +68,14 @@ function renderMarketIconInner(item, iconObj) {
 function renderMarketSkeletonGrid(count = 6) {
     return `<div class="market-skeleton-grid" aria-hidden="true">${Array.from({ length: count }, () => '<div class="market-skeleton-card"><div class="market-sk-head"><div class="market-sk-ico"></div><div class="market-sk-lines"><div class="skeleton-line is-mid"></div><div class="skeleton-line is-short"></div></div></div><div class="skeleton-line is-full"></div><div class="skeleton-line is-short"></div></div>').join('')}</div>`;
 }
+function marketLocalVersionLabel(item) {
+    const local = marketState?.localExtensions?.find(ext => ext.id === item.id);
+    const localVersion = local?.version && !local.loadFailed ? `本地 v${local.version}` : '本地版本未知';
+    return `${localVersion} · 商店 v${item.version}`;
+}
+function renderMarketLocalButton(item) {
+    return `<button type="button" class="small primary market-get-pill" data-mkt-open-capsule="ext:${esc(item.id)}">打开本地版</button>`;
+}
 function resolveMarketMicroTag(item) {
     const hay = `${item?.name || ''} ${item?.description || ''} ${(item?.tags || []).join(' ')}`.toLowerCase();
     if (/0-token|零\s*token|零消耗|纯本地/.test(hay))
@@ -89,7 +97,7 @@ function renderMarketEditorialCard(item, eyebrow) {
         marketHighlightPluginId &&
         marketHighlightPluginId === item.id);
     const busy = typeof marketBusy !== 'undefined' && marketBusy;
-    const btn = item.blocked
+    const btn = item.foreign ? renderMarketLocalButton(item) : item.blocked
         ? `<span class="meta err">${esc(item.blocked)}</span>`
         : !item.installed
             ? `<button type="button" class="small primary market-get-pill" data-mkt-install="${id}"${busy ? ' disabled' : ''}>获取</button>`
@@ -105,7 +113,8 @@ function renderMarketEditorialCard(item, eyebrow) {
     const subText = String(item.description || '一键安装即自动挂载至侧边栏胶囊')
         .replace(/\s+/g, ' ')
         .trim();
-    const metaText = `${esc(item.moduleLabel || '精选扩展')}${item.author ? ` · ${esc(item.author)}` : ''}`;
+    const metaText = item.foreign ? esc(marketLocalVersionLabel(item))
+        : `${esc(item.moduleLabel || '精选扩展')}${item.author ? ` · ${esc(item.author)}` : ''}`;
     return `<article class="market-editorial-card${isHi ? ' is-highlighted' : ''}" data-mkt-card-id="${id}" data-mkt-detail-id="${id}" tabindex="0" role="group" aria-label="${esc(item.name)}">
     <div class="market-editorial-head">
       <span class="market-editorial-eyebrow">${esc(eyebrow)}</span>
@@ -126,11 +135,11 @@ function renderMarketChartRow(item, rank) {
     const id = esc(item.id);
     const icon = resolveMarketPluginVisualIcon(item, 'puzzle');
     const tone = resolveMarketIconTone(item.id);
-    const sub = String(item.description || item.moduleLabel || '管理与运维')
+    const sub = item.foreign ? marketLocalVersionLabel(item) : String(item.description || item.moduleLabel || '管理与运维')
         .replace(/\s+/g, ' ')
         .trim();
     const busy = typeof marketBusy !== 'undefined' && marketBusy;
-    const btn = item.blocked
+    const btn = item.foreign ? renderMarketLocalButton(item) : item.blocked
         ? `<span class="meta err">${esc(item.blocked)}</span>`
         : !item.installed
             ? `<button type="button" class="small primary market-get-pill" data-mkt-install="${id}"${busy ? ' disabled' : ''}>获取</button>`
