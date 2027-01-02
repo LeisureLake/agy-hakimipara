@@ -332,6 +332,7 @@ async function generateOutfit({ referenceImages, style, includeAccessories, prom
     else if (useComfyUi) {
         engineLabel = '本地 ComfyUI';
         genRes = await generateImageViaComfyUi({
+            requiredReferenceCount: 1,
             baseUrl: studioCfg.comfyuiBaseUrl,
             checkpoint: studioCfg.comfyuiCheckpoint || '',
             negativePrompt: studioCfg.comfyuiNegativePrompt,
@@ -348,6 +349,7 @@ async function generateOutfit({ referenceImages, style, includeAccessories, prom
     else if (useOpenAi) {
         engineLabel = 'OpenAI 兼容接口';
         genRes = await generateImageViaOpenAiCompat({
+            requiredReferenceCount: 1,
             baseUrl: studioCfg.apiBaseUrl,
             authToken: studioCfg.apiKey,
             model: studioCfg.model || 'gpt-image-2.6-flare',
@@ -363,6 +365,7 @@ async function generateOutfit({ referenceImages, style, includeAccessories, prom
             genRes = await renderStudio(managedStudio(studioCfg) ? studioCfg : { provider: 'codex' }, {
                 prompt: promptUsed,
                 referenceImages,
+                requiredReferenceCount: 1,
                 shape: '3:4 portrait',
                 outputDir: outDir,
                 timeoutMs: 135_000,

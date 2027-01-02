@@ -270,7 +270,7 @@ async function handleClientMaintenance({ cfg, runtimeMetrics, req, url, sendJson
             const olderThanHours = Math.max(0, Number(body?.olderThanHours) || 0);
             const out = await cleanupArchivedCatConversations({
                 stateDir: resolveStateDir(),
-                activeIds: collectLiveActiveConvIds(),
+                getActiveIds: collectLiveActiveConvIds,
                 maxAgeMs: olderThanHours > 0 ? olderThanHours * 3600_000 : 0,
                 discoverClientLanguageServer,
                 callClientLsRpc,

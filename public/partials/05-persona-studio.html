@@ -478,7 +478,7 @@
               <p class="meta">使用桥接进程的 GOOGLE_APPLICATION_CREDENTIALS 服务账号和 global 区域。提示词及最多三张参考图会提交给 Google Cloud，按项目计费。此通道不使用下方回退选项。</p>
             </div>
             <label><input type="checkbox" id="studioFallbackCli"> AGY 与 Codex CLI 故障时互相回退</label>
-            <label><input type="checkbox" id="studioFallbackApi"> 允许最后将提示词和参考图提交至下方 OpenAI 兼容接口（可能计费）</label>
+            <label><input type="checkbox" id="studioFallbackApi"> 允许最后将提示词和参考图提交至下方 OpenAI 兼容接口（留空使用 https://api.openai.com/v1，可能计费）</label>
             <label class="meta u-m-0" for="studioProactiveStrategy">发图策略：</label>
             <select id="studioProactiveStrategy" style="width:min(170px,100%)">
               <option value="on_request">仅被要求时画图</option>

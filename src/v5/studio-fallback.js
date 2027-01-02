@@ -21,7 +21,7 @@ function attempts(config) {
     const order = [first];
     if (config.fallbackCli === true)
         order.push(first === 'codex' ? 'agy-native' : 'codex');
-    if (config.fallbackApi === true && config.apiKey && config.apiBaseUrl)
+    if (config.fallbackApi === true && config.apiKey?.trim())
         order.push('openai-compat');
     return order;
 }

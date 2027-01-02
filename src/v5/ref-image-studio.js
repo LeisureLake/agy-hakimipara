@@ -227,7 +227,7 @@ export async function probeOpenAiCompatModels({ baseUrl, apiKey, authToken, fetc
 /**
  * 通过 OpenAI 兼容 /v1/images 接口生成或基于多参考图编辑图片，校验魔数后保存至 outputDir。
  */
-export async function generateImageViaOpenAiCompat({ baseUrl, apiKey, authToken, model = DEFAULT_STUDIO_CONFIG.model, prompt, referenceImages = [], shape = '1:1 square', outputDir, fetchImpl = proxyAwareFetch, timeoutMs = 160_000, } = {}) {
+export async function generateImageViaOpenAiCompat({ baseUrl, apiKey, authToken, model = DEFAULT_STUDIO_CONFIG.model, prompt, referenceImages = [], requiredReferenceCount = 0, shape = '1:1 square', outputDir, fetchImpl = proxyAwareFetch, timeoutMs = 160_000, } = {}) {
     const cleanPrompt = String(prompt || '').trim();
     if (!cleanPrompt)
         throw new Error('prompt 不能为空');
@@ -242,6 +242,8 @@ export async function generateImageViaOpenAiCompat({ baseUrl, apiKey, authToken,
     const refs = Array.isArray(referenceImages)
         ? referenceImages.filter((r) => Buffer.isBuffer(r?.buffer)).slice(0, 3)
         : [];
+    if (requiredReferenceCount > refs.length)
+        throw new Error('缺少必需的原图');
     const startedAt = Date.now();
     const totalBudgetMs = Math.max(5000, Number(timeoutMs) || 160_000);
     const sendOnce = async (_attemptIdx, { forceGenerationsOnly = false, imageFieldName = '', maxRefs = refs.length } = {}) => {
@@ -303,8 +305,8 @@ export async function generateImageViaOpenAiCompat({ baseUrl, apiKey, authToken,
     }
     // 部分第三方 OpenAI 兼容生图网关（如 gpt-image-2.6-flare 中转）仅实现 /v1/images/generations，
     // 当自动附带本人主设参考图走到 /v1/images/edits 返回 404/405/501 时，自动无感降级为纯文生图重试一次。
-    if (refs.length > 0 &&
-        (res.status === 404 || res.status === 405 || res.status === 501) &&
+    if (requiredReferenceCount === 0 && refs.length > 0 &&
+        [404, 405, 501].includes(res.status) &&
         Date.now() - startedAt + 4500 < totalBudgetMs) {
         try {
             await res.body?.cancel?.();
@@ -319,7 +321,7 @@ export async function generateImageViaOpenAiCompat({ baseUrl, apiKey, authToken,
     let rawBuf = await readResponseBytesLimited(res, 32 * 1024 * 1024, '生图接口响应');
     let rawText = rawBuf.toString('utf8');
     // 兼容极少数仅支持单张 image 字段的旧版第三方 /images/edits 中转：若多图发送 image[] 被报缺 image 或未知 image[]，自动降级主参考图单图重试一次
-    if (refs.length > 1 &&
+    if (requiredReferenceCount <= 1 && refs.length > 1 &&
         (res.status === 400 || res.status === 422) &&
         /(?:image\[\]|missing.*['"`]?image['"`]?|field.*['"`]?image['"`]?.*required)/i.test(rawText) &&
         Date.now() - startedAt + 4500 < totalBudgetMs) {
@@ -638,10 +640,52 @@ export async function probeLocalComfyUi({ baseUrl = DEFAULT_STUDIO_CONFIG.comfyu
         checkpoints,
     };
 }
+async function uploadComfyReference(base, ref, send) {
+    const form = new FormData();
+    const type = ref.mimeType || 'image/png';
+    const ext = MIME_TO_EXT[type] || '.png';
+    form.append('image', new Blob([Uint8Array.from(ref.buffer)], { type }), `agy_ref_${crypto.randomUUID()}${ext}`);
+    const response = await send(`${base}/upload/image`, {
+        method: 'POST', body: form, signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error(`ComfyUI 原图上传失败 (HTTP ${response.status})`);
+    }
+    const data = await response.json();
+    if (!record(data) || typeof data.name !== 'string' || !data.name.trim())
+        throw Error('ComfyUI 未返回原图文件名');
+    const sub = typeof data.subfolder === 'string' ? data.subfolder.trim().replace(/^\/+|\/+$/g, '') : '';
+    return sub ? `${sub}/${data.name.trim()}` : data.name.trim();
+}
+// Walk backwards from image outputs. An unused LoadImage node is not an edit.
+function connectedReference(workflow, name) {
+    const outputs = Object.keys(workflow).filter(id => {
+        const node = workflow[id];
+        return record(node) && /SaveImage|PreviewImage|ImageSave/i.test(String(node.class_type));
+    });
+    const seen = new Set();
+    while (outputs.length) {
+        const id = outputs.pop();
+        if (seen.has(id))
+            continue;
+        seen.add(id);
+        const node = workflow[id];
+        if (!record(node) || !record(node.inputs))
+            continue;
+        for (const value of Object.values(node.inputs)) {
+            if (value === name)
+                return true;
+            if (Array.isArray(value) && value.length === 2 && Number.isInteger(value[1]))
+                outputs.push(String(value[0]));
+        }
+    }
+    return false;
+}
 /**
  * 通过本机 ComfyUI HTTP API 生成图片（自动支持标准文生图、自定义 API 工作流与本地参考图上传）。
  */
-export async function generateImageViaComfyUi({ baseUrl = DEFAULT_STUDIO_CONFIG.comfyuiBaseUrl, checkpoint = '', negativePrompt = DEFAULT_STUDIO_CONFIG.comfyuiNegativePrompt, steps = 20, cfg = 7, workflowJson = '', prompt, referenceImages = [], shape = '1:1 square', outputDir, fetchImpl = fetch, timeoutMs = 180_000, pollIntervalMs = 1000, } = {}) {
+export async function generateImageViaComfyUi({ baseUrl = DEFAULT_STUDIO_CONFIG.comfyuiBaseUrl, checkpoint = '', negativePrompt = DEFAULT_STUDIO_CONFIG.comfyuiNegativePrompt, steps = 20, cfg = 7, workflowJson = '', prompt, referenceImages = [], requiredReferenceCount = 0, shape = '1:1 square', outputDir, fetchImpl = fetch, timeoutMs = 180_000, pollIntervalMs = 1000, } = {}) {
     const cleanPrompt = String(prompt || '').trim();
     if (!cleanPrompt)
         throw new Error('prompt 不能为空');
@@ -657,30 +701,14 @@ export async function generateImageViaComfyUi({ baseUrl = DEFAULT_STUDIO_CONFIG.
             throw new Error('本机 ComfyUI 未检测到可用的 Checkpoint 模型，请先放入模型或在生图工作室填入模型名');
         }
     }
-    let refImageName = '';
-    const refs = Array.isArray(referenceImages)
-        ? referenceImages.filter((r) => Buffer.isBuffer(r?.buffer))
-        : [];
-    if (refs[0] && rawWf && (rawWf.includes('{{REF_IMAGE}}') || rawWf.includes('"LoadImage"'))) {
-        const fd = new FormData();
-        const mime = refs[0].mimeType || 'image/png';
-        const ext = MIME_TO_EXT[mime] || '.png';
-        fd.append('image', new Blob([Uint8Array.from(refs[0].buffer)], { type: mime }), `agy_ref_${Date.now()}${ext}`);
-        fd.append('overwrite', 'true');
-        const upRes = await fetchImpl(`${cleanBase}/upload/image`, {
-            method: 'POST',
-            body: fd,
-            signal: AbortSignal.timeout(15_000),
-        });
-        if (upRes.ok) {
-            const upJson = await upRes.json().catch(() => ({}));
-            const fname = String(upJson?.name || '').trim();
-            const sub = String(upJson?.subfolder || '')
-                .trim()
-                .replace(/^\/+|\/+$/g, '');
-            refImageName = sub ? `${sub}/${fname}` : fname;
-        }
+    const source = referenceImages[0];
+    const acceptsRef = rawWf.includes('{{REF_IMAGE}}') || rawWf.includes('"LoadImage"');
+    if (requiredReferenceCount > 1)
+        throw new Error('当前 ComfyUI 接口只能使用一张指定原图');
+    if (requiredReferenceCount && (!acceptsRef || !source)) {
+        throw new Error('当前 ComfyUI 工作流没有可用的原图输入，请使用支持改图的工作流');
     }
+    const refImageName = source && acceptsRef ? await uploadComfyReference(cleanBase, source, fetchImpl) : '';
     const workflow = buildComfyUiWorkflow({
         prompt: cleanPrompt,
         negativePrompt,
@@ -691,6 +719,9 @@ export async function generateImageViaComfyUi({ baseUrl = DEFAULT_STUDIO_CONFIG.
         workflowJson: rawWf,
         refImageName,
     });
+    const linked = Boolean(refImageName) && connectedReference(workflow, refImageName);
+    if (requiredReferenceCount && !linked)
+        throw Error('ComfyUI 原图没有连接到输出，请检查改图工作流');
     const clientId = `agy-studio-${crypto.randomBytes(6).toString('hex')}`;
     const submitRes = await fetchImpl(`${cleanBase}/prompt`, {
         method: 'POST',
@@ -711,5 +742,6 @@ export async function generateImageViaComfyUi({ baseUrl = DEFAULT_STUDIO_CONFIG.
         throw new Error(`提交 ComfyUI 队列失败 (HTTP ${submitRes.status}): ${errDetail}`);
     }
     const promptId = String(submitJson.prompt_id);
-    return waitForComfyImage(deadline, fetchImpl, cleanBase, promptId, pollIntervalMs, outputDir, startedAt);
+    const result = await waitForComfyImage(deadline, fetchImpl, cleanBase, promptId, pollIntervalMs, outputDir, startedAt);
+    return { ...result, usedReferenceCount: linked ? 1 : 0 };
 }

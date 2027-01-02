@@ -11,6 +11,22 @@ import { fallbackChannel } from './runtime-error-telemetry.js';
  * 3. SQLite 启动完整性自检：调用 sqliteMemory.runMaintenance() 确认表结构与 WAL 健康。
  */
 const DEFAULT_MISSED_REMINDER_GRACE_MS = 24 * 3600_000;
+function expireOnce(store, id) {
+    try {
+        // Preserve the disabled row on disk. Older stores may only support removal.
+        if (store.toggle)
+            return store.toggle(id, false, true).ok;
+        const retire = store.disable ?? store.remove;
+        if (!retire)
+            return false;
+        const result = retire.call(store, id);
+        return !(result && typeof result === 'object' && 'ok' in result && result.ok === false);
+    }
+    catch (cause) {
+        fallbackChannel.publish('startup-recovery:cleanup:expireOnce', cause);
+        return false;
+    }
+}
 export function runStartupRecoveryAudit({ reminderStore = null, remoteTaskRunner = null, sqliteMemory = null, nowMs = Date.now(), missedReminderGraceMs = DEFAULT_MISSED_REMINDER_GRACE_MS, log = () => { }, } = {}) {
     const graceMs = Math.max(60_000, Number(missedReminderGraceMs) || DEFAULT_MISSED_REMINDER_GRACE_MS);
     const recoveredMissedReminders = [];
@@ -23,7 +39,7 @@ export function runStartupRecoveryAudit({ reminderStore = null, remoteTaskRunner
             for (const r of items) {
                 if (!r || r.enabled === false || r.completed === true)
                     continue;
-                const fireAt = Number(r.nextFireAt ?? r.fireAt ?? 0);
+                const fireAt = reminderStore.recoverOccurrence?.(r.id, nowMs, graceMs) ?? Number(r.nextFireAt ?? r.fireAt ?? 0);
                 if (!Number.isFinite(fireAt) || fireAt <= 0 || fireAt > nowMs)
                     continue;
                 const overdueMs = nowMs - fireAt;
@@ -36,23 +52,10 @@ export function runStartupRecoveryAudit({ reminderStore = null, remoteTaskRunner
                     });
                 }
                 else if (String(r.scheduleType || r.type || '').toLowerCase() === 'once') {
-                    expiredStaleReminders.push(String(r.id || ''));
-                    if (typeof reminderStore.remove === 'function') {
-                        try {
-                            reminderStore.remove(r.id);
-                        }
-                        catch (cause) {
-                            fallbackChannel.publish('startup-recovery:cleanup:runStartupRecoveryAudit.remove', cause);
-                        }
-                    }
-                    else if (typeof reminderStore.disable === 'function') {
-                        try {
-                            reminderStore.disable(r.id);
-                        }
-                        catch (cause) {
-                            fallbackChannel.publish('startup-recovery:fallback:runStartupRecoveryAudit.disable', cause);
-                        }
-                    }
+                    if (expireOnce(reminderStore, r.id))
+                        expiredStaleReminders.push(r.id);
+                    else
+                        log('[startup-recovery] 未能停用过期单次提醒，已保留原记录');
                 }
             }
         };

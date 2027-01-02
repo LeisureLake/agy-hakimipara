@@ -203,7 +203,7 @@ class Control {
             const version = next.policy.version;
             next.policy = { ...p, version };
             next.memories = this.state.memories.filter(m => this.matches() && m.expiresAt > Date.now() && m.version === prev.version && m.groupId !== input.clearGroup &&
-                p.groups.some(g => g.id === m.groupId && g.mode === 'both' && g.share && !g.paused))
+                p.groups.some(g => g.id === m.groupId && g.mode === 'both' && g.share))
                 .map(m => ({ ...m, version }));
         }
         await this.commit(next, () => off || this.host.current());

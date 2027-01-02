@@ -13,12 +13,9 @@ import { escapeCqText, sleep } from './bootstrap-fs-and-lock.js';
 import { messageOf, } from './v5-media-contracts.js';
 export function createImageBudget(ports, { genImageSendTimes }) {
     const { canonicalV2Key, isOwnerChatSessionKey, cfg, refImageStore, voiceCfg, getBotForKey } = ports;
-    function checkImageBudget(key) {
-        const session = canonicalV2Key(key) || key;
-        const owner = isPrivateSessionKey(session) && isOwnerChatSessionKey?.(session);
+    function sendSettings(igGuard = refImageStore?.getImagegenGuard?.() || cfg.imagegenGuard || null) {
         const sendCfg = { ...(cfg.socialV2?.send ?? {}) };
         // 若用户在 AGY 生图工作室 imagegenGuard 中显式将限流设为 0（不限），且未单独配置 socialV2.send 限流，则尊重工作室配置避免画完图扣费后在发 QQ 阶段被硬编码 2/10 拦截
-        const igGuard = refImageStore?.getImagegenGuard?.() || cfg.imagegenGuard || null;
         if (igGuard && typeof igGuard === 'object') {
             if (igGuard.maxPerHourPerSession === 0 && sendCfg.maxImagesPerHour === undefined) {
                 sendCfg.maxImagesPerHour = 0;
@@ -27,6 +24,12 @@ export function createImageBudget(ports, { genImageSendTimes }) {
                 sendCfg.maxImagesPerMinute = 0;
             }
         }
+        return sendCfg;
+    }
+    function checkImageBudget(key) {
+        const session = canonicalV2Key(key) || key;
+        const owner = isPrivateSessionKey(session) && isOwnerChatSessionKey?.(session);
+        const sendCfg = sendSettings();
         try {
             checkImageRateLimit(genImageSendTimes.get(session) ?? [], sendCfg, owner);
         }
@@ -45,10 +48,10 @@ export function createImageBudget(ports, { genImageSendTimes }) {
     }
     function getRateLimitStatus() {
         const now = Date.now();
-        const sendCfg = cfg.socialV2?.send ?? {};
         const igGuard = refImageStore?.getImagegenGuard?.() || cfg.imagegenGuard || null;
-        const effImgMin = Number.isSafeInteger(sendCfg.maxImagesPerMinute) ? sendCfg.maxImagesPerMinute : igGuard?.cooldownSec === 0 ? 0 : 2;
-        const effImgHour = Number.isSafeInteger(sendCfg.maxImagesPerHour) ? sendCfg.maxImagesPerHour : igGuard?.maxPerHourPerSession === 0 ? 0 : 10;
+        const sendCfg = sendSettings(igGuard);
+        const effImgMin = Number.isSafeInteger(sendCfg.maxImagesPerMinute) ? sendCfg.maxImagesPerMinute : 2;
+        const effImgHour = Number.isSafeInteger(sendCfg.maxImagesPerHour) ? sendCfg.maxImagesPerHour : 10;
         let imageUsedMin = 0;
         let imageUsedHour = 0;
         const imageSessions = [];
@@ -60,6 +63,7 @@ export function createImageBudget(ports, { genImageSendTimes }) {
             if (inHour > 0)
                 imageSessions.push({ key: k, minute: inMin, hour: inHour });
         }
+        const studio = refImageStore?.getStudioConfig?.({ maskSecret: false })?.imagegenGuard;
         const vc = typeof voiceCfg === 'function' ? voiceCfg() : {};
         return {
             image: {
@@ -73,7 +77,11 @@ export function createImageBudget(ports, { genImageSendTimes }) {
                 limitMinute: Number(vc?.maxPerMinute) || 0,
                 limitHour: Number(vc?.maxPerHour) || 0,
             },
-            imagegenGuard: igGuard
+            imagegenGuard: studio ? {
+                maxPerHourPerSession: studio.sessionHourlyLimit,
+                maxPerDayGlobal: studio.globalDailyLimit,
+                cooldownSec: studio.sessionCooldownSec,
+            } : igGuard
                 ? {
                     maxPerHourPerSession: Number(igGuard.maxPerHourPerSession) || 0,
                     maxPerDayGlobal: Number(igGuard.maxPerDayGlobal) || 0,
@@ -87,7 +95,9 @@ export function createImageBudget(ports, { genImageSendTimes }) {
         const cleanKey = String(key || '').trim();
         const canon = cleanKey ? canonicalV2Key(cleanKey) || cleanKey : '';
         let clearedImage = 0;
+        let clearedStudio = 0;
         if (cleanScope === 'all' || cleanScope === 'image') {
+            clearedStudio = refImageStore?.imagegenGuard?.clearCooldown?.(canon) ?? 0;
             if (canon) {
                 if (genImageSendTimes.delete(canon))
                     clearedImage += 1;
@@ -97,7 +107,7 @@ export function createImageBudget(ports, { genImageSendTimes }) {
                 genImageSendTimes.clear();
             }
         }
-        return { ok: true, scope: cleanScope, key: canon, clearedImage };
+        return { ok: true, scope: cleanScope, key: canon, clearedImage, clearedStudio };
     }
     globalThis.__hakimiMediaBudget = {
         checkImageBudget,

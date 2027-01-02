@@ -685,14 +685,19 @@ function createMediaLookup({ getCurrentMode, getSocialV2, getSocialV2State, getM
         const refStr = String(ref ?? '').trim();
         if (!refStr || imageArchive(getMessageMediaStore())?.isRevoked(key, refStr))
             return [];
+        let localOnly;
         if (getCurrentMode() === 'reserved2' || getSocialV2().conversations.has(key)) {
             try {
                 const st = getSocialV2State(key);
                 if (st) {
                     for (const messages of [st.recentMessages, st.unread]) {
-                        const found = (Array.isArray(messages) ? messages : []).find((m) => m && (String(m.messageId || '') === refStr || String(m.seq || '') === refStr));
-                        if (found && Array.isArray(found.media) && found.media.length)
-                            return found.media;
+                        const list = Array.isArray(messages) ? messages : [];
+                        const exact = list.find(m => m && String(m.messageId ?? '') === refStr && Array.isArray(m.media) && m.media.length);
+                        if (exact?.media)
+                            return exact.media;
+                        // Snapshot-only entries can lack a platform ID. Check the archive before falling back.
+                        const snapshot = list.find(m => m && !m.messageId && String(m.seq) === refStr && Array.isArray(m.media) && m.media.length);
+                        localOnly ??= snapshot?.media;
                     }
                 }
             }
@@ -721,7 +726,7 @@ function createMediaLookup({ getCurrentMode, getSocialV2, getSocialV2State, getM
                 }
             }
         }
-        return [];
+        return localOnly ?? [];
     }
     return { mediaHintFor, findMessageMedia };
 }

@@ -10,16 +10,16 @@ function initOpsPanels(r) {
     passed: "已触发",
     error: "失败"
   }, m = (o) => {
-    const e = new Date(Number(o) || Date.now()), f = String(e.getHours()).padStart(2, "0"), c = String(e.getMinutes()).padStart(2, "0"), p = String(e.getSeconds()).padStart(2, "0");
-    return `${f}:${c}:${p}`;
+    const e = new Date(Number(o) || Date.now()), f = String(e.getHours()).padStart(2, "0"), c = String(e.getMinutes()).padStart(2, "0"), u = String(e.getSeconds()).padStart(2, "0");
+    return `${f}:${c}:${u}`;
   };
-  function u(o) {
+  function p(o) {
     !o || !o.view || (typeof setConsolePage == "function" && setConsolePage(o.view), o.targetId && setTimeout(() => {
       const e = opsNode(o.targetId);
       e && (e.scrollIntoView?.({ behavior: "smooth", block: "center" }), e.classList?.add("ops-highlight-pulse"), setTimeout(() => e.classList?.remove("ops-highlight-pulse"), 1800));
     }, 120));
   }
-  const a = { ...r, CAT_LABEL: d, OUTCOME_LABEL: l, fmtTime: m, jumpToHint: u };
+  const a = { ...r, CAT_LABEL: d, OUTCOME_LABEL: l, fmtTime: m, jumpToHint: p };
   bindFeedbackQr(r);
   const i = bindLiveOps(a), n = bindOpsDrawer(a), s = bindSnapshotTools(r);
   function t() {
@@ -43,8 +43,8 @@ function bindFeedbackQr({ safeApi: r }) {
   const d = /* @__PURE__ */ new Set();
   async function l() {
     const m = document.querySelectorAll("img[data-cat-lazy-asset]");
-    for (const u of Array.from(m)) {
-      const a = u.getAttribute("data-cat-lazy-asset");
+    for (const p of Array.from(m)) {
+      const a = p.getAttribute("data-cat-lazy-asset");
       if (!(!a || d.has(a))) {
         d.add(a);
         try {
@@ -64,13 +64,13 @@ function bindFeedbackQr({ safeApi: r }) {
 }
 function bindLiveOps(r) {
   const { safeApi: d, notify: l, jumpToHint: m } = r;
-  let u = "";
+  let p = "";
   const { renderActiveTurnsAndQuotas: a, renderDecisionPanel: i } = createOpsPanels(r);
   async function n({ includeDecisions: s = !0 } = {}) {
     try {
       const t = [d("/api/ops/active-turns-and-quotas")];
       if (s) {
-        const f = u ? `?category=${encodeURIComponent(u)}&limit=30` : "?limit=30";
+        const f = p ? `?category=${encodeURIComponent(p)}&limit=30` : "?limit=30";
         t.push(d(`/api/ops/decisions${f}`));
       }
       const [o, e] = await Promise.allSettled(t);
@@ -88,10 +88,10 @@ function bindLiveOps(r) {
     (await d("/api/ops/decisions/clear", "POST", {}))?.ok && (l("已清空决策追踪记录"), n({ includeDecisions: !0 }));
   }), opsNode("liveQuotaResetBtn")?.addEventListener("click", async () => {
     const s = await d("/api/ops/quotas/reset", "POST", { scope: "all" });
-    s?.ok ? (l(`✅ 已清零内存发送限流冷却（重置 ${Number(s.clearedImage) || 0} 个会话）`), n({ includeDecisions: !1 })) : l("❌ 清零失败：" + (s?.error || "未知错误"));
+    s?.ok ? (l(`已清除 ${Number(s.clearedImage) || 0} 个会话的发图记录和 ${Number(s.clearedStudio) || 0} 个会话的工作室冷却，工作室用量保留`), n({ includeDecisions: !1 })) : l("❌ 清零失败：" + (s?.error || "未知错误"));
   }), opsNode("liveDecisionFilters")?.addEventListener("click", (s) => {
     const t = s.target.closest("button[data-ops-cat]");
-    t && (u = t.dataset.opsCat || "", document.querySelectorAll("#liveDecisionFilters button[data-ops-cat]").forEach((o) => {
+    t && (p = t.dataset.opsCat || "", document.querySelectorAll("#liveDecisionFilters button[data-ops-cat]").forEach((o) => {
       o.classList.toggle("is-active", o === t);
     }), n({ includeDecisions: !0 }));
   }), opsNode("liveDecisionList")?.addEventListener("click", (s) => {
@@ -120,10 +120,10 @@ function bindLiveOps(r) {
 }
 function bindOpsDrawer(r) {
   const { safeApi: d, notify: l, jumpToHint: m } = r;
-  let u = "";
+  let p = "";
   const { loadSessionWorkspaceIntoDrawer: a } = createWorkspaceDrawer(r);
   opsNode("sdModelSelect")?.addEventListener("change", async function() {
-    const n = u || (typeof activeSessionDrawerKey < "u" ? activeSessionDrawerKey : "");
+    const n = p || (typeof activeSessionDrawerKey < "u" ? activeSessionDrawerKey : "");
     if (!n)
       return;
     const s = this.value;
@@ -143,7 +143,7 @@ function bindOpsDrawer(r) {
     if (i.hidden || !i.classList.contains("is-open"))
       return;
     const t = String(opsNode("sdSub")?.textContent || "").trim().split("·")[0].trim();
-    t && t !== "—" && (u = t, a(t));
+    t && t !== "—" && (p = t, a(t));
   }).observe(i, { attributes: !0, attributeFilter: ["class", "hidden"] }), opsNode("liveSessionChips")?.addEventListener("dblclick", (n) => {
     const s = n.target.closest("button.live-session-chip");
     if (!s || typeof openSessionDetailDrawer != "function")
@@ -160,19 +160,19 @@ async function localArchivePrompt(r, d, l, m) {
     throw new Error("请勾选类别，聊天原文需与长期记忆一起选择。");
   if (!m)
     return "确认在数据目录旁创建明文备份？请先确认目录权限仅限本人。";
-  const u = await r("/api/ops/local-archive", "POST", { confirm: !0, receipt: d, categories: l, mode: "preview" });
-  if (!u?.ok || !u.archiveResult)
-    throw new Error(u?.error || "无法校验备份");
-  return u.archiveResult;
+  const p = await r("/api/ops/local-archive", "POST", { confirm: !0, receipt: d, categories: l, mode: "preview" });
+  if (!p?.ok || !p.archiveResult)
+    throw new Error(p?.error || "无法校验备份");
+  return p.archiveResult;
 }
 function bindLocalArchive(r) {
   const d = opsNode("opsMigReceipt"), l = opsNode("opsArchiveStatus");
   if (!(!l || !d))
     for (const m of ["create", "restore"]) {
-      const u = opsNode(`opsArchive-${m}`);
-      u && u.addEventListener("click", async () => {
+      const p = opsNode(`opsArchive-${m}`);
+      p && p.addEventListener("click", async () => {
         const a = m === "restore", i = Array.from(document.querySelectorAll("#opsArchiveCategories input:checked"), (s) => s.value), n = { confirm: !0, receipt: a ? d.value.trim() : "", categories: i };
-        u.disabled = !0, l.textContent = "正在本机处理，请勿重复操作…";
+        p.disabled = !0, l.textContent = "正在本机处理，请勿重复操作…";
         try {
           const s = await localArchivePrompt(r, n.receipt, i, a);
           if (l.textContent = s, !window.confirm(s))
@@ -187,21 +187,21 @@ function bindLocalArchive(r) {
         } catch (s) {
           l.textContent = s instanceof Error ? s.message : "未收到结果，请先检查本机备份目录。";
         } finally {
-          u.disabled = !1;
+          p.disabled = !1;
         }
       });
     }
 }
 function bindSnapshotTools({ escHtml: r, safeApi: d, notify: l }) {
   bindLocalArchive(d);
-  const m = document.getElementById("opsUpgradeCheck"), u = opsNode("opsUpgradeReport");
-  m && u && m.addEventListener("click", async () => {
-    m.disabled = !0, u.textContent = "正在只读检查当前数据目录…";
+  const m = document.getElementById("opsUpgradeCheck"), p = opsNode("opsUpgradeReport");
+  m && p && m.addEventListener("click", async () => {
+    m.disabled = !0, p.textContent = "正在只读检查当前数据目录…";
     try {
       const i = await d("/api/ops/upgrade-check", "POST", {});
-      u.textContent = i?.archiveResult || i?.error || "未收到预检结果，请重试。";
+      p.textContent = i?.archiveResult || i?.error || "未收到预检结果，请重试。";
     } catch {
-      u.textContent = "连接失败，请检查桥接状态后重试。";
+      p.textContent = "连接失败，请检查桥接状态后重试。";
     } finally {
       m.disabled = !1;
     }
@@ -230,8 +230,8 @@ function bindSnapshotTools({ escHtml: r, safeApi: d, notify: l }) {
       const o = await d("/api/ops/migration/export", "POST", { includeSecrets: i, includeRoles: n, includeSlang: s });
       if (!o?.ok || !o.bundle)
         throw new Error(o?.error || "导出失败");
-      const e = JSON.stringify(o.bundle, null, 2), f = new Blob([e], { type: "application/json;charset=utf-8" }), c = URL.createObjectURL(f), p = document.createElement("a"), g = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-      p.href = c, p.download = `agy-hakimipara-migration-${g}${i ? "-with-secrets" : "-safe"}.json`, document.body.appendChild(p), p.click(), p.remove(), setTimeout(() => URL.revokeObjectURL(c), 1e3);
+      const e = JSON.stringify(o.bundle, null, 2), f = new Blob([e], { type: "application/json;charset=utf-8" }), c = URL.createObjectURL(f), u = document.createElement("a"), g = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+      u.href = c, u.download = `agy-hakimipara-migration-${g}${i ? "-with-secrets" : "-safe"}.json`, document.body.appendChild(u), u.click(), u.remove(), setTimeout(() => URL.revokeObjectURL(c), 1e3);
       const y = Array.isArray(o.bundle.strippedFields) ? o.bundle.strippedFields.length : 0;
       t && (t.textContent = `✅ 已导出迁移包（已自动剥离 ${y} 项${i ? "本机路径" : "敏感密钥/本机路径"}）`);
       const h = o.bundle.legacyRoleWarnings;
@@ -261,7 +261,7 @@ function bindSnapshotTools({ escHtml: r, safeApi: d, notify: l }) {
   }), a;
 }
 function createOpsPanels({ escHtml: r, CAT_LABEL: d, OUTCOME_LABEL: l, fmtTime: m }) {
-  function u(i) {
+  function p(i) {
     const n = opsNode("liveActiveTurnsWrap"), s = opsNode("liveQuotaBadge");
     if (n) {
       const t = Array.isArray(i?.activeTurns) ? i.activeTurns : [];
@@ -271,8 +271,8 @@ function createOpsPanels({ escHtml: r, CAT_LABEL: d, OUTCOME_LABEL: l, fmtTime: 
       }).join("") : n.innerHTML = '<span class="meta">当前无运行中长任务</span>';
     }
     if (s && i?.quotas) {
-      const t = i.quotas.image || {}, o = Number(t.limitHourPerSession) || 0, e = o > 0 ? `生图 ${Number(t.usedHour) || 0}/${o}/时` : `生图 ${Number(t.usedHour) || 0}/不限`, f = i.quotas.voice || {}, c = Number(f.limitHour) || 0, p = c > 0 ? `语音上限 ${c}/时` : "语音不限";
-      s.textContent = `${e} · ${p}`;
+      const t = i.quotas.image, o = Number(t?.limitHourPerSession) || 0, e = o > 0 ? `生图 ${Number(t?.usedHour) || 0}/${o}/时` : `生图 ${Number(t?.usedHour) || 0}/不限`, f = Number(i.quotas.voice?.limitHour) || 0, c = f > 0 ? `语音上限 ${f}/时` : "语音不限", u = i.quotas.imagegenGuard, g = u ? ` · 工作室间隔 ${Number(u.cooldownSec) || 0} 秒` : "";
+      s.textContent = `${e}${g} · ${c}`;
     }
   }
   function a(i) {
@@ -287,11 +287,11 @@ function createOpsPanels({ escHtml: r, CAT_LABEL: d, OUTCOME_LABEL: l, fmtTime: 
         return;
       }
       s.innerHTML = o.map((e, f) => {
-        const c = d[e.category] || e.category, p = l[e.outcome] || e.outcome, g = `is-${e.outcome || "blocked"}`, y = e.actionHint?.label ? `<button type="button" class="small ops-jump-btn" data-ops-hint-idx="${f}">${r(e.actionHint.label)} →</button>` : "";
+        const c = d[e.category] || e.category, u = l[e.outcome] || e.outcome, g = `is-${e.outcome || "blocked"}`, y = e.actionHint?.label ? `<button type="button" class="small ops-jump-btn" data-ops-hint-idx="${f}">${r(e.actionHint.label)} →</button>` : "";
         return `<div class="ops-decision-row ${g}">
         <div class="ops-decision-main">
           <span class="ops-decision-time">${m(e.ts)}</span>
-          <span class="ops-pill ${g}">${r(c)} · ${r(p)}</span>
+          <span class="ops-pill ${g}">${r(c)} · ${r(u)}</span>
           ${e.key ? `<span class="ops-decision-key">${r(e.key)}</span>` : ""}
           <span class="ops-decision-reason">${r(e.reason || e.stage || "未知原因")}</span>
         </div>
@@ -300,9 +300,9 @@ function createOpsPanels({ escHtml: r, CAT_LABEL: d, OUTCOME_LABEL: l, fmtTime: 
       }).join(""), s._lastEntries = o;
     }
   }
-  return { renderActiveTurnsAndQuotas: u, renderDecisionPanel: a };
+  return { renderActiveTurnsAndQuotas: p, renderDecisionPanel: a };
 }
-function createWorkspaceDrawer({ escHtml: r, safeApi: d, CAT_LABEL: l, OUTCOME_LABEL: m, fmtTime: u }) {
+function createWorkspaceDrawer({ escHtml: r, safeApi: d, CAT_LABEL: l, OUTCOME_LABEL: m, fmtTime: p }) {
   async function a(i) {
     if (!i)
       return;
@@ -312,8 +312,8 @@ function createWorkspaceDrawer({ escHtml: r, safeApi: d, CAT_LABEL: l, OUTCOME_L
       if (!f?.ok)
         return;
       if (o) {
-        const c = [], p = document.createElement("option");
-        p.value = "", p.textContent = `跟随全局默认${f.globalModel ? ` (${f.globalModel})` : ""}`, c.push(p);
+        const c = [], u = document.createElement("option");
+        u.value = "", u.textContent = `跟随全局默认${f.globalModel ? ` (${f.globalModel})` : ""}`, c.push(u);
         const g = opsNode("modelSelect"), y = /* @__PURE__ */ new Set();
         if (g?.options)
           for (const v of Array.from(g.options)) {
@@ -336,7 +336,7 @@ function createWorkspaceDrawer({ escHtml: r, safeApi: d, CAT_LABEL: l, OUTCOME_L
       }
       if (s) {
         const c = f.memorySummary || { factsCount: 0, recentFacts: [] };
-        c.recentFacts?.length ? s.innerHTML = c.recentFacts.map((p) => `<div class="ops-mini-fact">• ${r(p)}</div>`).join("") : s.innerHTML = '<span class="meta">暂无该会话长期记忆条目</span>';
+        c.recentFacts?.length ? s.innerHTML = c.recentFacts.map((u) => `<div class="ops-mini-fact">• ${r(u)}</div>`).join("") : s.innerHTML = '<span class="meta">暂无该会话长期记忆条目</span>';
       }
       if (e && f.featureFlags) {
         const c = f.featureFlags;
@@ -344,7 +344,7 @@ function createWorkspaceDrawer({ escHtml: r, safeApi: d, CAT_LABEL: l, OUTCOME_L
       }
       if (t) {
         const c = Array.isArray(f.recentDecisions) ? f.recentDecisions : [];
-        c.length ? t.innerHTML = c.map((p) => `<div class="ops-mini-dec is-${r(p.outcome)}"><span>${u(p.ts)}</span> <strong>[${r(l[p.category] || p.category)}·${r(m[p.outcome] || p.outcome)}]</strong> ${r(p.reason || p.stage)}</div>`).join("") : t.innerHTML = '<span class="meta">近期无拦截或降级记录</span>';
+        c.length ? t.innerHTML = c.map((u) => `<div class="ops-mini-dec is-${r(u.outcome)}"><span>${p(u.ts)}</span> <strong>[${r(l[u.category] || u.category)}·${r(m[u.outcome] || u.outcome)}]</strong> ${r(u.reason || u.stage)}</div>`).join("") : t.innerHTML = '<span class="meta">近期无拦截或降级记录</span>';
       }
     } catch {
       globalThis.noteFallback?.("ops-hub:fallback:loadSessionWorkspaceIntoDrawer.safeApi");
@@ -357,7 +357,7 @@ function createSnapshotList({ escHtml: r, safeApi: d }) {
     const m = opsNode("opsSnapshotList");
     if (m)
       try {
-        const u = await d("/api/ops/config-snapshots"), a = Array.isArray(u?.snapshots) ? u.snapshots : [];
+        const p = await d("/api/ops/config-snapshots"), a = Array.isArray(p?.snapshots) ? p.snapshots : [];
         if (!a.length) {
           m.innerHTML = '<div class="meta">暂无自动快照；每次在控制台保存配置前会自动留存最近 5 份。</div>';
           return;
@@ -417,10 +417,10 @@ function initSidebarGroupCollapse() {
             }, 270);
             return;
           }
-          const c = performance.now(), p = (g) => {
-            window.syncPrimaryNavThumb({ immediate: !0 }), g - c < 280 && requestAnimationFrame(p);
+          const c = performance.now(), u = (g) => {
+            window.syncPrimaryNavThumb({ immediate: !0 }), g - c < 280 && requestAnimationFrame(u);
           };
-          requestAnimationFrame(p);
+          requestAnimationFrame(u);
         }, o = () => {
           const e = a.querySelector(":scope > .nav-module-items"), f = !a.classList.contains("is-collapsed"), c = !!a.querySelector(".nav-item.active");
           if (n.setAttribute("aria-expanded", String(!f)), f ? l.add(i) : l.delete(i), m(), !e) {
@@ -428,16 +428,16 @@ function initSidebarGroupCollapse() {
             return;
           }
           if (e.__collapseTimer && (clearTimeout(e.__collapseTimer), e.__collapseTimer = 0), f) {
-            const p = e.getBoundingClientRect().height || e.scrollHeight;
-            e.style.height = `${p}px`, e.style.overflow = "hidden", e.offsetHeight, a.classList.add("is-collapsed"), e.style.height = "0px", t(c), e.__collapseTimer = setTimeout(() => {
+            const u = e.getBoundingClientRect().height || e.scrollHeight;
+            e.style.height = `${u}px`, e.style.overflow = "hidden", e.offsetHeight, a.classList.add("is-collapsed"), e.style.height = "0px", t(c), e.__collapseTimer = setTimeout(() => {
               e.__collapseTimer = 0, a.classList.contains("is-collapsed") && (e.style.height = "", e.style.overflow = ""), window.syncPrimaryNavThumb?.({ immediate: !0 });
             }, 270);
           } else {
             a.classList.remove("is-collapsed"), e.style.overflow = "hidden";
-            const p = e.getBoundingClientRect().height || 0;
+            const u = e.getBoundingClientRect().height || 0;
             e.style.height = "auto";
             const g = e.scrollHeight;
-            e.style.height = `${p}px`, e.offsetHeight, e.style.height = `${g}px`, t(c), e.__collapseTimer = setTimeout(() => {
+            e.style.height = `${u}px`, e.offsetHeight, e.style.height = `${g}px`, t(c), e.__collapseTimer = setTimeout(() => {
               e.__collapseTimer = 0, a.classList.contains("is-collapsed") || (e.style.height = "", e.style.overflow = ""), window.syncPrimaryNavThumb?.({ immediate: !0 });
             }, 270);
           }

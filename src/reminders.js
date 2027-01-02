@@ -395,8 +395,53 @@ function createReminderEditor(store) {
     }
     return { list, add };
 }
+// Recover at most the latest elapsed Beijing occurrence. Never backfill a
+// reminder created after its scheduled minute, or a previously acknowledged day.
+function latestOccurrence(item, now) {
+    const minutes = timeToMinutes(item.time);
+    const today = getBeijingDateTimeParts(now);
+    let date = item.date;
+    if (item.scheduleType !== 'once') {
+        let day = now - (today.minutesOfDay < minutes ? 86400_000 : 0);
+        let parts = getBeijingDateTimeParts(day);
+        if (item.scheduleType === 'weekdays') {
+            if (parts.weekday === 0)
+                day -= 2 * 86400_000;
+            if (parts.weekday === 6)
+                day -= 86400_000;
+            parts = getBeijingDateTimeParts(day);
+        }
+        date = parts.dateStr;
+    }
+    if (!date || date <= item.lastTriggeredDate || !item.enabled)
+        return 0;
+    const end = dateStrToBeijingMinuteEndMs(date, minutes);
+    return item.createdAt <= end ? end - 59_999 : 0;
+}
 function createReminderActions(store) {
     const { load, saveItems, clearPendingFlushState, flushPending, inFlight } = store;
+    const missed = new Map();
+    function recoverOccurrence(id, nowMs, graceMs) {
+        // The startup audit calls list() once before registering missed occurrences.
+        const item = store.items.find(r => r.id === id);
+        const at = item ? latestOccurrence(item, nowMs) : 0;
+        missed.delete(id);
+        if (at > 0 && at <= nowMs && nowMs - at <= graceMs)
+            missed.set(id, { at, expires: at + graceMs });
+        return at;
+    }
+    function appendMissed(due, now) {
+        for (const [id, entry] of missed) {
+            const item = store.items.find(r => r.id === id);
+            if (!item || now > entry.expires || latestOccurrence(item, now) !== entry.at) {
+                missed.delete(id);
+                continue;
+            }
+            if (!due.some(r => r.id === id)) {
+                due.push({ ...item, lastTriggeredDate: getBeijingDateTimeParts(entry.at).dateStr });
+            }
+        }
+    }
     function get(id) {
         load();
         const hit = store.items.find((x) => x.id === String(id || '').trim());
@@ -417,6 +462,7 @@ function createReminderActions(store) {
         }
         store.items = nextItems;
         clearPendingFlushState();
+        missed.delete(targetId);
         return { ok: true, reminder: { ...updated } };
     }
     function remove(id, { key = '' } = {}, deferBusy = false) {
@@ -451,6 +497,7 @@ function createReminderActions(store) {
         if (!store.items.length)
             return [];
         const { dueItems } = evaluateDueReminders(store.items, nowMs);
+        appendMissed(dueItems, nowMs);
         const claimed = [];
         for (const due of dueItems) {
             const scheduledDate = String(due.lastTriggeredDate || getBeijingDateTimeParts(nowMs).dateStr);
@@ -470,7 +517,7 @@ function createReminderActions(store) {
         }
         return claimed;
     }
-    return { get, toggle, remove, claimDue };
+    return { get, toggle, remove, claimDue, recoverOccurrence };
 }
 /**
  * 创建持久化定时提醒存储引擎。
@@ -569,6 +616,7 @@ export function createReminderStore(options = {}) {
         toggle,
         remove,
         claimDue,
+        recoverOccurrence: reminderActions.recoverOccurrence,
         ackDue,
         releaseDue,
         pollDue,

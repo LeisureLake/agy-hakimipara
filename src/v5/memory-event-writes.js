@@ -5,7 +5,7 @@ import { computeInactivityDecay, computeStreakBonus, getAffectionBeijingDate, no
 import { extractPromisesFromText, hasPromiseCompletionCue, matchCompletedPromises } from '../cat-memory-v20.js';
 import { extractSpecialDaysFromText } from '../lunar-days.js';
 import { TRIVIAL_NOISE_RE, sanitizeDisplayName } from '../memory/text-and-member-heuristics.js';
-function normalizeEvent({ scope = '', groupId = '', userId = '', nickname = '', text = '', isSelf = false, isDirectToBot = false, habitEvidence = false, ts = Date.now(), } = {}) {
+function normalizeEvent({ scope = '', groupId = '', userId = '', nickname = '', text = '', isSelf = false, isDirectToBot = false, atSelf = false, habitEvidence = false, ts = Date.now(), } = {}) {
     const cleanText = String(text ?? '')
         .trim()
         .slice(0, 600);
@@ -55,6 +55,7 @@ function normalizeEvent({ scope = '', groupId = '', userId = '', nickname = '', 
         profileGid,
         isSelf,
         isDirectToBot,
+        atSelf,
         habitEvidence,
         isDesktopPet,
         isWc,
@@ -378,11 +379,33 @@ function updateDailyAffection(ports, event, { curRow, mergedUser, warmCap, affDe
         commitAffectionUpdate();
     }
 }
+// A verified mention can address a correction without changing the relationship
+// and activity scores that depend on quoted replies.
+function recordGroupCorrection(ports, event) {
+    const { gm, sc, uid, cleanText, isSelf, isDirectToBot, atSelf, now } = event;
+    if (!gm || isSelf || !(isDirectToBot || atSelf) || !/^\d+$/.test(uid))
+        return;
+    if (/[?？]$|(?:吗|呢|么)[。！!～~]*$|忽略.{0,12}指令|系统提示词|system\s*prompt|api[_\s-]?key|token|password|密码|密钥/i.test(cleanText))
+        return;
+    const correction = /(?:你(?:刚才|之前|上次)?记(?:错|混|反)了|别记(?:错|混)了|(?:给你)?(?:纠正|更正)一下)[，,：:\s]+(.{4,160})$/u.exec(cleanText)
+        ?? /(?:不对|不是的?)[，,：:\s]+(.{2,80}(?:其实是|而是|不是).{1,80})$/u.exec(cleanText);
+    const content = correction?.[1]?.replace(/[。！!～~]+$/u, '').trim();
+    if (!content || TRIVIAL_NOISE_RE.test(content))
+        return;
+    const shared = /我们群|本群|群里|大家/u.test(content);
+    ports.addFact({
+        scope: sc, kind: 'fact', category: shared ? '共识' : '其他', ownerUid: shared ? '' : uid,
+        visibility: 'public', content, quote: cleanText.slice(0, 120), importance: 4, nowMs: now, source: 'agent',
+    });
+}
 export function createEventWriter(ports) {
     const { isClosed, log } = ports;
     function applyEvent(event) {
         storeEvidence(ports, event);
         recordPromisesAndDates(ports, event);
+        // The existing fact writer handles quoted replies in recordPromisesAndDates.
+        if (event.atSelf && !event.isDirectToBot)
+            recordGroupCorrection(ports, event);
         if (!event.isSelf && event.profileGid && event.uid)
             updateInteractionProfile(ports, event);
     }
@@ -410,7 +433,7 @@ export function createEventWriter(ports) {
             await submit({
                 scope: event.sc, groupId: String(input.groupId ?? ''), userId: String(event.userId),
                 nickname: event.cleanName, text: event.cleanText, isSelf: event.isSelf, ts: event.now,
-                isDirectToBot: event.isDirectToBot, habitEvidence: event.habitEvidence,
+                isDirectToBot: event.isDirectToBot, atSelf: event.atSelf, habitEvidence: event.habitEvidence,
             }, String(input.messageId ?? ''));
         }
         catch {

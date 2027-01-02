@@ -114,34 +114,28 @@ export async function postSocialV2CodexGenerateImage({ readBody, sendJson, req, 
     });
 }
 async function messageReferences({ ctx, key, body, kind, id }) {
-    const refIds = Array.isArray(body.referenceMessageIds)
-        ? body.referenceMessageIds
-            .map((x) => String(x ?? '').trim())
-            .filter(Boolean)
-            .slice(0, 3)
+    const ids = Array.isArray(body.referenceMessageIds)
+        ? [...new Set(body.referenceMessageIds.map(x => String(x ?? '').trim()).filter(Boolean))]
         : [];
-    const refBuffers = [];
-    for (const refId of refIds) {
-        const mediaItems = await resolveMessageImages(ctx, key, kind, id, refId);
-        if (mediaItems.length > 0) {
-            const fetchedList = await ctx.fetchMediaData(mediaItems.slice(0, 2), { sessionKey: key });
-            for (const img of fetchedList) {
-                if (img?.data) {
-                    refBuffers.push({
-                        buffer: Buffer.from(img.data, 'base64'),
-                        mimeType: img.mimeType || 'image/jpeg',
-                    });
-                }
-                if (refBuffers.length >= 3)
-                    break;
-            }
+    if (ids.length > 3)
+        throw Error('一次最多指定三张原图');
+    const refs = [];
+    for (const ref of ids) {
+        const items = await resolveMessageImages(ctx, key, kind, id, ref);
+        const images = items.length ? await ctx.fetchMediaData(items.slice(0, 2), { sessionKey: key }) : [];
+        const usable = images.filter(image => image?.data);
+        if (!usable.length)
+            throw Error('未找到可用的引用图片，请重新发送原图后再编辑');
+        if (refs.length + usable.length > 3)
+            throw Error('一次最多指定三张原图');
+        for (const image of usable) {
+            const buffer = Buffer.from(image.data, 'base64');
+            if (!buffer.length)
+                throw Error('引用图片为空，请重新发送原图后再编辑');
+            refs.push({ buffer, mimeType: image.mimeType || 'image/jpeg' });
         }
-        if (refBuffers.length >= 3)
-            break;
     }
-    if (refIds.length && !refBuffers.length)
-        throw Error('未找到可用的引用图片，请重新发送原图后再编辑');
-    return refBuffers;
+    return refs;
 }
 async function runImageRequest(request) {
     const { ctx, sendJson, body, key, canonicalKey, kind, id, promptText, igGuardRes, codexReserve } = request;
@@ -149,7 +143,11 @@ async function runImageRequest(request) {
     let qqSendStarted = false;
     try {
         const refBuffers = await messageReferences(request);
-        const { studioCfg, appliedRefImages } = await matchStudioReferences(request, refBuffers);
+        const messageCount = refBuffers.length;
+        const { studioCfg, appliedRefImages, requiredTags } = await matchStudioReferences(request, refBuffers);
+        const requiredReferenceCount = messageCount + requiredTags;
+        if (!request.active())
+            throw new Error('生图请求已取消');
         const useComfyUiStudio = studioCfg?.provider === 'comfyui' && Boolean(studioCfg.comfyuiBaseUrl);
         const useOpenAiStudio = studioCfg?.provider === 'openai-compat' && Boolean(studioCfg.apiKey);
         const genRes = useComfyUiStudio
@@ -161,7 +159,7 @@ async function runImageRequest(request) {
                 cfg: studioCfg.comfyuiCfg,
                 workflowJson: studioCfg.comfyuiWorkflowJson || '',
                 prompt: promptText,
-                referenceImages: refBuffers,
+                referenceImages: refBuffers, requiredReferenceCount,
                 shape: String(body.shape || '1:1 square').trim(),
                 outputDir: path.join(ctx.ROOT, 'cat-workspace', 'codex-out'),
                 timeoutMs: 180_000,
@@ -172,20 +170,24 @@ async function runImageRequest(request) {
                     authToken: studioCfg.apiKey,
                     model: studioCfg.model || 'gpt-image-2.6-flare',
                     prompt: promptText,
-                    referenceImages: refBuffers,
+                    referenceImages: refBuffers, requiredReferenceCount,
                     shape: String(body.shape || '1:1 square').trim(),
                     outputDir: path.join(ctx.ROOT, 'cat-workspace', 'codex-out'),
                     timeoutMs: 160_000,
                 })
                 : await renderStudio(managedStudio(studioCfg) ? studioCfg : { provider: 'codex' }, {
                     prompt: promptText,
-                    referenceImages: refBuffers,
+                    referenceImages: refBuffers, requiredReferenceCount,
                     shape: String(body.shape || '1:1 square').trim(),
                     transparent: Boolean(body.transparent),
                     outputDir: path.join(ctx.ROOT, 'cat-workspace', 'codex-out'),
                     timeoutMs: 160_000,
                 }, request.active, () => ctx.refImageStore?.getStudioConfig?.({ maskSecret: false }));
         outFile = genRes.outputPath;
+        const used = genRes.usedReferenceCount ?? refBuffers.length;
+        if (used < requiredReferenceCount)
+            throw Error('原图未完整传入，本次不发送');
+        appliedRefImages.splice(Math.max(0, used - messageCount));
         if (!request.active())
             throw new Error('生图请求已取消');
         qqSendStarted = true;
@@ -208,7 +210,7 @@ async function runImageRequest(request) {
             key,
             messageId: 'messageId' in sendRes ? sendRes.messageId : undefined,
             elapsedMs: genRes.elapsedMs,
-            referenceCount: refBuffers.length,
+            referenceCount: used,
             matchedRefImages: appliedRefImages,
             ...(captionSent ? { captionSent: true } : {}),
         });
@@ -246,6 +248,17 @@ async function runImageRequest(request) {
     }
     return true;
 }
+function referenceContext(ctx, canonicalKey, promptText) {
+    const stForRef = typeof ctx.getSocialV2State === 'function' ? ctx.getSocialV2State(canonicalKey) : null;
+    const recentUserTexts = Array.isArray(stForRef?.recentMessages)
+        ? stForRef.recentMessages
+            .filter((m) => m && !m.isSelf)
+            .slice(-3)
+            .map((m) => String(m.plain || m.text || '').trim())
+            .filter(Boolean)
+        : [];
+    return [promptText, ...recentUserTexts].filter(Boolean).join('\n');
+}
 async function matchStudioReferences({ ctx, body, canonicalKey, promptText }, refBuffers) {
     const studioCfg = ctx.refImageStore?.getStudioConfig?.({ maskSecret: false });
     const appliedRefImages = [];
@@ -255,22 +268,14 @@ async function matchStudioReferences({ ctx, body, canonicalKey, promptText }, re
     if (refBuffers.length < 3 &&
         ctx.refImageStore &&
         (body.disableAutoRef !== true || explicitTagIdsTop.length > 0)) {
-        const stForRef = typeof ctx.getSocialV2State === 'function' ? ctx.getSocialV2State(canonicalKey) : null;
-        const recentUserTexts = Array.isArray(stForRef?.recentMessages)
-            ? stForRef.recentMessages
-                .filter((m) => m && !m.isSelf)
-                .slice(-3)
-                .map((m) => String(m.plain || m.text || '').trim())
-                .filter(Boolean)
-            : [];
-        const baseText = [promptText, ...recentUserTexts].filter(Boolean).join('\n');
+        const baseText = referenceContext(ctx, canonicalKey, promptText);
         const roleName = typeof ctx.resolveSessionRole === 'function'
             ? String(ctx.resolveSessionRole(canonicalKey) || '').trim()
             : '';
         const selfDisp = typeof ctx.getSelfDisplayName === 'function' ? String(ctx.getSelfDisplayName() || '').trim() : '';
         const selfNames = [roleName, selfDisp].filter((s) => s.length >= 2);
         const lowerBase = baseText.toLowerCase();
-        const wantSelfRef = body.disableAutoRef !== true &&
+        const wantSelfRef = explicitTagIdsTop.length === 0 && body.disableAutoRef !== true &&
             (selfNames.some((n) => lowerBase.includes(n.toLowerCase())) ||
                 /画(?:一?[张幅个下点]*(?:你自己|自己|你|本人|自画像|头像)|你|自己|本人|自画像)|(?:把|给)(?:你自己|自己|你|本人)画|你(?:自己|本人|的)?(?:自拍|照片|写真|穿搭|衣服|样子|形象|立绘|头像)|自拍|自设|本人|自画像|看看你|(?:拍|发|来|整)一?[张幅个](?:照|照片|自拍|写真)|穿搭|衣服|此刻|现在|在哪|日常|照片|cat|猫猫|哈基米|基米/i.test(baseText));
         const needScheduleLink = ctx.agyDailySchedule && wantSelfRef;
@@ -359,5 +364,9 @@ async function matchStudioReferences({ ctx, body, canonicalKey, promptText }, re
             }
         }
     }
-    return { studioCfg, appliedRefImages };
+    const required = new Set(explicitTagIdsTop);
+    if ([...required].some(id => !appliedRefImages.some(m => m.id === id))) {
+        throw Error('指定参考图未能全部读取，请检查参考图库和数量');
+    }
+    return { studioCfg, appliedRefImages, requiredTags: required.size };
 }

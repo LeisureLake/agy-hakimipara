@@ -5,6 +5,15 @@ import path from 'node:path';
 import { DEFAULT_SESSION_REUSE_MAX_AGE_MS, normalizeSessionKeyForRouting, normalizeTaskIdToken, shortGoal } from '../remote-task-routing.js';
 import { detectPlatformFromKey, MAX_TAINT_REASONS, MAX_RECENT_TASKS_HISTORY, MAX_PERSISTED_HISTORY_AGE_MS, normalizeModelFlag, } from '../remote-task/command-and-prompt.js';
 import {} from './remote-runner-context.js';
+function restoredDelivery(value) {
+    if (value === 'pending')
+        return { deliveryStatus: 'unknown' };
+    if (value === 'delivered' || value === 'failed' || value === 'partial' || value === 'unknown') {
+        return { deliveryStatus: value };
+    }
+    // Keep pre-receipt records byte-compatible with the old reader on round trips.
+    return {};
+}
 function serializeTaskForState(task) {
     return {
         taskId: task.taskId,
@@ -20,6 +29,7 @@ function serializeTaskForState(task) {
         archiveConversation: Boolean(task.archiveConversation),
         model: task.model,
         status: task.status,
+        deliveryStatus: task.deliveryStatus,
         phase: task.phase || task.status,
         taintReasons: [...task.taintReasons],
         standbySource: task.standbySource,
@@ -176,6 +186,7 @@ function restoreRegistry({ stateFilePath, tasksById, recentTaskIds, multiturnSes
                     model: String(item.model || 'pro'),
                     status,
                     phase: status,
+                    ...restoredDelivery(item.deliveryStatus),
                     taintReasons,
                     standbySource: String(item.standbySource || 'persisted'),
                     conversationId: String(item.conversationId || '').trim(),

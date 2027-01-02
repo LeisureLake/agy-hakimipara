@@ -10,27 +10,24 @@ export function resolveSystemPorts(ctx) {
     const resolveStateDir = () => ctx.STATE_DIR || (ROOT ? path.join(ROOT, 'state') : '');
     const collectLiveActiveConvIds = () => {
         const ids = new Set();
-        try {
-            const live = ctx.getApi?.()?.getLiveStatus?.();
-            for (const s of Array.isArray(live?.sessions) ? live.sessions : []) {
-                for (const v of [s?.sessionId, s?.convId, s?.cascadeId, s?.standbyConvId]) {
-                    if (typeof v === 'string' && v.trim())
-                        ids.add(v.trim());
-                }
+        const live = (ctx.getApi?.() ?? ctx.api)?.getLiveStatus?.();
+        if (!Array.isArray(live?.sessions))
+            throw new Error('实时会话快照不可用');
+        for (const s of live.sessions) {
+            for (const v of [s.sessionId, s.conversationId, s.convId, s.cascadeId, s.standbyConvId]) {
+                if (typeof v === 'string' && v.trim())
+                    ids.add(v.trim());
             }
         }
-        catch (cause) {
-            fallbackChannel.publish('routes.usage-and-system:fallback:collectLiveActiveConvIds.getLiveStatus', cause);
-        }
-        try {
-            for (const t of ctx.remoteTaskRunner?.listTasks?.() || []) {
-                if (t?.status === 'running' && typeof t?.conversationId === 'string' && t.conversationId.trim()) {
-                    ids.add(t.conversationId.trim());
-                }
-            }
-        }
-        catch (cause) {
-            fallbackChannel.publish('routes.usage-and-system:fallback:collectLiveActiveConvIds.listTasks', cause);
+        const tasks = ctx.remoteTaskRunner ? ctx.remoteTaskRunner.listTasks({ includeBindings: true }) : [];
+        if (!Array.isArray(tasks))
+            throw new Error('远程任务快照不可用');
+        for (const task of tasks) {
+            if (task.status !== 'running' && task.status !== 'queued')
+                continue;
+            const id = task.conversationId;
+            if (typeof id === 'string' && id.trim())
+                ids.add(id.trim());
         }
         return [...ids];
     };
@@ -42,7 +39,7 @@ export function resolveSystemPorts(ctx) {
                 return;
             void cleanupArchivedCatConversations({
                 stateDir: resolveStateDir(),
-                activeIds: collectLiveActiveConvIds(),
+                getActiveIds: collectLiveActiveConvIds,
                 maxAgeMs: Math.max(1, hrs) * 3600_000,
                 discoverClientLanguageServer,
                 callClientLsRpc,
@@ -50,6 +47,8 @@ export function resolveSystemPorts(ctx) {
                 log,
             })
                 .then((r) => {
+                if (!r.ok)
+                    log?.('[client-ls] 已跳过自动清理，无法核实会话状态');
                 if (r?.deleted > 0)
                     log?.(`[client-ls] 定时自动清理已废弃猫猫归档会话 ${r.deleted} 条（保留阈值 ${hrs}h）`);
             })
