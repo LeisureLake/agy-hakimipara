@@ -137,8 +137,17 @@ test('ChildCliMcp-2: E2E — consecutive child agy CLI mcp-console-app spawns ne
       });
       childMcp.stdout.on('data', (chunk) => {
         stdoutBuf += chunk.toString('utf8');
-        if (stdoutBuf.includes('"jsonrpc"') && stdoutBuf.includes('"id":1')) {
-          resolvedInit(true);
+        const lines = stdoutBuf.split(/\r?\n/);
+        stdoutBuf = lines.pop() ?? '';
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('{')) continue;
+          try {
+            const msg = JSON.parse(line);
+            if (msg && msg.jsonrpc === '2.0' && msg.id === 1) {
+              resolvedInit(Boolean(msg.result && typeof msg.result === 'object' && !msg.error));
+            }
+          } catch {}
         }
       });
       childMcp.stderr.on('data', (chunk) => {
@@ -179,7 +188,11 @@ test('ChildCliMcp-2: E2E — consecutive child agy CLI mcp-console-app spawns ne
         exitPromise,
         new Promise((resolve) => setTimeout(() => resolve(null), 3000)),
       ]);
-      assert.notEqual(exited, null, `round ${round}: child mcp-console-app did not exit cleanly after stdin close`);
+      assert.deepEqual(
+        exited,
+        { code: 0, signal: null },
+        `round ${round}: child mcp-console-app must exit cleanly with code 0 after stdin close (got ${JSON.stringify(exited)}, stderr: ${stderrBuf})`,
+      );
       spawned.delete(childMcp.pid);
     }
 
