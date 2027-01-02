@@ -21,12 +21,8 @@ export function shouldRollbackImageQuota(err, { qqSendStarted = false } = {}) {
         return false;
     return PRE_SEND_IMAGE_ERR_RE.test(msg);
 }
-export function reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson) {
-    const guard = ctx.refImageStore?.imagegenGuard;
-    if (!guard || typeof guard.reserve !== 'function')
-        return { allowed: true, reservation: null };
-    const st = ctx.socialV2?.conversations?.get?.(canonicalKey) || null;
-    const caller = resolveTurnImageCallerContext({
+export function imageRequestCaller(ctx, canonicalKey, body, st) {
+    return resolveTurnImageCallerContext({
         st,
         cfg: ctx.cfg || {},
         sessionKey: canonicalKey,
@@ -34,6 +30,12 @@ export function reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson) 
         replyToMessageId: body?.replyToMessageId ?? null,
         atUserId: body?.atUserId ?? null,
     });
+}
+export function reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson, turnCaller) {
+    const guard = ctx.refImageStore?.imagegenGuard;
+    if (!guard || typeof guard.reserve !== 'function')
+        return { allowed: true, reservation: null };
+    const caller = turnCaller ?? imageRequestCaller(ctx, canonicalKey, body, ctx.socialV2?.conversations?.get?.(canonicalKey));
     const res = guard.reserve({
         sessionKey: canonicalKey,
         callerUserId: caller.userId,
@@ -46,8 +48,7 @@ export function reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson) 
             payload.retryAfterSeconds = res.retryAfterSeconds;
         sendJson(payload, res.status || 429);
     }
-    // Delayed delivery must recheck the original caller, not whoever spoke most recently.
-    return { ...res, callerUserId: caller.userId };
+    return res;
 }
 /**
  * 生图前置限流检查辅助函数（供 social-v2-media.js 复用，保持主路由行数精简）。

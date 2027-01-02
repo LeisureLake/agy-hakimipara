@@ -281,6 +281,7 @@ export function createGeneratedSender(ports, { rememberSelfSentMessageId, resolv
             const archive = imageArchive(ports.cfg);
             const account = archive?.account();
             const data = await sendImageOnChain(key, action, params, options.beforeDelivery);
+            if (/^-?[1-9]\d*$/.test(String(data?.message_id ?? ''))) options.afterDelivery?.();
             rememberSelfSentMessageId(key, data?.message_id);
             await archive?.record(key, String(data?.message_id), buf, account);
             return { messageId: data?.message_id ?? null };

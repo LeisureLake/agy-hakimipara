@@ -623,7 +623,8 @@ function applyStudioProvider(c) {
     if (provEl)
         provEl.value = c.provider || 'agy-native';
     const background = studioNode('studioBackgroundDrawing');
-    if (background)
+    // Refreshing the reference library also reloads settings. Keep pending edits.
+    if (background && !background.dataset.edited)
         background.checked = c.backgroundDrawing === true;
     for (const key of ['fallbackCli', 'fallbackApi']) {
         const field = studioNode(key === 'fallbackCli' ? 'studioFallbackCli' : 'studioFallbackApi');

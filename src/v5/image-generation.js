@@ -83,8 +83,7 @@ export async function postSocialV2CodexGenerateImage({ readBody, sendJson, req, 
             return true;
         }
     }
-    const quotaInput = origin?.reply ? { ...body, replyToMessageId: origin.reply } : body;
-    const igGuardRes = reserveImagegenGuardOrReject(ctx, canonicalKey, quotaInput, sendJson);
+    const igGuardRes = reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson, origin?.caller);
     if (!igGuardRes.allowed) {
         (ctx.decisionTrace || globalThis.__hakimiDecisionTrace)?.record?.({
             key: canonicalKey,
@@ -171,7 +170,8 @@ export async function postSocialV2CodexGenerateImage({ readBody, sendJson, req, 
 function queueDrawing(drawings, origin, input) {
     input.reply = origin.reply;
     input.referenceText = referenceContext(input.ctx, input.canonicalKey, input.promptText);
-    return drawings.start({ ...origin, callerUserId: input.igGuardRes.callerUserId },
+    input.turnRefIds = origin.referenceIds;
+    return drawings.start(origin,
         input.body.startMessage, job => runImageRequest(input, job.active, job));
 }
 function referenceMessageIds(body) {
@@ -288,7 +288,10 @@ async function runImageRequest(request, active, job) {
         const sendRes = await ctx.sendGeneratedImageV2(canonicalKey, outFile, {
             replyToMessageId: request.reply || body.replyToMessageId,
             atUserId: body.atUserId,
-            ...(job ? { beforeDelivery: () => { job.sending(); qqSendStarted = true; } } : {}),
+            ...(job ? {
+                beforeDelivery: () => { job.sending(); qqSendStarted = true; },
+                afterDelivery: job.delivered,
+            } : {}),
         });
         if (job && !/^-?[1-9]\d*$/.test(String(sendRes?.messageId ?? '')))
             throw new Error('QQ 未返回有效的图片消息 ID');
@@ -338,7 +341,7 @@ function referenceContext(ctx, canonicalKey, promptText) {
         : [];
     return [promptText, ...recentUserTexts].filter(Boolean).join('\n');
 }
-async function matchStudioReferences({ ctx, body, canonicalKey, promptText, studio, referenceText }, refBuffers) {
+async function matchStudioReferences({ ctx, body, canonicalKey, promptText, studio, referenceText, turnRefIds }, refBuffers) {
     const studioCfg = studio ?? ctx.refImageStore?.getStudioConfig?.({ maskSecret: false });
     const appliedRefImages = [];
     const explicitTagIdsTop = Array.isArray(body.referenceTagIds)
@@ -357,10 +360,13 @@ async function matchStudioReferences({ ctx, body, canonicalKey, promptText, stud
         const wantSelfRef = explicitTagIdsTop.length === 0 && body.disableAutoRef !== true &&
             (selfNames.some((n) => lowerBase.includes(n.toLowerCase())) ||
                 /画(?:一?[张幅个下点]*(?:你自己|自己|你|本人|自画像|头像)|你|自己|本人|自画像)|(?:把|给)(?:你自己|自己|你|本人)画|你(?:自己|本人|的)?(?:自拍|照片|写真|穿搭|衣服|样子|形象|立绘|头像)|自拍|自设|本人|自画像|看看你|(?:拍|发|来|整)一?[张幅个](?:照|照片|自拍|写真)|穿搭|衣服|此刻|现在|在哪|日常|照片|cat|猫猫|哈基米|基米/i.test(baseText));
-        const needScheduleLink = ctx.agyDailySchedule && wantSelfRef;
+        // Reuse the exact IDs seen at wake (including schedule matches), but
+        // still resolve them through the live library to respect disabled entries.
+        const useTurnRefs = body.disableAutoRef !== true && !explicitTagIdsTop.length && turnRefIds?.length;
+        const needScheduleLink = !useTurnRefs && ctx.agyDailySchedule && wantSelfRef;
         const linkText = needScheduleLink ? String(ctx.agyDailySchedule?.getActiveStudioLinkText() || '') : '';
         const matchText = body.disableAutoRef === true ? '' : [baseText, linkText].filter(Boolean).join('\n');
-        const explicitTagIds = explicitTagIdsTop;
+        const explicitTagIds = useTurnRefs ? turnRefIds : explicitTagIdsTop;
         let pinnedSelfId = '';
         if (wantSelfRef && studioCfg?.autoSelfRefInImages !== false && refBuffers.length < 3) {
             const selfEntry = typeof ctx.refImageStore.getSelfEntry === 'function' ? ctx.refImageStore.getSelfEntry() : null;

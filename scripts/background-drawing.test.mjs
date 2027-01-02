@@ -129,6 +129,11 @@ test('studio switch defaults off, persists, and survives partial saves without c
   assert.equal(usesBackgroundDrawing(cfg, A), true);
   assert.equal(usesBackgroundDrawing(cfg, 'wechat:private:101'), false);
   assert.equal(usesBackgroundDrawing(cfg, 'qq:group:0'), false);
+  const legacy = platform => ({ resolveSessionPlatform: () => ({ok: !!platform, platform}) });
+  assert.equal(usesBackgroundDrawing(cfg, 'group:101', legacy('qq')), true);
+  assert.equal(usesBackgroundDrawing(cfg, 'group:101', legacy('wechat')), false);
+  assert.equal(usesBackgroundDrawing(cfg, 'group:101', legacy('')), false);
+  assert.equal(usesBackgroundDrawing(cfg, 'group:101'), false);
   assert.equal(reopen().updateStudioConfig({autoSelfRefInImages:false}).backgroundDrawing, true);
   assert.equal(reopen().getStudioConfig().apiKey, 'placeholder');
   reopen().updateStudioConfig({backgroundDrawing:false});
@@ -586,4 +591,104 @@ test('an old engine notification cannot be dispatched with a rotated token', asy
   await h.done();
   assert.equal(checks,2);
   assert.ok(h.logs.some(line => line.includes('超时')));
+});
+
+test('implicit quote and quota follow the visible drawing request, not a later speaker', async t => {
+  const h = setup(t);
+  const st = h.st(A);
+  h.ctx.cfg.ownerQQ = '33';
+  st.unread = [
+    {seq:1, messageId:'111', userId:'11', plain:'画一张日出'},
+    {seq:2, messageId:'222', userId:'33', plain:'好的'},
+    {seq:3, messageId:'333', userId:'33', plain:'画一张日落'},
+  ];
+  st.seen = 2;
+  const reservations = [];
+  h.ctx.refImageStore.imagegenGuard = {
+    reserve(input) { reservations.push(input); return {allowed:true}; },
+  };
+  await h.submit();
+  await until(() => h.calls.length);
+  h.calls[0].resolve();
+  await h.done();
+  assert.equal(reservations[0].callerUserId, '11');
+  assert.equal(reservations[0].isOwner, false);
+  assert.deepEqual(h.sent.map(m => part(m, 'reply').id), ['111','111']);
+  const explicit = await h.submit(A,{prompt:'explicit', replyToMessageId:'222'});
+  assert.equal(explicit.queued,true);
+  await until(() => h.calls.length === 2);
+  h.calls[1].resolve();
+  await h.done();
+  assert.equal(reservations[1].callerUserId,'33');
+  assert.equal(part(h.sent.at(-1),'reply').id,'222');
+});
+
+test('retry only an explicit pre-enqueue rejection, never a failure with unknown dispatch status', async t => {
+  for (const code of ['PROMPT_QUEUE_FULL', 'ETIMEDOUT']) {
+    const h = setup(t);
+    let n = 0;
+    h.ctx.deliverPrompt = async () => {
+      if (++n === 1) throw Object.assign(new Error('dispatch failed'), {code});
+      return {ok:true};
+    };
+    await h.submit();
+    await until(() => h.calls.length);
+    h.calls[0].reject(new Error('generation failed'));
+    await h.done();
+    assert.equal(n, code === 'PROMPT_QUEUE_FULL' ? 2 : 1);
+    assert.equal(h.calls.length,1);
+  }
+});
+
+test('a delivered image waiting for a caption stays deduplicated but uses only one budget slot', async t => {
+  const h = setup(t);
+  const gate = Promise.withResolvers();
+  const send = h.ctx.sendMessagesV2;
+  let waiting = false;
+  h.ctx.sendMessagesV2 = async (key, messages, ...rest) => {
+    if (messages[0] === 'caption') {
+      waiting = true;
+      await gate.promise;
+    }
+    return send(key, messages, ...rest);
+  };
+  const first = await h.submit(A, {caption:'caption'});
+  await until(() => h.calls.length);
+  h.calls[0].resolve();
+  await until(() => waiting);
+  let duplicate, next;
+  try {
+    duplicate = await h.submit(A, {caption:'caption'});
+    next = await h.submit(A, {prompt:'another image'});
+  } finally { gate.resolve(); }
+  assert.equal(duplicate.jobId, first.jobId);
+  assert.equal(next.queued, true);
+  await until(() => h.calls.length === 2);
+  h.calls[1].resolve();
+  await h.done();
+  assert.equal(h.sent.filter(m => part(m,'image')).length, 2);
+});
+
+test('background rendering keeps the schedule reference advertised at wake even when the schedule changes', async t => {
+  const h = setup(t, {provider:'agy-native'});
+  const st = h.st(A);
+  const request = '帮我画一张小狗的图片';
+  st.unread = [{plain:request, userId:'9', messageId:'111', seq:1}];
+  let tag = 'park';
+  h.ctx.agyDailySchedule = {getActiveStudioLinkText: () => tag};
+  const build = createWakeMediaHints({
+    ...h.ctx, resolveSessionRole: () => '测试角色', getVisibleStickerEntries: () => [],
+  }, () => false, () => ({isAgyNativeStudio:true}));
+  h.ctx.refImageStore.matchByText = (text, {explicitIds = []}) =>
+    ['park','beach'].filter(id => text.includes(id) || explicitIds.includes(id))
+      .map(id => ({id, name:id, filePath:'/fake/' + id + '.png'}));
+  h.ctx.refImageStore.readFileBuffer = async id => ({buffer: Buffer.from(id)});
+  const on = build({key:A, reason:'atMention', st, scopedSt:st, contextQuery:request, triggerUserId:'9'});
+  assert.match(on.refImageLine,/park/);
+  tag = 'beach';
+  await h.submit();
+  await until(() => h.calls.length);
+  h.calls[0].resolve();
+  await h.done();
+  assert.deepEqual(h.calls[0].args.referenceImages.map(x => x.buffer.toString()),['park']);
 });

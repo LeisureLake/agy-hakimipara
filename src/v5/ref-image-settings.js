@@ -1,3 +1,4 @@
+import { validateRouteSessionTarget } from '../platform-key.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { commitTempFileSync } from './atomic-json-writer.js';
 export function record(value) {
@@ -34,8 +35,10 @@ export const DEFAULT_STUDIO_CONFIG = Object.freeze({
     situations: ['日常自拍', '摸鱼', '出门逛街', '深夜犯困'],
     imagegenGuard: DEFAULT_IMAGEGEN_GUARD_CONFIG,
 });
-export function usesBackgroundDrawing(config, key) {
-    return config?.backgroundDrawing === true && /^qq:(?:private|group):[1-9]\d*$/.test(key);
+export function usesBackgroundDrawing(config, key, ctx) {
+    if (config?.backgroundDrawing !== true) return false;
+    const target = validateRouteSessionTarget(key, undefined, ctx);
+    return target.ok && target.platform === 'qq';
 }
 export const MIME_TO_EXT = Object.freeze({
     'image/png': '.png',

@@ -172,7 +172,7 @@ function listPromptTools(ctx, key) {
         sendExtractedVideo: 'qq_extract_and_send_video',
         ...(() => {
             const stCfg = ctx.refImageStore?.getStudioConfig?.({ maskSecret: false });
-            const hasExtImg = usesBackgroundDrawing(stCfg, key) || managedStudio(stCfg) ||
+            const hasExtImg = usesBackgroundDrawing(stCfg, key, ctx) || managedStudio(stCfg) ||
                 (stCfg?.provider === 'openai-compat' && Boolean(stCfg.apiKey)) ||
                 (stCfg?.provider === 'comfyui' && Boolean(stCfg.comfyuiBaseUrl));
             return hasExtImg || resolveCodexBinary() ? { codexGenerateImage: 'qq_codex_generate_image' } : {};

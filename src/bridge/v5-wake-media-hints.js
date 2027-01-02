@@ -1,4 +1,4 @@
-import { pendingDrawingHint } from './background-drawing.js';
+import { pendingDrawingHint, rememberDrawingReferences } from './background-drawing.js';
 import { usesBackgroundDrawing } from '../v5/ref-image-settings.js';
 import fs from 'node:fs';
 import { resolveCodexBinary } from '../codex-imagegen.js';
@@ -317,6 +317,7 @@ export function createWakeMediaHints(deps, checkOwnerChat, studioSupport) {
         const plan = buildImagePlan(sources, media, hints, gate);
         const { imagegenAllowedForSession, hasCodexOrApi, imageGenLine } = plan;
         const { turnRefs, refImageLine } = buildImageReferences(sources, media, hints, plan);
+        rememberDrawingReferences(media.st, plan.background ? turnRefs : null);
         const { unreadImgIds, collectStickerHintLine, ttsSpontaneous, ttsLine, reminderLine, composerLine } = buildDeliveryHints(sources, media, hints);
         return {
             stickerGate,

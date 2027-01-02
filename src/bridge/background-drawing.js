@@ -1,10 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { atomicWriteJson, readJsonSafe } from './bootstrap-fs-and-lock.js';
+import { imageRequestCaller } from '../v5/image-quota-policy.js';
 import { prepareOutboundV2Messages } from './outbound-reply-pipeline.js';
 
 // This is transient turn context, never part of social-v2.json or long-term memory.
 const running = new WeakMap();
+const turnReferences = new WeakMap();
+export function rememberDrawingReferences(st, refs) {
+  if (!st) return;
+  if (refs?.length) turnReferences.set(st, refs.map(ref => ref.id).filter(Boolean));
+  else turnReferences.delete(st);
+}
 export function pendingDrawingHint(st) {
   const count = running.get(st)?.size;
   return count ? '【画图进度】本会话有 ' + count + ' 张图正在后台画，完成会自动发。可以照常聊天，不要重复提交或说已经画好了。\n\n' : '';
@@ -16,12 +23,14 @@ const failures = {
   timeout: '这张图生成超时，没有发出。',
   launch: '本机画图工具没能启动。',
   delivery: '成图时发送失败，没能发到 QQ。',
+  delivered: '图片已经发出，后续处理未完成。',
   uncertain: '图片可能已经发出，但没有确认回执。先核实，不能重复发。',
   interrupted: '画图时桥接重启了，这次任务被中断。',
 };
 
 function drawingFailure(phase, error) {
   const message = String(error?.message || '');
+  if (phase === 'delivered') return 'delivered';
   if (phase === 'delivery') return 'delivery';
   if (phase === 'sending') {
     return error?._notSentOverWs || error?.retcode != null
@@ -47,14 +56,25 @@ export function drawingRequest(ctx, key, body) {
   const sid = ctx.state?.sessions?.[key];
   const started = Number(ctx.v2TurnStartAt?.get(sid)) || 0;
   const through = ctx.readThroughSeqV2?.(st);
-  const visible = (st.unread || []).filter(m => !m.isSelf && !m.recalled && m.seq <= through);
-  const origin = visible.at(-1);
-  const reply = validId(body.replyToMessageId) || validId(origin?.messageId);
+  // An inferred quote is delivery metadata, never a credential. Apply the
+  // normal caller policy to this turn only, excluding messages that arrived later.
+  const unread = st.unread || [];
+  const unseen = new Set(unread.filter(m => m.seq > through).map(m => m.messageId).filter(Boolean).map(String));
+  const visible = unread.filter(m => !m.isSelf && !m.recalled && m.seq <= through);
+  const recent = (st.recentMessages || []).filter(m => !m.recalled && !unseen.has(String(m.messageId)) &&
+    (m.seq == null || m.seq <= through));
+  const caller = imageRequestCaller(ctx, key, body, {
+    unread: visible, recentMessages: recent, lastWakeOwnerCtx: st.lastWakeOwnerCtx,
+  });
+  const speaker = visible.findLast(m => String(m.userId ?? m.senderId ?? '').trim() === caller.userId)
+    ?? (visible.length === 1 ? visible[0] : null);
+  const reply = validId(body.replyToMessageId) || validId(caller.messageId) || validId(speaker?.messageId);
   const fingerprint = createHash('sha256').update(JSON.stringify([
     key, sid, ctx.selfUserId, reply || started || through, String(body.prompt).trim(), body.shape, body.referenceMessageIds,
     body.referenceTagIds, body.disableAutoRef, body.atUserId, body.transparent,
   ])).digest('hex');
-  return { key, st, sid, started, reply, fingerprint, hasAt: !!String(body.atUserId ?? '').trim() };
+  return { key, st, sid, started, reply, fingerprint, caller, referenceIds: turnReferences.get(st),
+    hasAt: !!String(body.atUserId ?? '').trim() };
 }
 
 async function announce(ctx, request, text) {
@@ -100,9 +120,9 @@ function canDeliver(ctx, job) {
 
 // Only recheck permissions here. Reserving again would count the job against
 // the next chat turn and could block the very slot that the original turn paid for.
-function imageStillAllowed(ctx, { key, callerUserId, hasAt }) {
+function imageStillAllowed(ctx, { key, caller, hasAt }) {
   const guard = ctx.refImageStore?.imagegenGuard;
-  if (guard?.isSessionWhitelisted?.({ sessionKey: key, callerUserId })?.allowed === false) return false;
+  if (guard?.isSessionWhitelisted?.({ sessionKey: key, callerUserId: caller.userId })?.allowed === false) return false;
   if (key.startsWith('qq:group:')) {
     const groupId = key.split(':')[2];
     const permissions = ctx.botPermissions;
@@ -170,8 +190,10 @@ export function createBackgroundDrawings(ctx, { retryMs = 1500 } = {}) {
       } finally {
         notifying.delete(key);
       }
-    } catch {
-      // At this point dispatch may already have succeeded. Do not inject twice.
+    } catch (error) {
+      // Queue overflow explicitly rejects before enqueue. Other errors can
+      // mean dispatch already happened, so do not inject the same failure twice.
+      if (error?.code === 'PROMPT_QUEUE_FULL') return later(job);
       log(job, '通知投递异常，未重复唤醒');
     }
     finish(job);
@@ -221,6 +243,12 @@ export function createBackgroundDrawings(ctx, { retryMs = 1500 } = {}) {
           generating() { check(); job.phase = 'generating'; },
           preparingDelivery() { job.phase = 'delivery'; check(); },
           sending() { check(); job.phase = 'sending'; save(); },
+          delivered() {
+            // The sender has charged the rolling budget. Keep deduplication
+            // until archive/caption work completes but release the pending slot.
+            job.phase = 'delivered';
+            running.get(st)?.delete(job.id);
+          },
         });
         log(job, '成图已发送');
         finish(job);
@@ -240,7 +268,9 @@ export function createBackgroundDrawings(ctx, { retryMs = 1500 } = {}) {
 
   function pending(key) {
     let count = 0;
-    for (const receipt of inflight.values()) if (receipt.key === key) count++;
+    for (const receipt of inflight.values()) {
+      if (receipt.key === key && jobs.get(receipt.jobId)?.phase !== 'delivered') count++;
+    }
     return count;
   }
   return { start, pending, existing: request => inflight.get(request.fingerprint) };
