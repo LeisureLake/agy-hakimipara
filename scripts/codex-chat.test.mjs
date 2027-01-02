@@ -196,6 +196,11 @@ test('stdio confirms isolation before prompts, rejects native operations and mas
   assert.equal(writes.at(-1).error.code, -32601);
   assert(!writes.some(w => w.method === 'turn/start'));
   await assert.rejects(server.call('slow', {}, 10), /超时/);
+  await assert.rejects(server.call('thread/start', {}, 10), /超时/);
+  respond({ thread: { id: 'late-thread' } });
+  assert.equal(writes.at(-1).method, 'thread/unsubscribe');
+  assert.equal(writes.at(-1).params.threadId, 'late-thread');
+  respond({});
   assert.equal(server.pending.size, 0);
 });
 
@@ -557,4 +562,131 @@ test('a config-only Codex startup resolves the account default even when the UI 
   await api.ensureCodexReady();
   assert.deepEqual(api.codexSelection(key), { model, effort: 'medium' });
   assert.equal(f.server.opened.length, 1);
+});
+
+test('tool receipts distinguish video preview from a completed send with the same throughSeq', async t => {
+  for (const sent of [false, true]) {
+    const f = fake(t, { makeTools: async () => ({
+      specs: [{ name: 'qq_extract_and_send_video' }], close() {},
+      call: async () => ({ success: true, contentItems: [{ type: 'inputText', text: JSON.stringify(
+        sent ? { ok: true, sent: true, markedRead: true } : { ok: true, filePath: 'preview.mp4' },
+      ) }] }),
+    }) });
+    const result = f.engine.run(opts());
+    await waitUntil(() => f.server?.started.length);
+    const a = f.server.started[0];
+    await a.tool('qq_extract_and_send_video', 'video', { sendToChat: sent, throughSeq: 1 });
+    const reply = '<cat-reply seq="1">预览好了</cat-reply>';
+    a.text(reply);
+    a.end();
+    assert.equal((await result).response, sent ? '' : reply);
+  }
+});
+
+function settingsFixture(t, codex = {}) {
+  const f = fake(t);
+  const cfg = { backend: 'agy-cli', agy: { backendMode: 'agy-cli', model: 'gemini-test-medium', codex } };
+  const api = new AgyApiClient({ ...cfg.agy, defaultModel: cfg.agy.model, dataDir: f.dataDir, codexChat: f.engine,
+    spawnImpl: () => assert.fail('unexpected AGY') });
+  const writes = [];
+  const ctx = { cfg, api, ROOT: f.dataDir, modelSelectionEpoch: 0,
+    readConfigObject: () => structuredClone(cfg), atomicWriteJson(_, value) { writes.push(value); },
+  };
+  const pick = async confirmCodexRepair => {
+    let reply;
+    await postAgyConfig({ ...ctx, ctx, req: { headers: {} },
+      readBody: async () => ({ backendMode: 'codex-cli', confirmCodexRepair }),
+      sendJson(body, status = 200) { reply = { body, status }; },
+    });
+    return reply;
+  };
+  return { ctx, api, writes, pick };
+}
+
+test('expired or disconnected console probes do not switch the engine on late success', async t => {
+  const { api, ctx, writes } = settingsFixture(t);
+  const catalog = await api.probeCodex();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let resolve, reply;
+  api.probeCodex = () => new Promise(r => { resolve = r; });
+  const request = socket => saveCodexSettings(ctx, { headers: {}, socket }, body => { reply = body; });
+  const pending = request({});
+  t.mock.timers.tick(29000);
+  resolve(catalog);
+  await pending;
+  assert.match(reply.error, /超时/);
+  const disconnected = request({ destroyed: true });
+  resolve(catalog);
+  await disconnected;
+  assert.equal(reply.ok, false);
+  assert.equal(api.backendMode, 'agy-cli');
+  assert.equal(writes.length, 0);
+});
+
+test('unavailable Codex choices can be repaired with explicit confirmation, preserving valid overrides', async t => {
+  const good = { model: otherModel, effort: 'high' };
+  const stale = { model: 'retired', effort: 'high' };
+  const { api, writes, pick } = settingsFixture(t, {
+    ...stale, sessionModelOverrides: { [key]: good, 'group:1': stale, 'qq:private:2': { model, effort: 'retired' } },
+  });
+  const proposal = await pick();
+  assert.equal(proposal.status, 409);
+  const { id, changes } = proposal.body.codexRepair;
+  assert.equal(changes.length, 3);
+  assert.equal((await pick('unrelated')).status, 409);
+  assert.equal(writes.length, 0);
+  assert.equal(api.backendMode, 'agy-cli');
+  assert.equal(api.codex.model, 'retired');
+  assert.equal((await pick(id)).status, 200);
+  assert.equal(writes.length, 1);
+  assert.equal(api.backendMode, 'codex-cli');
+  assert.equal(api.codex.model, model);
+  assert.deepEqual(api.codex.sessionModelOverrides, { [key]: good, 'qq:private:2': { model, effort: 'medium' } });
+  assert.equal(writes[0].agy.model, 'gemini-test-medium');
+});
+
+test('WeChat save and clear never migrate the bare QQ override for the same id', async t => {
+  const qq = { model, effort: 'high' };
+  const { ctx, api, pick } = settingsFixture(t, { model, effort: 'medium', sessionModelOverrides: { 'group:1': qq } });
+  await pick();
+  const save = inherit => saveCodexSettings(ctx, { headers: {} }, body => assert(body.ok),
+    { model }, { key: 'wechat:group:1', bareKey: 'group:1', inherit });
+  await save(false);
+  assert.deepEqual(api.codexSelection('wechat:group:1'), { model, effort: 'medium' });
+  await save(true);
+  assert.deepEqual(api.codex.sessionModelOverrides, { 'group:1': qq });
+  assert.deepEqual(api.codexSelection('qq:group:1'), qq);
+});
+
+test('runtime model selections apply to the target session only, with AGY settings unchanged', async t => {
+  const { api, pick } = settingsFixture(t);
+  await pick();
+  const choose = (model, reasoningEffort) => api.sessions.selectModel({
+    sessionId: 'learner', provider: 'codex-cli', model, reasoningEffort,
+  });
+  const selected = await choose(otherModel, 'high');
+  assert.equal(selected.result.ok, true);
+  assert.equal(api.codexBinding('learner').model, otherModel);
+  assert.equal(api.codexBinding('learner').effort, 'high');
+  assert.equal(api.codexBinding('unrelated').model, model);
+  assert.equal((await choose('missing', 'high')).result.ok, false);
+  assert.equal((await choose(model, 'bogus')).result.ok, false);
+  assert.equal(api.codexBinding('learner').model, otherModel);
+  api.setBackendMode('agy-cli');
+  assert.equal((await choose(model, 'high')).result.ok, false);
+  assert.equal((await api.sessions.list()).result.value.items[0].model, 'gemini-test-medium');
+});
+
+test('an AGY job queued before a switch retains the structured images needed at Codex dispatch', async t => {
+  const { api } = settingsFixture(t);
+  const sessionId = 'queued';
+  const pause = t.mock.method(api, '_drainSessionQueue', () => {});
+  const image = { type: 'image', data: 'fixture' };
+  const cached = [{ filePath: 'fixture.png' }];
+  await api.sessions.prompt({ sessionId, content: [{ type: 'text', text: '看看' }, image], codexImages: cached });
+  assert.equal(pause.mock.callCount(), 1);
+  api.setBackendMode('codex-cli');
+  const job = api._sessions.get(sessionId).queue[0];
+  assert.deepEqual(job.codexImages, cached);
+  assert.deepEqual(job.codexMedia, [image]);
 });

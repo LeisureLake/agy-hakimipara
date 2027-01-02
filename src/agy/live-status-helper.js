@@ -14,7 +14,7 @@ export function buildAgyLiveStatusSnapshot(client, cliOk = client._binaryExists(
             lastBackend: s.lastBackend || null,
             model: s.model || client.defaultModel,
             effort: s.effort ?? client.defaultEffort,
-            ...(useCodex && client.codexSelection(client._resolveSessionKey(s.sessionId))),
+            ...(useCodex && client.codexSelection(client._resolveSessionKey(s.sessionId), s)),
             running: Boolean(s.running),
             queued: s.queue.length,
             currentTool: s.currentTool || null,

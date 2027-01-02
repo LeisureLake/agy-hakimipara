@@ -448,13 +448,22 @@ document.getElementById("obSaveAgyBinBtn").addEventListener("click", async funct
     const backendMode = modelNode("obAgyBackendMode").value;
     const codex = backendMode === "codex-cli";
     if (codex) t.textContent = "正在检测 Codex CLI…";
-    const a = await api("/api/agy/config", "POST", codex ? { backendMode } : {
+    let a = await api("/api/agy/config", "POST", codex ? { backendMode } : {
       backendMode,
       binaryPath: modelNode("obAgyBinInput").value.trim(),
       botAgyHomeEnabled: Boolean(modelNode("obBotAgyHomeEnabled")?.checked),
       botAgyHomePath: modelNode("obBotAgyHomeInput")?.value?.trim() || "",
       externalApi: collectExternalApiFormPayload()
     });
+    if (codex && a.codexRepair) {
+      const { id, changes } = a.codexRepair;
+      if (!await uiConfirm("以下 Codex 模型或思考强度已不可用\n\n" + changes.join("\n") + "\n\n按上面的方式调整并切换到 Codex CLI？")) {
+        t.textContent = "已取消，原引擎和模型设置保持不变";
+        t.className = "meta";
+        return;
+      }
+      a = await api("/api/agy/config", "POST", { backendMode, confirmCodexRepair: id });
+    }
     if (a.ok) {
       if (!codex) {
         renderExternalApiPanel(a);

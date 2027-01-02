@@ -1,4 +1,4 @@
-import { CODEX_MODE } from '../codex-app-server.js';
+import { CODEX_MODE, selectCodexModel, safeCodexError } from '../codex-app-server.js';
 /**
  * AgyApiClient DSH 兼容 RPC 路由与工作区/会话/预设门面构建器 (src/agy/unary-rpc-router.js)
  */
@@ -47,7 +47,7 @@ export async function dispatchAgyUnaryRpc(client, method, payload = {}) {
         const session = client._sessions.get(sid);
         if (!session)
             return client._ok(null);
-        const codex = client.backendMode === CODEX_MODE ? client.codexSelection(client._resolveSessionKey(sid)) : null;
+        const codex = client.backendMode === CODEX_MODE ? client.codexSelection(client._resolveSessionKey(sid), session) : null;
         return client._ok({
             asOfSeq: session.eventSeq || 0,
             values: {
@@ -206,7 +206,7 @@ export function createAgyRpcFacades(client, { slotHeadStartMs }) {
                     conversationId: s.conversationId || null,
                     model: s.model || client.defaultModel,
                     effort: s.effort ?? client.defaultEffort,
-                    ...(client.backendMode === CODEX_MODE && client.codexSelection(client._resolveSessionKey(s.sessionId))),
+                    ...(client.backendMode === CODEX_MODE && client.codexSelection(client._resolveSessionKey(s.sessionId), s)),
                 });
             }
             return client._ok({ items });
@@ -237,9 +237,30 @@ export function createAgyRpcFacades(client, { slotHeadStartMs }) {
             const session = client._ensureSessionRecord(sessionId);
             const provider = String(payload?.provider || 'antigravity');
             if (client.backendMode === CODEX_MODE || provider === CODEX_MODE) {
-              // Preserve the AGY model in the session record for the return trip.
-              const { model, effort } = client.codexSelection(client._resolveSessionKey(sessionId));
-              return client._ok({ sessionId, selected: { provider: CODEX_MODE, model, reasoningEffort: effort } });
+                const choices = client.codexSelections;
+                if (client.backendMode !== CODEX_MODE) return client._err('session/engine-changed', '推理引擎已切换');
+                try {
+                    const status = await client.probeCodex(null, { force: false });
+                    if (choices !== client.codexSelections || client._sessions.get(sessionId) !== session) {
+                        return client._err('session/engine-changed', '模型或会话已切换');
+                    }
+                    const current = client.codexSelection(client._resolveSessionKey(sessionId), session);
+                    const requested = String(payload.model || '').trim() || current.model;
+                    if (requested && !status.models.some(m => m.id === requested)) {
+                        return client._err('model/not-found', 'Codex model not found');
+                    }
+                    const selection = selectCodexModel(status, {
+                        model: requested, effort: payload.reasoningEffort ?? (requested === current.model ? current.effort : ''),
+                    });
+                    // RPC selections belong to this runtime session (e.g. the slang learner).
+                    // Keep persisted AGY and per-chat console settings untouched.
+                    choices.set(session, selection);
+                    const selected = { provider: CODEX_MODE, model: selection.model, reasoningEffort: selection.effort };
+                    client._emitSessionEvent(sessionId, 'model/selection', selected);
+                    return client._ok({ sessionId, selected });
+                } catch (err) {
+                    return client._err('session/model', safeCodexError(err));
+                }
             }
             const hasExplicitModel = typeof payload?.model === 'string' && payload.model.trim().length > 0;
             const nextModel = hasExplicitModel ? payload.model.trim() : session.model || client.defaultModel;
@@ -298,11 +319,10 @@ export function createAgyRpcFacades(client, { slotHeadStartMs }) {
                 silent: Boolean(payload?.silent),
                 lookupContinuation,
                 priority: isBg ? 'background' : slotHeadStartMs.has(payload.priority ?? '') ? payload.priority : 'interactive',
-                ...(client.backendMode === CODEX_MODE && {
-                    codexImages: payload.codexImages,
-                    codexMedia: Array.isArray(payload.content)
-                        ? payload.content.filter(b => b?.type === 'image' || b?.type === 'image_url') : [],
-                }),
+                // Dispatch picks the engine after dequeue, possibly after a hot switch.
+                codexImages: payload.codexImages,
+                codexMedia: Array.isArray(payload.content)
+                    ? payload.content.filter(b => b?.type === 'image' || b?.type === 'image_url') : [],
                 enqueuedAt: Date.now(),
                 wakeTiming: payload.wakeTiming,
                 guidedWake: payload.guidedWake === true,

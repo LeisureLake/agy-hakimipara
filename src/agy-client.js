@@ -139,6 +139,7 @@ export class AgyApiClient {
         this.disableStandbyAtOrBelow = Number.isFinite(Number(warmPool?.disableStandbyAtOrBelow)) ? Number(warmPool.disableStandbyAtOrBelow) : 1;
         this.warmIdleTtlMs = Math.max(10_000, Number(warmIdleTtlMs) || 2 * 60 * 60_000);
         this.codex = codexConfig(codex);
+        this.codexSelections = new WeakMap();
         this.codexChat = codexChat || new CodexChatEngine({
             dataDir: this.dataDir, maxThreads: this.maxWarmProcesses, idleMs: this.warmIdleTtlMs,
         });
@@ -352,22 +353,26 @@ export class AgyApiClient {
     getLiveHistory(options = undefined) {
         return modelsOps.getLiveHistory.call(this, options);
     }
-    codexSelection(key) {
+    codexSelection(key, session) {
+        const selected = this.codexSelections.get(session);
+        if (selected) return { ...selected };
         const overrides = this.codex.sessionModelOverrides;
         const canonical = /^(?:group|private):/.test(key) ? 'qq:' + key : key;
-        const { model, effort } = overrides[canonical] || overrides[key] || this.codex;
+        const legacy = canonical?.startsWith('qq:') ? overrides[canonical.slice(3)] : null;
+        const { model, effort } = overrides[canonical] || legacy || this.codex;
         return { model, effort };
     }
     codexBinding(sessionId) {
         const sessionKey = this._resolveSessionKey(sessionId);
         return {
-            sessionId, sessionKey, ...this.codexSelection(sessionKey),
+            sessionId, sessionKey, ...this.codexSelection(sessionKey, this._sessions.get(sessionId)),
             boundToken: this._resolveSessionToken(sessionId), profile: this._resolveMcpProfile(sessionId),
             workspaceDir: this.workspaceDir, dataDir: this.dataDir,
         };
     }
     setCodexConfig(next) {
         this.codex = codexConfig(next);
+        this.codexSelections = new WeakMap();
         if (this.backendMode !== CODEX_MODE) return;
         for (const s of this._sessions.values()) {
             if (s.lastBackend === CODEX_MODE && s.conversationModel &&
@@ -376,12 +381,12 @@ export class AgyApiClient {
             }
         }
     }
-    async probeCodex(settings = null, { force = true } = {}) {
+    async probeCodex(settings = null, { force = true, applyDefaults = true } = {}) {
         const config = this.codex;
         const last = this.codexChat.status;
         const status = !force && last.ready && last.isolated && Date.now() - last.checkedAt < this._modelsCacheTtlMs
             ? last : await this.codexChat.probe(settings);
-        if (this.backendMode === CODEX_MODE && this.codex === config && (!config.model || !config.effort)) {
+        if (applyDefaults && this.backendMode === CODEX_MODE && this.codex === config && (!config.model || !config.effort)) {
             Object.assign(config, selectCodexModel(status, config));
         }
         return status;

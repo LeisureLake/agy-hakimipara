@@ -187,6 +187,7 @@ export function setBackendMode(mode) {
         const wasCodex = this.backendMode === CODEX_MODE;
         this.backendMode = m;
         if (wasCodex || m === CODEX_MODE) {
+          this.codexSelections = new WeakMap();
           if (wasCodex) this.codexChat.retire();
           this._standbyClientLsInFlight.clear();
           for (const sid of [...this._standbyWarmPool.keys(), ...this._standbyClientLsCascades.keys()]) this._closeStandbyWarmProcess(sid);

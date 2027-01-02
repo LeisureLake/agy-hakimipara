@@ -84,6 +84,7 @@ export class CodexStdio {
     this.onClose = onClose;
     this.seq = 0;
     this.pending = new Map();
+    this.expiredStarts = new Set();
     this.lanes = new Map();
     this.closed = false;
     fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
@@ -124,6 +125,7 @@ export class CodexStdio {
       const id = ++this.seq;
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        if (method === 'thread/start') this.expiredStarts.add(id);
         reject(new Error('Codex ' + method + ' 超时'));
       }, timeout);
       const finish = (err, result) => {
@@ -138,6 +140,11 @@ export class CodexStdio {
 
   receive({ id, method, params, result, error }) {
     if (!method) {
+      // A timed-out start may still create a subscription in the shared process.
+      if (this.expiredStarts.delete(id)) {
+        if (!error) this.release(result?.thread?.id);
+        return;
+      }
       this.pending.get(id)?.(error ? new Error(safeCodexError(error)) : null, result);
       return;
     }
@@ -163,6 +170,7 @@ export class CodexStdio {
     this.closed = true;
     for (const finish of this.pending.values()) finish(error);
     for (const lane of [...this.lanes.values()]) lane.fail(error);
+    this.expiredStarts.clear();
     this.lanes.clear();
     this.lines?.close();
     this.proc.stdin.end();

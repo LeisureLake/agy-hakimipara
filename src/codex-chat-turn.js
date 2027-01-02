@@ -7,6 +7,16 @@ const messageTools = new Set([
   'qq_send_private_message', 'qq_reply', 'qq_speak',
 ]);
 
+// throughSeq is a request, not a delivery receipt. Preview/skip paths can return success.
+function completedDelivery(tool, output) {
+  let receipt;
+  try { receipt = JSON.parse(output); } catch { /* older message tools return plain text */ }
+  if (receipt?.ok === false || receipt?.skippedByProbability) return false;
+  if (receipt?.turnCompleted === true || receipt?.markedRead === true) return true;
+  if (receipt?.sent != null) return receipt.sent === true || Number(receipt.sent) > 0;
+  return messageTools.has(tool) || tool === 'qq_mark_read';
+}
+
 // Notifications repeat after tool calls and count from the beginning of the thread.
 // Reasoning tokens are a subset of output and cached tokens a subset of input.
 export function codexUsageDelta(total, before = {}) {
@@ -77,8 +87,8 @@ export function runCodexTurn(entry, opts, input, { signal, social = false }) {
         result = await tools.call(tool, args, { signal, timeout: Math.max(1000, opts.timeoutMs - (t0 - startedAt)) });
       } catch (err) { result = failedTool(clean(safeCodexError(err))); }
       if (finished) return failedTool('回合已结束');
-      if (result.success && (messageTools.has(tool) || tool === 'qq_mark_read' || args.throughSeq != null)) toolClosed = true;
       const output = clean(result.contentItems.map(c => c.text ?? '[图片]').join('\n'));
+      if (result.success && completedDelivery(tool, output)) toolClosed = true;
       opts.onToolResult?.({ stepIndex, callId, name, output, isError: !result.success,
         durationSeconds: (Date.now() - t0) / 1000 });
       return result;

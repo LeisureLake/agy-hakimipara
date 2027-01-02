@@ -51,7 +51,7 @@ function createChatModelResolver({ getCfg, getApi, getModelSelectionEpoch, rever
         const isAgy = cfg.backend === 'agy-cli';
         const activeBackendMode = isAgy ? String(api?.backendMode || cfg.agy?.backendMode || 'auto') : '';
         const isExtMode = isAgy && isExternalChatBackendMode(activeBackendMode);
-        const codex = activeBackendMode === 'codex-cli' ? cfg.agy.codex : null;
+        const codex = activeBackendMode === 'codex-cli' ? (cfg.agy.codex || {}) : null;
         const extCfgNow = isExtMode ? api?.getExternalApiConfig?.({ maskSecret: false }) || normalizeExternalApiConfig(cfg.agy?.externalApi) : null;
         const provider = (isExtMode || codex) ? activeBackendMode : isAgy ? 'antigravity' : String(cfg.dsh?.provider || 'deepseek-official');
         const defaultGlobalModel = isExtMode
@@ -59,10 +59,11 @@ function createChatModelResolver({ getCfg, getApi, getModelSelectionEpoch, rever
                 ? extCfgNow.geminiModel
                 : extCfgNow.openaiModel
             : String((isAgy ? cfg.agy?.model : cfg.dsh?.model) || cfg.dsh?.model || 'deepseek-flash');
-        const model = learnerModel || override?.model || codex?.model || defaultGlobalModel;
+        const model = learnerModel || override?.model || (codex ? codex.model : defaultGlobalModel);
         const configuredEffort = isExtMode
             ? REASONING_EFFORT_NONE
-            : override?.effort || codex?.effort || String((isAgy ? cfg.agy?.effort : cfg.dsh?.reasoningEffort) || REASONING_EFFORT_DEFAULT);
+            : codex ? (learnerModel ? '' : override?.effort || codex.effort)
+            : override?.effort || String((isAgy ? cfg.agy?.effort : cfg.dsh?.reasoningEffort) || REASONING_EFFORT_DEFAULT);
         const effort = configuredEffort === REASONING_EFFORT_NONE ? '' : configuredEffort;
         const attemptPlans = effort
             ? [

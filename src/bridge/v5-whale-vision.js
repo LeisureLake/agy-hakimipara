@@ -217,7 +217,7 @@ function makeDescriptionHandler(ports, visionDescCache, MAX_VISION_DESC_CACHE, c
                 rawEnvelope: true,
                 registerSandbox: true,
                 promptPreview: `[微信4.x·识图] ${path.basename(stagedPath)}`,
-                ...(api.backendMode === 'codex-cli' && { codexImages: [{ filePath: stagedPath }] }),
+                codexImages: [{ filePath: stagedPath }],
                 content: [{ type: 'text', text: visionPrompt }],
             });
             if (!acc?.result?.ok) {
