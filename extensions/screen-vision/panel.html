@@ -215,7 +215,7 @@
       </div>
       <div class="meta">
         <span id="previewMeta">尚未截取预览</span>
-        <span>隐私保护：默认仅主人 QQ 私聊生效，关闭总开关后物理拒绝截屏</span>
+        <span>注意：窗口模式截取目标窗口所在的屏幕区域，请保持目标窗口在前台勿被隐私窗口遮挡；关闭总开关即物理拒绝截屏</span>
       </div>
     </section>
 
@@ -256,13 +256,13 @@
       waits.delete(m.reqId);
     });
 
-    function call(action, payload = {}) {
+    function call(action, payload = {}, timeoutMs = 12000) {
       return new Promise((resolve, reject) => {
         const reqId = 'sv_' + ++seq;
         const timer = setTimeout(() => {
           waits.delete(reqId);
           reject(new Error('请求超时，请重试'));
-        }, 12000);
+        }, timeoutMs);
         waits.set(reqId, (m) => {
           clearTimeout(timer);
           m.ok ? resolve(m.result) : reject(new Error(m.error || '操作失败'));
@@ -360,6 +360,8 @@
               $('notice').textContent = nextSnap.message || '';
             } catch (err) {
               $('notice').textContent = err.message;
+            } finally {
+              chip.disabled = false;
             }
           };
           chipsEl.appendChild(chip);
@@ -392,7 +394,7 @@
       btn.textContent = '安装中（首次约需 30 秒）…';
       $('notice').textContent = '正在部署截屏 MCP 服务并安装 Python 依赖，请稍候…';
       try {
-        const snap = await call('installMcp');
+        const snap = await call('installMcp', {}, 185000);
         render(snap);
         $('notice').textContent = snap.message || '安装完成';
       } catch (err) {
@@ -436,7 +438,9 @@
         if (val.startsWith('window:')) {
           snap = await call('setTarget', { targetMode: 'window', windowTitle: val.slice(7) });
         } else {
-          snap = await call('setTarget', { targetMode: 'monitor', monitor: Number(val.slice(8)) || 1 });
+          const parsedMon = Number(val.slice(8));
+          const mon = Number.isFinite(parsedMon) && parsedMon >= 0 ? Math.round(parsedMon) : 1;
+          snap = await call('setTarget', { targetMode: 'monitor', monitor: mon });
         }
         render(snap);
         $('notice').textContent = snap.message || '';

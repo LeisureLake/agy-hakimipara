@@ -15,11 +15,12 @@ const stateFile = path.join(cacheDir, 'vision-state.json');
 // Derive real ~/.gemini paths from extension's own location because Hakimi plugin sandbox overrides os.homedir().
 const hakimiDataDir = path.resolve(root, '..', '..');
 const geminiDir = path.resolve(hakimiDataDir, '..');
-const mcpPluginDir = fs.existsSync(path.join(geminiDir, 'config', 'plugins', 'screen-vision', 'server.py'))
+const mcpPluginDir = path.basename(geminiDir).toLowerCase() === '.gemini'
   ? path.join(geminiDir, 'config', 'plugins', 'screen-vision')
   : path.join(os.homedir(), '.gemini', 'config', 'plugins', 'screen-vision');
 const mcpPython = path.join(mcpPluginDir, '.venv', 'Scripts', 'python.exe');
 const mcpServerPy = path.join(mcpPluginDir, 'server.py');
+const mcpStatePointer = path.join(mcpPluginDir, 'state-path.txt');
 const mcpBundleDir = path.join(root, 'mcp-bundle');
 const hakimiConfigPath = fs.existsSync(path.join(hakimiDataDir, 'config.json'))
   ? path.join(hakimiDataDir, 'config.json')
@@ -43,6 +44,11 @@ async function installOrRepairMcp() {
     throw new Error('缺少内置 mcp-bundle 模板目录，请重新安装本扩展。');
   }
   copyDirRecursive(mcpBundleDir, mcpPluginDir);
+  // Align state file path between extension and MCP server, and initialize state file for fail-closed lock.
+  fs.writeFileSync(mcpStatePointer, stateFile + '\n', 'utf8');
+  if (!fs.existsSync(stateFile)) {
+    saveState();
+  }
 
   if (!fs.existsSync(mcpPython)) {
     await execFileAsync('python', ['-m', 'venv', path.join(mcpPluginDir, '.venv')], {
@@ -86,13 +92,14 @@ async function installOrRepairMcp() {
 
 const DEFAULT_STATE = {
   enabled: true,
-  autoPeek: false,
+  autoPeekOverride: null, // null = follow config.autoPeek, true/false = explicit override
   lastAutoPeekAt: 0,
   targetMode: 'monitor', // 'monitor' | 'window'
   monitor: 1,
   windowTitle: '',
   maxWidth: 1280,
   allowedGroups: [],
+  revokedGroups: [],
   updatedAt: 0,
 };
 
@@ -120,10 +127,16 @@ function loadState() {
   try {
     if (!fs.existsSync(stateFile)) return;
     const raw = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    let autoPeekOverride = null;
+    if (typeof raw?.autoPeekOverride === 'boolean') {
+      autoPeekOverride = raw.autoPeekOverride;
+    } else if (raw?.autoPeek === true) {
+      autoPeekOverride = true;
+    }
     state = {
       ...DEFAULT_STATE,
       enabled: raw?.enabled !== false,
-      autoPeek: raw?.autoPeek === true,
+      autoPeekOverride,
       lastAutoPeekAt: Number(raw?.lastAutoPeekAt) || 0,
       targetMode: raw?.targetMode === 'window' ? 'window' : 'monitor',
       monitor: Number.isFinite(Number(raw?.monitor)) ? Math.max(0, Math.round(Number(raw.monitor))) : 1,
@@ -132,22 +145,23 @@ function loadState() {
         ? Math.min(1920, Math.max(640, Math.round(Number(raw.maxWidth))))
         : 1280,
       allowedGroups: normalizeGroupList(raw?.allowedGroups),
+      revokedGroups: normalizeGroupList(raw?.revokedGroups),
       updatedAt: Number(raw?.updatedAt) || 0,
     };
   } catch {}
 }
 
 function saveState() {
-  try {
-    fs.mkdirSync(cacheDir, { recursive: true });
-    state.updatedAt = Date.now();
-    const tmp = stateFile + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
-    fs.renameSync(tmp, stateFile);
-  } catch {}
+  fs.mkdirSync(cacheDir, { recursive: true });
+  state.updatedAt = Date.now();
+  const tmp = stateFile + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
+  fs.renameSync(tmp, stateFile);
 }
 
-loadState();
+try {
+  loadState();
+} catch {}
 
 function normalizeConfig(raw = {}) {
   const cd = Number(raw?.autoPeekCooldownMin);
@@ -163,8 +177,15 @@ function normalizeConfig(raw = {}) {
   };
 }
 
+function resolveAutoPeek(cfg = null) {
+  if (typeof state.autoPeekOverride === 'boolean') return state.autoPeekOverride;
+  return Boolean(cfg?.autoPeek);
+}
+
 function getEffectiveAllowedGroups(cfg = {}) {
-  return normalizeGroupList([...(state.allowedGroups || []), ...(cfg?.allowedGroupIds || [])]);
+  const revoked = new Set(normalizeGroupList(state.revokedGroups));
+  return normalizeGroupList([...(state.allowedGroups || []), ...(cfg?.allowedGroupIds || [])])
+    .filter((gid) => !revoked.has(gid));
 }
 
 function checkMcpReady() {
@@ -210,7 +231,7 @@ function getSnapshot(config = null) {
   const allCandidateGroups = normalizeGroupList([...env.knownGroups, ...effectiveGroups]);
   return {
     enabled: state.enabled,
-    autoPeek: Boolean(state.autoPeek || cfg?.autoPeek),
+    autoPeek: resolveAutoPeek(cfg),
     autoPeekCooldownMin: cfg ? cfg.autoPeekCooldownMin : 5,
     targetMode: state.targetMode,
     monitor: state.monitor,
@@ -298,16 +319,28 @@ export default {
       if (ctx.isOwner !== true) return { handled: true };
       const arg = String(ctx.args || '').trim();
       if (/^(?:开启|打开|on|enable|1)$/i.test(arg)) {
+        const prev = state.enabled;
         state.enabled = true;
-        saveState();
+        try {
+          saveState();
+        } catch (err) {
+          state.enabled = prev;
+          return { handled: true, reply: `❌ 开启失败（状态保存出错）：${err?.message || err}` };
+        }
         return {
           handled: true,
           reply: `👀 屏幕视觉已开启（当前目标：${getTargetLabel()}）。现在你可以直接让我看你的屏幕或窗口啦！`,
         };
       }
       if (/^(?:关闭|暂停|停止|off|disable|0)$/i.test(arg)) {
+        const prev = state.enabled;
         state.enabled = false;
-        saveState();
+        try {
+          saveState();
+        } catch (err) {
+          state.enabled = prev;
+          return { handled: true, reply: `❌ 关闭失败（状态未能写入磁盘，未确认物理锁定）：${err?.message || err}` };
+        }
         return {
           handled: true,
           reply: '🙈 屏幕视觉已关闭，截屏服务已物理锁定，需要时发 /看屏 开启 即可恢复。',
@@ -317,7 +350,11 @@ export default {
         state.targetMode = 'monitor';
         state.monitor = 1;
         state.windowTitle = '';
-        saveState();
+        try {
+          saveState();
+        } catch (err) {
+          return { handled: true, reply: `❌ 切换目标失败：${err?.message || err}` };
+        }
         return { handled: true, reply: '🖥️ 已切换看屏目标为：主显示器 (#1)。' };
       }
       const monMatch = /^(?:屏幕|显示器)\s*(\d+)$/i.exec(arg);
@@ -325,48 +362,76 @@ export default {
         state.targetMode = 'monitor';
         state.monitor = Math.max(0, Number(monMatch[1]));
         state.windowTitle = '';
-        saveState();
+        try {
+          saveState();
+        } catch (err) {
+          return { handled: true, reply: `❌ 切换目标失败：${err?.message || err}` };
+        }
         return { handled: true, reply: `🖥️ 已切换看屏目标为：${getTargetLabel()}。` };
       }
       const winMatch = /^窗口\s+(.+)$/i.exec(arg);
       if (winMatch) {
         state.targetMode = 'window';
         state.windowTitle = winMatch[1].trim().slice(0, 120);
-        saveState();
-        return { handled: true, reply: `🪟 已切换看屏目标为：${getTargetLabel()}。` };
+        try {
+          saveState();
+        } catch (err) {
+          return { handled: true, reply: `❌ 切换窗口目标失败：${err?.message || err}` };
+        }
+        return { handled: true, reply: `🪟 已锁定看屏目标为：${getTargetLabel()}。` };
       }
       const addGroupMatch = /^(?:加群|白名单加)\s*(\d{5,15})$/i.exec(arg);
       if (addGroupMatch) {
         const gid = addGroupMatch[1];
         state.allowedGroups = normalizeGroupList([...state.allowedGroups, gid]);
-        saveState();
-        return { handled: true, reply: `✅ 已将群 ${gid} 加入看屏白名单（当前白名单：${state.allowedGroups.join(', ')}）。` };
+        state.revokedGroups = state.revokedGroups.filter((g) => g !== gid);
+        try {
+          saveState();
+        } catch (err) {
+          return { handled: true, reply: `❌ 保存群白名单失败：${err?.message || err}` };
+        }
+        const eff = getEffectiveAllowedGroups(normalizeConfig(ctx.config));
+        return { handled: true, reply: `✅ 已将群 ${gid} 加入看屏白名单（当前白名单：${eff.join(', ')}）。` };
       }
       const delGroupMatch = /^(?:删群|移除群|白名单删)\s*(\d{5,15})$/i.exec(arg);
       if (delGroupMatch) {
         const gid = delGroupMatch[1];
         state.allowedGroups = state.allowedGroups.filter((g) => g !== gid);
-        saveState();
-        return { handled: true, reply: `🗑️ 已将群 ${gid} 移出看屏白名单（当前：${state.allowedGroups.join(', ') || '空'}）。` };
+        state.revokedGroups = normalizeGroupList([...state.revokedGroups, gid]);
+        try {
+          saveState();
+        } catch (err) {
+          return { handled: true, reply: `❌ 保存群白名单失败：${err?.message || err}` };
+        }
+        const eff = getEffectiveAllowedGroups(normalizeConfig(ctx.config));
+        return { handled: true, reply: `🗑️ 已将群 ${gid} 移出看屏白名单（当前：${eff.join(', ') || '空'}）。` };
       }
       if (/^(?:陪看|开启陪看|自动看屏|autopeek)$/i.test(arg)) {
         state.enabled = true;
-        state.autoPeek = true;
-        saveState();
+        state.autoPeekOverride = true;
+        try {
+          saveState();
+        } catch (err) {
+          return { handled: true, reply: `❌ 开启主动陪看失败：${err?.message || err}` };
+        }
         return {
           handled: true,
           reply: `👀 已开启「主动陪看」模式（目标：${getTargetLabel()}）。猫猫在主动唤醒或私聊时会偶尔瞄一眼你屏幕并自然搭话，随时可发 /看屏 停止陪看 关闭。`,
         };
       }
       if (/^(?:停止陪看|关闭陪看|退出陪看)$/i.test(arg)) {
-        state.autoPeek = false;
-        saveState();
+        state.autoPeekOverride = false;
+        try {
+          saveState();
+        } catch (err) {
+          return { handled: true, reply: `❌ 关闭主动陪看失败：${err?.message || err}` };
+        }
         return { handled: true, reply: '已退出主动陪看模式，恢复为“你叫我才看屏幕”。' };
       }
       const env = checkMcpReady();
       const cfg = normalizeConfig(ctx.config);
       const effGroups = getEffectiveAllowedGroups(cfg);
-      const autoPeekOn = Boolean(state.autoPeek || cfg.autoPeek);
+      const autoPeekOn = resolveAutoPeek(cfg);
       return {
         handled: true,
         reply: [
@@ -402,7 +467,7 @@ export default {
         : `可调用 screen-vision_capture 的 capture_screen(monitor=${state.monitor}, max_width=${cfg.maxWidth}) 查看主人电脑屏幕（如果主人提到特定软件，可先 list_windows 再 capture_window）。`;
 
       const asked = isScreenTopic(recentUserText);
-      const autoPeekOn = !isGroup && Boolean(state.autoPeek || cfg.autoPeek);
+      const autoPeekOn = !isGroup && resolveAutoPeek(cfg);
       const isProactiveWake = /proactive|idle|timer|startup/i.test(String(reason || '')) || unreadCount === 0;
 
       if (asked) {
@@ -418,7 +483,9 @@ export default {
         const cooldownMs = cfg.autoPeekCooldownMin * 60_000;
         if (now - (state.lastAutoPeekAt || 0) < cooldownMs) return;
         state.lastAutoPeekAt = now;
-        saveState();
+        try {
+          saveState();
+        } catch {}
         if (isProactiveWake) {
           return {
             extraPrompt:
@@ -493,12 +560,15 @@ export default {
       if (!/^\d{5,15}$/.test(gid)) {
         return { ...getSnapshot(config), message: '群号格式无效（需 5-15 位数字）' };
       }
-      const exists = state.allowedGroups.includes(gid);
+      const eff = getEffectiveAllowedGroups(normalizeConfig(config));
+      const exists = eff.includes(gid);
       const nextAllow = payload?.allow !== undefined ? Boolean(payload.allow) : !exists;
       if (nextAllow) {
         state.allowedGroups = normalizeGroupList([...state.allowedGroups, gid]);
+        state.revokedGroups = state.revokedGroups.filter((g) => g !== gid);
       } else {
         state.allowedGroups = state.allowedGroups.filter((g) => g !== gid);
+        state.revokedGroups = normalizeGroupList([...state.revokedGroups, gid]);
       }
       saveState();
       return {
@@ -528,8 +598,9 @@ export default {
       description: '开启后，猫猫在主动唤醒或私聊时会按冷却间隔偶尔瞄一眼你的屏幕并自然搭话（仅主人私聊）。',
       run: ({ payload, config }) => {
         loadState();
-        const next = payload?.autoPeek !== undefined ? Boolean(payload.autoPeek) : !state.autoPeek;
-        state.autoPeek = next;
+        const currentOn = resolveAutoPeek(normalizeConfig(config));
+        const next = payload?.autoPeek !== undefined ? Boolean(payload.autoPeek) : !currentOn;
+        state.autoPeekOverride = next;
         if (next) state.enabled = true;
         saveState();
         return {
@@ -543,8 +614,14 @@ export default {
       description: '切换物理级看屏开关，关闭后截屏 MCP 将直接拒绝调用。',
       run: ({ payload, config }) => {
         loadState();
+        const prev = state.enabled;
         state.enabled = payload?.enabled !== undefined ? Boolean(payload.enabled) : !state.enabled;
-        saveState();
+        try {
+          saveState();
+        } catch (err) {
+          state.enabled = prev;
+          throw new Error(`状态保存失败，未生效：${err?.message || err}`);
+        }
         return {
           ...getSnapshot(config),
           message: state.enabled ? '👀 已开启屏幕视觉' : '🙈 已关闭屏幕视觉（截屏已物理锁定）',
