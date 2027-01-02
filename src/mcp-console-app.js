@@ -413,7 +413,8 @@ export function buildMcpConsoleHtml() {
   if (cachedMcpHtmlBody && cachedMcpHtmlKey === cacheKey) {
     return cachedMcpHtmlBody;
   }
-  const rawHtml = readConsoleHtmlCached(CODE_ROOT);
+  // Do not embed credential entry controls or their scripts in the MCP app.
+  const rawHtml = readConsoleHtmlCached(CODE_ROOT).replace(/<!-- local-console -->[\s\S]*?<!-- \/local-console -->/g, '');
   const extAppsIife = getExtAppsInlineIife();
   const adapterScript = `
 (function () {
@@ -522,7 +523,7 @@ export function normalizeBridgeProxyPath(reqPath) {
     return { ok: false, status: 403, error: 'Forbidden path' };
   }
   const normPath = parsed.pathname.toLowerCase();
-  if (normPath === '/onebot' || normPath.startsWith('/onebot/')) {
+  if (normPath === '/onebot' || normPath.startsWith('/onebot/') || /^\/+api\/novelai\//.test(normPath)) {
     return { ok: false, status: 403, error: 'Forbidden path' };
   }
   return { ok: true, cleanPath: parsed.pathname.replace(/^\/+/, '') + parsed.search };

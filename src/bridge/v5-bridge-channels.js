@@ -229,6 +229,8 @@ function inboundMedia(ctx) {
     const { MAX_MEDIA_COUNT, MAX_MEDIA_STORE_PER_KEY, fetchOneBotImage, fetchOneBotAvBuffer, mediaHintFor } = ctx.backend;
     const { sendExtractedVideoV2 } = ctx.media;
     return {
+        preparePrivateImage: ctx.media.preparePrivateImage, imagegenGuard: ctx.stores.refImageStore?.imagegenGuard,
+        v2ToolEnabled: ctx.identity.v2ToolEnabled,
         MAX_MEDIA_COUNT, MAX_MEDIA_STORE_PER_KEY, messageMediaStore, seenForwardIds,
         extractMediaFromSegments,
         transcribeIncomingVoiceSegments: (options) => transcribeIncomingVoiceSegments(options),

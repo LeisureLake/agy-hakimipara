@@ -406,6 +406,7 @@ export function assembleMediaAndVoiceActions(services) {
     recentSpeakDedup,
     selfRefShownSessions,
     genImageSendTimes,
+    preparePrivateImage: budget.preparePrivateImage,
     checkImageBudget,
     getRateLimitStatus,
     resetRateLimits,

@@ -423,7 +423,7 @@ export function wireMedia(ctx) {
         waitLearnerTurn: (...a) => ctx.social.waitLearnerTurn(...a), saveSlangStore: () => ctx.social.saveSlangStore(),
         invalidateSlangLearnerSession: () => ctx.social.invalidateSlangLearnerSession(), ownerContext, randInt, appendActivity, log,
     };
-    const { selfRefShownSessions, verifyVoiceMessageSent, sendVoiceForV2, speakVoiceV2, prewarmAutoVoiceV2, rememberSelfSentMessageId, isSelfSentMessageId, sendStickerV2, sendFastPokeV2, resolveSelfAvatarPath, getSelfAvatarThumbForSession, sendSelfImageV2, sendGeneratedImageV2, sendWebImageV2, sendExtractedVideoV2, sendBiliDigestForwardV2, runSlangResearch, } = assembleMediaAndVoiceActions({
+    const { preparePrivateImage, selfRefShownSessions, verifyVoiceMessageSent, sendVoiceForV2, speakVoiceV2, prewarmAutoVoiceV2, rememberSelfSentMessageId, isSelfSentMessageId, sendStickerV2, sendFastPokeV2, resolveSelfAvatarPath, getSelfAvatarThumbForSession, sendSelfImageV2, sendGeneratedImageV2, sendWebImageV2, sendExtractedVideoV2, sendBiliDigestForwardV2, runSlangResearch, } = assembleMediaAndVoiceActions({
         mediaHost,
         mediaSessions,
         libraryState,
@@ -449,7 +449,7 @@ export function wireMedia(ctx) {
         ctx.social.queueSlangTask(() => runSlangResearch(candidates));
     }
     return {
-        resolveSelfAvatarPath, rememberSelfSentMessageId, sendWebImageV2, maybeQueueSlangResearch, selfRefShownSessions,
+        preparePrivateImage, resolveSelfAvatarPath, rememberSelfSentMessageId, sendWebImageV2, maybeQueueSlangResearch, selfRefShownSessions,
         getVisibleStickerEntries, mergeLocalStickersIntoLibrary, getStickerImageData, readStickerImageBuffer,
         VoiceRateLimitError, getStickerSyncedAt, setStickerSyncedAt, syncStickerLibrary, scanLocalStickerEntries,
         saveStickerStoreSafe, getSelfAvatarThumbForSession, applyStickerNoteV2, collectStickerV2, computeGapsV2,
