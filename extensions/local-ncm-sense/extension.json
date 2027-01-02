@@ -1,7 +1,7 @@
 {
   "id": "local-ncm-sense",
   "name": "本地一起听",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "entry": "index.mjs",
   "module": "channels",
   "capsuleId": "local-ncm-sense",

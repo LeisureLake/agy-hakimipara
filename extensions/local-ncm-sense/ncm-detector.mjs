@@ -17,12 +17,12 @@ const NCM_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 const MUSIC_APP_RE =
-  /cloudmusic|netease|qqmusic|kugou|kuwo|spotify|applemusic|apple music|itunes|soda|qishui|lx-music|lxmusic|musicfree|foobar|aimp|yesplaymusic|cider|tidal|deezer|groove|zunemusic|music\.ui/i;
+  /cloudmusic|netease|qqmusic|kugou|kuwo|spotify|applemusic|apple music|itunes|soda|qishui|lx-music|lxmusic|musicfree|musicplayer2|foobar|aimp|yesplaymusic|cider|tidal|deezer|groove|zunemusic|music\.ui/i;
 
 const KNOWN_WINDOW_PROCS = [
   'cloudmusic', 'QQMusic', 'KuGou', 'kwmusic', 'Spotify',
   'AppleMusic', 'SodaMusic', 'lx-music-desktop', 'YesPlayMusic',
-  'MusicFree', 'foobar2000', 'AIMP', 'chrome', 'msedge', 'firefox', 'brave',
+  'MusicFree', 'MusicPlayer2', 'foobar2000', 'AIMP', 'chrome', 'msedge', 'firefox', 'brave',
 ];
 
 const IGNORED_TITLES = new Set([
@@ -35,6 +35,7 @@ const IGNORED_TITLES = new Set([
   'spotify',
   'apple music',
   '汽水音乐',
+  'musicplayer2',
   '迷你播放器',
   '桌面歌词',
   '歌词',
@@ -54,6 +55,7 @@ export function formatSourceAppLabel(rawId = '') {
   if (/lx-music|lxmusic/.test(low)) return 'LX Music';
   if (/yesplaymusic/.test(low)) return 'YesPlayMusic';
   if (/musicfree/.test(low)) return 'MusicFree';
+  if (/musicplayer2/.test(low)) return 'MusicPlayer2';
   if (/foobar/.test(low)) return 'foobar2000';
   if (/aimp/.test(low)) return 'AIMP';
   if (/cider/.test(low)) return 'Cider';
@@ -120,7 +122,10 @@ async function weapiPost(endpoint, payloadObj = {}, timeoutMs = 6000) {
 }
 
 export function parseWindowTitle(rawTitle = '') {
-  const cleaned = String(rawTitle || '').replace(/[\r\n]+/g, ' ').trim();
+  const cleaned = String(rawTitle || '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s*-\s*MusicPlayer2(?:\s*\([^)]*\))?\s*$/i, '')
+    .trim();
   if (!cleaned) return null;
   const lower = cleaned.toLowerCase();
   if (IGNORED_TITLES.has(lower)) return null;
@@ -150,7 +155,7 @@ export function listMediaSources({ timeoutMs = 5500 } = {}) {
       '$smtcItems = @();',
       'try {',
       '  Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null;',
-      '  $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq "IAsyncOperation`1" })[0];',
+      "  $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0];",
       '  function AwaitRT($WinRtTask, $ResultType) {',
       '    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType);',
       '    $netTask = $asTask.Invoke($null, @($WinRtTask));',
@@ -284,7 +289,7 @@ export function detectLocalNcm({ processName = 'cloudmusic', sourceTarget = 'aut
       '$smtcSessions = @();',
       'try {',
       '  Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null;',
-      '  $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq "IAsyncOperation`1" })[0];',
+      "  $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0];",
       '  function AwaitRT($WinRtTask, $ResultType) {',
       '    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType);',
       '    $netTask = $asTask.Invoke($null, @($WinRtTask));',
