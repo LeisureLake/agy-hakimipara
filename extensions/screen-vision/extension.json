@@ -1,0 +1,47 @@
+{
+  "id": "screen-vision",
+  "name": "我会一直盯着你",
+  "version": "1.0.0",
+  "entry": "index.mjs",
+  "module": "daily",
+  "capsuleId": "screen-vision",
+  "capsuleLabel": "我会一直盯着你",
+  "tags": [
+    "屏幕视觉",
+    "看屏",
+    "截屏",
+    "MCP",
+    "Windows"
+  ],
+  "author": "zxc6458",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "4.2.0",
+  "capabilities": [
+    "external-mcp",
+    "plugin-config",
+    "network",
+    "process",
+    "filesystem"
+  ],
+  "description": "让 QQ 里的哈基米猫猫在主人授权后实时查看电脑屏幕或指定应用窗口，内置可视化画面预览、显示器/窗口选择器、物理级隐私总开关与 /看屏 快捷指令。",
+  "menuGroup": "日常工作台",
+  "menuAliases": [
+    "我会一直盯着你",
+    "屏幕视觉",
+    "看屏",
+    "看屏幕",
+    "截屏"
+  ],
+  "menuCommands": [
+    {
+      "cmd": "/看屏",
+      "usage": "/看屏 [开启|关闭|状态|主屏|窗口 <名称>]",
+      "desc": "控制猫猫是否允许查看电脑屏幕，或指定只看某个窗口",
+      "scope": "private",
+      "ownerOnly": true
+    }
+  ],
+  "homepage": "",
+  "requires": []
+}

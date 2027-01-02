@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "capture": {
+      "command": "python",
+      "args": ["${PLUGIN_ROOT}/server.py"]
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "screen-vision",
+  "displayName": "我会一直盯着你",
+  "description": "让 AI 截取并查看电脑屏幕、指定显示器或指定应用窗口的画面，用于排查报错、阅读界面与辅助操作。",
+  "logo": "assets/logo.svg",
+  "version": "1.0.0",
+  "suggestedPrompts": [
+    "帮我看看我当前主屏幕上显示的内容",
+    "列出我电脑上打开的窗口，并截取指定窗口看看",
+    "截取屏幕并帮我分析画面里的报错信息"
+  ]
+}
