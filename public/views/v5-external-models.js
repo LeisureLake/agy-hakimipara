@@ -175,6 +175,9 @@ function syncExternalApiPanelVisibility({ animate: t = false } = {}) {
   const o = Boolean(modelNode("obAutoFallbackOnQuota")?.checked);
   const n = e === "openai-compat" || e === "gemini-api";
   const codex = e === "codex-cli";
+  const codexCredit = modelNode("obCodexCliCredit");
+  if (codexCredit)
+    codexCredit.hidden = !codex;
   const l = !codex && (n || o);
   const home = modelNode("obBotAgyHomeEnabled");
   if (home) {
