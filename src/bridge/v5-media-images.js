@@ -1,3 +1,4 @@
+import { pendingDrawingCount } from './background-drawing.js';
 import { imageArchive } from '../generated-image-archive.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { bindGeneratedArtifactToTask, generatedPreview, verifyGeneratedImageResend } from '../generated-preview.js';
@@ -26,12 +27,13 @@ export function createImageBudget(ports, { genImageSendTimes }) {
         }
         return sendCfg;
     }
-    function checkImageBudget(key, pending = 0) {
+    function checkImageBudget(key, ownSlot) {
         const session = canonicalV2Key(key) || key;
         const owner = isPrivateSessionKey(session) && isOwnerChatSessionKey?.(session);
         const sendCfg = sendSettings();
         try {
             const times = genImageSendTimes.get(session) ?? [];
+            const pending = pendingDrawingCount(session, ports.getSocialV2State, ownSlot);
             const now = Date.now();
             checkImageRateLimit(pending ? times.concat(Array(pending).fill(now)) : times, sendCfg, owner, now);
         }
@@ -116,15 +118,16 @@ export function createImageBudget(ports, { genImageSendTimes }) {
         getRateLimitStatus,
         resetRateLimits,
     };
-    async function sendImageOnChain(key, action, params, beforeDelivery) {
+    async function sendImageOnChain(key, action, params, options = {}) {
         // Recheck after waiting in the queue, before calling OneBot.
-        const session = checkImageBudget(key);
-        beforeDelivery?.();
+        const session = checkImageBudget(key, options.drawingSlot);
+        options.beforeDelivery?.();
         const data = await getBotForKey(key).call(action, params, { timeoutMs: 45000 });
         const now = Date.now();
         const recent = (genImageSendTimes.get(session) ?? []).filter((t) => now - t < 3_600_000);
         recent.push(now);
         genImageSendTimes.set(session, recent);
+        if (/^-?[1-9]\d*$/.test(String(data?.message_id ?? ''))) options.afterDelivery?.();
         return data;
     }
     return { checkImageBudget, getRateLimitStatus, resetRateLimits, sendImageOnChain };
@@ -234,7 +237,7 @@ export function createGeneratedSender(ports, { rememberSelfSentMessageId, resolv
             if ('preview' in resolved)
                 return resolved.preview;
             const { realPath } = resolved;
-            checkImageBudget(key);
+            checkImageBudget(key, options.drawingSlot);
             const partsGenImg = parsePlatformKey(key);
             if (!partsGenImg)
                 throw new Error(`无效会话 key: ${key}`);
@@ -280,8 +283,7 @@ export function createGeneratedSender(ports, { rememberSelfSentMessageId, resolv
             assertSendAllowed();
             const archive = imageArchive(ports.cfg);
             const account = archive?.account();
-            const data = await sendImageOnChain(key, action, params, options.beforeDelivery);
-            if (/^-?[1-9]\d*$/.test(String(data?.message_id ?? ''))) options.afterDelivery?.();
+            const data = await sendImageOnChain(key, action, params, options);
             rememberSelfSentMessageId(key, data?.message_id);
             await archive?.record(key, String(data?.message_id), buf, account);
             return { messageId: data?.message_id ?? null };

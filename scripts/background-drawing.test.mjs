@@ -1,5 +1,6 @@
 // Offline route-to-OneBot checks. Never spawn a model or connect to QQ.
 import { test } from 'node:test';
+import { ImageRateLimitError } from '../src/image-send-limits.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -487,6 +488,7 @@ test('recovery never redraws or resends an uncertain send, and serializes a tran
   fs.writeFileSync(h.journal, JSON.stringify([
     {id:'i', key:A, sid:'session-0', bot:'1234', phase:'generating', reply:'31'},
     {id:'j', key:B, sid:'session-1', bot:'1234', phase:'sending', reply:'32'},
+    {id:'k', key:DM, sid:'session-2', bot:'1234', phase:'delivered', reply:'33'},
   ]));
   let offline = true;
   const deliver = h.ctx.deliverPrompt;
@@ -496,7 +498,8 @@ test('recovery never redraws or resends an uncertain send, and serializes a tran
   };
   createBackgroundDrawings(h.ctx, {retryMs: 8});
   await h.done();
-  assert.equal(h.wakes.length,2);
+  assert.equal(h.wakes.length,3);
+  assert.match(h.wakes.find(w => w.key === DM).prompt,/33.*图片已经发出/);
   assert.match(h.wakes.find(w => w.key === A).prompt,/31.*中断/);
   assert.match(h.wakes.find(w => w.key === B).prompt,/32.*没有确认/);
   assert.equal(h.sent.length + h.calls.length, 0);
@@ -658,6 +661,7 @@ test('a delivered image waiting for a caption stays deduplicated but uses only o
   await until(() => waiting);
   let duplicate, next;
   try {
+    assert.equal(h.pending()[0].phase, 'delivered');
     duplicate = await h.submit(A, {caption:'caption'});
     next = await h.submit(A, {prompt:'another image'});
   } finally { gate.resolve(); }
@@ -691,4 +695,44 @@ test('background rendering keeps the schedule reference advertised at wake even 
   h.calls[0].resolve();
   await h.done();
   assert.deepEqual(h.calls[0].args.referenceImages.map(x => x.buffer.toString()),['park']);
+});
+
+test('ordinary image sends honor a held drawing slot and its owner can still send', async t => {
+  const h = setup(t);
+  h.ctx.cfg.socialV2.send.maxImagesPerMinute = 1;
+  await h.submit();
+  await until(() => h.calls.length);
+  assert.throws(() => h.ctx.checkImageBudget(A), ImageRateLimitError);
+  assert.doesNotThrow(() => h.ctx.checkImageBudget(B));
+  h.calls[0].resolve();
+  await h.done();
+  assert.ok(part(h.sent.at(-1),'image'));
+  assert.equal(h.wakes.length,0);
+  assert.throws(() => h.ctx.checkImageBudget(A), ImageRateLimitError);
+});
+
+test('a built-in avatar selected at wake survives a rewritten prompt without a self keyword', async t => {
+  const h = setup(t);
+  const avatar = path.join(h.ctx.ROOT, 'avatar.png');
+  fs.writeFileSync(avatar, img);
+  h.ctx.resolveSelfAvatarPath = () => avatar;
+  const st = h.st(A);
+  const request = '画一张你自己的头像';
+  st.unread = [{plain:request, userId:'9', messageId:'111', seq:1}];
+  const build = createWakeMediaHints({
+    ...h.ctx, resolveSessionRole: () => '测试角色', getVisibleStickerEntries: () => [],
+    agyDailySchedule: {getActiveStudioLinkText: () => ''},
+  }, () => false, () => ({available:true}));
+  const wake = build({key:A, reason:'atMention', st, scopedSt:st, contextQuery:request, triggerUserId:'9'});
+  assert.equal(wake.turnRefs[0].id, '__builtin_self_avatar__');
+  await h.submit(A,{prompt:'portrait in watercolor'});
+  await until(() => h.calls.length);
+  h.calls[0].resolve();
+  await h.done();
+  assert.deepEqual(h.calls[0].args.referenceImages.map(x => x.buffer), [img]);
+  await h.submit(A,{prompt:'portrait without ref',disableAutoRef:true});
+  await until(() => h.calls.length === 2);
+  h.calls[1].resolve();
+  await h.done();
+  assert.equal(h.calls[1].args.referenceImages.length,0);
 });

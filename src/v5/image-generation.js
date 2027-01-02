@@ -98,7 +98,7 @@ export async function postSocialV2CodexGenerateImage({ readBody, sendJson, req, 
     }
     // Count ongoing renders before reserving a group send. A failed job does not start a cooldown.
     if (origin && precheckImageBudgetOrReject({
-        ctx, canonicalKey, id, promptText, igGuardRes, sendJson, pending: drawings.pending(canonicalKey),
+        ctx, canonicalKey, id, promptText, igGuardRes, sendJson,
     }))
         return true;
     const hasCodexAt = body.atUserId !== undefined && body.atUserId !== null && String(body.atUserId).trim() !== '';
@@ -289,6 +289,7 @@ async function runImageRequest(request, active, job) {
             replyToMessageId: request.reply || body.replyToMessageId,
             atUserId: body.atUserId,
             ...(job ? {
+                drawingSlot: job.slot,
                 beforeDelivery: () => { job.sending(); qqSendStarted = true; },
                 afterDelivery: job.delivered,
             } : {}),
@@ -363,13 +364,16 @@ async function matchStudioReferences({ ctx, body, canonicalKey, promptText, stud
         // Reuse the exact IDs seen at wake (including schedule matches), but
         // still resolve them through the live library to respect disabled entries.
         const useTurnRefs = body.disableAutoRef !== true && !explicitTagIdsTop.length && turnRefIds?.length;
+        // The built-in avatar is a virtual reference, not a library entry.
+        const builtinId = '__builtin_self_avatar__';
+        const useBuiltin = useTurnRefs && turnRefIds.includes(builtinId);
         const needScheduleLink = !useTurnRefs && ctx.agyDailySchedule && wantSelfRef;
         const linkText = needScheduleLink ? String(ctx.agyDailySchedule?.getActiveStudioLinkText() || '') : '';
         const matchText = body.disableAutoRef === true ? '' : [baseText, linkText].filter(Boolean).join('\n');
-        const explicitTagIds = useTurnRefs ? turnRefIds : explicitTagIdsTop;
+        const explicitTagIds = useTurnRefs ? turnRefIds.filter(id => id !== builtinId) : explicitTagIdsTop;
         let pinnedSelfId = '';
-        if (wantSelfRef && studioCfg?.autoSelfRefInImages !== false && refBuffers.length < 3) {
-            const selfEntry = typeof ctx.refImageStore.getSelfEntry === 'function' ? ctx.refImageStore.getSelfEntry() : null;
+        if ((useBuiltin || wantSelfRef) && studioCfg?.autoSelfRefInImages !== false && refBuffers.length < 3) {
+            const selfEntry = !useBuiltin && typeof ctx.refImageStore.getSelfEntry === 'function' ? ctx.refImageStore.getSelfEntry() : null;
             if (selfEntry?.id) {
                 try {
                     const selfData = await ctx.refImageStore.readFileBuffer(selfEntry.id, { async: true });
@@ -405,7 +409,7 @@ async function matchStudioReferences({ ctx, body, canonicalKey, promptText, stud
                                 note: '未上传自定义主设图时默认沿用内置形象，人物外貌特征请严格以此图为准',
                             });
                             appliedRefImages.push({
-                                id: '__builtin_self_avatar__',
+                                id: builtinId,
                                 name: '默认猫猫本人主设',
                                 isSelf: true,
                                 matchedTags: ['⭐本人默认主设'],

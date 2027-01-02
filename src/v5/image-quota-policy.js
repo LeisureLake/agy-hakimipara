@@ -54,12 +54,12 @@ export function reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson, 
  * 生图前置限流检查辅助函数（供 social-v2-media.js 复用，保持主路由行数精简）。
  * 命中发图滑动窗口上限时同步回滚工作室与群配额并写入决策追踪，返回 true 表示已拦截响应。
  */
-export function precheckImageBudgetOrReject({ ctx, canonicalKey, id, promptText, igGuardRes, codexReserve, sendJson, pending = 0 }) {
+export function precheckImageBudgetOrReject({ ctx, canonicalKey, id, promptText, igGuardRes, codexReserve, sendJson }) {
     const preCheckBudget = ctx?.checkImageBudget || host.__hakimiMediaBudget?.checkImageBudget;
     if (typeof preCheckBudget !== 'function')
         return false;
     try {
-        preCheckBudget(canonicalKey, pending);
+        preCheckBudget(canonicalKey);
         return false;
     }
     catch (error) {

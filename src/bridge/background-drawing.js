@@ -5,7 +5,14 @@ import { imageRequestCaller } from '../v5/image-quota-policy.js';
 import { prepareOutboundV2Messages } from './outbound-reply-pipeline.js';
 
 // This is transient turn context, never part of social-v2.json or long-term memory.
-const running = new WeakMap();
+const running = new Map();
+// Web images and drawings use the same rolling budget. A queued drawing
+// owns one private slot and can consume it without counting itself twice.
+export function pendingDrawingCount(session, getState, ownSlot) {
+  if (!running.size || !session.startsWith('qq:')) return 0;
+  const slots = running.get(getState?.(session));
+  return slots ? slots.size - Number(slots.has(ownSlot)) : 0;
+}
 const turnReferences = new WeakMap();
 export function rememberDrawingReferences(st, refs) {
   if (!st) return;
@@ -203,7 +210,8 @@ export function createBackgroundDrawings(ctx, { retryMs = 1500 } = {}) {
   for (const row of Array.isArray(unfinished) ? unfinished : []) {
     if (typeof row?.id !== 'string' || !row.sid || !row.bot || !/^qq:(?:private|group):[1-9]\d*$/.test(row.key)) continue;
     const job = { id: row.id, key: row.key, sid: row.sid, bot: row.bot, reply: validId(row.reply),
-      failure: Object.hasOwn(failures, row.failure) ? row.failure : row.phase === 'sending' ? 'uncertain' : 'interrupted' };
+      failure: Object.hasOwn(failures, row.failure) ? row.failure
+        : row.phase === 'delivered' ? 'delivered' : row.phase === 'sending' ? 'uncertain' : 'interrupted' };
     jobs.set(job.id, job);
     later(job);
   }
@@ -227,7 +235,12 @@ export function createBackgroundDrawings(ctx, { retryMs = 1500 } = {}) {
     };
     inflight.set(fingerprint, receipt);
     if (!running.has(st)) running.set(st, new Set());
-    running.get(st).add(job.id);
+    const slot = Symbol();
+    running.get(st).add(slot);
+    function releaseSlot() {
+      const slots = running.get(st);
+      if (slots?.delete(slot) && !slots.size) running.delete(st);
+    }
     log(job, '已接单');
     // Do not put the render on the QQ send chain or the conversation prompt queue.
     // Only the two actual sends may briefly occupy the send chain.
@@ -236,7 +249,7 @@ export function createBackgroundDrawings(ctx, { retryMs = 1500 } = {}) {
         try { await announce(ctx, request, text); }
         catch { log(job, '开画提示未确认，未重复发送'); }
         await run({
-          check,
+          slot, check,
           active() {
             try { check(); return true; } catch { return false; }
           },
@@ -247,7 +260,8 @@ export function createBackgroundDrawings(ctx, { retryMs = 1500 } = {}) {
             // The sender has charged the rolling budget. Keep deduplication
             // until archive/caption work completes but release the pending slot.
             job.phase = 'delivered';
-            running.get(st)?.delete(job.id);
+            releaseSlot();
+            update(job);
           },
         });
         log(job, '成图已发送');
@@ -260,18 +274,11 @@ export function createBackgroundDrawings(ctx, { retryMs = 1500 } = {}) {
         ctx.appendActivity?.(key + ' [后台画图] ' + failures[job.failure]);
       } finally {
         inflight.delete(fingerprint);
-        running.get(st)?.delete(job.id);
+        releaseSlot();
       }
     })().catch(() => log(job, '后台画图收尾异常'));
     return receipt;
   }
 
-  function pending(key) {
-    let count = 0;
-    for (const receipt of inflight.values()) {
-      if (receipt.key === key && jobs.get(receipt.jobId)?.phase !== 'delivered') count++;
-    }
-    return count;
-  }
-  return { start, pending, existing: request => inflight.get(request.fingerprint) };
+  return { start, existing: request => inflight.get(request.fingerprint) };
 }
