@@ -112,31 +112,74 @@ test('ChildCliMcp-2: E2E — consecutive child agy CLI mcp-console-app spawns ne
 
     // Simulate two consecutive child `agy --print` turns (e.g. Qzone text compose -> native image-generator)
     // each booting mcp-console-app.js with the environment built by buildAgyCliEnv().
+    const { QQ_CAT_DATA_DIR: _ignoredDataDir, ...cleanBaseEnv } = process.env;
     const childEnv = buildAgyCliEnv({
       dataDir: tmpDataDir,
-      baseEnv: process.env,
+      baseEnv: cleanBaseEnv,
       injectSystemProxy: false,
     });
+    assert.equal(childEnv.QQ_CAT_DATA_DIR, path.resolve(tmpDataDir));
 
     for (let round = 1; round <= 2; round += 1) {
       const childMcp = spawn(process.execPath, [path.join(REPO_ROOT, 'src', 'mcp-console-app.js')], {
         cwd: REPO_ROOT,
         env: childEnv,
-        stdio: ['pipe', 'ignore', 'ignore'],
+        stdio: ['pipe', 'pipe', 'pipe'],
       });
       spawned.add(childMcp.pid);
-      // Wait past mcp-console-app's 800ms boot reconcile timer
-      await new Promise((r) => setTimeout(r, 1300));
-      childMcp.stdin.end();
-      await new Promise((r) => {
-        const timer = setTimeout(() => {
-          void killTrackedPid(childMcp.pid).finally(r);
-        }, 2000);
-        childMcp.once('exit', () => {
-          clearTimeout(timer);
-          r();
+
+      let earlyExit = null;
+      let stdoutBuf = '';
+      let stderrBuf = '';
+      let resolvedInit = null;
+      const initReady = new Promise((resolve) => {
+        resolvedInit = resolve;
+      });
+      childMcp.stdout.on('data', (chunk) => {
+        stdoutBuf += chunk.toString('utf8');
+        if (stdoutBuf.includes('"jsonrpc"') && stdoutBuf.includes('"id":1')) {
+          resolvedInit(true);
+        }
+      });
+      childMcp.stderr.on('data', (chunk) => {
+        stderrBuf += chunk.toString('utf8');
+      });
+      const exitPromise = new Promise((resolve) => {
+        childMcp.once('exit', (code, signal) => {
+          earlyExit = { code, signal };
+          resolvedInit(false);
+          resolve({ code, signal });
         });
       });
+
+      const initReq = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'child-cli-test', version: '1.0.0' },
+        },
+      });
+      childMcp.stdin.write(`${initReq}\n`);
+
+      const handshakeOk = await Promise.race([
+        initReady,
+        new Promise((resolve) => setTimeout(() => resolve(false), 4000)),
+      ]);
+      assert.equal(handshakeOk, true, `round ${round}: child mcp-console-app must complete MCP initialize handshake (stderr: ${stderrBuf})`);
+
+      // Wait past mcp-console-app's 800ms boot reconcile timer and verify process stayed alive
+      await new Promise((r) => setTimeout(r, 1300));
+      assert.equal(earlyExit, null, `round ${round}: child mcp-console-app exited prematurely (${JSON.stringify(earlyExit)}, stderr: ${stderrBuf})`);
+
+      childMcp.stdin.end();
+      const exited = await Promise.race([
+        exitPromise,
+        new Promise((resolve) => setTimeout(() => resolve(null), 3000)),
+      ]);
+      assert.notEqual(exited, null, `round ${round}: child mcp-console-app did not exit cleanly after stdin close`);
       spawned.delete(childMcp.pid);
     }
 
