@@ -215,7 +215,7 @@
       </div>
       <div class="meta">
         <span id="previewMeta">尚未截取预览</span>
-        <span>注意：窗口模式截取目标窗口所在的屏幕区域，请保持目标窗口在前台勿被隐私窗口遮挡；关闭总开关即物理拒绝截屏</span>
+        <span>注意：窗口模式截取目标窗口所在的屏幕区域，请保持目标窗口在前台勿被隐私窗口遮挡；关闭总开关仅物理拒绝 AI / MCP 截屏，本地控制台预览不受总开关限制</span>
       </div>
     </section>
 
@@ -232,7 +232,7 @@
       </div>
       <div id="groupChips" class="group-chips"></div>
       <div class="meta">
-        <span>点击群号一键勾选/取消；需在下方配置中打开「启用群聊看屏白名单」才会在白名单群生效</span>
+        <span>点击群号一键勾选/取消；需在下方配置中打开「启用群聊看屏白名单」才会在白名单群注入看屏提示（白名单仅控制提示词注入，无法阻止非白名单会话下的 MCP 工具调用；不需要看屏时请关闭总开关）</span>
       </div>
     </section>
 
@@ -276,7 +276,7 @@
       lastSnap = snap;
 
       const sb = $('statusBadge');
-      sb.textContent = snap.enabled ? '● 已开启看屏' : '○ 已暂停（物理锁定）';
+      sb.textContent = snap.enabled ? '● 已开启看屏' : '○ 已暂停（AI 截屏已锁定）';
       sb.className = 'badge ' + (snap.enabled ? 'ok' : 'off');
 
       $('targetBadge').textContent = '目标：' + (snap.targetLabel || '主显示器 (#1)');
@@ -382,7 +382,12 @@
         render(nextSnap);
         $('notice').textContent = nextSnap.message || '';
       } catch (err) {
-        $('notice').textContent = err.message;
+        const errMsg = err?.message || String(err);
+        try {
+          const latest = await call('status');
+          render(latest);
+        } catch {}
+        $('notice').textContent = errMsg;
       } finally {
         $('addGroupBtn').disabled = false;
       }
@@ -412,7 +417,12 @@
         render(snap);
         $('notice').textContent = snap.message || '';
       } catch (err) {
-        $('notice').textContent = err.message;
+        const errMsg = err?.message || String(err);
+        try {
+          const latest = await call('status');
+          render(latest);
+        } catch {}
+        $('notice').textContent = errMsg;
       } finally {
         $('peekBtn').disabled = false;
       }
@@ -425,7 +435,12 @@
         render(snap);
         $('notice').textContent = snap.message || '';
       } catch (err) {
-        $('notice').textContent = err.message;
+        const errMsg = err?.message || String(err);
+        try {
+          const latest = await call('status');
+          render(latest);
+        } catch {}
+        $('notice').textContent = errMsg;
       } finally {
         $('toggleBtn').disabled = false;
       }
@@ -445,7 +460,12 @@
         render(snap);
         $('notice').textContent = snap.message || '';
       } catch (err) {
-        $('notice').textContent = err.message;
+        const errMsg = err?.message || String(err);
+        try {
+          const latest = await call('status');
+          render(latest);
+        } catch {}
+        $('notice').textContent = errMsg;
       }
     };
 
@@ -456,7 +476,12 @@
         render(snap);
         $('notice').textContent = snap.message || '已刷新';
       } catch (err) {
-        $('notice').textContent = err.message;
+        const errMsg = err?.message || String(err);
+        try {
+          const latest = await call('status');
+          render(latest);
+        } catch {}
+        $('notice').textContent = errMsg;
       } finally {
         $('scanBtn').disabled = false;
       }
@@ -482,7 +507,12 @@
         }
         $('notice').textContent = snap.message || '';
       } catch (err) {
-        $('notice').textContent = err.message;
+        const errMsg = err?.message || String(err);
+        try {
+          const latest = await call('status');
+          render(latest);
+        } catch {}
+        $('notice').textContent = errMsg;
       } finally {
         $('previewBtn').disabled = false;
         $('previewBtn').textContent = '截取预览';

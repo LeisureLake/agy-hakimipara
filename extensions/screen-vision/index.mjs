@@ -91,7 +91,7 @@ async function installOrRepairMcp() {
 }
 
 const DEFAULT_STATE = {
-  enabled: true,
+  enabled: false,
   autoPeekOverride: null, // null = follow config.autoPeek, true/false = explicit override
   lastAutoPeekAt: 0,
   targetMode: 'monitor', // 'monitor' | 'window'
@@ -135,7 +135,7 @@ function loadState() {
     }
     state = {
       ...DEFAULT_STATE,
-      enabled: raw?.enabled !== false,
+      enabled: raw?.enabled === true,
       autoPeekOverride,
       lastAutoPeekAt: Number(raw?.lastAutoPeekAt) || 0,
       targetMode: raw?.targetMode === 'window' ? 'window' : 'monitor',
@@ -157,6 +157,17 @@ function saveState() {
   const tmp = stateFile + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
   fs.renameSync(tmp, stateFile);
+}
+
+function mutateState(mutator) {
+  const snapshot = structuredClone(state);
+  try {
+    mutator();
+    saveState();
+  } catch (err) {
+    state = snapshot;
+    throw err;
+  }
 }
 
 try {
@@ -295,7 +306,7 @@ export default {
       label: '启用群聊看屏白名单',
       type: 'boolean',
       default: false,
-      description: '开启后，仅上方可视化面板或下方白名单中勾选的指定群聊允许触发看屏（白名单为空时不放行任何群）。',
+      description: '开启后，仅对上方可视化面板或下方白名单中勾选的指定群聊注入看屏提示词（白名单为空时不向任何群注入）。注意：白名单仅控制提示词注入，无法阻止非白名单会话下的 MCP 工具调用；不需要看屏时请关闭总开关。',
     },
     {
       key: 'allowedGroupIds',
@@ -319,12 +330,11 @@ export default {
       if (ctx.isOwner !== true) return { handled: true };
       const arg = String(ctx.args || '').trim();
       if (/^(?:开启|打开|on|enable|1)$/i.test(arg)) {
-        const prev = state.enabled;
-        state.enabled = true;
         try {
-          saveState();
+          mutateState(() => {
+            state.enabled = true;
+          });
         } catch (err) {
-          state.enabled = prev;
           return { handled: true, reply: `❌ 开启失败（状态保存出错）：${err?.message || err}` };
         }
         return {
@@ -333,12 +343,11 @@ export default {
         };
       }
       if (/^(?:关闭|暂停|停止|off|disable|0)$/i.test(arg)) {
-        const prev = state.enabled;
-        state.enabled = false;
         try {
-          saveState();
+          mutateState(() => {
+            state.enabled = false;
+          });
         } catch (err) {
-          state.enabled = prev;
           return { handled: true, reply: `❌ 关闭失败（状态未能写入磁盘，未确认物理锁定）：${err?.message || err}` };
         }
         return {
@@ -347,11 +356,12 @@ export default {
         };
       }
       if (/^主屏$/i.test(arg)) {
-        state.targetMode = 'monitor';
-        state.monitor = 1;
-        state.windowTitle = '';
         try {
-          saveState();
+          mutateState(() => {
+            state.targetMode = 'monitor';
+            state.monitor = 1;
+            state.windowTitle = '';
+          });
         } catch (err) {
           return { handled: true, reply: `❌ 切换目标失败：${err?.message || err}` };
         }
@@ -359,11 +369,13 @@ export default {
       }
       const monMatch = /^(?:屏幕|显示器)\s*(\d+)$/i.exec(arg);
       if (monMatch) {
-        state.targetMode = 'monitor';
-        state.monitor = Math.max(0, Number(monMatch[1]));
-        state.windowTitle = '';
+        const mon = Math.max(0, Number(monMatch[1]));
         try {
-          saveState();
+          mutateState(() => {
+            state.targetMode = 'monitor';
+            state.monitor = mon;
+            state.windowTitle = '';
+          });
         } catch (err) {
           return { handled: true, reply: `❌ 切换目标失败：${err?.message || err}` };
         }
@@ -371,10 +383,12 @@ export default {
       }
       const winMatch = /^窗口\s+(.+)$/i.exec(arg);
       if (winMatch) {
-        state.targetMode = 'window';
-        state.windowTitle = winMatch[1].trim().slice(0, 120);
+        const title = winMatch[1].trim().slice(0, 120);
         try {
-          saveState();
+          mutateState(() => {
+            state.targetMode = 'window';
+            state.windowTitle = title;
+          });
         } catch (err) {
           return { handled: true, reply: `❌ 切换窗口目标失败：${err?.message || err}` };
         }
@@ -383,10 +397,11 @@ export default {
       const addGroupMatch = /^(?:加群|白名单加)\s*(\d{5,15})$/i.exec(arg);
       if (addGroupMatch) {
         const gid = addGroupMatch[1];
-        state.allowedGroups = normalizeGroupList([...state.allowedGroups, gid]);
-        state.revokedGroups = state.revokedGroups.filter((g) => g !== gid);
         try {
-          saveState();
+          mutateState(() => {
+            state.allowedGroups = normalizeGroupList([...state.allowedGroups, gid]);
+            state.revokedGroups = state.revokedGroups.filter((g) => g !== gid);
+          });
         } catch (err) {
           return { handled: true, reply: `❌ 保存群白名单失败：${err?.message || err}` };
         }
@@ -396,10 +411,11 @@ export default {
       const delGroupMatch = /^(?:删群|移除群|白名单删)\s*(\d{5,15})$/i.exec(arg);
       if (delGroupMatch) {
         const gid = delGroupMatch[1];
-        state.allowedGroups = state.allowedGroups.filter((g) => g !== gid);
-        state.revokedGroups = normalizeGroupList([...state.revokedGroups, gid]);
         try {
-          saveState();
+          mutateState(() => {
+            state.allowedGroups = state.allowedGroups.filter((g) => g !== gid);
+            state.revokedGroups = normalizeGroupList([...state.revokedGroups, gid]);
+          });
         } catch (err) {
           return { handled: true, reply: `❌ 保存群白名单失败：${err?.message || err}` };
         }
@@ -407,10 +423,11 @@ export default {
         return { handled: true, reply: `🗑️ 已将群 ${gid} 移出看屏白名单（当前：${eff.join(', ') || '空'}）。` };
       }
       if (/^(?:陪看|开启陪看|自动看屏|autopeek)$/i.test(arg)) {
-        state.enabled = true;
-        state.autoPeekOverride = true;
         try {
-          saveState();
+          mutateState(() => {
+            state.enabled = true;
+            state.autoPeekOverride = true;
+          });
         } catch (err) {
           return { handled: true, reply: `❌ 开启主动陪看失败：${err?.message || err}` };
         }
@@ -420,9 +437,10 @@ export default {
         };
       }
       if (/^(?:停止陪看|关闭陪看|退出陪看)$/i.test(arg)) {
-        state.autoPeekOverride = false;
         try {
-          saveState();
+          mutateState(() => {
+            state.autoPeekOverride = false;
+          });
         } catch (err) {
           return { handled: true, reply: `❌ 关闭主动陪看失败：${err?.message || err}` };
         }
@@ -516,7 +534,7 @@ export default {
     return {
       title: '我会一直盯着你 · 让猫猫看到你的电脑屏幕',
       summary:
-        '通过本机 screen-vision_capture MCP 服务让猫猫按需查看主屏、副屏或单个应用窗口。默认仅主人 QQ 私聊生效，关闭总开关即物理拒绝截屏。',
+        '通过本机 screen-vision_capture MCP 服务让猫猫按需查看主屏、副屏或单个应用窗口。默认处于关闭锁定状态，需手动开启；群白名单仅控制提示词注入（不能在工具层拦截调用），关闭总开关即物理拒绝 AI / MCP 截屏。',
       panelAction: 'panel',
       panelTitle: '我会一直盯着你',
       panelHeight: 780,
@@ -563,14 +581,15 @@ export default {
       const eff = getEffectiveAllowedGroups(normalizeConfig(config));
       const exists = eff.includes(gid);
       const nextAllow = payload?.allow !== undefined ? Boolean(payload.allow) : !exists;
-      if (nextAllow) {
-        state.allowedGroups = normalizeGroupList([...state.allowedGroups, gid]);
-        state.revokedGroups = state.revokedGroups.filter((g) => g !== gid);
-      } else {
-        state.allowedGroups = state.allowedGroups.filter((g) => g !== gid);
-        state.revokedGroups = normalizeGroupList([...state.revokedGroups, gid]);
-      }
-      saveState();
+      mutateState(() => {
+        if (nextAllow) {
+          state.allowedGroups = normalizeGroupList([...state.allowedGroups, gid]);
+          state.revokedGroups = state.revokedGroups.filter((g) => g !== gid);
+        } else {
+          state.allowedGroups = state.allowedGroups.filter((g) => g !== gid);
+          state.revokedGroups = normalizeGroupList([...state.revokedGroups, gid]);
+        }
+      });
       return {
         ...getSnapshot(config),
         message: nextAllow ? `✅ 已将群 ${gid} 加入看屏白名单` : `🗑️ 已将群 ${gid} 移出看屏白名单`,
@@ -600,9 +619,10 @@ export default {
         loadState();
         const currentOn = resolveAutoPeek(normalizeConfig(config));
         const next = payload?.autoPeek !== undefined ? Boolean(payload.autoPeek) : !currentOn;
-        state.autoPeekOverride = next;
-        if (next) state.enabled = true;
-        saveState();
+        mutateState(() => {
+          state.autoPeekOverride = next;
+          if (next) state.enabled = true;
+        });
         return {
           ...getSnapshot(config),
           message: next ? '✨ 已开启主动陪看模式（猫猫会偶尔瞄一眼你屏幕）' : '已关闭主动陪看模式（恢复为按需看屏）',
@@ -614,12 +634,12 @@ export default {
       description: '切换物理级看屏开关，关闭后截屏 MCP 将直接拒绝调用。',
       run: ({ payload, config }) => {
         loadState();
-        const prev = state.enabled;
-        state.enabled = payload?.enabled !== undefined ? Boolean(payload.enabled) : !state.enabled;
+        const nextEnabled = payload?.enabled !== undefined ? Boolean(payload.enabled) : !state.enabled;
         try {
-          saveState();
+          mutateState(() => {
+            state.enabled = nextEnabled;
+          });
         } catch (err) {
-          state.enabled = prev;
           throw new Error(`状态保存失败，未生效：${err?.message || err}`);
         }
         return {
@@ -630,15 +650,16 @@ export default {
     },
     setTarget: hidden('切换看屏目标', ({ payload, config }) => {
       loadState();
-      if (payload?.targetMode === 'window') {
-        state.targetMode = 'window';
-        state.windowTitle = String(payload?.windowTitle || '').trim().slice(0, 120);
-      } else {
-        state.targetMode = 'monitor';
-        state.monitor = Number.isFinite(Number(payload?.monitor)) ? Math.max(0, Math.round(Number(payload.monitor))) : 1;
-        state.windowTitle = '';
-      }
-      saveState();
+      mutateState(() => {
+        if (payload?.targetMode === 'window') {
+          state.targetMode = 'window';
+          state.windowTitle = String(payload?.windowTitle || '').trim().slice(0, 120);
+        } else {
+          state.targetMode = 'monitor';
+          state.monitor = Number.isFinite(Number(payload?.monitor)) ? Math.max(0, Math.round(Number(payload.monitor))) : 1;
+          state.windowTitle = '';
+        }
+      });
       return {
         ...getSnapshot(config),
         message: `🎯 已切换目标为：${getTargetLabel()}`,
