@@ -1,47 +1,78 @@
 {
   "id": "wisdom-graph",
   "name": "知识智慧图谱",
-  "version": "2.0.0",
+  "version": "2.8.2",
   "api": 1,
-  "description": "面向 Agent 的三层情景-策略记忆路由插件：22 项受控意图、共现词图配平、边级负反馈与反讽三态闭环、日记世界书幂等入图，唤醒前零 Token 轻量注入决策卡。",
+  "description": "主记忆互补辅助版（0-Token纯本地）：孢子三探针跨词面冷库兜底、事实/对照分离(CONTRAST_ONLY)、17轴语义门禁与P1/P2纠偏、6h短期情绪延续与主人私聊日记/群聊小插曲一次性衔接。不重复主记忆画像，无联网权限。",
   "author": "Community",
   "license": "MIT",
   "module": "daily",
   "capsuleId": "wisdom-graph",
   "capsuleLabel": "智慧图谱",
-  "tags": ["记忆", "图谱", "零Token", "策略路由"],
+  "tags": [
+    "辅助检索",
+    "图谱",
+    "零Token",
+    "冷库溯源",
+    "孢子指纹",
+    "情绪衔接"
+  ],
   "minPluginVersion": "4.1.6",
-  "capabilities": ["filesystem"],
+  "capabilities": [
+    "filesystem"
+  ],
   "menuGroup": "长期记忆",
-  "menuAliases": ["图谱", "记忆图谱", "智慧图谱"],
+  "menuAliases": [
+    "图谱",
+    "记忆图谱",
+    "智慧图谱",
+    "孢子指纹"
+  ],
   "menuCommands": [
     {
       "cmd": "/图谱状态",
       "command": "/图谱状态",
-      "desc": "查看情景元组、具体节点、路由边、策略与负反馈队列统计",
-      "description": "查看图谱统计与转正策略"
+      "desc": "查看辅助模式索引、子孢子、短期情绪与反馈统计",
+      "description": "查看辅助模式索引、子孢子、短期情绪与反馈统计"
     },
     {
       "cmd": "/图谱查询",
       "command": "/图谱查询",
       "usage": "/图谱查询 <问题或关键词>",
-      "desc": "预览意图路由、共现扩词与桥接决策卡输出",
-      "description": "查询图谱并预览决策卡"
+      "desc": "只读查询当前会话冷库原话、门禁与衔接预览",
+      "description": "只读查询当前会话冷库原话、门禁与衔接预览"
+    },
+    {
+      "cmd": "/图谱指纹",
+      "command": "/图谱指纹",
+      "usage": "/图谱指纹 <句子>",
+      "desc": "离线诊断 17 轴孢子指纹、对照分离与冷库三探针",
+      "description": "离线诊断 17 轴孢子指纹、对照分离与冷库三探针"
     },
     {
       "cmd": "/图谱重建",
       "command": "/图谱重建",
-      "desc": "幂等重建全量情景图谱、日记入图与二刷反馈",
-      "description": "幂等重建图谱（仅主人）",
+      "desc": "幂等重建本地辅助索引与子孢子（仅主人）",
+      "description": "幂等重建本地辅助索引与子孢子（仅主人）",
       "ownerOnly": true
     },
     {
       "cmd": "/图谱扣分",
       "command": "/图谱扣分",
-      "usage": "/图谱扣分 <node_id> [意图名] [原因]",
-      "desc": "支持边级负反馈（指定意图时不连坐其他高层意图）或节点级扣分",
-      "description": "写入边级或节点级负样本（仅主人）",
+      "usage": "/图谱扣分 <node_id或S子孢子编号> [意图名] [原因]",
+      "desc": "边级/节点级/子孢子扣分与永久剪枝（仅主人）",
+      "description": "边级/节点级/子孢子扣分与永久剪枝（仅主人）",
+      "ownerOnly": true
+    },
+    {
+      "cmd": "/图谱裁决",
+      "command": "/图谱裁决",
+      "usage": "/图谱裁决 <amb_id> <正|负>",
+      "desc": "裁决模糊/反讽反馈待审队列（仅主人）",
+      "description": "裁决模糊/反讽反馈待审队列（仅主人）",
       "ownerOnly": true
     }
-  ]
+  ],
+  "homepage": "",
+  "requires": []
 }
