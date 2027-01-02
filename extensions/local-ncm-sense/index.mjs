@@ -440,7 +440,7 @@ async function handleTogetherCommand(ctx) {
 export default {
   id: 'local-ncm-sense',
   name: '本地一起听',
-  version: '1.2.0',
+  version: '1.2.1',
   module: 'channels',
   capabilities: ['process', 'network', 'filesystem'],
   description:
