@@ -243,6 +243,20 @@ async function readFriendStream(services, listFeeds, { count = 10, targetUins = 
     }
     return presentFriendFeeds(services, feeds, source, cfg, creds.uin, safeCount, applyFilter, nowMs);
 }
+function classifyCommentApiFailure(code, rawMessage, responseOk, httpStatus) {
+    const apiMessage = String(rawMessage ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 60);
+    if (code === -3000) {
+        return { statusCode: 401, reason: 'cookie_expired', permanent: false, error: '空间登录态已过期，请重新登录', code, apiMessage };
+    }
+    if (code === -10031 || /(?:保密|没有权限|无权查看|仅自己可见|权限不足)/u.test(apiMessage)) {
+        return { statusCode: 403, reason: 'permission_denied', permanent: true, error: apiMessage || '动态已设为私密或无权查看', code, apiMessage };
+    }
+    if ([-10030, -10002, -10008, -4009].includes(code) || /(?:不存在|已删除|找不到该说说)/u.test(apiMessage)) {
+        return { statusCode: 404, reason: 'feed_not_found', permanent: true, error: apiMessage || '动态不存在或已删除', code, apiMessage };
+    }
+    const statusCode = responseOk === false ? httpStatus || 502 : Number.isFinite(code) ? 400 : 502;
+    return { statusCode, reason: 'qzone_api_error', permanent: false, error: apiMessage || '空间评论接口返回异常，请检查登录状态后重试', code, apiMessage };
+}
 function parseCommentResponse(text, response, invalidate) {
     const parsed = parseQzoneJsonp(text);
     const primary = Number(parsed?.code ?? 0);
@@ -250,9 +264,8 @@ function parseCommentResponse(text, response, invalidate) {
     if (code === -3000)
         invalidate();
     if (!parsed || response.ok === false || code !== 0) {
-        const statusCode = response.ok === false ? response.status || 502 : parsed && Number.isFinite(code) ? 400 : 502;
-        return { ok: false, statusCode, reason: code === -3000 ? 'cookie_expired' : 'qzone_api_error',
-            error: '空间评论接口返回异常，请检查登录状态后重试', comments: [] };
+        const fail = classifyCommentApiFailure(parsed ? code : NaN, parsed?.message, response.ok, response.status);
+        return { ok: false, ...fail, comments: [] };
     }
     return { ok: true, comments: Array.isArray(parsed.commentlist) ? parsed.commentlist : [] };
 }

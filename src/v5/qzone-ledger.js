@@ -160,7 +160,7 @@ export function createQzoneLedger({ storePath, atomicWriteJson, getSelfUserId, l
         }
         return state.ledger;
     }
-    const { pushLedgerRecord, hasSeenFeed, markFeedSeen, trackFeedForReplies, getTrackedFeeds, hasFeedInteraction, browseKey, hasBrowseReply, hasUnconfirmedBrowse, } = createPostLedger({ ensureLedgerToday, saveState, getSelfUserId });
+    const { pushLedgerRecord, hasSeenFeed, markFeedSeen, trackFeedForReplies, getTrackedFeeds, untrackFeed, hasFeedInteraction, browseKey, hasBrowseReply, hasUnconfirmedBrowse, } = createPostLedger({ ensureLedgerToday, saveState, getSelfUserId });
     // 仅自主巡检需要写前保护。若上游已接收但回包或本地进程中断，
     // 保留待确认标记，不能把「结果未知」当作「发送失败」再次自动提交。
     const { guardBrowseSend, hasRepliedComment, markCommentReplied, getLedgerSummary, clearLedgerPause } = createBrowsePolicy({ log, pendingLimit, saveState, ensureLedgerToday, browseKey });
@@ -178,6 +178,7 @@ export function createQzoneLedger({ storePath, atomicWriteJson, getSelfUserId, l
         hasBrowseReply,
         markFeedSeen,
         getTrackedFeeds,
+        untrackFeed,
         hasRepliedComment,
         guardBrowseSend,
     };
@@ -258,6 +259,21 @@ function createPostLedger({ ensureLedgerToday, saveState, getSelfUserId, }) {
         const cutoff = nowMs - 48 * 3600_000;
         return (Array.isArray(l.trackedFeeds) ? l.trackedFeeds : []).filter((x) => x && (Number(x.trackedAt) || 0) >= cutoff);
     }
+    function untrackFeed(tid, hostUin, nowMs = Date.now()) {
+        const cleanTid = String(tid || '').trim();
+        const cleanHost = String(hostUin || '').replace(/\D/g, '');
+        if (!cleanTid || !cleanHost)
+            return false;
+        const l = ensureLedgerToday(nowMs);
+        if (!Array.isArray(l.trackedFeeds) || !l.trackedFeeds.length)
+            return false;
+        const before = l.trackedFeeds.length;
+        l.trackedFeeds = l.trackedFeeds.filter((x) => !(x && x.tid === cleanTid && x.hostUin === cleanHost));
+        if (l.trackedFeeds.length === before)
+            return false;
+        saveState();
+        return true;
+    }
     function hasFeedInteraction(type, tid, uin, nowMs = Date.now(), self = getSelfUserId()) {
         const ledger = ensureLedgerToday(nowMs);
         if (type === 'comment' && ledger.browseComments.includes(browseKey(type, tid, uin, self)))
@@ -303,6 +319,7 @@ function createPostLedger({ ensureLedgerToday, saveState, getSelfUserId, }) {
         markFeedSeen,
         trackFeedForReplies,
         getTrackedFeeds,
+        untrackFeed,
         hasFeedInteraction,
         browseKey,
         hasBrowseReply,

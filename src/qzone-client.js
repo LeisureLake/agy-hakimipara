@@ -13,7 +13,7 @@ import { createQzoneActions } from './v5/qzone-actions.js';
 export { DEFAULT_QZONE_CONFIG, normalizeQzoneUinList, normalizeQzoneActiveHours, isWithinQzoneActiveHours, isQzoneFriendAllowed, extractFeeds3JsItems, parseQzoneFriendFeedsPayload, parseQzoneJsonp, isAllowedQzoneImagePath, filterPublicSafeMemoriesForQzone, } from './v5/qzone-content.js';
 export function createQzoneClient(options = {}) {
     const services = createQzoneServices(options);
-    const { resolveCredentials, browseHistory, invalidateCookieCache, getLedgerSummary, clearLedgerPause, getStatusSnapshot, hasSeenFeed, hasFeedInteraction, hasUnconfirmedBrowse, hasBrowseReply, markFeedSeen, trackFeedForReplies, getTrackedFeeds, hasRepliedComment, markCommentReplied, validateOutboundQzoneText, guardBrowseSend, } = services;
+    const { resolveCredentials, browseHistory, invalidateCookieCache, getLedgerSummary, clearLedgerPause, getStatusSnapshot, hasSeenFeed, hasFeedInteraction, hasUnconfirmedBrowse, hasBrowseReply, markFeedSeen, trackFeedForReplies, getTrackedFeeds, untrackFeed, hasRepliedComment, markCommentReplied, validateOutboundQzoneText, guardBrowseSend, } = services;
     const { listFeeds, listFriendFeeds, listFeedComments } = createFeedReader(services);
     const { publishEmotion, likeFeed, commentFeed, removeFeed } = createQzoneActions(services);
     async function executeAction(payload = {}, nowMs = Date.now()) {
@@ -59,6 +59,7 @@ export function createQzoneClient(options = {}) {
         markFeedSeen,
         trackFeedForReplies,
         getTrackedFeeds,
+        untrackFeed,
         hasRepliedComment,
         markCommentReplied,
         validateOutboundQzoneText,

@@ -430,12 +430,21 @@ async function browseFeeds(round, fallbackLike) {
     }
     return browseReplies(round);
 }
+function isPermanentCommentError(cmtRes) {
+    const reason = String(cmtRes.reason || '');
+    return cmtRes.permanent === true || reason === 'permission_denied' || reason === 'feed_not_found';
+}
 async function listTrackedComments(round, item) {
-    const { engine: { qzoneClient }, nowMs, stats, paused, run } = round;
+    const { engine: { qzoneClient, log }, nowMs, stats, paused, run } = round;
     const cmtRes = await qzoneClient
         .listFeedComments({ tid: item.tid, targetUin: item.hostUin }, nowMs)
         .catch((err) => ({ ok: false, status: err?.status, code: err?.code, name: err?.name }));
     if (!cmtRes?.ok) {
+        if (cmtRes && isPermanentCommentError(cmtRes)) {
+            qzoneClient.untrackFeed?.(item.tid, item.hostUin, nowMs);
+            log?.(`[qzone] 动态 ${item.tid} 不可访问（${String(cmtRes.reason || 'permanent')}），已自动移出楼中楼追踪队列`);
+            return null;
+        }
         stats.errors++;
         run.error = `拉取楼中楼评论失败（${describeBrowseError(cmtRes)}）`;
     }
