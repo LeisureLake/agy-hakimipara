@@ -1,0 +1,19 @@
+{
+  "id": "hakimi-group-guard",
+  "name": "哈基米·QQ 群管家",
+  "version": "1.1.0-beta.2",
+  "description": "用控制台已有的 QQ 和辅助模型审核群聊。自动撤回需手动安装随包提供的宿主补丁，附 Windows 安装步骤和 AI 配置提示词。",
+  "author": "seele",
+  "license": "MIT",
+  "module": "ops",
+  "api": 1,
+  "capabilities": [],
+  "minPluginVersion": "5.0.0",
+  "capsuleId": "hakimi-group-guard",
+  "capsuleLabel": "QQ 群管家",
+  "tags": [
+    "管理与运维"
+  ],
+  "homepage": "",
+  "requires": []
+}
