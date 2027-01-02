@@ -524,7 +524,7 @@ class OpsMarketDetails {
         const item = !isLocal && listed ? listed : localExts.find((x) => x.id === pluginId) || listed;
         if (!item)
             return null;
-        const isLocalOnly = isLocal && !listed;
+        const isLocalOnly = isLocal && localExts.includes(item);
         const id = escHtml(item.id);
         const icon = typeof resolveMarketPluginVisualIcon === 'function'
             ? resolveMarketPluginVisualIcon(isLocalOnly ? { ...item, source: 'local' } : item, isLocalOnly ? 'terminal' : 'puzzle')
@@ -554,7 +554,7 @@ class OpsMarketDetails {
                 actionBtns.push(`<button type="button" class="small" data-mkt-open-capsule="ext:${id}">打开面板</button>`);
             }
             else {
-                actionBtns.push(`<button type="button" class="primary market-detail-cta" data-mkt-open-capsule="ext:${id}">打开面板</button>`);
+                actionBtns.push(`<button type="button" class="primary market-detail-cta" data-mkt-open-capsule="ext:${id}">${listed?.foreign ? '打开本地版' : '打开面板'}</button>`);
             }
             actionBtns.push(`<button type="button" class="small" data-mkt-toggle="${id}" data-next="${enabled ? '0' : '1'}">${enabled ? '停用' : '启用'}</button>`);
             if (typeof isPublishablePluginItem === 'function' && isPublishablePluginItem(item)) {
@@ -572,7 +572,7 @@ class OpsMarketDetails {
                 : `<div class="market-ribbon-cell"><span class="market-ribbon-k">使用方式</span><strong class="market-ribbon-v">${item.capsuleLabel ? '面板' : '自动'}</strong><span class="market-ribbon-s">${item.capsuleLabel ? '侧边栏直达' : '后台静默运行'}</span></div>`,
             `<div class="market-ribbon-cell"><span class="market-ribbon-k">权限安全</span><strong class="market-ribbon-v${caps.length === 0 ? ' is-safe' : ''}">${caps.length === 0 ? '零风险' : `${caps.length} 项`}</strong><span class="market-ribbon-s">${caps.length === 0 ? '无敏感权限' : '见下方隐私声明'}</span></div>`,
             `<div class="market-ribbon-cell"><span class="market-ribbon-k">开发者</span><strong class="market-ribbon-v is-compact">${escHtml(item.author || '社区作者')}</strong><span class="market-ribbon-s">${escHtml(item.license || 'MIT')} 协议</span></div>`,
-            `<div class="market-ribbon-cell"><span class="market-ribbon-k">版本</span><strong class="market-ribbon-v">v${escHtml(verDisplay)}</strong><span class="market-ribbon-s">${item.update ? `可升 v${escHtml(item.version)}` : installed ? '已安装' : '最新版本'}</span></div>`,
+            `<div class="market-ribbon-cell"><span class="market-ribbon-k">${listed?.foreign ? (isLocalOnly ? '本地版本' : '商店版本') : '版本'}</span><strong class="market-ribbon-v">v${escHtml(verDisplay)}</strong><span class="market-ribbon-s">${listed?.foreign ? '本地同名' : item.update ? `可升 v${escHtml(item.version)}` : installed ? '已安装' : '最新版本'}</span></div>`,
         ]);
         const ribbonCells = buildMarketRibbons();
         const galleryHtml = this.renderMarketPreview(item, { commands, trigger, tone, tags, isZeroToken });
@@ -594,6 +594,7 @@ class OpsMarketDetails {
             galleryHtml,
             capRows,
             shortSubline,
+            localNotice: listed?.foreign ? marketLocalVersionLabel(listed) : '',
         };
     }
     renderDetail(d, drawer = false) {
@@ -604,6 +605,7 @@ class OpsMarketDetails {
         <div class="market-detail-headcopy">
           <h2 class="market-detail-title">${escHtml(d.item.name || d.item.id)}</h2>
           <p class="market-detail-subtitle">${escHtml(d.shortSubline)}</p>
+          ${d.localNotice ? `<p class="meta">${escHtml(d.localNotice)}。为保留本地修改，商店不会自动覆盖同名插件。</p>` : ''}
           <div class="market-detail-actions">${d.actionBtns.join('')}</div>
         </div>
       </header>

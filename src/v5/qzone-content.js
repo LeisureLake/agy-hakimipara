@@ -364,6 +364,38 @@ export function feedImages(raw, htmlChunk = '') {
     }
     return { imageCount: pictureCount || inHtml.size, imageUrls: [...urls] };
 }
+function parseFeedCommentsPreview(raw, htmlChunk) {
+    const list = [];
+    const seen = new Set();
+    const pushComment = (nick, text) => {
+        const cleanText = cleanShortText(decodeHtmlEntities(String(text || '').replace(/<[^>]+>/g, ' ')), 72);
+        if (!cleanText) return;
+        const cleanNick = cleanShortText(decodeHtmlEntities(String(nick || '').replace(/<[^>]+>/g, ' ')), 24) || '好友';
+        const key = `${cleanNick}:${cleanText}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        list.push({ nickname: cleanNick, content: cleanText });
+    };
+    const arr = Array.isArray(raw?.comments) ? raw.comments : Array.isArray(raw?.commentlist) ? raw.commentlist : [];
+    for (const c of arr) {
+        if (list.length >= 5) break;
+        if (c && typeof c === 'object') pushComment(c.nickname || c.name || c.uin, c.content || c.text);
+    }
+    if (!list.length && htmlChunk) {
+        const itemRe = /<li\b[^>]*class=["'][^"']*\bcomments-item\b[^"']*["'][^>]*>([\s\S]*?)<\/li>/gi;
+        let m;
+        while ((m = itemRe.exec(htmlChunk)) !== null && list.length < 5) {
+            const block = m[1] || '';
+            const nick = /class=["'][^"']*\bnickname\b[^"']*["'][^>]*>([\s\S]*?)<\/a>/i.exec(block)?.[1] ||
+                /data-nick=["']([^"']+)["']/i.exec(block)?.[1] || '';
+            const contentMatch = /class=["'][^"']*\bcomments-content\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i.exec(block);
+            let body = contentMatch ? contentMatch[1] : block;
+            if (nick) body = body.replace(new RegExp(nick.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*[:：]?', 'i'), '');
+            pushComment(nick, body);
+        }
+    }
+    return list;
+}
 export function parseQzoneFriendFeedsPayload(rawOrParsed, selfUin = '') {
     const parsed = typeof rawOrParsed === 'string'
         ? parseQzoneJsonp(rawOrParsed)
@@ -422,6 +454,7 @@ export function parseQzoneFriendFeedsPayload(rawOrParsed, selfUin = '') {
             content = infoMatch ? stripHtmlTagsToPlain(infoMatch[1]) : '';
         }
         const { imageCount, imageUrls } = feedImages(raw, htmlChunk);
+        const comments = parseFeedCommentsPreview(raw, htmlChunk);
         const createdTime = Number(raw.createdTime ?? raw.created_time ?? raw.abstime ?? 0) || 0;
         const createTimeText = cleanShortText(raw.createTimeText || raw.createTime || raw.feedstime || '', 32);
         if (!content && imageCount === 0)
@@ -442,6 +475,7 @@ export function parseQzoneFriendFeedsPayload(rawOrParsed, selfUin = '') {
                 createTimeText,
                 imageCount,
                 imageUrls,
+                ...(comments.length ? { comments } : {}),
                 alreadyLiked,
                 ...(unikey ? { unikey } : {}),
                 ...(curkey ? { curkey } : {}),

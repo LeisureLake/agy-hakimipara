@@ -3,7 +3,7 @@ function renderMarketCard(t, { showPublish: l = !1, rank: e = 0 } = {}) {
   let a = "";
   t.revokedReason ? a = `<span class="pill r" title="${esc(t.revokedReason)}">已撤回</span>` : t.foreign ? a = '<span class="pill y">本地同名</span>' : t.installed && t.installedLoadFailed ? a = '<span class="pill r">加载异常</span>' : t.installed && !t.installedEnabled && (a = '<span class="pill y">已停用</span>');
   const n = [];
-  t.foreign ? n.push(`<button type="button" class="small primary market-get-pill" data-mkt-open-capsule="ext:${s}">打开</button>`) : t.blocked ? n.push(`<span class="meta err">${esc(t.blocked)}</span>`) : t.installed ? t.update ? n.push(`<button type="button" class="small primary market-get-pill" data-mkt-install="${s}"${marketBusy ? " disabled" : ""}>更新</button>`) : t.installedEnabled ? (l && isPublishablePluginItem(t) && n.push(`<button type="button" class="small" data-mkt-publish="${s}">${MKT_ICO.send}提交 MOD</button>`), n.push(`<button type="button" class="small primary market-get-pill" data-mkt-open-capsule="ext:${s}">打开</button>`)) : (n.push(`<button type="button" class="small" data-mkt-toggle="${s}" data-next="1"${marketBusy ? " disabled" : ""}>启用</button>`), n.push(`<button type="button" class="small primary market-get-pill" data-mkt-open-capsule="ext:${s}">打开</button>`)) : n.push(`<button type="button" class="small primary market-get-pill" data-mkt-install="${s}"${marketBusy ? " disabled" : ""}>获取</button>`);
+  t.foreign ? n.push(renderMarketLocalButton(t)) : t.blocked ? n.push(`<span class="meta err">${esc(t.blocked)}</span>`) : t.installed ? t.update ? n.push(`<button type="button" class="small primary market-get-pill" data-mkt-install="${s}"${marketBusy ? " disabled" : ""}>更新</button>`) : t.installedEnabled ? (l && isPublishablePluginItem(t) && n.push(`<button type="button" class="small" data-mkt-publish="${s}">${MKT_ICO.send}提交 MOD</button>`), n.push(`<button type="button" class="small primary market-get-pill" data-mkt-open-capsule="ext:${s}">打开</button>`)) : (n.push(`<button type="button" class="small" data-mkt-toggle="${s}" data-next="1"${marketBusy ? " disabled" : ""}>启用</button>`), n.push(`<button type="button" class="small primary market-get-pill" data-mkt-open-capsule="ext:${s}">打开</button>`)) : n.push(`<button type="button" class="small primary market-get-pill" data-mkt-install="${s}"${marketBusy ? " disabled" : ""}>获取</button>`);
   const d = String(t.description || [t.moduleLabel || "管理与运维", t.author || ""].filter(Boolean).join(" · ")).replace(/\s+/g, " ").trim(), c = !!(marketHighlightPluginId && marketHighlightPluginId === t.id), u = resolveMarketPluginVisualIcon(t, "puzzle"), m = resolveMarketIconTone(t.id), i = resolveMarketMicroTag(t);
   return `<article class="market-card is-store-row${t.installed ? " is-installed" : ""}${c ? " is-highlighted" : ""}" data-mkt-card-id="${s}" data-mkt-detail-id="${s}" tabindex="0" role="group" aria-label="${esc(t.name)}">
     <div class="market-card-icon" data-mkt-icon="${esc(u.key)}" data-mkt-tone="${m}" aria-hidden="true">${renderMarketIconInner(t, u)}</div>
@@ -13,7 +13,7 @@ function renderMarketCard(t, { showPublish: l = !1, rank: e = 0 } = {}) {
         ${a}
       </div>
       <div class="market-card-sub-row">
-        <span class="market-card-subline">${esc(d)}</span>
+        <span class="market-card-subline">${esc(t.foreign ? marketLocalVersionLabel(t) : d)}</span>
       </div>
     </div>
     <div class="market-card-foot">
