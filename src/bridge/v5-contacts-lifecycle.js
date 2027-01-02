@@ -7,7 +7,7 @@ import { REASONING_EFFORT_DEFAULT, REASONING_EFFORT_NONE } from './bootstrap-fs-
 import { isExternalChatBackendMode, normalizeExternalApiConfig } from '../external-chat-backend.js';
 function createChatModelResolver({ getCfg, getApi, getModelSelectionEpoch, reverse, modelAppliedSessions, sleep, log, }) {
     function resolveSessionModelOverride(cfg, rawKey) {
-        const overrides = cfg?.agy?.sessionModelOverrides;
+        const overrides = cfg?.agy?.backendMode === 'codex-cli' ? cfg.agy.codex?.sessionModelOverrides : cfg?.agy?.sessionModelOverrides;
         if (!overrides || typeof overrides !== 'object')
             return null;
         const key = String(rawKey ?? '').trim();
@@ -51,16 +51,18 @@ function createChatModelResolver({ getCfg, getApi, getModelSelectionEpoch, rever
         const isAgy = cfg.backend === 'agy-cli';
         const activeBackendMode = isAgy ? String(api?.backendMode || cfg.agy?.backendMode || 'auto') : '';
         const isExtMode = isAgy && isExternalChatBackendMode(activeBackendMode);
+        const codex = activeBackendMode === 'codex-cli' ? (cfg.agy.codex || {}) : null;
         const extCfgNow = isExtMode ? api?.getExternalApiConfig?.({ maskSecret: false }) || normalizeExternalApiConfig(cfg.agy?.externalApi) : null;
-        const provider = isExtMode ? activeBackendMode : isAgy ? 'antigravity' : String(cfg.dsh?.provider || 'deepseek-official');
+        const provider = (isExtMode || codex) ? activeBackendMode : isAgy ? 'antigravity' : String(cfg.dsh?.provider || 'deepseek-official');
         const defaultGlobalModel = isExtMode
             ? activeBackendMode === 'gemini-api'
                 ? extCfgNow.geminiModel
                 : extCfgNow.openaiModel
             : String((isAgy ? cfg.agy?.model : cfg.dsh?.model) || cfg.dsh?.model || 'deepseek-flash');
-        const model = learnerModel || override?.model || defaultGlobalModel;
+        const model = learnerModel || override?.model || (codex ? codex.model : defaultGlobalModel);
         const configuredEffort = isExtMode
             ? REASONING_EFFORT_NONE
+            : codex ? (learnerModel ? '' : override?.effort || codex.effort)
             : override?.effort || String((isAgy ? cfg.agy?.effort : cfg.dsh?.reasoningEffort) || REASONING_EFFORT_DEFAULT);
         const effort = configuredEffort === REASONING_EFFORT_NONE ? '' : configuredEffort;
         const attemptPlans = effort
@@ -74,6 +76,9 @@ function createChatModelResolver({ getCfg, getApi, getModelSelectionEpoch, rever
             if (plan.effort)
                 payload.reasoningEffort = plan.effort;
             for (let attempt = 1; attempt <= 2; attempt += 1) {
+                // Never replay a selection captured before a save or an engine switch.
+                if (selectionEpoch !== getModelSelectionEpoch() || api !== getApi())
+                    return 'failed';
                 try {
                     const result = unwrap(await api.sessions.selectModel({ ...payload }), 'session.selectModel');
                     modelAppliedSessions.set(sessionId, selectionEpoch);
@@ -83,6 +88,8 @@ function createChatModelResolver({ getCfg, getApi, getModelSelectionEpoch, rever
                 catch (error) {
                     const reason = String(error instanceof Error ? error.message : error);
                     log(`设置会话模型失败 ${sessionId}（${plan.label}，第 ${attempt}/2 次）: ${reason}`);
+                    if (reason.includes('session/engine-changed') || selectionEpoch !== getModelSelectionEpoch())
+                        return 'failed';
                     if (/not[- ]?found/i.test(reason)) {
                         if (!learnerModel)
                             modelAppliedSessions.set(sessionId, selectionEpoch);

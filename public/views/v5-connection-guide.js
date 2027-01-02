@@ -139,36 +139,38 @@ function renderObAgyChecklistItem(e = {}) {
     return;
   const i = e?.backendMode || "auto";
   const s = e?.externalApi || {};
-  let d = false;
-  let c = "⬜ AI 引擎：尚未就绪";
-  let l = "未检测到运行中的反重力客户端、独立 agy CLI 或外部 API；请保持客户端开启，或前往模型与引擎设置配置。";
-  if (i === "openai-compat") {
-    d = Boolean(s.openaiReady);
-    c = d ? `✅ AI 引擎：OpenAI 兼容 API 已就绪 (${s.openaiModel || "自定义模型"})` : "⬜ AI 引擎：OpenAI 兼容 API 待填写密钥";
-    l = d ? `直连 ${s.openaiBaseUrl || "OpenAI 兼容接口"}，完整保留角色卡、唤醒词与猫的记忆。` : "请前往「模型与思考 -> AI 推理引擎」填写 Base URL、API Key 与默认模型。";
-  } else if (i === "gemini-api") {
-    d = Boolean(s.geminiReady);
-    c = d ? `✅ AI 引擎：Google Gemini API 已就绪 (${s.geminiModel || "gemini-2.5-flash"})` : "⬜ AI 引擎：Google Gemini API 待填写密钥";
-    l = d ? `通过 Google Gemini 官方 API 直连（模型 ${s.geminiModel || "gemini-2.5-flash"}），完整支持多模态看图与猫的记忆。` : "请前往「模型与思考 -> AI 推理引擎」填写 Gemini API Key 与默认模型。";
+  let d, c, l;
+  if (i === "codex-cli") {
+    d = !!e.codex?.ready;
+    c = d ? "Codex CLI 已就绪" : "Codex CLI 待检测";
+    l = d ? formatModelBadge(e.codex.model, e.codex.effort) : e.codex?.error || "请先登录 Codex CLI";
+  } else if (i === "openai-compat" || i === "gemini-api") {
+    const gemini = i === "gemini-api";
+    const model = gemini ? s.geminiModel || "gemini-2.5-flash" : s.openaiModel || "自定义模型";
+    d = !!(gemini ? s.geminiReady : s.openaiReady);
+    c = (gemini ? "Google Gemini API" : "OpenAI 兼容 API") + (d ? ` 已就绪 (${model})` : " 待填写密钥");
+    l = d ? gemini ? `通过 Google Gemini 官方 API 直连（模型 ${model}），完整支持多模态看图与猫的记忆。`
+        : `直连 ${s.openaiBaseUrl || "OpenAI 兼容接口"}，完整保留角色卡、唤醒词与猫的记忆。`
+      : "请前往「模型与思考 -> AI 推理引擎」填写 " + (gemini ? "Gemini API Key" : "Base URL、API Key") + " 与默认模型。";
   } else {
     const { client: r, cli: a, hint: u } = obLocalEngine(e);
-    d = Boolean(r || a || e.quotaFallbackActive);
+    d = !!(r || a || e.quotaFallbackActive);
     const p = s.fallbackReady ? `（已开启 429 自动降级至 ${s.effectiveFallbackProvider === "gemini-api" ? "Gemini API" : "OpenAI 兼容 API"}）` : "";
     if (r) {
-      c = "✅ AI 引擎：客户端内置引擎已就绪";
+      c = "客户端内置引擎已就绪";
       l = `正在使用客户端内置引擎（${e.clientLsAddress || "本地连接"}），免装 CLI${p}。`;
     } else if (a) {
-      c = "✅ AI 引擎：agy CLI 已就绪";
+      c = "agy CLI 已就绪";
       l = `已就绪（${e.resolvedBinaryPath || e.binaryPath || "agy"}）${p}。`;
     } else if (e.quotaFallbackActive) {
-      c = "✅ AI 引擎：备用外部 API 守护已就绪";
+      c = "备用外部 API 守护已就绪";
       l = `反重力未开启，但已配置 ${s.effectiveFallbackProvider === "gemini-api" ? "Google Gemini API" : "OpenAI 兼容 API"} 备用通道。`;
     } else {
+      c = "尚未就绪";
       l = u || "请安装 agy CLI 并确认可执行路径。";
     }
   }
-  if (o)
-    o.textContent = c;
+  if (o) o.textContent = (d ? "✅" : "⬜") + " AI 引擎：" + c;
   if (t)
     t.textContent = l;
   n.classList.toggle("is-done", d);
@@ -260,7 +262,10 @@ function renderObStatusCard(e, n) {
   let m = true;
   const w = e?.agy?.backendMode || "auto";
   const g = e?.agy?.externalApi || {};
-  if (w === "openai-compat") {
+  if (w === 'codex-cli') {
+    m = !e.agy.codex?.ready;
+    b = m ? 'Codex CLI 待检测' : 'Codex CLI · ' + e.agy.codex.model;
+  } else if (w === 'openai-compat') {
     b = g.openaiReady ? `OpenAI API (${g.openaiModel || "就绪"})` : "OpenAI API 待配置";
     m = !g.openaiReady;
   } else if (w === "gemini-api") {

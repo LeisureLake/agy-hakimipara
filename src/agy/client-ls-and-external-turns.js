@@ -169,7 +169,8 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
     const releaseRecall = bindRecall(job.recallSignal, turnState);
     try {
         const { requestStart, options } = buildExternalOptions.call(this, ctx);
-        const result = await executeExternalChatTurn(options).then((result) => {
+        const run = provider === 'codex-cli' ? this.codexChat.run.bind(this.codexChat) : executeExternalChatTurn;
+        const result = await run(options).then((result) => {
             if (!turnState.aborted && turnModel !== boundModel) {
                 guard.recordResult(turnModel, { elapsedMs: performance.now() - requestStart });
             }

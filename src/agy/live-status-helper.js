@@ -1,5 +1,7 @@
+import { CODEX_MODE } from '../codex-app-server.js';
 import { isExternalChatBackendMode, maskExternalApiConfig } from '../external-chat-backend.js';
 export function buildAgyLiveStatusSnapshot(client, cliOk = client._binaryExists()) {
+    const useCodex = client.backendMode === CODEX_MODE;
     let activeTurns = 0;
     const sessions = [];
     for (const s of client._sessions.values()) {
@@ -12,6 +14,7 @@ export function buildAgyLiveStatusSnapshot(client, cliOk = client._binaryExists(
             lastBackend: s.lastBackend || null,
             model: s.model || client.defaultModel,
             effort: s.effort ?? client.defaultEffort,
+            ...(useCodex && client.codexSelection(client._resolveSessionKey(s.sessionId), s)),
             running: Boolean(s.running),
             queued: s.queue.length,
             currentTool: s.currentTool || null,
@@ -23,7 +26,7 @@ export function buildAgyLiveStatusSnapshot(client, cliOk = client._binaryExists(
     const cbStatus = client.getCircuitStatus();
     const extMasked = maskExternalApiConfig(client.externalApi);
     const configuredFallback = client.getFallbackExternalBackend();
-    const externalMode = isExternalChatBackendMode(client.backendMode);
+    const externalMode = useCodex || isExternalChatBackendMode(client.backendMode);
     const defaultQuotaSnap = client._getQuotaSnapshotForModel(client.defaultModel);
     const quotaThresholdTriggered = !externalMode &&
         client._isQuotaThresholdTriggered(defaultQuotaSnap, client.defaultModel);
@@ -73,10 +76,14 @@ export function buildAgyLiveStatusSnapshot(client, cliOk = client._binaryExists(
         botAgyHome: client.botAgyHome || '',
         botAgyHomeIsolated: Boolean(client.botAgyHome),
         workspaceDir: client.workspaceDir,
-        defaultModel: effectiveDefaultModel,
+        defaultModel: useCodex ? client.codex.model : effectiveDefaultModel,
         agyDefaultModel: client.defaultModel,
-        defaultEffort: client.defaultEffort,
-        modelsSource: client._modelsSource,
+        defaultEffort: useCodex ? client.codex.effort : client.defaultEffort,
+        modelsSource: useCodex ? CODEX_MODE : client._modelsSource,
+        ...(useCodex && { codex: {
+            model: client.codex.model, effort: client.codex.effort, ready: client.codexChat.status.ready,
+            version: client.codexChat.status.version, isolated: client.codexChat.status.isolated, error: client.codexChat.status.error,
+        } }),
         externalApi: extMasked,
         quotaFallbackActive: Boolean(quotaFallbackBackend),
         quotaFallbackBackend: quotaFallbackBackend || '',
@@ -92,7 +99,7 @@ export function buildAgyLiveStatusSnapshot(client, cliOk = client._binaryExists(
             waiting: client._globalSlotWaiters.filter((w) => !w.settled && !w.isBackground).length,
             waitingBackground: client._globalSlotWaiters.filter((w) => !w.settled && w.isBackground).length,
         },
-        warmPoolSize: client._warmPool.size,
+        warmPoolSize: useCodex ? client.codexChat.threads.size : client._warmPool.size,
         maxConcurrentTurns: client.maxConcurrentTurns,
         circuitBreaker: cbStatus,
         sessions,

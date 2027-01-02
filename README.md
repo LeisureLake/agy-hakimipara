@@ -260,3 +260,7 @@ npm run privacy-scan
 
 - 本项目基于 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge) 演进重构，移除了全部第三方专有/非标 SDK 依赖，重构为面向 **Google Antigravity** 与标准 **OneBot v11** 生态的原生客户端插件。
 - 遵循 [**PolyForm Noncommercial License 1.0.0**](LICENSE)（仅限非商业用途使用、修改与分发，分发时须保留 [`LICENSE`](LICENSE) 与 [`NOTICE.md`](NOTICE.md) 中的署名声明）。
+
+### 社区贡献致谢
+
+- 感谢 [@lunarobin0721-tech](https://github.com/lunarobin0721-tech) 贡献 **Codex CLI 推理引擎**（PR #411，支持本机 ChatGPT 账号登录与运行时无重启热切换）。

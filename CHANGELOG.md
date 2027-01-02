@@ -2,6 +2,7 @@
 
 ## v5.0.1 (2027-01-02)
 
+- **新增 Codex CLI 推理引擎（致谢 [@lunarobin0721-tech](https://github.com/lunarobin0721-tech) 贡献 PR #411）**：支持在「高级 · AI 推理引擎与 API」中一键选择本机 `codex login` 的 ChatGPT 账号进行聊天推理与运行时无重启热切换，独立维护会话模型与思考强度。
 - **preSleepWait 与 scopedMcp 租约加固**：修复群聊等待续期、主动逛 B 站与提醒投递下的 MCP 租约边界。
 - **新增 3 个官方策略插件**：内置 image-search-policy（搜图路由）、	abletop-policy（桌游主持规则）与 	rpg-dice-policy（跑团骰娘规则）。
 - **移动端网页控制台优化**：适配 iewport-fit=cover、100dvh 安全区、响应式插件管理表格与移动端侧栏自动居中。

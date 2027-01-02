@@ -1,3 +1,4 @@
+import { CODEX_MODE } from '../codex-app-server.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { loadMonitor } from '../load-monitor.js';
 import { archiveClientConversationQuietly } from '../client-ls-runner.js';
@@ -35,7 +36,7 @@ export function getLiveStatus(available) {
 }
 // ── 跨会话全局并发信号量 + 429/403 上游熔断器 + stream-json 常驻热进程池 ─────────
 export function getCircuitStatus(nowMs = Date.now()) {
-    const remainingMs = Math.max(0, this._circuitUntil - nowMs);
+    const remainingMs = this.backendMode === CODEX_MODE ? 0 : Math.max(0, (this._circuitUntil || 0) - nowMs);
     if (remainingMs <= 0) {
         return { open: false, remainingMs: 0, kind: '', reason: '' };
     }
@@ -337,6 +338,7 @@ export function _closeStandbyWarmProcess(sessionId, { forceKill = false } = {}) 
     this._disposeWarmEntry(entry, { forceKill });
 }
 export function closeAllWarmProcesses() {
+    this.codexChat.close();
     this._lsEnvWarm = null;
     this._standbyClientLsInFlight.clear();
     for (const sid of [...this._warmPool.keys()]) {

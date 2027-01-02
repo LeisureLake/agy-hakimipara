@@ -128,7 +128,8 @@ export function createModelState(ctx) {
     async function collectConnectedChatTargets(globalModel, globalEffort) {
         const cfgNow = ctx.cfg;
         const stateNow = ctx.state;
-        const overrides = cfgNow.agy?.sessionModelOverrides || {};
+        const overrides = (cfgNow.agy?.backendMode === 'codex-cli'
+          ? cfgNow.agy.codex?.sessionModelOverrides : cfgNow.agy?.sessionModelOverrides) || {};
         let contacts = ctx.memContactsCache || { friendMap: new Map(), groupMap: new Map() };
         try {
             ctx.seedContactsCacheFromDisk?.();
@@ -270,6 +271,19 @@ async function getAgyModel(request, forceRefresh) {
     const activeBackendMode = String(api.backendMode || cfg.agy?.backendMode || 'auto');
     const extMasked = api.getExternalApiConfig?.({ maskSecret: true }) || maskExternalApiConfig(cfg.agy?.externalApi);
     const liveSnap = api.getLiveStatus?.() || {};
+    if (activeBackendMode === 'codex-cli') {
+      const { models } = await api.fetchAvailableModels({ force: forceRefresh });
+      const { model, effort, sessionModelOverrides } = api.codex;
+      const selected = models.find(m => m.id === model);
+      sendJson({
+        backend: cfg.backend, backendMode: activeBackendMode, provider: activeBackendMode,
+        model, reasoningEffort: effort, models, options: selected?.efforts || [effort], codex: api.getLiveStatus().codex,
+        labels: {}, default: selected?.defaultEffort || effort, providerDefault: selected?.defaultEffort || effort,
+        catalogSource: 'codex-cli', quotaFallbackActive: false, globalSideEffect: false,
+        sessionModelOverrides, sessionTargets: await collectConnectedChatTargets(model, effort),
+      });
+      return true;
+    }
     if (isExternalChatBackendMode(activeBackendMode)) {
         const extFull = api.getExternalApiConfig?.({ maskSecret: false }) || normalizeExternalApiConfig(cfg.agy?.externalApi);
         const provider = activeBackendMode;

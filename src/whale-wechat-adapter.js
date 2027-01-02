@@ -501,7 +501,8 @@ function composeTurnPrompt(services, turn) {
             ? '微信私聊（对方是你的主人，与 QQ 和桌面桌宠共享同一份猫的记忆）'
             : `微信私聊（好友：${sanitizeUntrustedText(senderName)}）`;
     const liveRootCfg = typeof getCfg === 'function' ? getCfg() || {} : {};
-    const wxHasNativeSearchWeb = !isExternalChatBackendMode(liveRootCfg?.agy?.backendMode || liveRootCfg?.agy?.mode);
+    const chatMode = liveRootCfg?.agy?.backendMode || liveRootCfg?.agy?.mode;
+    const wxHasNativeSearchWeb = chatMode !== 'codex-cli' && !isExternalChatBackendMode(chatMode);
     const actionSyntaxNote = [
         wxHasNativeSearchWeb
             ? '请按角色设定直接输出你在微信里回复的纯文本短句（像真人手机打字，1~3条短气泡，可用 || 分隔多条气泡；严禁使用 Markdown 标题/代码块/列表编号，不要调用任何外部发送写工具，仅联网查梗时可调内置只读 search_web）。'

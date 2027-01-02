@@ -422,6 +422,7 @@ function createEngineProbe() {
         if (!live)
             return false;
         const m = live.backendMode || 'auto';
+        if (m === 'codex-cli') return Boolean(live.codex?.ready && live.codex?.isolated);
         if (m === 'openai-compat')
             return Boolean(live.externalApi?.openaiReady);
         if (m === 'gemini-api')
@@ -437,7 +438,8 @@ function createEngineProbe() {
         let agyLive = null;
         if (isAgyBackend) {
             try {
-                await api.refreshClientLsStatus?.({ force: false });
+                if (api.backendMode === 'codex-cli') await api.ensureCodexReady();
+                else await api.refreshClientLsStatus?.({ force: false });
             }
             catch (cause) {
                 fallbackChannel.publish('bridge.token-and-mode-lifecycle:fallback:runCheckDshOnce.refreshClientLsStatus', cause);
@@ -490,7 +492,7 @@ function createHealth({ getCfg, getApi, getIsAgyBackend, getSocialV2, getDshRead
                 setDshReady(true);
                 setLastMode(currentMode);
                 if (isAgyBackend) {
-                    const engDesc = agyLive?.backend === 'openai-compat'
+                    const engDesc = agyLive?.backend === 'codex-cli' ? 'Codex CLI' : agyLive?.backend === 'openai-compat'
                         ? `OpenAI 兼容 API (${agyLive.externalApi?.openaiBaseUrl || '自定义端点'})`
                         : agyLive?.backend === 'gemini-api'
                             ? 'Google Gemini 官方 API'
@@ -545,7 +547,7 @@ function createHealth({ getCfg, getApi, getIsAgyBackend, getSocialV2, getDshRead
         else if (getDshReady()) {
             setDshReady(false);
             if (isAgyBackend) {
-                log('⚠️ 推理引擎暂不可用（请保持反重力客户端开启、配置 agy CLI 或配置 OpenAI 兼容 / Google Gemini API），QQ 消息将入队等待');
+                log(api.backendMode === 'codex-cli' ? 'Codex CLI 暂不可用，QQ 消息将入队等待，不切换其他引擎' : '⚠️ 推理引擎暂不可用（请保持反重力客户端开启、配置 agy CLI 或配置 OpenAI 兼容 / Google Gemini API），QQ 消息将入队等待');
             }
             else {
                 log('⚠️ DSH 不可用（重启中？），QQ 消息将入队等待');

@@ -1,3 +1,4 @@
+import { CODEX_MODE } from '../codex-app-server.js';
 import path from 'node:path';
 import { archiveClientConversationQuietly, createStandbyClientLsCascade, prewarmClientLsSessionEnv } from '../client-ls-runner.js';
 import { isExternalChatBackendMode, prewarmExternalChatConnection } from '../external-chat-backend.js';
@@ -111,6 +112,7 @@ export function _prewarmLsEnvironment() {
     return ticket.promise;
 }
 export function prewarmSessionForUpcomingTurn(sessionId, { nowMs = Date.now(), reason = 'debounce_prewarm' } = {}) {
+    if (this.backendMode === CODEX_MODE) return { prewarmed: true, kind: CODEX_MODE, warmPromise: this.prewarmCodex(), reason };
     const activeFallbackExt = !isExternalChatBackendMode(this.backendMode) && (this.getCircuitStatus(nowMs).open || this._isQuotaThresholdTriggered())
         ? this.getFallbackExternalBackend()
         : '';
@@ -150,6 +152,7 @@ export function prewarmSessionForUpcomingTurn(sessionId, { nowMs = Date.now(), r
  * 使 rotateSessionConversation 或首轮 _runTurnViaClientLs 可直接原子晋升接管，消除冷启动毛刺。
  */
 export function prepareStandbySession(sessionId, { reason = 'prewash', allowFreshSession = false } = {}) {
+    if (this.backendMode === CODEX_MODE) return this.prewarmSessionForUpcomingTurn(sessionId, { reason });
     if (isExternalChatBackendMode(this.backendMode)) {
         return { prepared: false, reason: 'external_api_stateless' };
     }

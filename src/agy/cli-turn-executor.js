@@ -36,14 +36,18 @@ export async function executeCliTurnWithSlot(session, job, isRetryWithoutConvers
     if (session.lastBackend && session.lastBackend !== chosenBackend && session.conversationId) {
         this.log(`[agy-client] 会话 ${session.sessionId} 推理引擎从 ${session.lastBackend} 切换至 ${chosenBackend}，已重置会话绑定`);
         if (String(session.conversationId).startsWith('ext-')) {
+            this.codexChat.release(session.conversationId);
             this._externalConvStore.delete(session.conversationId);
         }
         session.conversationId = null;
         session.conversationModel = null;
+        if (session.lastBackend === 'codex-cli' || chosenBackend === 'codex-cli')
+            session.convTurns = session.lastPromptTokens = session.lastCacheRatio = 0;
         this._closeWarmProcess(session.sessionId);
         this._saveState();
     }
     session.lastBackend = chosenBackend;
+    if (chosenBackend === 'codex-cli') return this._runTurnViaExternalApi(session, job, chosenBackend);
     if (isExternalChatBackendMode(chosenBackend)) {
         const isQuotaFallback = !isExternalChatBackendMode(this.backendMode);
         return this._runTurnViaExternalApi(session, job, chosenBackend, { isQuotaFallback });

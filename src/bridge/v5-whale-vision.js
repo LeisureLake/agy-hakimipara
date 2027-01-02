@@ -201,7 +201,9 @@ function makeDescriptionHandler(ports, visionDescCache, MAX_VISION_DESC_CACHE, c
             }
             await ensureChatModel(sid, '');
             learnerCollectors.delete(sid);
-            const visionPrompt = [
+            const visionPrompt = api.backendMode === 'codex-cli'
+              ? '【微信图片/表情包客观识图任务】根据随消息附带的图片输出纯文本客观描述。未收到图片请回复“无法查看图片”。\n' + taskPrompt
+              : [
                 '<!-- qq-cat-sandbox -->',
                 '【微信图片/表情包客观识图任务】',
                 `受控图片路径：${stagedPath}`,
@@ -215,6 +217,7 @@ function makeDescriptionHandler(ports, visionDescCache, MAX_VISION_DESC_CACHE, c
                 rawEnvelope: true,
                 registerSandbox: true,
                 promptPreview: `[微信4.x·识图] ${path.basename(stagedPath)}`,
+                codexImages: [{ filePath: stagedPath }],
                 content: [{ type: 'text', text: visionPrompt }],
             });
             if (!acc?.result?.ok) {

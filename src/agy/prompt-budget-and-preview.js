@@ -6,7 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+// Keep the public AGY provider list stable for existing integrations.
 export const AGY_BACKEND_MODES = ['auto', 'client-ls', 'agy-cli', 'openai-compat', 'gemini-api'];
+export const BRIDGE_BACKEND_MODES = [...AGY_BACKEND_MODES, 'codex-cli'];
 export const AGY_EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh'];
 export const AGY_ACCEPTED_EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const MAX_CLIENT_LS_PROMPT_CHARS = 28000;
@@ -507,7 +509,9 @@ export function normalizeAgyUsage(raw, model) {
     const thinking = Number(raw.thinking_tokens ?? raw.reasoning_tokens ?? raw.reasoningTokens ?? 0) || 0;
     const total = Number(raw.total_tokens ?? raw.totalTokens ?? 0) || 0;
     let uncachedInput = inputRaw;
-    if (cacheRead > 0 && inputRaw >= cacheRead && total > 0) {
+    if (Number.isFinite(raw.uncached_input_tokens)) {
+      uncachedInput = raw.uncached_input_tokens;
+    } else if (cacheRead > 0 && inputRaw >= cacheRead && total > 0) {
         const diffInclusive = Math.abs((inputRaw + output + thinking) - total);
         const diffExclusive = Math.abs((inputRaw + cacheRead + output + thinking) - total);
         if (diffInclusive <= diffExclusive) {

@@ -1,8 +1,9 @@
+import { CODEX_MODE } from '../codex-app-server.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import path from 'node:path';
 import { discoverClientLanguageServer, fetchClientLsQuotaSummary, resolveQuotaModelFamily, formatClientModelDisplayName, probeClientLsAvailableModels, } from '../client-ls-runner.js';
 import { isExternalChatBackendMode, isExternalProviderConfigured, maskExternalApiConfig, normalizeExternalApiConfig, probeExternalChatModels, resolveConfiguredFallbackProvider, } from '../external-chat-backend.js';
-import { AGY_BACKEND_MODES, FALLBACK_AGY_MODELS, classifyAgyModelGroup, normalizeEffortValue, parseAgyModelsOutput, } from '../agy/prompt-budget-and-preview.js';
+import { BRIDGE_BACKEND_MODES, FALLBACK_AGY_MODELS, classifyAgyModelGroup, normalizeEffortValue, parseAgyModelsOutput, } from '../agy/prompt-budget-and-preview.js';
 import { buildAgyCliEnv } from './agy-home-runtime.js';
 const cloneModels = (models) => models.map(model => ({ ...model }));
 function clearCatalog(client) {
@@ -76,6 +77,12 @@ async function probeCatalog(client, force) {
     return probeCliCatalog(client);
 }
 export async function fetchAvailableModels({ force = false } = {}) {
+    if (this.backendMode === CODEX_MODE) {
+        // Keep the picker usable (including switching away) if the local CLI goes offline.
+        const status = await this.probeCodex(null, { force }).catch(() => this.codexChat.status);
+        const models = status.models.map(m => ({ ...m, group: 'Codex CLI' }));
+        return { models, source: CODEX_MODE, probed: status.ready };
+    }
     const ttl = this._modelsProbed ? this._modelsCacheTtlMs : Math.min(5000, this._modelsCacheTtlMs);
     if (!force && this._modelsCache?.length && Date.now() - this._modelsFetchedAt < ttl) {
         return { models: cloneModels(this._modelsCache), source: this._modelsSource, probed: this._modelsProbed };
@@ -176,8 +183,19 @@ export function getLiveHistory({ key = '', limit = 150, resolveKey = (k) => k } 
 }
 export function setBackendMode(mode) {
     const m = String(mode || '').trim();
-    if (AGY_BACKEND_MODES.includes(m) && m !== this.backendMode) {
+    if (BRIDGE_BACKEND_MODES.includes(m) && m !== this.backendMode) {
+        const wasCodex = this.backendMode === CODEX_MODE;
         this.backendMode = m;
+        if (wasCodex || m === CODEX_MODE) {
+          this.codexSelections = new WeakMap();
+          if (wasCodex) this.codexChat.retire();
+          this._standbyClientLsInFlight.clear();
+          for (const sid of [...this._standbyWarmPool.keys(), ...this._standbyClientLsCascades.keys()]) this._closeStandbyWarmProcess(sid);
+          for (const [sid, entry] of this._warmPool) if (!entry.busy) this._closeWarmProcess(sid);
+          for (const s of this._sessions.values()) {
+            if (s.running || s.conversationId) this.rotateSessionConversation(s.sessionId, '切换推理引擎');
+          }
+        }
         clearCatalog(this);
         this._reviewBackendSlots();
         if ((m === 'openai-compat' && this.externalApi?.openaiApiKey) || (m === 'gemini-api' && this.externalApi?.geminiApiKey)) {
@@ -200,6 +218,7 @@ export function getExternalApiConfig({ maskSecret = true } = {}) {
     return maskSecret ? maskExternalApiConfig(this.externalApi) : { ...this.externalApi };
 }
 export function getFallbackExternalBackend() {
+    if (this.backendMode === CODEX_MODE) return '';
     return resolveConfiguredFallbackProvider(this.externalApi);
 }
 export function getQuotaThresholdPercent() {
@@ -246,7 +265,7 @@ export function _isQuotaThresholdTriggered(snapshot = null, model = '') {
 export async function refreshQuotaFallbackState({ force = false, model = '' } = {}) {
     const targetModel = String(model || this.defaultModel || '').trim();
     const family = resolveQuotaModelFamily(targetModel);
-    if (this._hasCustomSpawn)
+    if (this.backendMode === CODEX_MODE || this._hasCustomSpawn)
         return this._getQuotaSnapshotForModel(targetModel);
     const cached = this._getQuotaSnapshotForModel(targetModel);
     if (!force && cached?.checkedAt > 0 && Date.now() - cached.checkedAt < 60_000)
@@ -311,6 +330,7 @@ export function setBotAgyHome(nextHome = '') {
     return this.botAgyHome;
 }
 export async function refreshClientLsStatus({ force = false } = {}) {
+    if (this.backendMode === CODEX_MODE) return { connected: false, address: '' };
     let ep;
     try {
         ep = await discoverClientLanguageServer({
@@ -341,11 +361,11 @@ export function _reviewBackendSlots() {
     // 后端切换会改变前台上限和后台保留名额。仅复查已排队任务，不抢占运行中的回合。
     if (!this._globalSlotWaiters?.length)
         return;
-    if (this._circuitUntil > Date.now() && !this._canBypassCircuitViaExternal())
-        return;
+    if (this.getCircuitStatus().open && !this._canBypassCircuitViaExternal()) return;
     this._drainEligibleSlotWaiters();
 }
 export async function _selectTurnBackend(model = '') {
+    if (this.backendMode === CODEX_MODE) return CODEX_MODE;
     if (this.backendMode === 'openai-compat')
         return 'openai-compat';
     if (this.backendMode === 'gemini-api')
@@ -384,6 +404,10 @@ export async function _selectTurnBackend(model = '') {
 }
 // 调度热路径只查内存，不探测端口或 CLI；auto 在实际投递时仍可能回退，不能提前认定。
 export function isIdleFixedBackendSession(sessionId) {
+    if (this.backendMode === CODEX_MODE) {
+      const s = this._sessions.get(String(sessionId || ''));
+      return !!s && !s.running && !s.queue.length && this.codexChat.has(s.conversationId, this.codexBinding(s.sessionId));
+    }
     if (isExternalChatBackendMode(this.backendMode)) {
         if (!isExternalProviderConfigured(this.externalApi, this.backendMode))
             return false;

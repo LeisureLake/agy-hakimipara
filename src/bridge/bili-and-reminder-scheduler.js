@@ -455,8 +455,7 @@ function createRoam(input, { previewRoam }, { resolveRoamTargets }, { deliverRoa
     function isCliProcessIdentityBound() {
         if (!isAgyBackend)
             return false;
-        if (cfg.agy?.backendMode === 'agy-cli')
-            return true;
+        if (['agy-cli', 'codex-cli'].includes(cfg.agy?.backendMode)) return true;
         try {
             return api.getLiveStatus?.()?.backend === 'agy-cli';
         }

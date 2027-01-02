@@ -171,18 +171,24 @@ document.getElementById("obRefreshModels").addEventListener("click", async funct
   }
 });
 function syncExternalApiPanelVisibility({ animate: t = false } = {}) {
-  const e = document.getElementById("obAgyBackendMode")?.value || "auto";
-  const o = Boolean(document.getElementById("obAutoFallbackOnQuota")?.checked);
+  const e = modelNode("obAgyBackendMode")?.value || "auto";
+  const o = Boolean(modelNode("obAutoFallbackOnQuota")?.checked);
   const n = e === "openai-compat" || e === "gemini-api";
-  const l = n || o;
-  const i = document.getElementById("obQuotaFallbackToggleRow");
+  const codex = e === "codex-cli";
+  const l = !codex && (n || o);
+  const home = modelNode("obBotAgyHomeEnabled");
+  if (home) {
+    home.closest(".setting-row").hidden = codex;
+    modelNode("obBotAgyHomeBox").hidden = codex || !home.checked;
+  }
+  const i = modelNode("obQuotaFallbackToggleRow");
   if (i)
-    i.hidden = n;
-  const a = document.getElementById("obExternalApiBox");
-  const s = document.getElementById("obFallbackProviderRow");
-  const m = document.getElementById("obFallbackProvider");
-  const c = document.getElementById("obOpenaiFields");
-  const r = document.getElementById("obGeminiFields");
+    i.hidden = n || codex;
+  const a = modelNode("obExternalApiBox");
+  const s = modelNode("obFallbackProviderRow");
+  const m = modelNode("obFallbackProvider");
+  const c = modelNode("obOpenaiFields");
+  const r = modelNode("obGeminiFields");
   if (s)
     s.hidden = n || !o;
   const d = n ? e : m?.value === "gemini-api" ? "gemini-api" : "openai-compat";
@@ -190,7 +196,7 @@ function syncExternalApiPanelVisibility({ animate: t = false } = {}) {
     c.hidden = d !== "openai-compat";
   if (r)
     r.hidden = d !== "gemini-api";
-  document.getElementById("obModelLabel").textContent = n ? "默认模型" : "备用模型";
+  modelNode("obModelLabel").textContent = n ? "默认模型" : "备用模型";
   syncObExternalModel();
   if (a) {
     const u = a.hidden;
@@ -244,10 +250,10 @@ function normalizedQuotaThreshold(t) {
 }
 function renderExternalApiPanel(t) {
   const e = t?.externalApi || {};
-  const o = document.getElementById("obAutoFallbackOnQuota");
-  const n = document.getElementById("obFallbackProvider");
-  const l = document.getElementById("obQuotaThresholdPercent");
-  const i = document.getElementById("obQuotaThresholdHint");
+  const o = modelNode("obAutoFallbackOnQuota");
+  const n = modelNode("obFallbackProvider");
+  const l = modelNode("obQuotaThresholdPercent");
+  const i = modelNode("obQuotaThresholdHint");
   if (o)
     o.checked = Boolean(e.autoFallbackOnQuota);
   if (n)
@@ -259,11 +265,11 @@ function renderExternalApiPanel(t) {
     const B = typeof t?.quotaPercent === "number" && Number.isFinite(t.quotaPercent) ? `当前剩余 ${t.quotaPercent}% · ` : "";
     i.textContent = a > 0 ? `${B}≤${a}% 主动切换备用 API` : `${B}填 20 即 ≤20% 主动切；0 仅 429 兜底`;
   }
-  const s = document.getElementById("obOpenaiBaseUrl");
-  const m = document.getElementById("obOpenaiApiKey");
-  const c = document.getElementById("obClearOpenaiKey");
-  const r = document.getElementById("obOpenaiModel");
-  const d = document.getElementById("obOpenaiKeyBadge");
+  const s = modelNode("obOpenaiBaseUrl");
+  const m = modelNode("obOpenaiApiKey");
+  const c = modelNode("obClearOpenaiKey");
+  const r = modelNode("obOpenaiModel");
+  const d = modelNode("obOpenaiKeyBadge");
   if (s)
     s.value = e.openaiBaseUrl || "https://api.openai.com/v1";
   if (m)
@@ -276,11 +282,11 @@ function renderExternalApiPanel(t) {
     d.textContent = e.hasOpenaiApiKey ? `🔒 已保存密钥（${e.openaiApiKeyPreview || "***"}），留空保持不变` : "尚未保存 API Key（本地免密服务如 Ollama 可直接留空）";
     d.className = e.hasOpenaiApiKey ? "meta ok" : "meta";
   }
-  const u = document.getElementById("obGeminiBaseUrl");
-  const g = document.getElementById("obGeminiApiKey");
-  const p = document.getElementById("obClearGeminiKey");
-  const f = document.getElementById("obGeminiModel");
-  const b = document.getElementById("obGeminiKeyBadge");
+  const u = modelNode("obGeminiBaseUrl");
+  const g = modelNode("obGeminiApiKey");
+  const p = modelNode("obClearGeminiKey");
+  const f = modelNode("obGeminiModel");
+  const b = modelNode("obGeminiKeyBadge");
   if (u)
     u.value = e.geminiBaseUrl || "https://generativelanguage.googleapis.com";
   if (g)
@@ -301,14 +307,14 @@ function renderExternalApiPanel(t) {
   obDrafts.set(obTarget(), e.openaiReasoning || {});
   resetObModelOptions();
   const y = t?.backendMode || "auto";
-  const h = document.getElementById("obAgyEngineDetails");
+  const h = modelNode("obAgyEngineDetails");
   if (h && (y === "openai-compat" && !e.openaiReady || y === "gemini-api" && !e.geminiReady)) {
     h.open = true;
   }
   syncExternalApiPanelVisibility({ animate: false });
 }
 function renderAgyEngineBadge(t) {
-  const e = document.getElementById("obAgyBinStatus");
+  const e = modelNode("obAgyBinStatus");
   if (!e || !t)
     return;
   const o = t.backendMode || "auto";
@@ -317,55 +323,34 @@ function renderAgyEngineBadge(t) {
   const i = normalizedQuotaThreshold(n.quotaThresholdPercent);
   const a = typeof t.quotaPercent === "number" && Number.isFinite(t.quotaPercent) ? ` · 当前额度 ${t.quotaPercent}%` : "";
   const s = n.autoFallbackOnQuota ? n.fallbackReady ? ` · 🛡️ 自动切换(${n.effectiveFallbackProvider === "gemini-api" ? "Gemini API" : "OpenAI API"}${i > 0 ? ` · ≤${i}%` : " · 429"})已开启${a}` : " · ⚠️ 自动切换待填密钥" : "";
-  if (o === "openai-compat") {
-    if (n.openaiReady) {
-      e.textContent = `✅ OpenAI 兼容 API 已就绪 (${n.openaiBaseUrl || "自定义端点"} · 模型 ${n.openaiModel || "未指定"})`;
-      e.className = "meta ok";
-    } else {
-      e.textContent = "⚠️ OpenAI 兼容 API 尚未配置完整，请在下方填写 Base URL、API Key 与模型名称并保存";
-      e.className = "meta err";
-    }
+  const badge = (ok, text) => {
+    e.textContent = text;
+    e.className = ok ? "meta ok" : "meta err";
     renderObAgyChecklistItem(t);
-    return;
+  };
+  if (o === "codex-cli") {
+    const c = t.codex;
+    return badge(c?.ready, c?.ready ? "Codex CLI 已就绪 · " + formatModelBadge(c.model, c.effort) : c?.error || "请先登录 Codex CLI");
   }
-  if (o === "gemini-api") {
-    if (n.geminiReady) {
-      e.textContent = `✅ Google Gemini 官方 API 已就绪 (模型 ${n.geminiModel || "gemini-2.5-flash"} · Key ${n.geminiApiKeyPreview || "已配置"})`;
-      e.className = "meta ok";
-    } else {
-      e.textContent = "⚠️ Google Gemini API 尚未配置密钥，请在下方填写 AI Studio API Key 并保存";
-      e.className = "meta err";
-    }
-    renderObAgyChecklistItem(t);
-    return;
-  }
+  if (o === "openai-compat")
+    return badge(n.openaiReady, n.openaiReady
+      ? `✅ OpenAI 兼容 API 已就绪 (${n.openaiBaseUrl || "自定义端点"} · 模型 ${n.openaiModel || "未指定"})`
+      : "⚠️ OpenAI 兼容 API 尚未配置完整，请在下方填写 Base URL、API Key 与模型名称并保存");
+  if (o === "gemini-api")
+    return badge(n.geminiReady, n.geminiReady
+      ? `✅ Google Gemini 官方 API 已就绪 (模型 ${n.geminiModel || "gemini-2.5-flash"} · Key ${n.geminiApiKeyPreview || "已配置"})`
+      : "⚠️ Google Gemini API 尚未配置密钥，请在下方填写 AI Studio API Key 并保存");
   if (t.quotaFallbackActive) {
     const d = getQuotaFallbackMeta({ backend: "agy-cli", agy: t });
     const u = [d.providerLabel, d.model, d.effort && "思考：" + d.effort].filter(Boolean).join(" · ");
-    if (t.quotaFallbackReason === "threshold") {
-      e.textContent = `⚡ AGY 剩余额度 ${t.quotaPercent ?? "?"}% · 设定阈值 ${t.quotaThresholdPercent || i}% · ${u} 接管中，额度恢复后自动切回 AGY`;
-    } else {
-      e.textContent = `⚡ AGY 429 冷却中，当前已由备用 ${u} 无感接管回复`;
-    }
-    e.className = "meta ok";
-    renderObAgyChecklistItem(t);
-    return;
+    return badge(true, t.quotaFallbackReason === "threshold"
+      ? `⚡ AGY 剩余额度 ${t.quotaPercent ?? "?"}% · 设定阈值 ${t.quotaThresholdPercent || i}% · ${u} 接管中，额度恢复后自动切回 AGY`
+      : `⚡ AGY 429 冷却中，当前已由备用 ${u} 无感接管回复`);
   }
   const { client: m, cli: c, hint: r } = obLocalEngine(t);
-  if (m || !c) {
-    if (m) {
-      e.textContent = `✅ 客户端内置引擎已就绪 (${t.clientLsAddress || "本地连接"}) · 无需安装 CLI${l}${s}`;
-      e.className = "meta ok";
-    } else {
-      e.textContent = `⚠️ ${r || "未检测到 agy CLI，请检查安装路径。"}${s}`;
-      e.className = "meta err";
-    }
-    renderObAgyChecklistItem(t);
-    return;
-  }
-  e.textContent = `✅ agy CLI 已就绪 (${t.resolvedBinaryPath || t.binaryPath || "agy"})${l}${s} ${r}`;
-  e.className = "meta ok";
-  renderObAgyChecklistItem(t);
+  if (m) return badge(true, `✅ 客户端内置引擎已就绪 (${t.clientLsAddress || "本地连接"}) · 无需安装 CLI${l}${s}`);
+  if (!c) return badge(false, `⚠️ ${r || "未检测到 agy CLI，请检查安装路径。"}${s}`);
+  badge(true, `✅ agy CLI 已就绪 (${t.resolvedBinaryPath || t.binaryPath || "agy"})${l}${s} ${r}`);
 }
 document.getElementById("obAgyBackendMode").addEventListener("change", function() {
   const t = document.getElementById("obCliPathRow");
@@ -460,27 +445,36 @@ document.getElementById("obSaveAgyBinBtn").addEventListener("click", async funct
   this.disabled = true;
   const t = document.getElementById("obAgyBinStatus");
   try {
-    const e = document.getElementById("obAgyBackendMode").value;
-    const o = document.getElementById("obAgyBinInput").value.trim();
-    const n = Boolean(document.getElementById("obBotAgyHomeEnabled")?.checked);
-    const l = document.getElementById("obBotAgyHomeInput")?.value?.trim() || "";
-    const i = collectExternalApiFormPayload();
-    const a = await api("/api/agy/config", "POST", {
-      backendMode: e,
-      binaryPath: o,
-      botAgyHomeEnabled: n,
-      botAgyHomePath: l,
-      externalApi: i
+    const backendMode = modelNode("obAgyBackendMode").value;
+    const codex = backendMode === "codex-cli";
+    if (codex) t.textContent = "正在检测 Codex CLI…";
+    let a = await api("/api/agy/config", "POST", codex ? { backendMode } : {
+      backendMode,
+      binaryPath: modelNode("obAgyBinInput").value.trim(),
+      botAgyHomeEnabled: Boolean(modelNode("obBotAgyHomeEnabled")?.checked),
+      botAgyHomePath: modelNode("obBotAgyHomeInput")?.value?.trim() || "",
+      externalApi: collectExternalApiFormPayload()
     });
+    if (codex && a.codexRepair) {
+      const { id, changes } = a.codexRepair;
+      if (!await uiConfirm("以下 Codex 模型或思考强度已不可用\n\n" + changes.join("\n") + "\n\n按上面的方式调整并切换到 Codex CLI？")) {
+        t.textContent = "已取消，原引擎和模型设置保持不变";
+        t.className = "meta";
+        return;
+      }
+      a = await api("/api/agy/config", "POST", { backendMode, confirmCodexRepair: id });
+    }
     if (a.ok) {
-      renderExternalApiPanel(a);
-      renderBotAgyHomePanel(a);
+      if (!codex) {
+        renderExternalApiPanel(a);
+        renderBotAgyHomePanel(a);
+      }
       renderAgyEngineBadge(a);
       const s = a.credentialSync?.hasCredentials ? `（已同步桌面端 ${a.credentialSync.syncedCount ?? 0} 项登录凭据）` : "";
       showConsoleToast(t.classList.contains("err") ? `设置已保存，尚未就绪。${t.textContent}` : `✅ AI 推理引擎设置已保存生效${s}`);
       await loadOnboardingConfig();
       if (typeof refreshDshModel === "function") {
-        await refreshDshModel(true);
+        await refreshDshModel(!codex);
       }
       await refresh();
     } else {

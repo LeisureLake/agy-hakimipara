@@ -1,3 +1,4 @@
+import { CODEX_MODE, selectCodexModel, safeCodexError } from '../codex-app-server.js';
 /**
  * AgyApiClient DSH 兼容 RPC 路由与工作区/会话/预设门面构建器 (src/agy/unary-rpc-router.js)
  */
@@ -9,7 +10,9 @@ import { AGY_ACCEPTED_EFFORT_OPTIONS, EFFORT_LABELS, normalizeEffortValue, promp
 export async function dispatchAgyUnaryRpc(client, method, payload = {}) {
     const endpoint = String(method || '').replace(/\./g, '/');
     if (endpoint === 'session/modelCatalog' || endpoint === 'session/models') {
+        const mode = client.backendMode;
         const { models } = await client.fetchAvailableModels();
+        if (mode !== client.backendMode) return client._err('session/engine-changed', '推理引擎已切换，请重新加载模型');
         const efforts = AGY_ACCEPTED_EFFORT_OPTIONS.map((id) => ({
             id,
             name: EFFORT_LABELS[id]?.name || id,
@@ -24,15 +27,15 @@ export async function dispatchAgyUnaryRpc(client, method, payload = {}) {
         return client._ok({
             groups: [
                 {
-                    id: catId,
-                    name: catName,
+                    id: client.backendMode === CODEX_MODE ? CODEX_MODE : catId,
+                    name: client.backendMode === CODEX_MODE ? 'Codex CLI' : catName,
                     models: models.map((m) => ({
                         id: m.id,
                         name: m.name,
                         group: m.group,
                         reasoning: {
-                            defaultEffort: AGY_ACCEPTED_EFFORT_OPTIONS.includes(client.defaultEffort) ? client.defaultEffort : 'medium',
-                            efforts,
+                            defaultEffort: client.backendMode === CODEX_MODE ? m.defaultEffort : (AGY_ACCEPTED_EFFORT_OPTIONS.includes(client.defaultEffort) ? client.defaultEffort : 'medium'),
+                            efforts: client.backendMode === CODEX_MODE ? m.efforts.map(id => ({ id, name: id })) : efforts,
                         },
                     })),
                 },
@@ -44,6 +47,7 @@ export async function dispatchAgyUnaryRpc(client, method, payload = {}) {
         const session = client._sessions.get(sid);
         if (!session)
             return client._ok(null);
+        const codex = client.backendMode === CODEX_MODE ? client.codexSelection(client._resolveSessionKey(sid), session) : null;
         return client._ok({
             asOfSeq: session.eventSeq || 0,
             values: {
@@ -53,9 +57,9 @@ export async function dispatchAgyUnaryRpc(client, method, payload = {}) {
                 },
                 modelSelection: {
                     lastUsed: {
-                        provider: 'antigravity',
-                        model: session.model || client.defaultModel,
-                        reasoningEffort: session.effort,
+                        provider: codex ? CODEX_MODE : 'antigravity',
+                        model: codex?.model ?? (session.model || client.defaultModel),
+                        reasoningEffort: codex?.effort ?? session.effort,
                     },
                 },
             },
@@ -165,6 +169,7 @@ function createWorkspaceRpc(client) {
             if (prev?.conversationId) {
                 if (String(prev.conversationId).startsWith('ext-')) {
                     client._externalConvStore.delete(prev.conversationId);
+                    client.codexChat.release(prev.conversationId);
                 }
                 else if (!client._hasCustomSpawn) {
                     void archiveClientConversationQuietly(prev.conversationId, {
@@ -201,6 +206,7 @@ export function createAgyRpcFacades(client, { slotHeadStartMs }) {
                     conversationId: s.conversationId || null,
                     model: s.model || client.defaultModel,
                     effort: s.effort ?? client.defaultEffort,
+                    ...(client.backendMode === CODEX_MODE && client.codexSelection(client._resolveSessionKey(s.sessionId), s)),
                 });
             }
             return client._ok({ items });
@@ -230,6 +236,32 @@ export function createAgyRpcFacades(client, { slotHeadStartMs }) {
                 return client._err('session/invalid', 'sessionId is required');
             const session = client._ensureSessionRecord(sessionId);
             const provider = String(payload?.provider || 'antigravity');
+            if (client.backendMode === CODEX_MODE || provider === CODEX_MODE) {
+                const choices = client.codexSelections;
+                if (client.backendMode !== CODEX_MODE) return client._err('session/engine-changed', '推理引擎已切换');
+                try {
+                    const status = await client.probeCodex(null, { force: false });
+                    if (choices !== client.codexSelections || client._sessions.get(sessionId) !== session) {
+                        return client._err('session/engine-changed', '模型或会话已切换');
+                    }
+                    const current = client.codexSelection(client._resolveSessionKey(sessionId), session);
+                    const requested = String(payload.model || '').trim() || current.model;
+                    if (requested && !status.models.some(m => m.id === requested)) {
+                        return client._err('model/not-found', 'Codex model not found');
+                    }
+                    const selection = selectCodexModel(status, {
+                        model: requested, effort: payload.reasoningEffort ?? (requested === current.model ? current.effort : ''),
+                    });
+                    // RPC selections belong to this runtime session (e.g. the slang learner).
+                    // Keep persisted AGY and per-chat console settings untouched.
+                    choices.set(session, selection);
+                    const selected = { provider: CODEX_MODE, model: selection.model, reasoningEffort: selection.effort };
+                    client._emitSessionEvent(sessionId, 'model/selection', selected);
+                    return client._ok({ sessionId, selected });
+                } catch (err) {
+                    return client._err('session/model', safeCodexError(err));
+                }
+            }
             const hasExplicitModel = typeof payload?.model === 'string' && payload.model.trim().length > 0;
             const nextModel = hasExplicitModel ? payload.model.trim() : session.model || client.defaultModel;
             const nextEffort = payload?.reasoningEffort !== undefined ? normalizeEffortValue(payload.reasoningEffort, 'none') : (session.effort ?? client.defaultEffort);
@@ -287,6 +319,10 @@ export function createAgyRpcFacades(client, { slotHeadStartMs }) {
                 silent: Boolean(payload?.silent),
                 lookupContinuation,
                 priority: isBg ? 'background' : slotHeadStartMs.has(payload.priority ?? '') ? payload.priority : 'interactive',
+                // Dispatch picks the engine after dequeue, possibly after a hot switch.
+                codexImages: payload.codexImages,
+                codexMedia: Array.isArray(payload.content)
+                    ? payload.content.filter(b => b?.type === 'image' || b?.type === 'image_url') : [],
                 enqueuedAt: Date.now(),
                 wakeTiming: payload.wakeTiming,
                 guidedWake: payload.guidedWake === true,

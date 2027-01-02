@@ -203,7 +203,7 @@ function populateDshModelSelect(t, o, { stagger: i = false } = {}) {
   window.__msCatalogLoaded = true;
   msFamilies = buildModelFamilies(t, o);
   const e = new Set(msFamilies.map((s) => s.baseId));
-  window.smhAgyCatalog = isExternalEngineActive() || !Array.isArray(t) ? [] : t.filter((s) => s?.id && e.has(splitModelAndEffort(s.id, s.name).baseId));
+  window.smhAgyCatalog = msActiveProvider === "codex-cli" || isExternalEngineActive() || !Array.isArray(t) ? [] : t.filter((s) => s?.id && e.has(splitModelAndEffort(s.id, s.name).baseId));
   window.updateSmallModelCatalog?.();
   window.updateRemoteTaskModelCatalog?.();
   const r = splitModelAndEffort(o, o);
@@ -225,27 +225,26 @@ function formatProviderDisplayLabel(t, o) {
     const n = i.reason === "threshold" ? "阈值接管" : "429 兜底";
     return i.model ? `${n} · ${i.model}` : `${n} · ${i.providerLabel}`;
   }
-  const e = (typeof getEffectiveEngineMode === "function" ? getEffectiveEngineMode() : "").toLowerCase();
   const r = String(t || "").trim().toLowerCase();
-  const a = String(o || "").trim().toLowerCase();
-  const s = e || (r === "gemini-api" || r === "openai-compat" ? r : a);
-  if (s === "gemini-api" || r === "gemini-api")
-    return "Gemini API";
-  if (s === "openai-compat" || r === "openai-compat")
-    return "OpenAI API";
-  if (s === "agy-cli")
-    return "AGY CLI";
-  if (!s || s === "client-ls" || s === "auto" || r === "antigravity")
-    return "客户端引擎";
+  const labels = { "gemini-api": "Gemini API", "openai-compat": "OpenAI API", "codex-cli": "Codex CLI" };
+  const s = getEffectiveEngineMode() || String(o || "").trim().toLowerCase();
+  if (Object.hasOwn(labels, r)) return labels[r];
+  if (Object.hasOwn(labels, s)) return labels[s];
+  if (s === "agy-cli") return "AGY CLI";
+  if (!s || s === "client-ls" || s === "auto" || r === "antigravity") return "客户端引擎";
   return String(t || o || "-").trim();
 }
+let modelRefreshId = 0;
 async function refreshDshModel(t = false, o = {}) {
+  const id = ++modelRefreshId;
   const i = modelNode("dshEffortMsg");
   try {
     const e = await api(t ? "/api/engine/model?refresh=1" : "/api/engine/model");
+    if (id !== modelRefreshId) return null;
     if (e.backend)
       currentBackend = String(e.backend);
     msActiveProvider = String(e.provider || "").trim();
+    if (e.codex && modelNode("obAgyBackendMode")?.value === "codex-cli") renderAgyEngineBadge(e);
     const r = currentBackend === "agy-cli";
     applyBackendBranding(lastKnownStatus ? { ...lastKnownStatus, backend: currentBackend } : { backend: currentBackend, agy: { backend: msActiveProvider } });
     const a = e.model || "";
@@ -259,7 +258,7 @@ async function refreshDshModel(t = false, o = {}) {
     }
     const f = Array.isArray(e.models) ? e.models : [];
     msAdvertisedEfforts = Array.isArray(e.options) && e.options.length ? e.options : ["low", "medium", "high", "xhigh"];
-    const p = !d || d === "none" ? "medium" : d;
+    const p = d === "none" && s !== "codex-cli" ? "medium" : d;
     msGlobalModelState = {
       model: String(a),
       effort: p,
@@ -284,6 +283,7 @@ async function refreshDshModel(t = false, o = {}) {
       ensureLiveStream();
     return e;
   } catch (e) {
+    if (id !== modelRefreshId) return null;
     if (i) {
       i.textContent = "读取失败：" + (e?.message ?? e);
       i.className = "meta err";

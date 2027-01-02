@@ -75,6 +75,17 @@ function setSidebarMonitorPill(e, c) {
   if (i)
     i.textContent = c;
 }
+function engineReady(t, fallback) {
+  if (t.engineReady !== void 0) return !!t.engineReady;
+  const ext = t.externalApi;
+  switch (t.backend) {
+    case "codex-cli": return !!t.codex?.ready;
+    case "openai-compat": return !!(ext?.openaiReady ?? ext?.hasOpenaiApiKey);
+    case "gemini-api": return !!(ext?.geminiReady ?? ext?.hasGeminiApiKey);
+    case "client-ls": return !!t.clientLsConnected;
+    default: return !!(t.binaryExists ?? fallback);
+  }
+}
 function renderSidebarServiceMonitor(e) {
   const c = document.getElementById("smLeadDot");
   const o = document.getElementById("smTitle");
@@ -106,9 +117,9 @@ function renderSidebarServiceMonitor(e) {
     const y = t.quotaPercent !== null && t.quotaPercent !== void 0 && Number.isFinite(Number(t.quotaPercent)) ? ` (${Number(t.quotaPercent)}%)` : "";
     const g = a && !r && m === "client-ls";
     const v = e.dshReady !== void 0 ? Boolean(e.dshReady) : Boolean(e.dshConnected);
-    const p = a ? t.engineReady !== void 0 ? Boolean(t.engineReady) : s ? Boolean(t.externalApi?.openaiReady ?? t.externalApi?.hasOpenaiApiKey) : f ? Boolean(t.externalApi?.geminiReady ?? t.externalApi?.hasGeminiApiKey) : g ? Boolean(t.clientLsConnected) : t.binaryExists !== void 0 ? Boolean(t.binaryExists) : v : v;
+    const p = a ? engineReady(t, v) : v;
     const E = Number.isFinite(Number(t.activeTurns)) ? Number(t.activeTurns) : 0;
-    const w = a ? u ? "OpenAI API" : b ? "Gemini API" : r ? t.quotaFallbackBackend === "gemini-api" ? "Gemini API" : "OpenAI API" : g ? "AGY 内置" : "AGY CLI" : "推理引擎";
+    const w = m === "codex-cli" ? "Codex CLI" : a ? u ? "OpenAI API" : b ? "Gemini API" : r ? t.quotaFallbackBackend === "gemini-api" ? "Gemini API" : "OpenAI API" : g ? "AGY 内置" : "AGY CLI" : "推理引擎";
     const x = p ? "ok" : "err";
     const A = p ? E > 0 ? `${r ? B ? "接管中" : "兜底中" : "思考中"} (${E})` : r ? B ? `阈值接管${y}` : "429 兜底中" : "运行中" : "未就绪";
     setSidebarMonitorRow("smRowEngine", "smDotEngine", "smNameEngine", "smValEngine", w, x, A);
@@ -189,26 +200,26 @@ function renderBackendConnection(e, c) {
     const r = !t && l === "client-ls";
     const u = n.externalApi || {};
     const b = d ? u.openaiModel || n.defaultModel || currentLiveModel || "OpenAI API" : a ? u.geminiModel || n.defaultModel || currentLiveModel || "Gemini API" : n.defaultModel || currentLiveModel || "Antigravity";
-    const B = n.engineReady !== void 0 ? Boolean(n.engineReady) : d ? Boolean(u.openaiReady ?? u.hasOpenaiApiKey) : a ? Boolean(u.geminiReady ?? u.hasGeminiApiKey) : r ? Boolean(n.clientLsConnected) : n.binaryExists !== void 0 ? Boolean(n.binaryExists) : i;
+    const B = engineReady(n, i);
     const C = () => {
       const y = Number.isFinite(Number(n.activeTurns)) ? Number(n.activeTurns) : currentActiveTurns;
       updateLiveActiveBadge(y);
       const g = t && d ? externalEffortLabel(u) : "";
       if (b)
         updateLiveModelChip(b, g || (d || a ? "none" : n.defaultEffort));
-      const v = m ? "OpenAI API" : s ? "Gemini API" : t ? `${f ? "阈值接管" : "429 兜底"} · ${b}` : r ? "客户端引擎" : "AGY CLI";
+      const v = l === "codex-cli" ? "Codex CLI" : m ? "OpenAI API" : s ? "Gemini API" : t ? `${f ? "阈值接管" : "429 兜底"} · ${b}` : r ? "客户端引擎" : "AGY CLI";
       const p = document.getElementById("dshProviderText");
       if (p)
         p.textContent = v;
       if (!B) {
-        o.textContent = d ? "OpenAI API 未配置" : a ? "Gemini API 未配置" : r ? "客户端引擎未连接" : "AGY CLI 未就绪";
+        o.textContent = l === "codex-cli" ? "Codex CLI 未就绪" : d ? "OpenAI API 未配置" : a ? "Gemini API 未配置" : r ? "客户端引擎未连接" : "AGY CLI 未就绪";
         o.className = "status-badge offline";
       } else if (y > 0) {
         o.textContent = `${v} 思考中 (${y})`;
         o.className = "status-badge online";
       } else {
         const E = n.quotaPercent !== null && n.quotaPercent !== void 0 && Number.isFinite(Number(n.quotaPercent)) && Number(n.quotaThresholdPercent) > 0 ? ` (剩余 ${Number(n.quotaPercent)}% · 阈值 ${Number(n.quotaThresholdPercent)}%)` : "";
-        o.textContent = m ? "OpenAI 兼容 API 就绪" : s ? "Gemini 官方 API 就绪" : t ? f ? `阈值接管中 · ${b}${E}` : `额度兜底中 · ${b}` : r ? "客户端引擎就绪" : "AGY CLI (Ultra) 就绪";
+        o.textContent = l === "codex-cli" ? "Codex CLI 就绪" : m ? "OpenAI 兼容 API 就绪" : s ? "Gemini 官方 API 就绪" : t ? f ? `阈值接管中 · ${b}${E}` : `额度兜底中 · ${b}` : r ? "客户端引擎就绪" : "AGY CLI (Ultra) 就绪";
         o.className = "status-badge online";
       }
       if (currentConsolePage === "live" && !document.hidden && typeof ensureLiveStream === "function")

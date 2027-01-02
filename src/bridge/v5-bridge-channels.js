@@ -573,7 +573,7 @@ export async function wireTransport(ctx) {
     startConsoleServer();
     if (!cfg.liteRuntime)
         void ctx.stores.whaleWechatAdapter.syncDedicatedServer().catch((cause) => fallbackChannel.publish('bridge:fallback:syncDedicatedServer', cause));
-    if (isAgyBackend && cfg.remoteTask?.enabled === true && cfg.remoteTask?.bootPrewarm !== false) {
+    if (isAgyBackend && cfg.agy?.backendMode !== 'codex-cli' && cfg.remoteTask?.enabled === true && cfg.remoteTask?.bootPrewarm !== false) {
         setTimeout(() => {
             remoteTaskRunner.prewarmStandby().catch((cause) => fallbackChannel.publish('bridge:fallback:prewarmStandby', cause));
         }, 1500).unref?.();
