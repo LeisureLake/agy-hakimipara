@@ -17,12 +17,14 @@ export function renderConsoleAuthHtml(suppliedToken = '') {
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AGY哈基米控制台 · 访问验证</title>
 <style>
   :root { color-scheme: light dark; }
   body {
-    margin:0; min-height:100vh; display:grid; place-items:center;
+    margin:0; min-height:100vh; min-height:100dvh; display:grid; place-items:center;
+    padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);
+    box-sizing:border-box;
     font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Segoe UI",sans-serif;
     background:
       radial-gradient(60vmax 55vmax at 15% 15%, rgba(0,122,255,.28), transparent 68%),
@@ -47,7 +49,7 @@ export function renderConsoleAuthHtml(suppliedToken = '') {
   input {
     flex:1; min-width:0; padding:10px 14px; border-radius:14px;
     border:1px solid rgba(255,255,255,.16); background:rgba(8,12,22,.52);
-    box-shadow:inset 0 1.5px 4px rgba(0,0,0,.45); color:#fff; font-size:14px; outline:none;
+    box-shadow:inset 0 1.5px 4px rgba(0,0,0,.45); color:#fff; font-size:16px; outline:none;
   }
   input:focus { border-color:#409cff; box-shadow:0 0 0 3px rgba(10,132,255,.28); }
   button {
@@ -57,7 +59,8 @@ export function renderConsoleAuthHtml(suppliedToken = '') {
     color:#fff; font-size:13.5px; font-weight:600; cursor:pointer;
   }
   button.sec { background:rgba(255,255,255,.10); border-color:rgba(255,255,255,.18); box-shadow:inset 0 1px .5px rgba(255,255,255,.25); color:#e2e8f0; }
-  .actions { display:flex; gap:8px; align-items:center; justify-content:space-between; }
+  .actions { display:flex; gap:8px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+  @media (max-width:480px) { .card { padding:22px 18px; border-radius:22px; } }
   .err { min-height:18px; margin-top:10px; font-size:12px; color:#ff8f84; }
   code { background:rgba(0,0,0,.35); padding:2px 7px; border-radius:7px; font-size:12px; }
 </style>

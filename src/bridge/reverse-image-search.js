@@ -6,6 +6,7 @@ import { GoogleWebDetectionError } from '../google-web-detection.js';
 import { evaluateReverseImageSearchAccess } from '../p2-enhancements.js';
 import { readReverseImageSettings, reloadReverseImageSettings } from '../reverse-image-settings.js';
 import { withTimeout } from './bootstrap-fs-and-lock.js';
+import { resolveImageSearchPolicy } from '../v5/image-search-plugin.js';
 function validSource({ event, kind, prep, id }, self) {
     if (event.post_type !== 'message' || event.message_type !== kind || event._channel && event._channel !== 'qq')
         return false;
@@ -237,8 +238,9 @@ export function createReverseImageSearch(ports) {
         if (status === 'busy')
             return reply(busy);
         let download = null;
+        let effectiveHint = hint;
         const search = async (buffer, attempt) => {
-            const cacheId = imageCacheKey({ key, self, user: String(event.user_id), hint, settings, buffer });
+            const cacheId = imageCacheKey({ key, self, user: String(event.user_id), hint: effectiveHint, settings, buffer });
             // Bind every hit in both tiers so recalling the newer request evicts the older result.
             const local = cache.get(cacheId, job.refs);
             const cached = await disk.get(cacheId, key, job.refs, settings) ?? local;
@@ -250,7 +252,7 @@ export function createReverseImageSearch(ports) {
                 return null;
             attempt.externalAt = now();
             const result = await scheduler.run({
-                settings, buffer, hint, current, refreshAccess, signal: job.controller.signal,
+                settings, buffer, hint: effectiveHint, current, refreshAccess, signal: job.controller.signal,
                 reserve: async () => await refreshAccess() && await reserveSerpUpload(stateDir, settings, now(), current) && await refreshAccess(),
                 ffmpegPath: ports.getCfg()?.socialV2?.voice?.ffmpegPath,
             });
@@ -261,7 +263,17 @@ export function createReverseImageSearch(ports) {
             return result || 'Google Lens 没有找到匹配链接，请换张更清晰的图片再试。';
         };
         const run = async () => {
-            const error = configurationError(settings, hint, command.natural);
+            if (ports.extensionManager) {
+                const policyPlan = await resolveImageSearchPolicy(ports.extensionManager, settings, {
+                    isGroup: input.kind === 'group',
+                    natural: command.natural,
+                    hint,
+                });
+                if (!current() || !policyPlan.allow)
+                    return;
+                effectiveHint = policyPlan.hint;
+            }
+            const error = configurationError(settings, effectiveHint, command.natural);
             if (error)
                 return reply(error);
             const photos = selectedPhotos(bot, input, segments, refs, self);

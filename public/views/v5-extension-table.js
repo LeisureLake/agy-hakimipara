@@ -21,7 +21,7 @@ function renderExtensionsTable(s) {
     return;
   }
   const p = typeof window.readHiddenPluginIds === "function" ? window.readHiddenPluginIds() : /* @__PURE__ */ new Set();
-  let c = "<table><tr><th>扩展名 / ID</th><th>归属模块</th><th>版本</th><th>能力</th><th>状态</th><th>统计 / 错误</th><th>操作</th></tr>";
+  let c = '<table class="ext-resp-table"><thead><tr><th>扩展名 / ID</th><th>归属模块</th><th>版本</th><th>能力</th><th>状态</th><th>统计 / 错误</th><th>操作</th></tr></thead><tbody>';
   for (const t of d) {
     const e = esc(t.id);
     const a = hostGrantControls(t);
@@ -41,9 +41,9 @@ function renderExtensionsTable(s) {
     const g = Boolean(t.placeholder || String(t.id || "").startsWith("test-"));
     const w = !g ? `<button type="button" class="small" data-ext-publish="${e}" title="打包并提交到 GitHub MOD 仓库">提交 MOD</button>` : "";
     const $ = `<button type="button" class="small is-subtle-danger" data-ext-remove="${e}" data-ext-local="${t.source === "market" ? "0" : "1"}">卸载</button>`;
-    c += `<tr><td><b>${esc(t.name)}</b> <code class="u-fs-11">${e}</code> ${f}<div class="meta">${esc(t.description || t.fileName || "")}</div></td><td>${h}</td><td>${esc(t.version || "1.0.0")}</td><td>${i}</td><td>${u}</td><td class="meta">${x}</td><td class="u-nowrap"><div class="row" style="gap:6px;flex-wrap:nowrap"><button type="button" class="small" data-ext-open-cap="${e}" title="打开专属插件胶囊页进行设置、环境引导与动作调试">设置 / 调试</button>` + w + `<button type="button" class="small" data-ext-hide="${e}" data-next-hidden="${l ? "0" : "1"}" title="${l ? "恢复到所属模块显示" : "移入左侧已隐藏插件折叠栏"}">${l ? "显示" : "隐藏"}</button><button type="button" class="small" data-ext-toggle="${e}" data-ext-next="${t.enabled ? "0" : "1"}" ${t.loadFailed ? "disabled" : ""}>${t.enabled ? "停用" : "启用"}</button>` + $ + `</div></td></tr>`;
+    c += `<tr><td class="ext-col-main"><b>${esc(t.name)}</b> <code class="u-fs-11">${e}</code> ${f}<div class="meta">${esc(t.description || t.fileName || "")}</div></td><td data-label="归属模块">${h}</td><td data-label="版本">${esc(t.version || "1.0.0")}</td><td data-label="能力" class="ext-col-caps">${i}</td><td data-label="状态">${u}</td><td data-label="统计" class="meta">${x}</td><td data-label="操作" class="u-nowrap ext-col-actions"><div class="row ext-actions-row" style="gap:6px;flex-wrap:nowrap"><button type="button" class="small" data-ext-open-cap="${e}" title="打开专属插件胶囊页进行设置、环境引导与动作调试">设置 / 调试</button>` + w + `<button type="button" class="small" data-ext-hide="${e}" data-next-hidden="${l ? "0" : "1"}" title="${l ? "恢复到所属模块显示" : "移入左侧已隐藏插件折叠栏"}">${l ? "显示" : "隐藏"}</button><button type="button" class="small" data-ext-toggle="${e}" data-ext-next="${t.enabled ? "0" : "1"}" ${t.loadFailed ? "disabled" : ""}>${t.enabled ? "停用" : "启用"}</button>` + $ + `</div></td></tr>`;
   }
-  n.innerHTML = c + "</table>";
+  n.innerHTML = c + "</tbody></table>";
   n.querySelectorAll("[data-ext-open-cap]").forEach((t) => t.addEventListener("click", () => {
     const e = t.dataset.extOpenCap;
     if (e && typeof setConsolePage === "function") {

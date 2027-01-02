@@ -182,6 +182,7 @@ export function assembleIncomingCommandAndChatHandler(services) {
   const { inboundRuntime, inboundSocial, inboundMessages, inboundMedia, inboundDelivery } = services;
   const imageSearch = createReverseImageSearch({
     stateDir: inboundRuntime.STATE_DIR ?? '',
+    extensionManager: services.inboundKnowledge?.extensionManager ?? null,
     getCfg: inboundRuntime.getCfg,
     getBot: inboundRuntime.getBot,
     getSelfUserId: inboundRuntime.getSelfUserId,

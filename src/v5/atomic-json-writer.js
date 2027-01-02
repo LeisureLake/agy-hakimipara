@@ -28,6 +28,48 @@ function errorDetail(err) {
 function temporaryPath(file) {
     return file + '.' + process.pid + '.' + crypto.randomBytes(8).toString('hex') + '.tmp';
 }
+const transient = (error) => ['EACCES', 'EBUSY', 'EPERM'].includes(error?.code ?? '');
+let syncSleepCell = null;
+function sleepSyncMs(ms) {
+    if (!(ms > 0))
+        return;
+    try {
+        syncSleepCell ??= new Int32Array(new SharedArrayBuffer(4));
+        Atomics.wait(syncSleepCell, 0, 0, ms);
+    }
+    catch {
+        const deadline = Date.now() + ms;
+        while (Date.now() < deadline) { /* fallback spin <= 20ms */ }
+    }
+}
+export function commitTempFileSync(tmp, file, text, { mode = 0o600, allowInPlace = true, beforeInPlace = null, renameFn = fs.renameSync, writeFileFn = fs.writeFileSync, rmFn = fs.rmSync, sleepFn = sleepSyncMs } = {}) {
+    const delays = [4, 10, 20];
+    for (let attempt = 0;; attempt++) {
+        try {
+            renameFn(tmp, file);
+            return 'renamed';
+        }
+        catch (error) {
+            if (!transient(error))
+                throw error;
+            if (attempt < delays.length) {
+                sleepFn(delays[attempt]);
+                continue;
+            }
+            if (!allowInPlace)
+                throw error;
+            beforeInPlace?.();
+            writeFileFn(file, text, mode ? { encoding: 'utf8', mode } : 'utf8');
+            try {
+                rmFn(tmp, { force: true });
+            }
+            catch (cause) {
+                fallbackChannel.publish('v2-hybrid-speedup:cleanup:commitTempFileSync.rmSync', cause);
+            }
+            return 'in_place';
+        }
+    }
+}
 export function writeSync(file, data, trailingNewline = true) {
     const text = JSON.stringify(data, null, 2) + (trailingNewline ? '\n' : '');
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -36,7 +78,7 @@ export function writeSync(file, data, trailingNewline = true) {
     try {
         fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
         written = true;
-        fs.renameSync(tmp, file);
+        commitTempFileSync(tmp, file, text, { mode: 0o600, allowInPlace: true });
     }
     catch (error) {
         if (written || error.code !== 'EEXIST') {
@@ -50,7 +92,6 @@ export function writeSync(file, data, trailingNewline = true) {
         throw error;
     }
 }
-const transient = (error) => ['EACCES', 'EBUSY', 'EPERM'].includes(error?.code ?? '');
 const delayRetry = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 async function writeInPlace(file, text, beforeCommit) {
     for (let attempt = 1;; attempt++) {

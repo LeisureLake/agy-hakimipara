@@ -90,14 +90,6 @@ function normalizeComparableSessionKey(rawKey, canonicalizeFn = null) {
  * - 主人私聊或显式 `scopedReadOnlyMcp: false` 时全量放行。
  */
 export function resolveTurnReadOnlyPolicy({ isGroup = false, isOwnerSession = false, fastPathEnabled = true, preSleepWaitEnabled = false, scopedReadOnlyMcp = 'auto', allowSpontaneousVoice = false, intentSniff = null, } = {}) {
-    if (!fastPathEnabled || preSleepWaitEnabled || scopedReadOnlyMcp === false || isOwnerSession) {
-        return {
-            mode: 'open',
-            enforceTextReadOnly: false,
-            enforceActionGate: false,
-            allowedCategories: [],
-        };
-    }
     const sniff = intentSniff ?? {};
     const allowedCategories = [];
     if (sniff.needsImageGen)
@@ -130,6 +122,16 @@ export function resolveTurnReadOnlyPolicy({ isGroup = false, isOwnerSession = fa
     const imageDeliveryUserIds = Array.isArray(sniff.imageDeliveryUserIds)
         ? [...sniff.imageDeliveryUserIds]
         : [];
+    if (!fastPathEnabled || preSleepWaitEnabled || scopedReadOnlyMcp === false || isOwnerSession) {
+        return {
+            mode: 'open',
+            enforceTextReadOnly: false,
+            enforceActionGate: false,
+            allowedCategories,
+            deliveryOnly,
+            imageDeliveryUserIds,
+        };
+    }
     if (scopedReadOnlyMcp === true) {
         return {
             mode: 'strict_readonly',
@@ -168,7 +170,10 @@ export function computeTurnReadOnlyLeaseMs(cfg = {}) {
     const minMs = Math.max(60_000, Number(fp.leaseMinMs) || 210_000);
     const graceMs = Math.max(10_000, Number(fp.leaseGraceMs) || 60_000);
     const turnTimeoutMs = Math.max(60_000, Number(cfg?.agy?.turnTimeoutMs) || 600_000);
-    return Math.max(minMs, turnTimeoutMs + graceMs);
+    const preSleepExtraMs = cfg?.socialV2?.wake?.preSleepWaitEnabled === true
+        ? Math.max(0, Number(cfg?.socialV2?.wake?.preSleepWaitMs) || 300_000)
+        : 0;
+    return Math.max(minMs, turnTimeoutMs + preSleepExtraMs + graceMs);
 }
 /**
  * 域限 MCP 访问护栏（Scoped Read-Only / Session-Locked MCP Guard）：

@@ -302,7 +302,7 @@ async function handleSessionMemory(input) {
                         source: 'agent',
                     });
                 }
-                catch { /* keep shared-memory write non-blocking */ }
+                catch (cause) { fallbackChannel.publish('routes.shared-memory:dualWrite:sqliteMemory', cause); }
             }
             log(`[shared-memory] 猫猫会话 (${auth.cKey}) 写入共享记忆 [${r.entry.visibility}]: ${r.entry.content.slice(0, 60)}`);
             appendActivity(`共享记忆 [${auth.cKey}·${r.entry.visibility}]：${r.entry.content.slice(0, 50)}`);

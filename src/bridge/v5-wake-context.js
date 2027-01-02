@@ -526,7 +526,14 @@ export function resolveReplyPolicy(services, turn) {
             expiresAt: imgTask.expiresAt,
           }
         : null;
-    if (turnRoPolicy.enforceTextReadOnly || turnRoPolicy.enforceActionGate) {
+    const scopedMcpMode = cfg.socialV2?.fastPath?.scopedReadOnlyMcp ?? 'auto';
+    const shouldPersistTurnLease = Boolean(
+      turnRoPolicy.enforceTextReadOnly ||
+      turnRoPolicy.enforceActionGate ||
+      imgTask ||
+      (scopedMcpMode !== false && isGroupSessionKey(key)),
+    );
+    if (shouldPersistTurnLease) {
       activeTurnReadOnlyLeases.set(canonLeaseKey, {
         ...turnRoPolicy,
         ...(imgTask ? { imageTaskId: imgTask.id, imageGenUserIds: [...imgTask.requesterSet] } : {}),

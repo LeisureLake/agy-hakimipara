@@ -2,6 +2,8 @@ import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { attachRequestDisconnectGuard, waitForSessionActivityOrBudget } from './session-activity.js';
 import { looksLikeUnfinished } from '../v2-wait.js';
 import { limitMcpWait } from '../v5/inspect-contracts.js';
+import { computeTurnReadOnlyLeaseMs } from './turn-access-policy.js';
+import { sniffWakePromptIntents, syncWakeImageTaskLease } from './wake-intents.js';
 function validateWait({ ctx, req, sendJson }, body) {
     const key = String(body.key ?? '').trim();
     if (!key) {
@@ -214,6 +216,82 @@ function sendWaitResult({ ctx, req, sendJson }, { key, replyWait, st, timeoutMs 
             ? [...st.recentMessages].reverse().find((m) => m && !m.isSelf)
             : null;
     const lastMessageUnfinished = lastNew ? looksLikeUnfinished(String(lastNew.tail || lastNew.plain || lastNew.text || '')) : false;
+    if (req.headers['x-agent-token'] && ctx.activeTurnReadOnlyLeases instanceof Map) {
+        const canonLeaseKey = ctx.canonicalV2Key?.(key) || key;
+        const leaseKey = ctx.activeTurnReadOnlyLeases.has(canonLeaseKey)
+            ? canonLeaseKey
+            : ctx.activeTurnReadOnlyLeases.has(key)
+                ? key
+                : canonLeaseKey;
+        const prevLease = ctx.activeTurnReadOnlyLeases.get(leaseKey);
+        const nowLeaseMs = Date.now();
+        const nextExpiresAt = Math.max(Number(prevLease?.expiresAt) || 0, nowLeaseMs + computeTurnReadOnlyLeaseMs(ctx.cfg));
+        let nextLease = prevLease && Number(prevLease.expiresAt) > 0
+            ? { ...prevLease, expiresAt: nextExpiresAt }
+            : /(?:^|:)group:/i.test(canonLeaseKey) &&
+                ctx.cfg?.socialV2?.wake?.preSleepWaitEnabled === true &&
+                ctx.cfg?.socialV2?.fastPath?.scopedReadOnlyMcp !== false &&
+                ctx.cfg?.socialV2?.fastPath?.scopedReadOnlyMcp !== true
+                ? { mode: 'open', enforceTextReadOnly: false, enforceActionGate: false, allowedCategories: [], expiresAt: nextExpiresAt }
+                : null;
+        if (newMessages.length > 0) {
+            const selfNames = [
+                typeof ctx.getSelfDisplayName === 'function' ? ctx.getSelfDisplayName() : '',
+                ctx.cfg?.workspaceTitle || '',
+            ].filter(Boolean);
+            const waitSniff = sniffWakePromptIntents({ unreadMessages: newMessages, directedWake: true, selfNames });
+            const imagegenAllowed = typeof ctx.v2ToolEnabled === 'function'
+                ? Boolean(ctx.v2ToolEnabled('sendGeneratedImage') || ctx.v2ToolEnabled('codexGenerateImage'))
+                : true;
+            if (waitSniff.needsImageGen) {
+                const imgTask = syncWakeImageTaskLease({
+                    key: canonLeaseKey,
+                    intentSniff: waitSniff,
+                    imagegenAllowed,
+                    conversationId: st?.lastConversationId || '',
+                    now: nowLeaseMs,
+                });
+                if (imgTask) {
+                    st._activeImageTask = {
+                        taskId: imgTask.id,
+                        requesterUserIds: [...imgTask.requesterSet],
+                        expiresAt: imgTask.expiresAt,
+                    };
+                    if (nextLease) {
+                        const cats = new Set(Array.isArray(nextLease.allowedCategories) ? nextLease.allowedCategories : []);
+                        cats.add('imageGen');
+                        cats.add('imageSend');
+                        nextLease = {
+                            ...nextLease,
+                            allowedCategories: [...cats],
+                            deliveryOnly: false,
+                            imageTaskId: imgTask.id,
+                            imageGenUserIds: [...imgTask.requesterSet],
+                        };
+                    }
+                }
+            }
+            else if (waitSniff.needsImageDelivery && nextLease) {
+                const cats = new Set(Array.isArray(nextLease.allowedCategories) ? nextLease.allowedCategories : []);
+                cats.add('imageSend');
+                const mergedDeliveryUids = [
+                    ...new Set([
+                        ...(Array.isArray(nextLease.imageDeliveryUserIds) ? nextLease.imageDeliveryUserIds : []),
+                        ...(Array.isArray(waitSniff.imageDeliveryUserIds) ? waitSniff.imageDeliveryUserIds : []),
+                    ]),
+                ];
+                nextLease = {
+                    ...nextLease,
+                    allowedCategories: [...cats],
+                    ...(!nextLease.imageTaskId ? { deliveryOnly: true } : {}),
+                    imageDeliveryUserIds: mergedDeliveryUids,
+                };
+            }
+        }
+        if (nextLease) {
+            ctx.activeTurnReadOnlyLeases.set(leaseKey, nextLease);
+        }
+    }
     clearPendingMergeState();
     finishWait();
     sendJson({

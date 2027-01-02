@@ -554,6 +554,7 @@ export async function serveAvatar({ url, isVirtualSystemFriend, sendJson, res, i
       .trim()
       .toLowerCase();
     if (!upstream.ok || !ct.startsWith('image/')) {
+      await upstream.body?.cancel?.().catch(() => {});
       if (asJson) sendJson({ ok: false, error: '头像拉取失败' }, 404);
       else {
         res.writeHead(404);

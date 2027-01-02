@@ -23,7 +23,7 @@ export function createRemoteTaskRoutes(ctx) {
         if (req.method === 'POST' && url.pathname === '/api/remote-task/agent/owner-chat')
             return postRemoteTaskAgentOwnerChat(input);
         // 以下管理端接口严禁带 x-agent-call 的智能体调用
-        if (url.pathname.startsWith('/api/remote-task/') && req.headers['x-agent-call'] !== undefined) {
+        if (url.pathname.startsWith('/api/remote-task/') && (req.headers['x-agent-call'] !== undefined || req.headers['x-agent-token'] !== undefined)) {
             sendJson({ ok: false, error: '该接口仅限管理端访问' }, 403, { safeError: true });
             return true;
         }

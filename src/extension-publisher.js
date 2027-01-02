@@ -603,6 +603,19 @@ function planRegistryUpdate(currentIndex, registryEntry, targetRepo, targetBranc
                 error: `远端 MOD 仓库已存在 ${entry.id} v${prevHit.version}，请将版本号递增为 ${suggested} 后再提交`,
             };
         }
+        if (cmp === 0 &&
+            prevHit.sha256 === entry.sha256 &&
+            publishMode === 'pr') {
+            const suggested = suggestNextPatchVersion(prevHit.version);
+            return {
+                ok: false,
+                status: 409,
+                alreadyPublished: true,
+                needVersionBump: true,
+                suggestedVersion: suggested,
+                error: `远端 MOD 仓库已收录完全相同的 ${entry.id} v${prevHit.version}（源码无改动），无需重复提交空 PR；如需更新请修改后将版本号递增为 ${suggested}`,
+            };
+        }
         if (prevHit.publishedAt)
             entry.publishedAt = prevHit.publishedAt;
     }

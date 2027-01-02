@@ -310,6 +310,81 @@
         "官方",
         "可选"
       ]
+    },
+    {
+      "id": "trpg-dice-policy",
+      "name": "跑团骰娘 · 暴击与暗骰规则",
+      "version": "1.0.0",
+      "api": 1,
+      "minPluginVersion": "5.0.0",
+      "description": "细化跑团大成功/大失败的角色卡吐槽触发范围，并支持暗骰群内静音与日志防剧透保护。不读取群号、玩家账号或发言文本。",
+      "author": "HakimiPara contributors",
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "module": "behavior",
+      "capabilities": [],
+      "hostAccess": [
+        "policy"
+      ],
+      "path": "packages/trpg-dice-policy-v1.0.0.zip",
+      "capsuleId": "trpg-dice-policy",
+      "capsuleLabel": "跑团骰娘规则",
+      "sizeBytes": 7722,
+      "sha256": "8740abe9dc9581e305ceb0ae513e9a228249ff29daaaf494dea6864b817faae1",
+      "requires": [],
+      "tags": [
+        "官方",
+        "可选"
+      ]
+    },
+    {
+      "id": "tabletop-policy",
+      "name": "群聊桌游 · 主持与防刷屏规则",
+      "version": "1.0.0",
+      "api": 1,
+      "minPluginVersion": "5.0.0",
+      "description": "管理海龟汤、谁是卧底与数字炸弹的私聊开桌限制、前缀防误触及 AI 汤主判题氛围风格。不接触会话身份与聊天原文。",
+      "author": "HakimiPara contributors",
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "module": "behavior",
+      "capabilities": [],
+      "hostAccess": [
+        "policy"
+      ],
+      "path": "packages/tabletop-policy-v1.0.0.zip",
+      "capsuleId": "tabletop-policy",
+      "capsuleLabel": "桌游主持规则",
+      "sizeBytes": 7753,
+      "sha256": "abfa93fbfb8c85b138c0fcb0c6eb0c2203e75cea56c9a5dfaf0d444db4c987e4",
+      "requires": [],
+      "tags": [
+        "官方",
+        "可选"
+      ]
+    },
+    {
+      "id": "image-search-policy",
+      "name": "以图搜图 · 引擎路由与触发规则",
+      "version": "1.0.0",
+      "api": 1,
+      "minPluginVersion": "5.0.0",
+      "description": "控制群聊自然语言搜图防误触与未指定分类时的默认搜图偏好（动漫 / 插画 / 通用），节省外部搜图配额。不接触图片字节或链接。",
+      "author": "HakimiPara contributors",
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "module": "daily",
+      "capabilities": [],
+      "hostAccess": [
+        "policy"
+      ],
+      "path": "packages/image-search-policy-v1.0.0.zip",
+      "capsuleId": "image-search-policy",
+      "capsuleLabel": "搜图触发与路由",
+      "sizeBytes": 7660,
+      "sha256": "f0c8e2dc4bc0aead880a455da8e9022ea29da1718c2e357d068895efb85d7bda",
+      "requires": [],
+      "tags": [
+        "官方",
+        "可选"
+      ]
     }
   ],
   "revoked": []

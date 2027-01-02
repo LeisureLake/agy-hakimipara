@@ -21,7 +21,7 @@ import { spawn } from 'node:child_process';
 import { compactJsPreservingTemplates, compactHtmlPreservingBlocks } from './mcp-console-compactor.js';
 import { readConsoleHtmlCached } from './console-template-assembler.js';
 import { lifecycleScript, connectionScript, resultScript, queueScript, browserScript, reloadScript } from './v5/console-adapter.js';
-import { deduplicateInlineSvgIcons, inlineConsoleStyles, packConsoleSections } from './v5/console-sections.js';
+import { deduplicateInlineSvgIcons, inlineConsoleStyles, packConsoleSections, packDeveloperKitJson } from './v5/console-sections.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { registerConsoleResources, registerConsoleEntry, registerBrowserActions } from './v5/console-tools.js';
 import { z } from 'zod';
@@ -465,12 +465,13 @@ ${queueScript}${browserScript}${reloadScript}})();`;
     let m;
     while ((m = tagRe.exec(block)) !== null) {
       const fileName = m[1];
-      const viewSrc = fs.readFileSync(path.join(CODE_ROOT, 'public', 'views', fileName), 'utf8');
+      const rawViewSrc = fs.readFileSync(path.join(CODE_ROOT, 'public', 'views', fileName), 'utf8');
+      const viewSrc = fileName === 'market-developer.js' ? packDeveloperKitJson(rawViewSrc) : rawViewSrc;
       chunks.push(compactJsPreservingTemplates(viewSrc, { tightOperators: true }).replace(/<\/script/gi, '<\\/script'));
     }
     if (!chunks.length) return '';
     const inflateSections =
-      'if(typeof window.__catTinyInflate==="function"){document.querySelectorAll("section[data-mcp-html],details[data-mcp-html]").forEach(function(el){try{var b=Uint8Array.from(atob(el.dataset.mcpHtml),function(c){return c.charCodeAt(0);});el.innerHTML=new TextDecoder().decode(window.__catTinyInflate(b,new Uint8Array(Number(el.dataset.mcpSize))));delete el.dataset.mcpHtml;delete el.dataset.mcpSize;}catch(_){console.warn("Failed to restore console section",el.id)}});}';
+      'if(typeof window.__catTinyInflate==="function"){document.querySelectorAll("[data-mcp-html]").forEach(function(el){try{var b=Uint8Array.from(atob(el.dataset.mcpHtml),function(c){return c.charCodeAt(0);});el.innerHTML=new TextDecoder().decode(window.__catTinyInflate(b,new Uint8Array(Number(el.dataset.mcpSize))));delete el.dataset.mcpHtml;delete el.dataset.mcpSize;}catch(_){console.warn("Failed to restore console section",el.id)}});}';
     const postBoot = [
       '["is-light","is-dark"].forEach(function(c){var s=document.querySelector("img.feedback-qr-img."+c+":not([data-cat-qr-copy])");if(!s)return;document.querySelectorAll(\'img[data-cat-qr-copy="\'+c+\'"]\').forEach(function(t){t.src=s.src;t.removeAttribute("data-cat-qr-copy");});});',
       'if (typeof showConsoleToast === "function") window.showConsoleToast = showConsoleToast;',

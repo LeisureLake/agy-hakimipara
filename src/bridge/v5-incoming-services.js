@@ -319,6 +319,7 @@ export function createRuntime(sources) {
     const { handleAdminSlashCommand, routeNonV2IncomingMessage, handlePokeNoticeImpl } = wireLegacy(sources);
     const runTabletop = createTabletopStage({
         trpgStore: inboundKnowledge.trpgStore,
+        extensionManager: inboundKnowledge.extensionManager,
         sanitizeDisplayName: inboundMessages.sanitizeDisplayName,
         getBot: inboundRuntime.getBot,
         convKey: inboundMessages.convKey,

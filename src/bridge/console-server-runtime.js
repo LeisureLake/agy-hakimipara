@@ -269,6 +269,8 @@ function runtimeBindings(deps) {
     socialV2,
     biliRuntime,
     activeTurnReadOnlyLeases,
+    pendingWakeKeys = null,
+    activeWaits = null,
     botPermissions,
     silenceJudge,
     sqliteMemory,
@@ -333,6 +335,8 @@ function runtimeBindings(deps) {
       socialV2,
       biliRuntime,
       activeTurnReadOnlyLeases,
+      pendingWakeKeys,
+      activeWaits,
       botPermissions,
       silenceJudge,
       sqliteMemory,
@@ -449,7 +453,14 @@ function createConsoleHttpServer(beginRequest) {
     ).trim();
     const sidecarShellGet = isSidecarReq && req.method === 'GET' && ['/', '/index.html', '/preload.js'].includes(url.pathname);
     const sidecarAuthOk = isSidecarReq && (sidecarShellGet || tokenEq(suppliedSidecarToken, runtimeSidecarToken));
-    const suppliedToken = String(queryToken ?? req.headers['x-console-token'] ?? '');
+    const allowReadCookie =
+      !isSidecarReq &&
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      req.headers['x-agent-call'] === undefined &&
+      req.headers['x-agent-token'] === undefined &&
+      String(req.headers['sec-fetch-site'] || '').toLowerCase() !== 'cross-site';
+    const cookieConsoleTok = allowReadCookie ? readBridgeCookie(req, '__cat_console_tok') : '';
+    const suppliedToken = String(queryToken ?? req.headers['x-console-token'] ?? cookieConsoleTok ?? '');
     const tokenMatches =
       sidecarAuthOk ||
       (() => {
@@ -593,6 +604,8 @@ function agentAccess(input, cfg, currentMode) {
     resolveAgentTokenIdentity,
     canonicalV2Key,
     activeTurnReadOnlyLeases,
+    pendingWakeKeys,
+    activeWaits,
     evaluateScopedMcpAccess,
     adminOnlyV2Paths,
   } = input;
@@ -652,16 +665,48 @@ function agentAccess(input, cfg, currentMode) {
       const ident = resolveAgentTokenIdentity(String(req.headers['x-agent-token']));
       if (ident?.key) {
         const canonIdent = canonicalV2Key(ident.key) || ident.key;
-        const rawLease = activeTurnReadOnlyLeases.get(canonIdent);
+        const altIdent = canonIdent.startsWith('qq:')
+          ? canonIdent.slice(3)
+          : /^(?:group|private):/i.test(canonIdent)
+            ? `qq:${canonIdent}`
+            : '';
+        const leaseHitKey = activeTurnReadOnlyLeases?.has?.(canonIdent)
+          ? canonIdent
+          : ident.key !== canonIdent && activeTurnReadOnlyLeases?.has?.(ident.key)
+            ? ident.key
+            : altIdent && activeTurnReadOnlyLeases?.has?.(altIdent)
+              ? altIdent
+              : canonIdent;
+        const rawLease = activeTurnReadOnlyLeases?.get?.(leaseHitKey);
         const validLease = rawLease && rawLease.expiresAt > Date.now() ? rawLease : null;
-        if (rawLease && !validLease) activeTurnReadOnlyLeases.delete(canonIdent);
+        if (rawLease && !validLease) activeTurnReadOnlyLeases.delete(leaseHitKey);
+        const isGroupIdent = /(?:^|:)group:/i.test(canonIdent);
+        const groupToolTurnOpen =
+          isGroupIdent &&
+          cfg.socialV2?.fastPath?.scopedReadOnlyMcp !== true &&
+          (cfg.socialV2?.wake?.preSleepWaitEnabled === true || cfg.socialV2?.fastPath?.enabled === false);
+        const hasInFlightTurn = Boolean(
+          validLease ||
+            pendingWakeKeys?.has?.(canonIdent) ||
+            pendingWakeKeys?.has?.(ident.key) ||
+            (altIdent && pendingWakeKeys?.has?.(altIdent)) ||
+            activeWaits?.has?.(canonIdent) ||
+            activeWaits?.has?.(ident.key) ||
+            (altIdent && activeWaits?.has?.(altIdent)),
+        );
+        const effectiveLease =
+          groupToolTurnOpen && hasInFlightTurn
+            ? validLease
+              ? { ...validLease, mode: 'open', enforceTextReadOnly: false, enforceActionGate: false }
+              : { mode: 'open', enforceTextReadOnly: false, enforceActionGate: false, allowedCategories: [] }
+            : validLease;
         const scCheck = evaluateScopedMcpAccess({
           boundKey: ident.key,
           requestedKey: qKey || ident.key,
           toolName: url.pathname,
           scopedReadOnlyMcp: cfg.socialV2?.fastPath?.scopedReadOnlyMcp ?? 'auto',
           denyWritesWithoutLease: cfg.socialV2?.fastPath?.denyWritesWithoutLease !== false,
-          turnPolicy: consolePolicy(activeTurnReadOnlyLeases, canonIdent, validLease),
+          turnPolicy: consolePolicy(activeTurnReadOnlyLeases, canonIdent, effectiveLease),
           canonicalizeKey: (k) => canonicalV2Key(k) ?? '',
         });
         if (!scCheck.allowed) {

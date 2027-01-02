@@ -43,9 +43,11 @@ function createAssetDownloader(fetchImpl) {
                 continue;
             }
             if (resp.status === 304) {
+                await resp.body?.cancel?.().catch(() => {});
                 return { status: 304, buffer: Buffer.alloc(0), headers: resp.headers, finalUrl: currentUrl };
             }
             if (!resp.ok) {
+                await resp.body?.cancel?.().catch(() => {});
                 throw makeMarketError('ERR_HTTP_STATUS', `远程返回 HTTP ${resp.status}`, resp.status === 404 ? 404 : 502);
             }
             const cl = Number(resp.headers?.get?.('content-length'));

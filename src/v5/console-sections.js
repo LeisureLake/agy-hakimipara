@@ -105,9 +105,38 @@ const MCP_SLIM_SECTIONS = [
     'roleLorebookDetails',
     'v2RemindersDetails',
     'v2ImageSearch',
+    'v2MusicConfigPage',
+    'memPaneGroups',
+    'v2PanelAdvanced',
+    'v2Tools',
+    'localInstallModalOverlay',
+    'modPublishModalOverlay',
 ];
+export function packDeveloperKitJson(jsText) {
+    const prefix = 'function getDeveloperKit(){return kit ??= ';
+    const idx = jsText.indexOf(prefix);
+    if (idx < 0)
+        return jsText;
+    const jsonStart = idx + prefix.length;
+    const endIdx = jsText.indexOf(';}', jsonStart);
+    if (endIdx < 0)
+        return jsText;
+    const rawJson = jsText.slice(jsonStart, endIdx);
+    try {
+        JSON.parse(rawJson);
+    }
+    catch {
+        return jsText;
+    }
+    const rawBytes = Buffer.from(rawJson, 'utf8');
+    const packed = deflateRawSync(rawBytes, { level: 9 }).toString('base64');
+    if (packed.length + 180 >= rawBytes.length)
+        return jsText;
+    const replacement = `function getDeveloperKit(){return kit ??= JSON.parse(new TextDecoder().decode(window.__catTinyInflate(Uint8Array.from(atob("${packed}"),function(c){return c.charCodeAt(0);}),new Uint8Array(${rawBytes.length}))))`;
+    return jsText.slice(0, idx) + replacement + jsText.slice(endIdx);
+}
 /**
- * 将非首屏面板的 <section> innerHTML 使用 deflateRawSync + Base64 无损压缩，
+ * 将非首屏面板的容器 innerHTML 使用 deflateRawSync + Base64 无损压缩，
  * 由合并视图 IIFE 首行调用 window.__catTinyInflate 同步还原（零 eval、兼容 default-src 'none' CSP）。
  */
 export function packConsoleSections(html) {
@@ -117,17 +146,20 @@ export function packConsoleSections(html) {
         const idIdx = out.indexOf(marker);
         if (idIdx < 0)
             continue;
-        const tag = id.startsWith('section-') ? 'section' : 'details';
-        const openStart = out.lastIndexOf('<' + tag, idIdx);
+        const openStart = out.lastIndexOf('<', idIdx);
         if (openStart < 0)
             continue;
+        const tagMatch = /^<([a-z0-9-]+)/i.exec(out.slice(openStart, idIdx));
+        if (!tagMatch)
+            continue;
+        const tag = tagMatch[1].toLowerCase();
         const openEnd = out.indexOf('>', idIdx);
         if (openEnd < 0)
             continue;
         const openTag = out.slice(openStart, openEnd + 1);
         if (openTag.includes('data-mcp-html='))
             continue;
-        // Match nested sections and details without consuming adjacent controls.
+        // Match nested containers without consuming adjacent controls.
         let depth = 1;
         let cursor = openEnd + 1;
         let closeStart = -1;

@@ -1214,7 +1214,7 @@ html[data-theme="dark"]:not([data-theme-variant^="google-"]) .sess-drawer-backdr
   html:not([data-theme-variant^="google-"]) .sess-drawer.is-open { transform: translate3d(0, 0, 0) scale(1); }
 }
 @media (max-width: 640px) {
-  html:not([data-theme-variant^="google-"]) .sess-drawer { border-radius: 22px 0 0 22px; border: 1px solid var(--card-border); border-right: 0; overflow: hidden; }
+  html:not([data-theme-variant^="google-"]) .sess-drawer { width: 100vw; max-width: 100vw; height: 100dvh; border-radius: 0; border: 0; overflow: hidden; }
 }
 html:not([data-theme-variant^="google-"]):not([data-theme="dark"]) .sess-drawer {
   background: rgba(255, 255, 255, 0.78);

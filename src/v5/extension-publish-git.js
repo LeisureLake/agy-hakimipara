@@ -104,6 +104,9 @@ async function buildAndCreateModCommit(ghRequest, { token, workRepo, parentCommi
         method: 'POST',
         body: { base_tree: parentTreeSha, tree: treeEntries },
     });
+    if (sourceOnly && parentTreeSha && String(newTreeRes.data?.sha || '') === String(parentTreeSha)) {
+        throw new Error(`插件 ${entry.id} v${entry.version} 与远端 mods-registry 源码完全一致，已拦截零改动空提交`);
+    }
     const actionVerb = prevHit ? 'update' : 'publish';
     const commitRes = await ghRequest(token, `/repos/${workRepo}/git/commits`, {
         method: 'POST',

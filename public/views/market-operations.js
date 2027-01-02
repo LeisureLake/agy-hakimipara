@@ -143,9 +143,9 @@ async function installMarketBundle(e) {
     return uiAlert("轻量组合无需加装插件。现有插件保持不变。");
   if (e !== "standard" && e !== "full" && e !== "enhanced")
     return;
-  const a = e === "enhanced" ? [["music-policy", "点歌偏好"], ["fact-check-policy", "事实核查降噪"], ["sticker-learning", "表情学习"]] : [["idiom-analyzer", "成语解析"], ["repeat-chain", "群聊复读"]];
+  const a = e === "enhanced" ? [["music-policy", "点歌偏好"], ["fact-check-policy", "事实核查降噪"], ["sticker-learning", "表情学习"], ["image-search-policy", "搜图触发与路由"]] : [["idiom-analyzer", "成语解析"], ["repeat-chain", "群聊复读"]];
   if (e === "full")
-    a.push(["video-extractor", "外链视频"], ["search-ranking", "搜索排序"]);
+    a.push(["video-extractor", "外链视频"], ["search-ranking", "搜索排序"], ["trpg-dice-policy", "跑团骰娘规则"], ["tabletop-policy", "桌游主持规则"]);
   if (!await uiConfirm("从本地随包目录补装以下插件？\n" + a.map((t) => t[1]).join("、") + "\n已有插件原样保留，不会自动授权。"))
     return;
   await runMarketOperation(async () => {

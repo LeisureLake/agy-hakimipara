@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { summarizePromptForLivePreview } from '../agy-client.js';
 import { buildBoundGroupMemberBiliMemoryBlock, findBiliMemberBindingByMid, normalizeBiliConfig, parseRoamShareTargets } from '../bili-client.js';
 import { parsePlatformKey, makePlatformKey, resolveLegacyBareKey } from '../platform-key.js';
+import { computeTurnReadOnlyLeaseMs } from '../v5/turn-access-policy.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
 function setupScheduler(services) {
     const { cfg, api, isAgyBackend, socialV2, sqliteMemory, biliRuntime, biliClient, companionState, sharedMemory, reminderStore, onebotHealth, qqEntityIds, wechatEntityIds, pendingCarryoverReasons, } = services.reminderStores;
@@ -329,7 +330,7 @@ function createRoamTargets({ isSessionAllowedInCurrentMode, qqEntityIds, wechatE
     }
     return { resolveRoamTargets };
 }
-function createRoamQqDelivery({ activeTurnReadOnlyLeases, canonicalV2Key, biliRuntime, ownerContext, resolveSessionRole, roleForWake, currentRoleHint, getSocialV2State, buildV2TargetTokenHeader, deliverPrompt, log, appendActivity, }) {
+function createRoamQqDelivery({ activeTurnReadOnlyLeases, canonicalV2Key, cfg, biliRuntime, ownerContext, resolveSessionRole, roleForWake, currentRoleHint, getSocialV2State, buildV2TargetTokenHeader, deliverPrompt, log, appendActivity, }) {
     const clearReadOnlyLeaseForTarget = (targetKey) => {
         if (!(activeTurnReadOnlyLeases instanceof Map) || !targetKey)
             return;
@@ -412,6 +413,16 @@ function createRoamQqDelivery({ activeTurnReadOnlyLeases, canonicalV2Key, biliRu
                 armActiveRoamTurn(rawTarget, v.bvid, v.url);
                 if (isV2 && !fastTagEnabled) {
                     clearReadOnlyLeaseForTarget(rawTarget);
+                    if (activeTurnReadOnlyLeases instanceof Map && cfg?.socialV2?.fastPath?.scopedReadOnlyMcp !== false && cfg?.socialV2?.fastPath?.scopedReadOnlyMcp !== true) {
+                        const canon = (typeof canonicalV2Key === 'function' ? canonicalV2Key(rawTarget) : '') || rawTarget;
+                        activeTurnReadOnlyLeases.set(canon, {
+                            mode: 'open',
+                            enforceTextReadOnly: false,
+                            enforceActionGate: false,
+                            allowedCategories: [],
+                            expiresAt: Date.now() + computeTurnReadOnlyLeaseMs(cfg),
+                        });
+                    }
                 }
                 if (shouldStageCover && biliRuntime?.pendingRoamCovers instanceof Map) {
                     biliRuntime.pendingRoamCovers.set(rawTarget, {
@@ -666,6 +677,16 @@ function createReminderDelivery(input) {
                     const canon = typeof canonicalV2Key === 'function' ? canonicalV2Key(rem.key) : '';
                     if (canon)
                         activeTurnReadOnlyLeases.delete(canon);
+                    if (curMode === 'reserved2' && cfg?.socialV2?.fastPath?.scopedReadOnlyMcp !== false && cfg?.socialV2?.fastPath?.scopedReadOnlyMcp !== true) {
+                        const leaseKey = canon || rem.key;
+                        activeTurnReadOnlyLeases.set(leaseKey, {
+                            mode: 'open',
+                            enforceTextReadOnly: false,
+                            enforceActionGate: false,
+                            allowedCategories: rem.speakVoice ? ['voice'] : [],
+                            expiresAt: Date.now() + computeTurnReadOnlyLeaseMs(cfg),
+                        });
+                    }
                 }
                 return true;
             },

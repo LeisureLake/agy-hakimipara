@@ -1,4 +1,5 @@
 import { fallbackChannel } from '../runtime-error-telemetry.js';
+import { commitTempFileSync } from './atomic-json-writer.js';
 export function record(value) {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -149,9 +150,10 @@ export function normalizeStoredEntry(raw) {
 export function defaultAtomicWriteJson(filePath, data, { mode } = {}) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    const text = JSON.stringify(data, null, 2);
     try {
-        fs.writeFileSync(tmp, JSON.stringify(data, null, 2), mode ? { encoding: 'utf8', mode } : 'utf8');
-        fs.renameSync(tmp, filePath);
+        fs.writeFileSync(tmp, text, mode ? { encoding: 'utf8', mode } : 'utf8');
+        commitTempFileSync(tmp, filePath, text, { mode: mode ?? 0, allowInPlace: true });
     }
     finally {
         try {

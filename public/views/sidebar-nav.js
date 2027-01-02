@@ -705,6 +705,27 @@ const registerSidebarPlugins = (model, selectors, layout, listeners) => {
         }
         renderSidebar();
     };
+    function centerActiveMobileCapsule(viewId) {
+        if (!navEl || !viewId || typeof window.matchMedia !== 'function')
+            return;
+        if (!window.matchMedia('(max-width: 860px)').matches)
+            return;
+        var activeBtn = typeof navEl.querySelector === 'function'
+            ? navEl.querySelector('.nav-item[data-view="' + String(viewId).replace(/"/g, '') + '"]')
+            : null;
+        if (!activeBtn || activeBtn.hidden || !(navEl.scrollWidth > navEl.clientWidth + 4))
+            return;
+        var targetLeft = Math.max(0, (Number(activeBtn.offsetLeft) || 0) - ((Number(navEl.clientWidth) || 0) - (Number(activeBtn.offsetWidth) || 0)) / 2);
+        try {
+            if (typeof navEl.scrollTo === 'function')
+                navEl.scrollTo({ left: targetLeft, behavior: 'smooth' });
+            else
+                navEl.scrollLeft = targetLeft;
+        }
+        catch (_) {
+            navEl.scrollLeft = targetLeft;
+        }
+    }
     // Public hooks for router.js and future plugin market extensions
     window.onConsolePageChangedForSidebar = function onConsolePageChangedForSidebar(page) {
         var nextView = String(page || '');
@@ -715,6 +736,7 @@ const registerSidebarPlugins = (model, selectors, layout, listeners) => {
                 state.activeDrawerModule = ownerMod;
                 renderSidebar({ skipThumbSync: true });
             }
+            centerActiveMobileCapsule(nextView);
             return;
         }
         // list 模式快路径：若目标胶囊已在可见侧栏中（未折叠且不在隐藏插件组），跳过全量 renderSidebar 遍历与 DOM 重写
@@ -731,10 +753,12 @@ const registerSidebarPlugins = (model, selectors, layout, listeners) => {
                 !targetBtn.hidden &&
                 (!targetBtn.dataset || targetBtn.dataset.sidebarFolded !== '1') &&
                 !(hiddenListEl && typeof hiddenListEl.contains === 'function' && hiddenListEl.contains(targetBtn))) {
+                centerActiveMobileCapsule(nextView);
                 return;
             }
         }
         renderSidebar({ skipThumbSync: true });
+        centerActiveMobileCapsule(nextView);
     };
     window.registerSidebarNavCapsule = function registerSidebarNavCapsule(moduleId, buttonEl) {
         var modId = logic.normalizeModuleId(moduleId);

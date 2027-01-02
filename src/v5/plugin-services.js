@@ -69,7 +69,7 @@ const policies = new WeakMap();
 export function openPolicy(manager, id) {
     return manager ? policies.get(manager)?.(id) : undefined;
 }
-const policyIds = new Set(['idiom-analyzer', 'video-extractor', 'repeat-chain', 'search-ranking', 'music-policy', 'fact-check-policy', 'sticker-learning']);
+const policyIds = new Set(['idiom-analyzer', 'video-extractor', 'repeat-chain', 'search-ranking', 'music-policy', 'fact-check-policy', 'sticker-learning', 'trpg-dice-policy', 'tabletop-policy', 'image-search-policy']);
 const learning = new WeakMap();
 export function stickerLearningRules(manager) {
     return manager ? learning.get(manager)?.() : undefined;

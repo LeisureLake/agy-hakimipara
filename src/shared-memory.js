@@ -1,4 +1,5 @@
 import { createLedgerCodec } from './v5/legacy-storage.js';
+import { commitTempFileSync } from './v5/atomic-json-writer.js';
 function isRecord(raw) {
     return raw !== null && typeof raw === 'object';
 }
@@ -138,13 +139,17 @@ function enqueue(key, operation) {
 }
 function writeJson(target, data, expected, staged) {
     const tmp = staged ?? temporaryPath(target);
-    try {
-        if (!staged)
-            fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+    const text = JSON.stringify(data, null, 2) + '\n';
+    const checkExpected = () => {
         const current = revision(fs.lstatSync(target, { bigint: true, throwIfNoEntry: false }));
         if (expected !== undefined && current !== expected)
             throw Error('共享记忆已变更，请刷新后重试');
-        fs.renameSync(tmp, target);
+    };
+    try {
+        if (!staged)
+            fs.writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' });
+        checkExpected();
+        commitTempFileSync(tmp, target, text, { mode: 0o600, allowInPlace: !staged, beforeInPlace: checkExpected });
     }
     catch (error) {
         if (!staged && error.code !== 'EEXIST') {

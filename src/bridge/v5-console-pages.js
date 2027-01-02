@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { boundPortOf, getCachedConsoleIndexPayload, ifNoneMatchHit, selectPrecompressedConsolePayload, negotiateGzipPayload, } from './v5-console-response.js';
-export function serveConsolePage({ req, url, SECURITY_HEADERS, CODE_ROOT, getConsoleAssetVer, isSidecarReq, boundBridgePort, tokenEq, runtimeSidecarToken, res, }) {
+export function serveConsolePage({ req, url, SECURITY_HEADERS, CODE_ROOT, getConsoleAssetVer, isSidecarReq, boundBridgePort, tokenEq, runtimeSidecarToken, getConsoleToken, res, }) {
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
         const pageHeaders = {
             ...SECURITY_HEADERS,
@@ -34,6 +34,14 @@ export function serveConsolePage({ req, url, SECURITY_HEADERS, CODE_ROOT, getCon
                 if (urlTok && tokenEq(urlTok, runtimeSidecarToken)) {
                     pageHeaders['set-cookie'] =
                         `__cat_sidecar_tok=${encodeURIComponent(runtimeSidecarToken)}; HttpOnly; SameSite=Strict; Path=/`;
+                }
+            }
+            else {
+                const liveConsoleTok = typeof getConsoleToken === 'function' ? String(getConsoleToken() || '').trim() : '';
+                const urlConsoleTok = String(url.searchParams.get('token') ?? '').trim();
+                if (liveConsoleTok && urlConsoleTok && tokenEq(urlConsoleTok, liveConsoleTok)) {
+                    pageHeaders['set-cookie'] =
+                        `__cat_console_tok=${encodeURIComponent(liveConsoleTok)}; HttpOnly; SameSite=Strict; Path=/`;
                 }
             }
             const entry = getCachedConsoleIndexPayload(html, `${verSuffix}:${isSidecarReq ? 1 : 0}:${boundBridgePort}`);

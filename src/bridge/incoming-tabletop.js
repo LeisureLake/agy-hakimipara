@@ -1,11 +1,14 @@
 import { handleTrpgCommand } from '../trpg-dice.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
+import { resolveTrpgPolicy } from '../v5/trpg-plugin.js';
+import { applyTabletopHostStyle, resolveTabletopPolicy } from '../v5/tabletop-plugin.js';
 function noteFailedSend() {
     fallbackChannel.publish('bridge.incoming-tabletop:send');
 }
-function captureStage({ trpgStore, sanitizeDisplayName, getBot, convKey, sendToQQ, recordSentMessagesV2, getSelfDisplayName, appendActivity, isGroupMutedNow, appendSocialV2Message, lastSendSucceeded, getSocialV2State, saveSocialV2State, scheduleWakeV2, }) {
+function captureStage({ trpgStore, extensionManager = null, sanitizeDisplayName, getBot, convKey, sendToQQ, recordSentMessagesV2, getSelfDisplayName, appendActivity, isGroupMutedNow, appendSocialV2Message, lastSendSucceeded, getSocialV2State, saveSocialV2State, scheduleWakeV2, }) {
     return {
         trpgStore,
+        extensionManager,
         sanitizeDisplayName,
         getBot,
         convKey,
@@ -92,7 +95,17 @@ export function createTabletopStage(deps) {
     };
 }
 async function deliverDice(turn, trpgSender, trpgRes) {
-    const { incomingChannel, getBot, event, convKey, key, sendToQQ, currentMode, recordSentMessagesV2, trpgStore, plainContent, receivedAt, getSelfDisplayName, selfUserId, appendActivity, } = turn;
+    const { incomingChannel, getBot, event, convKey, key, kind, sendToQQ, currentMode, recordSentMessagesV2, trpgStore, plainContent, receivedAt, getSelfDisplayName, selfUserId, appendActivity, extensionManager, } = turn;
+    const isRecordingLog = Boolean(trpgStore?.logs?.isRecording?.(key));
+    const trpgPolicy = await resolveTrpgPolicy(extensionManager, {
+        isGroup: kind === 'group',
+        hasCrit: Boolean(trpgRes.critEvent),
+        critKind: trpgRes.critEvent?.kind || trpgRes.critEvent?.type || '',
+        hasPrivateReply: Boolean(trpgRes.privateReply),
+        isRecordingLog,
+    });
+    if (turn.ticket?.recalled)
+        return;
     if (trpgRes.groupCardUpdate && incomingChannel === 'qq') {
         const gcu = trpgRes.groupCardUpdate;
         void Promise.resolve(getBot?.()?.setGroupCard?.(Number(gcu.groupId), Number(gcu.userId), gcu.card)).catch(() => fallbackChannel.publish('bridge.incoming-tabletop:group-card'));
@@ -105,7 +118,7 @@ async function deliverDice(turn, trpgSender, trpgRes) {
                 recordSentMessagesV2(key, [trpgRes.privateReply], { skipTrpgLog: true });
         }
         else {
-            if (trpgRes.publicReply) {
+            if (trpgRes.publicReply && !trpgPolicy.suppressPublicOnHidden) {
                 await sendToQQ(key, trpgRes.publicReply, { ai: false }).catch(noteFailedSend);
                 if (currentMode === 'reserved2')
                     recordSentMessagesV2(key, [trpgRes.publicReply], { skipTrpgLog: true });
@@ -118,7 +131,7 @@ async function deliverDice(turn, trpgSender, trpgRes) {
         if (currentMode === 'reserved2')
             recordSentMessagesV2(key, [trpgRes.publicReply], { skipTrpgLog: true });
     }
-    if (trpgStore?.logs?.isRecording?.(key) && !/(?:^|\s)[.。]\s*log(?:\s|$)/i.test(plainContent)) {
+    if (isRecordingLog && !(trpgRes.privateReply && trpgPolicy.skipLogOnHidden) && !/(?:^|\s)[.。]\s*log(?:\s|$)/i.test(plainContent)) {
         const sheetWho = trpgStore.getSheet?.(key, event.user_id)?.customName || trpgSender;
         trpgStore.logs.recordLine(key, {
             sender: sheetWho,
@@ -140,12 +153,13 @@ async function deliverDice(turn, trpgSender, trpgRes) {
         }
     }
     appendActivity(`${key} [trpg] ${trpgSender} 执行骰娘指令：${plainContent.slice(0, 60)}`);
-    return finishDice(turn, trpgSender, trpgRes);
+    return finishDice(turn, trpgSender, trpgRes, trpgPolicy);
 }
-function finishDice(turn, trpgSender, trpgRes) {
+function finishDice(turn, trpgSender, trpgRes, trpgPolicy) {
     const { currentMode, cfg, socialV2, isGroupMutedNow, key, appendSocialV2Message, textContent, plainContent, quoteTargetIsSelf, isOwner, event, mediaList, receivedAt, quotedMessageId, flushDeferredExtHistory, selfUserId, } = turn;
     if (currentMode === 'reserved2' &&
         trpgRes.critEvent &&
+        trpgPolicy?.allowCritRoast !== false &&
         cfg.socialV2?.trpg?.personaRoastOnCrit !== false &&
         !socialV2.paused &&
         !isGroupMutedNow(key)) {
@@ -162,12 +176,25 @@ function finishDice(turn, trpgSender, trpgRes) {
         return;
     }
 }
-function playTabletop(turn, trpgCritEvent) {
-    const { senderIsListedBot, effectiveBuiltinText, trpgStore, kind, sanitizeDisplayName, event, currentMode, cfg, socialV2, isGroupMutedNow, key, extractNonSelfMentions, isOwner, } = turn;
+async function playTabletop(turn, trpgCritEvent) {
+    const { senderIsListedBot, effectiveBuiltinText, trpgStore, kind, sanitizeDisplayName, event, currentMode, cfg, socialV2, isGroupMutedNow, key, extractNonSelfMentions, isOwner, extensionManager, } = turn;
     if (!senderIsListedBot &&
         !trpgCritEvent &&
         effectiveBuiltinText &&
         trpgStore?.tabletop?.handleIncomingMessage) {
+        const trimmedTt = String(effectiveBuiltinText || '').trim();
+        const explicitPrefix = trimmedTt.startsWith('.') || trimmedTt.startsWith('。');
+        const isLookupCard = /^[.。]\s*查词(?:\s|$)/u.test(trimmedTt);
+        const ttPolicy = await resolveTabletopPolicy(extensionManager, {
+            isGroup: kind === 'group',
+            explicitPrefix,
+            isLookupCard,
+        });
+        if (turn.ticket?.recalled)
+            return;
+        if (ttPolicy.blockEntry) {
+            return continueChat(turn, trpgCritEvent);
+        }
         const ttSender = kind === 'group'
             ? sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id)
             : sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || String(event.user_id);
@@ -187,12 +214,12 @@ function playTabletop(turn, trpgCritEvent) {
             aiHostAvailable,
         });
         if (ttRes?.handled) {
-            return deliverTabletop(turn, ttSender, ttRes);
+            return deliverTabletop(turn, ttSender, ttRes, ttPolicy);
         }
     }
     return continueChat(turn, trpgCritEvent);
 }
-async function deliverTabletop(turn, ttSender, ttRes) {
+async function deliverTabletop(turn, ttSender, ttRes, ttPolicy = null) {
     const { key, convKey, incomingChannel, sendToQQ, lastSendSucceeded, currentMode, recordSentMessagesV2, appendActivity, plainContent, } = turn;
     const pubTargetKey = ttRes.targetSessionKey || key;
     const failedDealTargets = [];
@@ -233,16 +260,17 @@ async function deliverTabletop(turn, ttSender, ttRes) {
         }
     }
     appendActivity(`${pubTargetKey} [tabletop] ${ttSender}：${plainContent.slice(0, 60)}`);
-    recordTabletop(turn, ttSender, ttRes, pubTargetKey);
+    recordTabletop(turn, ttSender, ttRes, pubTargetKey, ttPolicy);
     return undefined;
 }
-function recordTabletop(turn, ttSender, ttRes, pubTargetKey) {
+function recordTabletop(turn, ttSender, ttRes, pubTargetKey, ttPolicy = null) {
     const { currentMode, appendSocialV2Message, key, textContent, plainContent, quoteTargetIsSelf, isOwner, event, mediaList, receivedAt, quotedMessageId, flushDeferredExtHistory, getSocialV2State, saveSocialV2State, scheduleWakeV2, selfUserId, } = turn;
     if (currentMode === 'reserved2') {
         appendSocialV2Message(key, ttSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, [], receivedAt, false, quotedMessageId, { kind: 'tabletop', skipMemeSuspect: true });
         flushDeferredExtHistory();
         if (ttRes.aiHostDirective) {
-            const hostNote = `[海龟汤汤主指令] ${ttRes.aiHostDirective}`;
+            const styledDirective = applyTabletopHostStyle(ttRes.aiHostDirective, ttPolicy?.hostStyle);
+            const hostNote = `[海龟汤汤主指令] ${styledDirective}`;
             appendSocialV2Message(key, '系统', hostNote, hostNote, false, false, null, [], null, []);
             const hostSt = getSocialV2State(key);
             hostSt.bootstrapSent = true;

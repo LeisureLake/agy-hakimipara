@@ -166,7 +166,10 @@ function createStorage({ now, fetchImpl, credFile, devIdFile, buvidFile }, throt
         headers: { 'user-agent': DEFAULT_UA, referer: 'https://www.bilibili.com/' },
         signal: AbortSignal.timeout(12_000),
       });
-      if (!res.ok) return { buvid3: '', buvid4: '', bNut: '' };
+      if (!res.ok) {
+        await res.body?.cancel?.().catch(() => {});
+        return { buvid3: '', buvid4: '', bNut: '' };
+      }
       const j = await readResponseExactJson(res);
       const b3 = String(j?.data?.b_3 ?? '').trim();
       const b4 = String(j?.data?.b_4 ?? '').trim();
