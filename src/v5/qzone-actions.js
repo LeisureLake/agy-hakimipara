@@ -1,5 +1,5 @@
 import { cleanShortText, parseQzoneJsonp, isAllowedQzoneImagePath } from './qzone-content.js';
-function checkPostLimits(cfg, ledger, nowMs, getLedgerSummary) {
+export function evaluatePostLimits(cfg, ledger, nowMs) {
     if (!cfg.enabled) {
         return {
             ok: false,
@@ -23,7 +23,6 @@ function checkPostLimits(cfg, ledger, nowMs, getLedgerSummary) {
             statusCode: 429,
             reason: 'daily_limit',
             error: `今日发布空间说说已达配额上限 (${ledger.posts}/${cfg.dailyPostLimit})`,
-            ledger: getLedgerSummary(nowMs),
         };
     }
     if (cfg.minPostIntervalMin > 0 && ledger.lastPostAt > 0) {
@@ -35,11 +34,15 @@ function checkPostLimits(cfg, ledger, nowMs, getLedgerSummary) {
                 statusCode: 429,
                 reason: 'cooldown',
                 error: `说说发布间隔冷却中，请等待约 ${waitMin} 分钟后再发`,
-                ledger: getLedgerSummary(nowMs),
             };
         }
     }
     return null;
+}
+// Only the publisher needs a full ledger in a rejection response.
+function checkPostLimits(cfg, ledger, nowMs, getLedgerSummary) {
+    const blocked = evaluatePostLimits(cfg, ledger, nowMs);
+    return blocked?.statusCode === 429 ? { ...blocked, ledger: getLedgerSummary(nowMs) } : blocked;
 }
 function preparePost(services, content, imagePaths) {
     const { validateOutboundQzoneText, rootDir, codeRoot } = services;

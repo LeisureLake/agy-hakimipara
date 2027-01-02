@@ -7,7 +7,8 @@ import { createAgyDailySchedule } from '../agy-daily-schedule.js';
 import { getBeijingDateParts } from '../douyin-watch.js';
 import { DEFAULT_QZONE_CONFIG, createQzoneClient, filterPublicSafeMemoriesForQzone, normalizeQzoneConfig, } from '../qzone-client.js';
 import { generateImageViaComfyUi, generateImageViaOpenAiCompat } from '../ref-image-lib.js';
-import { managedStudio, renderStudio } from '../v5/studio-fallback.js';
+import { managedStudio, NativeImageOutputError, renderStudio } from '../v5/studio-fallback.js';
+import { evaluatePostLimits } from '../v5/qzone-actions.js';
 import { qzoneMain, qzoneCliOnly, recentPosts } from '../v5/qzone-media.js';
 import { describeBrowseError, } from './v5-companion-contracts.js';
 export function setupQzoneClient(ports, cfgInit) {
@@ -218,7 +219,9 @@ function createQzoneImages(ports) {
                 catch (cause) {
                     if (cause instanceof Error && cause.name === 'AbortError')
                         throw cause;
-                    log('[qzone] 动态配图生成失败');
+                    // A routing hint is sufficient. Never include the prompt, model text or local file paths.
+                    const detail = cause instanceof NativeImageOutputError ? '（' + cause.message + '）' : '';
+                    log('[qzone] 动态配图生成失败' + detail);
                 }
             }
         }
@@ -271,6 +274,13 @@ export function createQzonePosting(ports, qzoneClient, companionState, agyDailyS
         const safeFacts = qCfg.postPublic || legacy ? publicFacts(legacy) : [];
         return { slot, studioText, safeFacts };
     }
+    // Run before drafting, then re-evaluate after waiting for the account lock.
+    function postBlock(qCfg, force, ledger, now) {
+        if (!force && (ledger.autoPostedToday || ledger.pausedReason || getBeijingDateParts(now).hour !== qCfg.autoPostHour)) {
+            return { ok: false, skipped: true, error: '未到定时窗口或今日已发布' };
+        }
+        return evaluatePostLimits(qCfg, ledger, now);
+    }
     async function composePost({ force = false, isCurrent = () => true }) {
         const qCfg = normalizeQzoneConfig(getCfg().qzone);
         if (!qCfg.enabled)
@@ -281,11 +291,11 @@ export function createQzonePosting(ports, qzoneClient, companionState, agyDailyS
         const cli = qzoneCliOnly(getCfg().agy);
         if (qCfg.postAgent && cli && !ROOT)
             return { ok: false, skipped: true, error: 'agy-cli 缺少隔离任务目录' };
-        const ledger = qzoneClient.getLedgerSummary();
-        const { hour } = getBeijingDateParts();
-        if (!force && (ledger.autoPostedToday || ledger.pausedReason || hour !== qCfg.autoPostHour)) {
-            return { ok: false, skipped: true, error: '未到定时窗口或今日已发布' };
-        }
+        const now = Date.now();
+        const ledger = qzoneClient.peekPostWindow?.(now) ?? qzoneClient.getLedgerSummary(now);
+        const blocked = postBlock(qCfg, force, ledger, now);
+        if (blocked)
+            return blocked;
         const current = () => isCurrent() && getCfg().liteRuntime !== true &&
             (!(qCfg.postAgent || qCfg.postNativeImage) || cli === qzoneCliOnly(getCfg().agy)) &&
             JSON.stringify(normalizeQzoneConfig(getCfg().qzone)) === JSON.stringify(qCfg) &&
@@ -335,6 +345,11 @@ export function createQzonePosting(ports, qzoneClient, companionState, agyDailyS
         return recent.post(scope, content, async () => {
             if (!current())
                 return { ok: false, skipped: true, error: '定时任务已取消' };
+            // Drafting and waiting for the account lock can overlap a separate manual post.
+            const readyAt = Date.now();
+            const changed = postBlock(qCfg, force, qzoneClient.peekPostWindow?.(readyAt) ?? ledger, readyAt);
+            if (changed)
+                return changed;
             const imagePaths = await resolveDynamicQzoneImages({
                 qCfg, current, content, imagePrompt, slot, studioText, roleName,
             }, qCfg.postGalleryFallback === true).catch((cause) => {

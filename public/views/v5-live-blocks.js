@@ -18,9 +18,9 @@ function looksLikeEnglishThinking(e) {
   const a = (i.match(/[\u4e00-\u9fff]/g) || []).length;
   if (n < 10)
     return false;
-  const r = /\b[A-Za-z]{2,}(?:'[A-Za-z]+)?\s+[A-Za-z]{1,}(?:'[A-Za-z]+)?\s+[A-Za-z]{2,}\b/.test(i);
-  const l = /\b(?:the|and|for|with|that|this|from|user|let's|lets|should|need|will|check|reply|send|message|because|since|about|want|wants|asking|asked|thinking|response)\b/i.test(i);
-  if (r || l)
+  const s = /\b[A-Za-z]{2,}(?:'[A-Za-z]+)?\s+[A-Za-z]{1,}(?:'[A-Za-z]+)?\s+[A-Za-z]{2,}\b/.test(i);
+  const o = /\b(?:the|and|for|with|that|this|from|user|let's|lets|should|need|will|check|reply|send|message|because|since|about|want|wants|asking|asked|thinking|response)\b/i.test(i);
+  if (s || o)
     return true;
   if (a >= 8 && a * 2 >= n)
     return false;
@@ -34,8 +34,8 @@ function updateThinkingTitleBadge(e, t = "") {
   if (!n)
     return;
   const a = Boolean(i?.classList?.contains("is-thinking"));
-  const r = a ? "🧠 正在思考中…" : "💭 思考过程";
-  n.textContent = t ? `${r} · ${t}` : r;
+  const s = a ? "🧠 正在思考中…" : "💭 思考过程";
+  n.textContent = t ? `${s} · ${t}` : s;
 }
 function applyThinkingBlockDisplay(e, t) {
   if (!e)
@@ -43,10 +43,10 @@ function applyThinkingBlockDisplay(e, t) {
   const i = e.dataset?.origText ?? e.textContent ?? "";
   const n = e.dataset?.zhText ?? "";
   const a = shouldTranslateLiveThinking() && Boolean(n);
-  const r = a ? n : i;
-  e.textContent = r;
+  const s = a ? n : i;
+  e.textContent = s;
   if (t) {
-    t.textContent = summarizeLiveThinkingTail(r);
+    t.textContent = summarizeLiveThinkingTail(s);
   }
   updateThinkingTitleBadge(e, a ? "已中译" : "");
 }
@@ -60,25 +60,25 @@ function requestThinkingBlockTranslate(e, t, { immediate: i = false, retryCount:
     applyThinkingBlockDisplay(e, t);
     return;
   }
-  const r = thinkingTranslateTimers.get(e);
-  if (r) {
-    clearTimeout(r);
+  const s = thinkingTranslateTimers.get(e);
+  if (s) {
+    clearTimeout(s);
     thinkingTranslateTimers.delete(e);
   }
-  const l = async () => {
+  const o = async () => {
     thinkingTranslateTimers.delete(e);
     if (!shouldTranslateLiveThinking())
       return;
     await translateLiveBlock(e, t, n);
   };
   if (i || !e.dataset?.zhText && !e.dataset?.trSeq && a.length >= 48) {
-    void l();
+    void o();
     return;
   }
-  const s = setTimeout(() => {
-    void l();
+  const l = setTimeout(() => {
+    void o();
   }, THINKING_TRANSLATE_DEBOUNCE_MS);
-  thinkingTranslateTimers.set(e, s);
+  thinkingTranslateTimers.set(e, l);
 }
 function summarizeLiveThinkingTail(e) {
   const t = String(e || "").trim();
@@ -101,12 +101,12 @@ function renderLiveToolsSummary(e, t, i) {
   t.hidden = false;
   const n = Boolean(e.el?.classList.contains("is-tools-expanded"));
   const a = [
-    ...new Set(i.map((o) => String(o.label || "").replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, "").trim()).filter(Boolean))
+    ...new Set(i.map((r) => String(r.label || "").replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, "").trim()).filter(Boolean))
   ];
-  const r = a.slice(0, 4).join(" · ") + (a.length > 4 ? " …" : "");
-  const l = i.filter((o) => o.isError).length;
-  const s = '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>';
-  t.innerHTML = `${s}<span>内部动作 ${i.length} 步（${esc(r || "工具调用")}）${l ? ` · 失败 ${l}` : ""} · ${n ? "点击收起" : "点击展开详情"}</span>`;
+  const s = a.slice(0, 4).join(" · ") + (a.length > 4 ? " …" : "");
+  const o = i.filter((r) => r.isError).length;
+  const l = '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>';
+  t.innerHTML = `${l}<span>内部动作 ${i.length} 步（${esc(s || "工具调用")}）${o ? ` · 失败 ${o}` : ""} · ${n ? "点击收起" : "点击展开详情"}</span>`;
 }
 const LIVE_TOOL_LABELS = Object.freeze({
   qq_get_recent_messages: "📖 读取群聊记录",
@@ -237,26 +237,26 @@ function appendLiveThinking(e, t) {
     const a = document.createElement("details");
     a.className = "live-block-thinking is-thinking";
     a.open = shouldExpandLiveThinking();
-    const r = document.createElement("summary");
-    const l = document.createElement("span");
-    l.className = "live-thinking-title";
-    l.textContent = "🧠 正在思考中…";
-    const s = document.createElement("span");
-    s.className = "live-thinking-preview";
+    const s = document.createElement("summary");
     const o = document.createElement("span");
-    o.className = "live-thinking-meta";
-    o.textContent = "0 字";
-    r.append(l, s, o);
+    o.className = "live-thinking-title";
+    o.textContent = "🧠 正在思考中…";
+    const l = document.createElement("span");
+    l.className = "live-thinking-preview";
+    const r = document.createElement("span");
+    r.className = "live-thinking-meta";
+    r.textContent = "0 字";
+    s.append(o, l, r);
     const c = document.createElement("div");
     c.className = "live-block-thinking-body live-streaming";
-    a.append(r, c);
+    a.append(s, c);
     e.bodyEl.appendChild(a);
     e.activeThinkingEl = c;
     e.activeThinkingEl.dataset.origText = "";
     e.activeThinkingDetails = a;
-    e.activeThinkingTitleEl = l;
-    e.activeThinkingPreviewEl = s;
-    e.activeThinkingMetaEl = o;
+    e.activeThinkingTitleEl = o;
+    e.activeThinkingPreviewEl = l;
+    e.activeThinkingMetaEl = r;
     e.activeThinkingChars = 0;
     e.activeTextEl = null;
     e.lastBlockType = "thinking";
@@ -324,18 +324,18 @@ function attachLiveTool(e, t) {
   const n = document.createElement("details");
   n.className = "live-tool-card";
   const a = document.createElement("summary");
-  const r = document.createElement("span");
-  r.className = "pill b";
-  r.textContent = "执行中";
-  const l = document.createElement("code");
-  l.textContent = i;
-  l.title = String(t.toolName || "tool");
   const s = document.createElement("span");
-  s.className = "live-tool-summary-arg";
-  s.textContent = liveSummarizeArgs(t.toolName, t.args);
-  const o = document.createElement("span");
-  o.className = "live-tool-dur";
-  a.append(r, l, s, o);
+  s.className = "pill b";
+  s.textContent = "执行中";
+  const o = document.createElement("code");
+  o.textContent = i;
+  o.title = String(t.toolName || "tool");
+  const l = document.createElement("span");
+  l.className = "live-tool-summary-arg";
+  l.textContent = liveSummarizeArgs(t.toolName, t.args);
+  const r = document.createElement("span");
+  r.className = "live-tool-dur";
+  a.append(s, o, l, r);
   const c = document.createElement("div");
   c.className = "live-tool-detail";
   const u = document.createElement("div");
@@ -347,7 +347,7 @@ function attachLiveTool(e, t) {
   n.append(a, c);
   appendLiveToolCard(e, n);
   const g = extractLiveSpokenEntries(t.toolName, t.args);
-  const d = g.map((T) => ({ text: T, failed: false }));
+  const d = g.map((f) => ({ text: f, failed: false }));
   if (d.length) {
     e.spokenEntries.push(...d);
     renderLiveDecisionBox(e, { final: false });
@@ -356,24 +356,29 @@ function attachLiveTool(e, t) {
   e.toolsList.push(h);
   updateLiveToolsSummary(e);
   e.openTools.push({
+    callId: t.callId,
     toolName: String(t.toolName || ""),
     card: n,
-    pill: r,
-    durEl: o,
+    pill: s,
+    durEl: r,
     detail: c,
     done: false,
     spokenRefs: d,
     toolMeta: h
   });
 }
+function findLiveTool(e, t, i) {
+  const n = e.filter((a) => !a.done).reverse();
+  if (t)
+    return n.find((a) => a.callId === t);
+  return n.find((a) => a.toolName === i) ?? n[0];
+}
 function finishLiveTool(e, t) {
   const i = String(t.toolName || "");
-  let n = [...e.openTools].reverse().find((s) => !s.done && (!i || s.toolName === i));
-  if (!n)
-    n = [...e.openTools].reverse().find((s) => !s.done);
+  const n = findLiveTool(e.openTools, t.callId, i);
   const a = Boolean(t.isError || t.error);
-  const r = Number.isFinite(Number(t.durationSeconds)) ? `${Number(t.durationSeconds).toFixed(2)}s` : "";
-  const l = t.error ? typeof t.error === "string" ? t.error : liveFormatJson(t.error) : liveFormatJson(t.output);
+  const s = Number.isFinite(Number(t.durationSeconds)) ? `${Number(t.durationSeconds).toFixed(2)}s` : "";
+  const o = t.error ? typeof t.error === "string" ? t.error : liveFormatJson(t.error) : liveFormatJson(t.output);
   if (n) {
     n.done = true;
     if (n.toolMeta) {
@@ -387,47 +392,47 @@ function finishLiveTool(e, t) {
     }
     n.pill.className = "pill " + (a ? "r" : "g");
     n.pill.textContent = a ? "失败/拦截" : "完成";
-    if (r)
-      n.durEl.textContent = r;
+    if (s)
+      n.durEl.textContent = s;
     if (a) {
       n.card.classList.add("is-error");
       n.card.open = true;
     }
-    const s = document.createElement("div");
-    s.className = "live-tool-detail-label";
-    s.textContent = a ? "错误 / 拦截输出" : "返回结果";
-    const o = document.createElement("pre");
-    o.textContent = l || "（空）";
-    n.detail.append(s, o);
+    const l = document.createElement("div");
+    l.className = "live-tool-detail-label";
+    l.textContent = a ? "错误 / 拦截输出" : "返回结果";
+    const r = document.createElement("pre");
+    r.textContent = o || "（空）";
+    n.detail.append(l, r);
     updateLiveToolsSummary(e);
   } else {
-    const s = translateLiveToolName(i);
-    const o = document.createElement("details");
-    o.className = "live-tool-card" + (a ? " is-error" : "");
+    const l = translateLiveToolName(i);
+    const r = document.createElement("details");
+    r.className = "live-tool-card" + (a ? " is-error" : "");
     if (a)
-      o.open = true;
+      r.open = true;
     const c = document.createElement("summary");
     const u = document.createElement("span");
     u.className = "pill " + (a ? "r" : "g");
     u.textContent = a ? "失败/拦截" : "返回";
     const m = document.createElement("code");
-    m.textContent = s;
+    m.textContent = l;
     m.title = i || "tool";
     const g = document.createElement("span");
     g.className = "live-tool-dur";
-    g.textContent = r;
+    g.textContent = s;
     c.append(u, m, g);
     const d = document.createElement("div");
     d.className = "live-tool-detail";
     const h = document.createElement("pre");
-    h.textContent = l || "（空）";
+    h.textContent = o || "（空）";
     d.appendChild(h);
-    o.append(c, d);
-    appendLiveToolCard(e, o);
-    e.toolsList.push({ rawName: i, label: s, done: true, isError: a });
+    r.append(c, d);
+    appendLiveToolCard(e, r);
+    e.toolsList.push({ rawName: i, label: l, done: true, isError: a });
     updateLiveToolsSummary(e);
   }
-  if (e.running && !e.openTools.some((s) => !s.done)) {
+  if (e.running && !e.openTools.some((l) => !l.done)) {
     e.statusPill.className = "pill b";
     e.statusPill.textContent = "思考中";
     updateLiveTurnActivityBar(e, `${translateLiveToolName(i)}已完成，继续思考中…`, { show: true });

@@ -21,7 +21,7 @@ function listCliModels(client) {
             maxBuffer: 2 * 1024 * 1024,
             windowsHide: true,
             encoding: 'utf8',
-            env: buildAgyCliEnv({ botAgyHome: client.botAgyHome, dataDir: client.dataDir }),
+            env: buildAgyCliEnv({ childCli: true, botAgyHome: client.botAgyHome, dataDir: client.dataDir }),
         }, (err, out) => err ? reject(err) : resolve(String(out ?? '')));
     });
 }

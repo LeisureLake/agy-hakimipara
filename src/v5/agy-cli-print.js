@@ -133,7 +133,7 @@ export async function executeAgyCliPrintTurn({ autoMode = false, planOnly = fals
                 cwd: workspaceDir || process.cwd(),
                 stdio: ['ignore', 'pipe', 'pipe'],
                 windowsHide: true,
-                env: buildAgyCliEnv({ botAgyHome, dataDir, baseEnv: process.env }),
+                env: buildAgyCliEnv({ childCli: true, botAgyHome, dataDir, baseEnv: process.env }),
             });
         }
         catch (err) {

@@ -108,6 +108,7 @@ async function runSelectedCli(session, job, isRetryWithoutConversation) {
             : this.warmPoolEnabled
                 ? await runWarmTurn.call(this, ctx, handlers)
                 : await runColdTurn.call(this, ctx, handlers);
+        await handlers.flushToolResults();
     }
     finally {
         job.recallSignal?.removeEventListener('abort', stopRecalledTurn);
@@ -305,7 +306,7 @@ function runColdTurn(ctx, { resetCliThinkingGuard, handleNdjsonLine }) {
                 cwd: this.workspaceDir,
                 stdio: ['pipe', 'pipe', 'pipe'],
                 windowsHide: true,
-                env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, dataDir: this.dataDir, boundKey, boundToken, mcpProfile }),
+                env: buildAgyCliEnv({ childCli: true, botAgyHome: this.botAgyHome, dataDir: this.dataDir, boundKey, boundToken, mcpProfile }),
             });
         }
         catch (error) {

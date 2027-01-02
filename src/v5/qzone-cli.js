@@ -1,12 +1,7 @@
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import { executeAgyCliPrintTurn } from './agy-cli-print.js';
-export function cliHome(agy) {
-    const profile = agy.botAgyHome;
-    const home = typeof profile === 'string' ? profile : profile?.enabled ? profile.effectiveHome : '';
-    return path.resolve((home || process.env.BOT_AGY_HOME || '').trim() || homedir());
-}
+export { cliHome } from './agy-home-runtime.js';
 async function installPolicy(workspace, files, image) {
     const dir = path.join(workspace, '.agents', 'plugins', 'qzone');
     await mkdir(dir, { recursive: true, mode: 0o700 });

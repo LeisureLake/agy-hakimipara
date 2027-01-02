@@ -121,7 +121,7 @@ async function gatewayInfo() {
         return { reachable: false, error: String(error?.message ?? error) };
     }
 }
-const server = new McpServer({ name: 'onebot-host', version: '5.0.2' });
+const server = new McpServer({ name: 'onebot-host', version: '5.0.3' });
 server.registerTool('onebot_status', {
     description: '检查 OneBot v11 机器人网关是否在线（只读探活 get_login_info）。返回连接状态、QQ 在线状态与账号信息。',
     inputSchema: z.object({}).strict(),

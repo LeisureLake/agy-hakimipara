@@ -112,7 +112,7 @@ export async function executeAgyCliCompact({ binaryPath = '', dataDir = '', work
     if (cleanEffort && (!cleanModel || !MODEL_HAS_EFFORT_SUFFIX_RE.test(cleanModel))) {
         args.push('--effort', cleanEffort);
     }
-    const env = buildAgyCliEnv({ botAgyHome, dataDir });
+    const env = buildAgyCliEnv({ childCli: true, botAgyHome, dataDir });
     return new Promise((resolve) => {
         let settled = false;
         let sawSuccessSignal = false;

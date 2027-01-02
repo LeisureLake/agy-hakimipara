@@ -130,6 +130,18 @@ export function createQzoneLedger({ storePath, atomicWriteJson, getSelfUserId, l
         }
     }
     loadState();
+    // A preview cannot advance the ledger or save a rollover. A new Beijing day
+    // resets only the daily count; the minimum interval still spans midnight.
+    function peekPostWindow(nowMs = Date.now()) {
+        const { dateStr } = getBeijingDateParts(nowMs);
+        const ledger = state.ledger;
+        return {
+            posts: ledger.dateStr === dateStr ? ledger.posts : 0,
+            lastPostAt: ledger.lastPostAt,
+            pausedReason: ledger.pausedReason,
+            autoPostedToday: ledger.autoPostedDates.includes(dateStr),
+        };
+    }
     function ensureLedgerToday(nowMs = Date.now()) {
         const { dateStr } = getBeijingDateParts(nowMs);
         if (!state.ledger || typeof state.ledger !== 'object') {
@@ -167,6 +179,7 @@ export function createQzoneLedger({ storePath, atomicWriteJson, getSelfUserId, l
     return {
         ensureLedgerToday,
         saveState,
+        peekPostWindow,
         getLedgerSummary,
         hasSeenFeed,
         trackFeedForReplies,

@@ -88,6 +88,11 @@ export function readConsoleToken(cfg = loadRuntimeConfig()) {
         return '';
     }
 }
+// Short-lived MCP clients may use the parent's bridge, but never own its lifecycle.
+export function isChildCliConsoleMcp(env = process.env) {
+    return /^(1|true|yes)$/i.test(String(env.QQ_CAT_CHILD_CLI ?? '').trim())
+        || Boolean(env.QQ_BRIDGE_SELF_KEY?.trim() || env.QQ_BRIDGE_AGENT_TOKEN?.trim());
+}
 export function isPortOpen(port, host = '127.0.0.1', timeoutMs = 350) {
     return new Promise((resolve) => {
         const sock = net.createConnection({ host, port });
