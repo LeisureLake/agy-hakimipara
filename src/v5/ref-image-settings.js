@@ -1,3 +1,4 @@
+import { validateRouteSessionTarget } from '../platform-key.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { commitTempFileSync } from './atomic-json-writer.js';
 export function record(value) {
@@ -29,10 +30,16 @@ export const DEFAULT_STUDIO_CONFIG = Object.freeze({
     comfyuiCfg: 7,
     comfyuiWorkflowJson: '',
     autoSelfRefInImages: true,
+    backgroundDrawing: false,
     proactiveStrategy: 'on_request',
     situations: ['日常自拍', '摸鱼', '出门逛街', '深夜犯困'],
     imagegenGuard: DEFAULT_IMAGEGEN_GUARD_CONFIG,
 });
+export function usesBackgroundDrawing(config, key, ctx) {
+    if (config?.backgroundDrawing !== true) return false;
+    const target = validateRouteSessionTarget(key, undefined, ctx);
+    return target.ok && target.platform === 'qq';
+}
 export const MIME_TO_EXT = Object.freeze({
     'image/png': '.png',
     'image/jpeg': '.jpg',
@@ -260,6 +267,7 @@ export function normalizeStudioConfig(raw = {}, prev = DEFAULT_STUDIO_CONFIG) {
     const imagegenGuard = normalizeImagegenGuardConfig(src.imagegenGuard !== undefined ? src.imagegenGuard : hasInlineGuardField ? src : {}, base.imagegenGuard || DEFAULT_IMAGEGEN_GUARD_CONFIG);
     return {
         ...studioProviders(src, base),
+        backgroundDrawing: (src.backgroundDrawing ?? base.backgroundDrawing) === true,
         apiBaseUrl,
         apiKey,
         model,

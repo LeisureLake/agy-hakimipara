@@ -1,3 +1,4 @@
+import { usesBackgroundDrawing } from './ref-image-settings.js';
 import { managedStudio } from './studio-fallback.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
@@ -94,7 +95,7 @@ function resolvePrompt(ctx, req, url, sendJson, identityForSession) {
         });
         return null;
     }
-    const enabledTools = listPromptTools(ctx);
+    const enabledTools = listPromptTools(ctx, key);
     if (section === 'config') {
         sendJson({
             ok: true,
@@ -132,7 +133,7 @@ function resolvePrompt(ctx, req, url, sendJson, identityForSession) {
         effectiveParticipation,
     };
 }
-function listPromptTools(ctx) {
+function listPromptTools(ctx, key) {
     const toolMap = {
         getPrompt: 'qq_get_prompt',
         getUnread: 'qq_get_unread_messages',
@@ -171,7 +172,7 @@ function listPromptTools(ctx) {
         sendExtractedVideo: 'qq_extract_and_send_video',
         ...(() => {
             const stCfg = ctx.refImageStore?.getStudioConfig?.({ maskSecret: false });
-            const hasExtImg = managedStudio(stCfg) ||
+            const hasExtImg = usesBackgroundDrawing(stCfg, key, ctx) || managedStudio(stCfg) ||
                 (stCfg?.provider === 'openai-compat' && Boolean(stCfg.apiKey)) ||
                 (stCfg?.provider === 'comfyui' && Boolean(stCfg.comfyuiBaseUrl));
             return hasExtImg || resolveCodexBinary() ? { codexGenerateImage: 'qq_codex_generate_image' } : {};

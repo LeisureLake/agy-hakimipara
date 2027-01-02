@@ -359,7 +359,7 @@ export function resolveTurnImageCallerContext({ st = null, cfg = {}, sessionKey 
         const ownerIntent = intentMsgs.find((m) => checkUidOwner(String(m.userId ?? m.senderId ?? '').trim(), m.isOwner === true));
         if (ownerIntent) {
             const uid = String(ownerIntent.userId ?? ownerIntent.senderId ?? '').trim();
-            return { userId: uid, isOwner: true, source: 'group_image_intent_owner' };
+            return { userId: uid, isOwner: true, source: 'group_image_intent_owner', messageId: ownerIntent.messageId };
         }
         const lastIntent = intentMsgs[intentMsgs.length - 1];
         const uid = String(lastIntent?.userId ?? lastIntent?.senderId ?? '').trim();
@@ -367,6 +367,7 @@ export function resolveTurnImageCallerContext({ st = null, cfg = {}, sessionKey 
             userId: uid,
             isOwner: checkUidOwner(uid, lastIntent?.isOwner === true),
             source: 'group_image_intent_member',
+            messageId: lastIntent.messageId,
         };
     }
     if (st?.lastWakeOwnerCtx && nowMs - (Number(st.lastWakeOwnerCtx.at) || 0) < 15 * 60_000) {

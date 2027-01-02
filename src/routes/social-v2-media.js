@@ -1,4 +1,5 @@
 import { getSocialV2SelfImage, postSocialV2SendSelfImage, postSocialV2SendGeneratedImage, } from '../v5/image-delivery.js';
+import { createBackgroundDrawings } from '../bridge/background-drawing.js';
 import { postSocialV2CodexGenerateImage } from '../v5/image-generation.js';
 import { postSocialV2StickerNote, postSocialV2StickerRemark, postSocialV2SendSticker, postSocialV2CollectSticker, getSocialV2StickerList, } from '../v5/sticker-delivery.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
@@ -15,7 +16,8 @@ import { handleSocialVoice } from '../v5/social-voice.js';
 import { handleSocialComposition } from '../v5/social-composition.js';
 import { handleStickerAdmin } from '../v5/social-sticker-admin.js';
 /** 二代社交贴图/语音与媒体发送 HTTP 路由模块 (src/routes/social-v2-media.js) */
-export function createSocialV2MediaRoutes(ctx) {
+export function createSocialV2MediaRoutes(ctx, { renderers, drawingOptions } = {}) {
+    const drawings = ctx.STATE_DIR ? createBackgroundDrawings(ctx, drawingOptions) : null;
     const handleWaitAndInspectRoutes = createWaitAndInspectRoutes(ctx);
     const listStickers = createStickerListHandler(ctx);
     return async function handleSocialV2MediaRoutes(req, res, url, { readBody, sendJson, closedAgentMedia = false }) {
@@ -32,7 +34,7 @@ export function createSocialV2MediaRoutes(ctx) {
             return sendWebImage({ ctx, req, readBody, sendJson });
         }
         if (req.method === 'POST' && url.pathname === '/api/socialV2/codex-generate-image')
-            return postSocialV2CodexGenerateImage({ readBody, sendJson, req, ctx });
+            return postSocialV2CodexGenerateImage({ readBody, sendJson, req, ctx, drawings, renderers });
         if (req.method === 'POST' && url.pathname === '/api/socialV2/sticker-note')
             return postSocialV2StickerNote({ ctx, sendJson, readBody, req });
         if (req.method === 'POST' && url.pathname === '/api/socialV2/sticker-remark')

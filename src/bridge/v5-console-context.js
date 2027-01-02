@@ -298,6 +298,7 @@ function adaptersContext({ getBot, getWechatBot, getWechatLauncher, wechatHealth
         cancelReplyCheckV2: deps.cancelReplyCheckV2,
         cancelSocialTimers: deps.cancelSocialTimers,
         captureSendGuard: deps.captureSendGuard,
+        isConversationBusyV2: deps.isConversationBusyV2,
         catAgentsMdPath: deps.catAgentsMdPath,
         get cfg() {
             return getCfg();

@@ -215,6 +215,9 @@ studioNode("studioIgSavingsBtn")?.addEventListener("click", () => {
   }
   showConsoleToast("已填入节省预设，点击「保存工作室设置」后生效");
 });
+studioNode("studioBackgroundDrawing")?.addEventListener("change", function() {
+  this.dataset.edited = "1";
+});
 studioNode("studioSaveCfgBtn")?.addEventListener("click", async function() {
   const e = studioNode("studioCfgMsg");
   this.disabled = true;
@@ -225,6 +228,7 @@ studioNode("studioSaveCfgBtn")?.addEventListener("click", async function() {
   try {
     const t = {
       autoSelfRefInImages: studioNode("studioAutoSelfRef")?.checked !== false,
+      backgroundDrawing: studioNode("studioBackgroundDrawing")?.checked === true,
       fallbackCli: studioNode("studioFallbackCli")?.checked === true,
       fallbackApi: studioNode("studioFallbackApi")?.checked === true,
       provider: studioNode("studioProvider")?.value || "agy-native",
@@ -261,6 +265,9 @@ studioNode("studioSaveCfgBtn")?.addEventListener("click", async function() {
         e.textContent = "✅ 工作室设置已保存并生效";
         e.className = "meta ok";
       }
+      const background = studioNode("studioBackgroundDrawing");
+      if (background && background.checked === t.backgroundDrawing)
+        delete background.dataset.edited;
       showConsoleToast("✅ AGY 生图工作室设置已保存");
       await loadAgyStudioConfig();
     } else if (e) {

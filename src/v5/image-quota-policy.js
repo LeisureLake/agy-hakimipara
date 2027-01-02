@@ -21,12 +21,8 @@ export function shouldRollbackImageQuota(err, { qqSendStarted = false } = {}) {
         return false;
     return PRE_SEND_IMAGE_ERR_RE.test(msg);
 }
-export function reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson) {
-    const guard = ctx.refImageStore?.imagegenGuard;
-    if (!guard || typeof guard.reserve !== 'function')
-        return { allowed: true, reservation: null };
-    const st = ctx.socialV2?.conversations?.get?.(canonicalKey) || null;
-    const caller = resolveTurnImageCallerContext({
+export function imageRequestCaller(ctx, canonicalKey, body, st) {
+    return resolveTurnImageCallerContext({
         st,
         cfg: ctx.cfg || {},
         sessionKey: canonicalKey,
@@ -34,6 +30,12 @@ export function reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson) 
         replyToMessageId: body?.replyToMessageId ?? null,
         atUserId: body?.atUserId ?? null,
     });
+}
+export function reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson, turnCaller) {
+    const guard = ctx.refImageStore?.imagegenGuard;
+    if (!guard || typeof guard.reserve !== 'function')
+        return { allowed: true, reservation: null };
+    const caller = turnCaller ?? imageRequestCaller(ctx, canonicalKey, body, ctx.socialV2?.conversations?.get?.(canonicalKey));
     const res = guard.reserve({
         sessionKey: canonicalKey,
         callerUserId: caller.userId,
@@ -52,7 +54,7 @@ export function reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson) 
  * 生图前置限流检查辅助函数（供 social-v2-media.js 复用，保持主路由行数精简）。
  * 命中发图滑动窗口上限时同步回滚工作室与群配额并写入决策追踪，返回 true 表示已拦截响应。
  */
-export function precheckImageBudgetOrReject({ ctx, canonicalKey, id, promptText, igGuardRes, codexReserve, sendJson, }) {
+export function precheckImageBudgetOrReject({ ctx, canonicalKey, id, promptText, igGuardRes, codexReserve, sendJson }) {
     const preCheckBudget = ctx?.checkImageBudget || host.__hakimiMediaBudget?.checkImageBudget;
     if (typeof preCheckBudget !== 'function')
         return false;

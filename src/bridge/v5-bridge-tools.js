@@ -31,6 +31,7 @@ export function wireTools(ctx) {
     const { allowSlangSubmit, computeWakeSafetyV2, confirmedSlangListV2, currentRoleHint, ensureWakeableV2, fetchModelCatalog, findCjkSpaceWarning, findSplitBoundaryWarning, formatMemoryV2, resolveSessionWakeOverrideV2, resolveSessionWakeCustomV2, applySessionWakeOverrideNowV2, defaultWakeConfigV2, forwardMediaKey, invalidateSlangLearnerSession, isSleepingConfigV2, normalizeSpeakerIdsV2, pickWakeTriggersV2, preSleepWaitBlockedV2, publicSlangEntry, queueSlangTask, refreshAllDefaultWakeConfigsV2, rememberForwardMedia, runSlangExtraction, saveSlangStore, getOwnerProactiveStatusV2, scheduleOwnerProactiveV2, runOwnerProactiveCheckNowV2, enterOwnerSleepModeV2, cancelOwnerSleepModeV2, wakeResetOwnerProactiveV2, createOwnerEventAlarmV2, cancelOwnerEventAlarmV2, adjustOwnerSlotByBotV2, clearOwnerProactiveLogsV2, onOwnerRawSleepTagV2, } = ctx.social;
     const { cancelPendingEntry, } = ctx.mux;
     return {
+        isConversationBusyV2: ctx.wake.isConversationBusyV2,
         social, socialV2, biliRuntime, activeWaits, sessionTransportMap, qqEntityIds, wechatEntityIds, collectors, feedbackTimes,
         forwardMediaRefs, initialPrompts, markReadCalledKeys, memContactsCache, messageMediaStore, modelAppliedSessions,
         pendingCarryoverReasons, pendingSendToolCalls, pendingWakeKeys, activeTurnReadOnlyLeases, queued, queuedHintAt, reverse,

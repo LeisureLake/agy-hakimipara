@@ -435,11 +435,12 @@ function registerImageGeneration({ cfg, server, agentApiLongPoll, serializeModel
             }
             return '1:1 square';
         }
-        server.tool('qq_codex_generate_image', '调用本机 OpenAI Codex 内置生图工具（image_gen，严格只读沙箱）生成高清图片或基于群聊/本地参考图库重绘改图，并在生成完成后直接发送到当前 QQ 会话（无需再调 qq_send_generated_image；如需随图配文请传 caption 参数，或在发图后另调 qq_send_message）。若控制台「本地画图参考图库」中存在匹配标签，后端会自动按标签附带对应本地参考图；当群友/管理员明确要求「用 Codex / GPT 画图」或需要参考某条群消息里的图片做二创改图时优先使用本工具。', generatedImageFields(z), async ({ key, token, prompt, caption, shape, referenceMessageIds, referenceTagIds, disableAutoRef, replyToMessageId, atUserId, }) => {
+        server.tool('qq_codex_generate_image', '按生图工作室所选接口画图或改图，自动匹配本地参考图并发送到当前会话，不需再调 qq_send_generated_image。改图用 referenceMessageIds，配文用 caption。后台画图时群聊可传 startMessage 作为开画提示。queued=true 表示已接单，直接结束本轮，不等待、不重画、不声称已发图。', generatedImageFields(z), async ({ key, token, prompt, startMessage, caption, shape, referenceMessageIds, referenceTagIds, disableAutoRef, replyToMessageId, atUserId, }) => {
             try {
                 const body = {
                     key,
                     prompt,
+                    ...(startMessage?.trim() ? { startMessage: startMessage.trim() } : {}),
                     shape: normalizeCodexShape(shape),
                     referenceMessageIds: Array.isArray(referenceMessageIds) ? referenceMessageIds.map(String) : [],
                 };
