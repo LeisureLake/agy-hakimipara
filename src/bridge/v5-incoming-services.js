@@ -25,7 +25,7 @@ function bindTabletopNotices({ trpgStore, sendToQQ, getCurrentMode, recordSentMe
         }
     });
 }
-function createIntake(sources) {
+function createIntake(sources, startOrder) {
     const { inboundMessages, inboundSessions, inboundRuntime, inboundKnowledge, inboundWake, inboundMedia, inboundRoles, bindings, inboundDelivery, } = sources;
     // Reserve after authorization, before the first asynchronous lookup. A skipped
     // middle event must not release a successor ahead of its predecessor.
@@ -90,6 +90,7 @@ function createIntake(sources) {
             MAX_MEDIA_STORE_PER_KEY: inboundMedia.MAX_MEDIA_STORE_PER_KEY,
         },
         control: {
+            startOrder,
             ncmTogether: inboundKnowledge.ncmTogether,
             log: inboundRuntime.log,
             getSocialV2State: inboundWake.getSocialV2State,
@@ -313,9 +314,9 @@ function wireSocial(sources, isClear) {
         },
     };
 }
-export function createRuntime(sources) {
+export function createRuntime(sources, startOrder) {
     const { inboundRuntime, inboundMessages, inboundWake, inboundKnowledge, inboundDelivery, inboundSocial, inboundRoles, bindings, } = sources;
-    const { recallIncoming, isClear, preprocessIncomingMessage } = createIntake(sources);
+    const { recallIncoming, isClear, preprocessIncomingMessage } = createIntake(sources, startOrder);
     const { handleAdminSlashCommand, routeNonV2IncomingMessage, handlePokeNoticeImpl } = wireLegacy(sources);
     const runTabletop = createTabletopStage({
         trpgStore: inboundKnowledge.trpgStore,

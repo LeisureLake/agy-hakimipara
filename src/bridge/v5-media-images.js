@@ -11,7 +11,7 @@ import { safeFetchBuffer } from '../safe-fetch.js';
 import { getImageDimensions, mimeFromBuffer } from './media-pipeline.js';
 import { escapeCqText, sleep } from './bootstrap-fs-and-lock.js';
 import { messageOf, } from './v5-media-contracts.js';
-export function createImageBudget(ports, { genImageSendTimes }) {
+export function createImageBudget(ports, { genImageSendTimes, rememberSelfSentMessageId }) {
     const { canonicalV2Key, isOwnerChatSessionKey, cfg, refImageStore, voiceCfg, getBotForKey } = ports;
     function sendSettings(igGuard = refImageStore?.getImagegenGuard?.() || cfg.imagegenGuard || null) {
         const sendCfg = { ...(cfg.socialV2?.send ?? {}) };
@@ -124,7 +124,34 @@ export function createImageBudget(ports, { genImageSendTimes }) {
         genImageSendTimes.set(session, recent);
         return data;
     }
-    return { checkImageBudget, getRateLimitStatus, resetRateLimits, sendImageOnChain };
+    // In-memory owner orders share the existing image queue and send budget.
+    // Do not enable arbitrary image segments on the ordinary text transport.
+    function preparePrivateImage(key) {
+        const target = parsePlatformKey(key);
+        if (target?.platform !== 'qq' || target.kind !== 'private' || target.id !== String(cfg.ownerQQ))
+            throw new Error('只可发给 QQ 主人');
+        const assertAllowed = ports.captureSendGuard(key, { ai: true, explicitAllow: true });
+        assertAllowed();
+        checkImageBudget(key);
+        return {
+            assertAllowed,
+            send(buffer, current) {
+                if (!Buffer.isBuffer(buffer) || buffer.length > ports.MAX_MEDIA_BYTES || mimeFromBuffer(buffer) !== 'image/png')
+                    throw new Error('图片无效');
+                const send = ports.sendChainFor(key).then(async () => {
+                    assertAllowed();
+                    if (!current()) return false;
+                    const message = [{ type: 'image', data: { file: 'base64://' + buffer.toString('base64') } }];
+                    const data = await sendImageOnChain(key, 'send_private_msg', { user_id: Number(target.id), message });
+                    rememberSelfSentMessageId(key, data?.message_id);
+                    return true;
+                });
+                ports.rememberSendChain(key, send.then(() => undefined, () => undefined));
+                return send;
+            },
+        };
+    }
+    return { checkImageBudget, preparePrivateImage, getRateLimitStatus, resetRateLimits, sendImageOnChain };
 }
 async function resolveGeneratedFile(ports, key, imagePath, options) {
     const { cfg, ROOT, canonicalV2Key, isAgyBackend, api } = ports;

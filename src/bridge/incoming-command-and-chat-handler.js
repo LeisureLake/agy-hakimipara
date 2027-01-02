@@ -1,4 +1,5 @@
 import { createReverseImageSearch } from './reverse-image-search.js';
+import { createNovelOrders } from './novelai-orders.js';
 import { fallbackChannel } from '../runtime-error-telemetry.js';
 import { hasOnlyTextSegments, pickInbound } from './incoming-preprocess.js';
 import { liveReplyInput } from './reply-ticket.js';
@@ -106,6 +107,9 @@ const inboundKeys = {
     'redactSensitiveText',
   ],
   inboundMedia: [
+    'imagegenGuard',
+    'preparePrivateImage',
+    'v2ToolEnabled',
     'MAX_MEDIA_COUNT',
     'MAX_MEDIA_STORE_PER_KEY',
     'messageMediaStore',
@@ -178,7 +182,6 @@ export function createIncomingCommandAndChatHandler(options) {
   });
 }
 export function assembleIncomingCommandAndChatHandler(services) {
-  const { receiver, dispatch: core } = createRuntime(services);
   const { inboundRuntime, inboundSocial, inboundMessages, inboundMedia, inboundDelivery } = services;
   const imageSearch = createReverseImageSearch({
     stateDir: inboundRuntime.STATE_DIR ?? '',
@@ -195,6 +198,19 @@ export function assembleIncomingCommandAndChatHandler(services) {
     extractMediaFromSegments: inboundMedia.extractMediaFromSegments,
     sendToQQ: inboundDelivery.sendToQQ,
   });
+  const orders = createNovelOrders({
+    stateDir: inboundRuntime.STATE_DIR,
+    getCfg: inboundRuntime.getCfg,
+    getSelfUserId: inboundRuntime.getSelfUserId,
+    sendToQQ: inboundDelivery.sendToQQ,
+    guard: inboundMedia.imagegenGuard,
+    preparePrivateImage: inboundMedia.preparePrivateImage,
+    enabled: (key, user) => inboundRuntime.getCurrentMode() === 'reserved2' &&
+      inboundMessages.isSessionAllowedInCurrentMode(key) && !inboundMessages.ignoredSender(user, inboundRuntime.getCfg()) &&
+      !inboundMessages.ownerContext?.isTargetKey?.(key) && !inboundSocial.getSocialV2()?.paused &&
+      inboundMedia.v2ToolEnabled?.('sendGeneratedImage') === true,
+  });
+  const { receiver, dispatch: core } = createRuntime(services, orders.start);
   const dispatch = { ...core, imageSearch };
   const { ownerControl } = receiver;
   const {
@@ -250,7 +266,9 @@ export function assembleIncomingCommandAndChatHandler(services) {
       recallIncoming(event);
       if (event._channel === 'wechat') return;
       const group = event.group_id ?? event.groupId;
-      imageSearch.recall(convKey(group != null ? 'group' : 'private', String(group ?? event.user_id), 'qq'), event.message_id ?? event.msg_id);
+      const key = convKey(group != null ? 'group' : 'private', String(group ?? event.user_id), 'qq');
+      imageSearch.recall(key, event.message_id ?? event.msg_id);
+      orders.recall(key, event.message_id ?? event.msg_id);
     },
     handleAdminSlashCommand,
     routeNonV2IncomingMessage,

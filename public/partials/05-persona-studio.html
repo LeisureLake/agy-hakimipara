@@ -586,6 +586,129 @@
             <div class="meta" id="studioGenArchiveStats">读取归档统计…</div>
           </details>
         </details>
+        <!-- local-console -->
+        <link rel="stylesheet" href="/styles/novelai.css">
+        <script src="/views/novelai.js" defer></script>
+        <details id="novelStudio" class="lg-inset-box">
+          <summary>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+              <path d="M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 6"/><circle cx="15.5" cy="9" r="1.6"/>
+            </svg>
+            NovelAI 私聊点单 <span id="naiBadge">独立通道</span>
+          </summary>
+          <div class="nai-inner">
+            <fieldset id="naiFields" disabled>
+              <div class="nai-header">
+                <label><input name="enabled" type="checkbox"> 允许主人在 QQ 私聊点单</label>
+                <span id="naiUsage"></span>
+              </div>
+              <p>仅向 NovelAI 发送画面描述、绘图参数和自填提示词。不自动翻译，不附带聊天历史或参考图。平时的主动配图保持不变。</p>
+              <div class="nai-key">
+                <label for="naiToken">持久令牌</label>
+                <input id="naiToken" type="password" maxlength="2048" autocomplete="new-password" spellcheck="false" aria-describedby="naiVault">
+                <button id="naiForget" class="small" type="button" hidden>清除令牌</button>
+              </div>
+              <p id="naiVault">令牌保存在系统凭据库。可从 NovelAI 账户设置获取 Persistent API Token。</p>
+              <div class="nai-compose">
+                <figure>
+                  <div class="nai-stage">
+                    <svg id="naiFrame" viewBox="0 0 200 200" preserveAspectRatio="xMidYMid slice" role="img" aria-label="画幅示意，窗边的猫和新月">
+                      <defs>
+                        <linearGradient id="naiDusk" x2="0" y2="1">
+                          <stop stop-color="#101c50"/><stop offset=".46" stop-color="#5368bb"/><stop offset=".77" stop-color="#f5a696"/><stop offset="1" stop-color="#fdcc9c"/>
+                        </linearGradient>
+                        <linearGradient id="naiLake" x2="0" y2="1"><stop stop-color="#d58e9c"/><stop offset=".48" stop-color="#746ca5"/><stop offset="1" stop-color="#434e8b"/></linearGradient>
+                        <path id="naiStar" d="M0-4 1-1 4 0 1 1 0 4-1 1-4 0-1-1Z"/>
+                      </defs>
+                      <path fill="url(#naiDusk)" d="M0 0h200v200H0z"/>
+                      <g fill="#fff7d7">
+                        <path d="M80 48a17 17 0 1 0 20 24A19 19 0 0 1 80 48"/>
+                        <use href="#naiStar" x="42" y="63"/><use href="#naiStar" x="128" y="43"/><use href="#naiStar" x="151" y="79"/>
+                        <path d="M17 42h1v1h-1zm40 1h2v2h-2zm32-17h1v1h-1zm50 36h2v2h-2zm-35 16h1v1h-1zm54-54h1v1h-1zM53 94h1v1h-1zm120-43h2v2h-2z"/>
+                        <path d="M126 65l30-17-31 16z" opacity=".7"/>
+                      </g>
+                      <path fill="#a87d9f" d="M0 98l32 9 11-6 23 10 20-4 28 5 39-18 31 11 16-6v41H0Z"/>
+                      <path fill="#5c598e" d="m0 100 23 6 32 14 10-5 25 9 38-7 37-13 35-7v41H0Z"/>
+                      <path fill="url(#naiLake)" d="M0 123h200v77H0z"/>
+                      <path fill="none" stroke="#ffdcbb" stroke-linecap="round" d="M74 124h14m-18 3h25m-16 3h8m-25 4h23m7 5h5m-28 4h22m-36 6h14m23-2h12"/>
+                      <path fill="#343960" d="M0 107l29 9v-5l7 4v6h3v-8h10v10h9v3H0zm200-2-38 10v-6h-11v11l-43 8h92z"/>
+                      <path fill="#ffd49c" d="M41 115h2v2h-2zm5 0h1v2h-1zm107-3h2v2h-2zm5 2h2v2h-2zm13 4h2v1h-2z"/>
+                      <g fill="#161d43">
+                        <path d="M0 157h200v7H0zM14 160V0h6v160m160 0V0h6v160M0 28h200v5H0z"/>
+                        <path d="M102 158q-7-9 1-20l6-10q-8-5-5-15l1-11 9 7q6-2 12 0l7-8 2 12q3 10-6 16l7 13q4 10-1 16z"/>
+                        <path stroke="#161d43" stroke-width="5" fill="none" stroke-linecap="round" d="M127 153q19 5 20 15t-13 12q-9 1-9-4"/>
+                      </g>
+                    </svg>
+                  </div>
+                  <figcaption id="naiSize"></figcaption>
+                </figure>
+                <div class="nai-controls">
+                  <label>绘图模型
+                    <select name="model">
+                      <optgroup label="NovelAI Diffusion V4.5">
+                        <option value="nai-diffusion-4-5-curated">V4.5 Curated</option>
+                        <option value="nai-diffusion-4-5-full">V4.5 Full</option>
+                      </optgroup>
+                      <optgroup label="NovelAI Diffusion V5">
+                        <option value="nai-diffusion-5-curated">V5 Curated</option>
+                        <option value="nai-diffusion-5-full">V5 Full</option>
+                      </optgroup>
+                    </select>
+                  </label>
+                  <div class="nai-ratios" role="radiogroup" aria-label="默认画幅">
+                    <label><input type="radio" name="shape" value="portrait"><span>竖幅</span></label>
+                    <label><input type="radio" name="shape" value="square"><span>方形</span></label>
+                    <label><input type="radio" name="shape" value="landscape"><span>横幅</span></label>
+                  </div>
+                  <label>正向前缀 <small>可选，放在画面描述前</small>
+                    <textarea name="prefix" rows="2" maxlength="1000" placeholder="如 watercolor, soft lighting"></textarea>
+                  </label>
+                  <label>负向提示词 <small>可选</small>
+                    <textarea name="negative" rows="2" maxlength="3000" placeholder="如 blurry, watermark"></textarea>
+                  </label>
+                </div>
+              </div>
+              <details id="naiAdvanced">
+                <summary>提示词、采样与用量 <span id="naiParams"></span></summary>
+                <label class="nai-suffix">正向后缀 <small>可选，放在画面描述后</small>
+                  <textarea name="suffix" rows="2" maxlength="1000" placeholder="如 soft rim light, shallow depth of field"></textarea>
+                </label>
+                <p>用 <code>/nai 原样 画面描述</code> 可跳过本次的前后缀，保留负向词。提示词保存在本机设置中。</p>
+                <div class="nai-grid">
+                  <label>采样器<select name="sampler"><option value="k_euler_ancestral">Euler Ancestral</option><option value="k_euler">Euler</option><option value="k_dpmpp_2m">DPM++ 2M</option></select></label>
+                  <label>噪声调度<select name="schedule"><option value="karras">Karras</option><option value="exponential">Exponential</option></select></label>
+                  <label>步数<input name="steps" type="number" min="1" max="50" required></label>
+                  <label>引导强度 CFG<input name="scale" type="number" min="1" max="10" step="0.1" required></label>
+                  <label>引导重缩放<input name="rescale" type="number" min="0" max="1" step="0.01" required></label>
+                  <label>种子 Seed<input name="seed" type="number" min="0" max="4294967295" placeholder="留空随机"></label>
+                  <label>每日请求上限<input name="dailyLimit" type="number" min="1" max="100" required></label>
+                  <label>间隔（秒）<input name="cooldown" type="number" min="5" max="600" required></label>
+                </div>
+                <p>按请求计次，北京时间零点重置。失败或超时也计一次，不自动重试。仍受工作室白名单和发送限流约束。</p>
+              </details>
+              <div class="nai-example">
+                <div>
+                  <code id="naiHelp">/nai</code>
+                  <small>先在主人 QQ 私聊查看帮助。不会生图或扣费。</small>
+                </div>
+                <button id="naiCopyHelp" type="button" class="small">复制帮助指令</button>
+              </div>
+              <div class="nai-example">
+                <div>
+                  <code id="naiSample"></code>
+                  <small id="naiCost"></small>
+                </div>
+                <button id="naiCopy" type="button" class="small" aria-describedby="naiCost" disabled>复制点单示例</button>
+              </div>
+            </fieldset>
+            <div class="nai-actions">
+              <button type="button" class="primary small" id="naiSave" disabled>保存点单设置</button>
+              <button type="button" class="small" id="naiLoad">重新载入</button>
+              <span id="naiStatus" role="status" aria-live="polite"></span>
+            </div>
+          </div>
+        </details>
+        <!-- /local-console -->
         <div id="refImageGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(205px,100%),1fr));gap:10px;margin-top:10px">
           <div class="meta" style="grid-column:1/-1;padding:10px 0">加载参考图库中…</div>
         </div>

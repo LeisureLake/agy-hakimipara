@@ -148,7 +148,7 @@ function parsePngPlanes(buf) {
 /**
  * 纯内存零依赖 PNG (8-bit RGB/RGBA/Grayscale/Palette) 解码与降采样（无 ffmpeg 环境多图防溢出兜底）。
  */
-export function shrinkPngInPureNode(buf, { maxLongEdge = 640, maxBytes = 64 * 1024, cropRect = null } = {}) {
+export function shrinkPngInPureNode(buf, { maxLongEdge = 640, maxBytes = 64 * 1024, cropRect = null, opaque = false } = {}) {
     const planes = parsePngPlanes(buf);
     if (!planes)
         return null;
@@ -164,7 +164,9 @@ export function shrinkPngInPureNode(buf, { maxLongEdge = 640, maxBytes = 64 * 10
     const reconRows = cy + ch;
     let inflated;
     try {
-        inflated = zlib.inflateSync(Buffer.concat(idats), { maxOutputLength: 96 * 1024 * 1024 });
+        const limit = 96 * 1024 * 1024;
+        const maxOutputLength = opaque ? Math.min(limit, height * (width * bpp + 1)) : limit;
+        inflated = zlib.inflateSync(Buffer.concat(idats), { maxOutputLength });
     }
     catch {
         return null;
@@ -245,6 +247,9 @@ export function shrinkPngInPureNode(buf, { maxLongEdge = 640, maxBytes = 64 * 10
         const tmp = prevRow;
         prevRow = currRow;
         currRow = tmp;
+    }
+    if (opaque) {
+        for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
     }
     let edge = clampInt(maxLongEdge, 96, 2048, 640);
     for (let attempt = 0; attempt < 6; attempt += 1) {

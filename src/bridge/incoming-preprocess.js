@@ -494,6 +494,19 @@ async function commitMessage(input) {
 }
 async function routeMessage(input, resolvedAtNames) {
     const { kind, isOwner, cfg, plainContent, key, event, textContent, incomingChannel, mediaList, messageRef, quotedForwardIds, quotedMetaList, quoteTargetIsSelf, quotedMessageId, ports: { control: { ncmTogether, log, getSocialV2State, readRoleState, pending, handlePendingAnswer, appendActivity, sendToQQ, }, }, } = input;
+    // Claim private orders after admission and FIFO, before links, pending
+    // answers or extension hooks can treat the drawing description as chat.
+    if (plainContent?.trimStart().startsWith('/') && input.ports.control.startOrder) {
+        const order = input.ports.control.startOrder({
+            kind, id: input.id, event, ticket: input.ticket,
+            prep: { incomingChannel, key, isOwner, plainContent },
+            hasPending: pending?.has(key),
+        });
+        if (order) {
+            void order.catch(() => log('[NovelAI] 点单未完成'));
+            return { handled: true };
+        }
+    }
     if (kind === 'private' &&
         isOwner &&
         cfg.ncm?.enabled !== false &&

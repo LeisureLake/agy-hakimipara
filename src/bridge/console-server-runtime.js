@@ -865,8 +865,8 @@ async function routeConsole(input, consoleAuthenticated) {
     ) {
       return;
     }
-    // Only the upload permission endpoint needs proof of a console token.
-    if (url.pathname === '/api/reverse-image-search/config') {
+    // Credential and external upload settings require proof of a console token.
+    if (url.pathname === '/api/reverse-image-search/config' || url.pathname === '/api/novelai/config') {
       if (await bridgeRouter(req, res, url, { readBody, sendJson, closedAgentMedia, isLoopback, consoleAuthenticated })) return;
     } else if (await bridgeRouter(req, res, url, { readBody, sendJson, closedAgentMedia, isLoopback })) {
       return;
