@@ -1,0 +1,23 @@
+{
+  "id": "gemini-gomoku",
+  "name": "哈基米·猫猫五子棋",
+  "capsuleLabel": "猫猫五子棋",
+  "description": "0 Token 高清木纹棋盘图五子棋（3 档 AI、群友双人、禁手、悔棋、排行榜），并支持国风 3D 网页对战：默认零配置使用 GitHub Pages 在线版，也可手动切换为自建本地服务 + 内网穿透版。",
+  "version": "1.0.0",
+  "api": 1,
+  "module": "daily",
+  "menuGroup": "群聊互动",
+  "minPluginVersion": "5.0.0",
+  "author": "seele",
+  "license": "MIT",
+  "capabilities": [
+    "filesystem",
+    "network"
+  ],
+  "capsuleId": "gemini-gomoku",
+  "tags": [
+    "日常工作台"
+  ],
+  "homepage": "",
+  "requires": []
+}
