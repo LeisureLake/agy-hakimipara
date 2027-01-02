@@ -42,7 +42,7 @@ dwmapi = ctypes.windll.dwmapi
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
 DWMWA_CLOAKED = 14
 
-_HAKIMI_STATE_PATH = (
+_DEFAULT_HAKIMI_STATE_PATH = (
     Path.home()
     / ".gemini"
     / "agy-hakimipara"
@@ -51,17 +51,48 @@ _HAKIMI_STATE_PATH = (
     / ".hakimi-cache"
     / "vision-state.json"
 )
+_STATE_PATH_POINTER = Path(__file__).resolve().parent / "state-path.txt"
+
+
+def _resolve_state_path() -> Path:
+    try:
+        if _STATE_PATH_POINTER.is_file():
+            pointed = _STATE_PATH_POINTER.read_text(encoding="utf-8").strip()
+            if pointed:
+                return Path(pointed)
+    except OSError:
+        pass
+    return _DEFAULT_HAKIMI_STATE_PATH
+
+
+def _load_vision_state() -> dict[str, Any] | None:
+    """Load persisted vision state; returns None when missing/unreadable/invalid (fail-closed)."""
+    state_path = _resolve_state_path()
+    try:
+        if not state_path.is_file():
+            return None
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
 
 
 def _is_capture_locked() -> bool:
-    """Return True if the user explicitly switched off screen vision in Hakimi console."""
-    try:
-        if not _HAKIMI_STATE_PATH.is_file():
-            return False
-        data = json.loads(_HAKIMI_STATE_PATH.read_text(encoding="utf-8"))
-        return data.get("enabled") is False
-    except Exception:
-        return False
+    """Fail-closed: lock capture when state is unavailable, invalid, or explicitly disabled."""
+    data = _load_vision_state()
+    if data is None:
+        return True
+    return data.get("enabled") is not True
+
+
+def _get_locked_window_title() -> str:
+    """Return locked window title substring when targetMode is 'window', else empty string."""
+    data = _load_vision_state()
+    if not data:
+        return ""
+    if data.get("targetMode") == "window":
+        return str(data.get("windowTitle") or "").strip()
+    return ""
 
 
 class RECT(ctypes.Structure):
@@ -216,7 +247,16 @@ def capture_screen(
         return [
             TextContent(
                 type="text",
-                text="屏幕视觉总开关已关闭（物理锁定）。请先在 AGY哈基米控制台「屏幕视觉」中开启，或在主人私聊发送 /看屏 开启。",
+                text="屏幕视觉总开关已关闭或状态不可用（物理锁定）。请先在 AGY哈基米控制台「我会一直盯着你」中开启，或在主人私聊发送 /看屏 开启。",
+            )
+        ]
+
+    locked_win = _get_locked_window_title()
+    if locked_win:
+        return [
+            TextContent(
+                type="text",
+                text=f"当前已锁定仅查看指定窗口「{locked_win}」，已拒绝整屏/区域截取。请改用 capture_window(title_substring=\"{locked_win}\")。",
             )
         ]
 
@@ -272,10 +312,11 @@ def capture_window(
         return [
             TextContent(
                 type="text",
-                text="屏幕视觉总开关已关闭（物理锁定）。请先在 AGY哈基米控制台「屏幕视觉」中开启，或在主人私聊发送 /看屏 开启。",
+                text="屏幕视觉总开关已关闭或状态不可用（物理锁定）。请先在 AGY哈基米控制台「我会一直盯着你」中开启，或在主人私聊发送 /看屏 开启。",
             )
         ]
 
+    locked_win = _get_locked_window_title()
     windows = _enum_visible_windows()
     target = None
 
@@ -303,6 +344,14 @@ def capture_window(
             TextContent(
                 type="text",
                 text="No matching visible window found. Call list_windows to inspect available windows.",
+            )
+        ]
+
+    if locked_win and locked_win.lower() not in target["title"].lower():
+        return [
+            TextContent(
+                type="text",
+                text=f"当前已锁定仅查看包含「{locked_win}」的窗口，已拒绝截取窗口「{target['title']}」。",
             )
         ]
 
@@ -351,6 +400,8 @@ def capture_window(
 
 
 def _run_cli_json(action: str, raw_payload: str) -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     payload = json.loads(raw_payload) if raw_payload else {}
     if action == "list_all":
         out = {
