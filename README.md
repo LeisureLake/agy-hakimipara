@@ -4,7 +4,7 @@
 > 所有 `test-*` 仅测试用占位包均已剔除；每个扩展包均通过 `scripts/market-check.mjs` 静态安全与能力审计。
 
 - 索引地址：`https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/index.json`
-- 收录插件数：**44**
+- 收录插件数：**45**
 
 | 插件 ID | 名称 | 版本 | 归属模块 / 胶囊 | 权限声明 | 包体积 |
 |---|---|---|---|---|---|
@@ -25,6 +25,7 @@
 | `haidou-hex` | 大乱斗海克斯推荐 | `1.3.0` | `daily` (大乱斗海克斯推荐) | `filesystem, network` | `45322 B` |
 | `hakimi-autostart-launcher` | 伴随自启 · 全家桶极速启动器 | `1.2.3` | `ops` (全家桶自启) | `process, filesystem, network` | `57614 B` |
 | `hakimi-chess-club` | 实时聊天网页棋社 · AGY 棋室 | `1.4.3` | `daily` (网页棋社) | `process, filesystem, network, onebot, external-mcp` | `65739 B` |
+| `hakimi-group-guard` | 哈基米·QQ 群管家 | `1.1.0-beta.2` | `ops` (QQ 群管家) | `none` | `16775 B` |
 | `hakimi-miyoushe` | 哈基米·米游社助手 | `1.0.0` | `daily` (米游社助手) | `network, filesystem, process, onebot` | `298879 B` |
 | `hakimi-qq-call` | 哈基米·QQ 语音电话 | `0.2.2` | `channels` (哈基米·QQ 语音电话) | `process, filesystem, network` | `29800 B` |
 | `hakimi-scrapbook` | 猫猫的私藏册 | `0.2.2` | `daily` (私藏册) | `filesystem` | `57242 B` |
